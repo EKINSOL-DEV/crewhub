@@ -8,7 +8,7 @@ import pytest
 
 from crewhub_loops.plugins import bundled
 from crewhub_loops.plugins.errors import PluginError
-from crewhub_loops.plugins.loader import discover_plugins
+from crewhub_loops.plugins.loader import discover_plugins, leave_out
 
 
 def manifest_text(plugin_id: str) -> str:
@@ -45,9 +45,8 @@ def test_only_the_two_bundled_ids_in_the_program_folder_pass_the_reserved_id_che
     monkeypatch.setattr(bundled, "program_plugins_dir", lambda: program)
     shas = {i: make(program, i) for i in ("release-report", "watchdog-nudge", "releases")}
     inventory(program, {i: sha for i, sha in shas.items() if i != "releases"})  # not on the list
-    with pytest.raises(PluginError) as caught:
-        discover_plugins(program)
-    assert caught.value.reason == "reserved_id" and "releases" in str(caught.value)
+    left = leave_out(discover_plugins(program), ())  # somebody else's: left out (CL-915)
+    assert [(p.id, p.reason) for p in left] == [("releases", "reserved_id")]
     (program / "releases" / "plugin.json").unlink()
     (program / "releases" / "plugin.py").unlink()
     (program / "releases").rmdir()

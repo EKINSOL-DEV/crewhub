@@ -1,6 +1,6 @@
 """A plugin whose name was free may not stop the server because a later version ships a built-in with an overlapping
 name (`release` and the built-in `release-report`). A genuine built-in WITHOUT tables is spared; every other overlap is
-refused as before. In memory: the real built-in packages, copied next to a plugin made here."""
+refused, or leaves out a plugin of somebody else that overlaps kept tables. In memory: the real built-in packages, copied next to a plugin made here."""
 
 import ast
 import json
@@ -207,19 +207,25 @@ def test_a_spared_built_in_uses_nothing_of_its_context_but_the_hooks(built_in: s
     assert uses and set(uses) == {"hooks"}
 
 
-@pytest.mark.parametrize("left", ["present", "removed, row kept"])
-@pytest.mark.parametrize(
-    ("plugin_id", "built_in"), [("release", "release-report"), ("automations-extra", "automations")]
-)
-def test_a_built_in_with_a_row_of_its_own_is_not_spared(
-    tmp_path: Path, program: Path, db: Database, left: str, plugin_id: str, built_in: str
+@pytest.mark.parametrize("neighbour", ["none", "present", "removed, row kept"])
+@pytest.mark.parametrize(("plugin_id", "built_in"), [NEIGHBOURS[0], NEIGHBOURS[-1]])
+def test_a_built_in_starts_beside_what_a_removed_plugin_of_its_own_name_left(
+    tmp_path: Path, program: Path, db: Database, plugin_id: str, built_in: str, neighbour: str
 ) -> None:
     keep(db, built_in)
-    if left == "present":
+    with db.write() as w:
+        w.execute(f"INSERT INTO {table_of(built_in)} VALUES ('theirs')")
+    if neighbour == "present":
         add(program, plugin_id, tables=True)
-    else:
+    elif neighbour == "removed, row kept":
         keep(db, plugin_id)
-    assert refused(tmp_path, program, db) == "prefix_overlap"
+    rows = [tuple(r) for r in db.query("SELECT * FROM plugin_schema ORDER BY plugin_id")]
+    registry = load(tmp_path, program, db)
+    assert set(registry.installed) == set(BUILT_INS)
+    # a plugin of somebody else that overlaps the kept tables is still left out
+    assert [p.id for p in registry.left_out] == ([plugin_id] if neighbour == "present" else [])
+    assert [r[0] for r in db.query(f"SELECT id FROM {table_of(built_in)}")] == ["theirs"]
+    assert [tuple(r) for r in db.query("SELECT * FROM plugin_schema ORDER BY plugin_id")] == rows
 
 
 @pytest.mark.parametrize("fault", ["a copied id", "a hash that does not match"])
@@ -261,7 +267,12 @@ def test_every_other_overlap_is_refused_as_before(
         keep(db, second)
     else:
         add(program, second, tables=state == "present with tables")
-    assert refused(tmp_path, program, db) == "prefix_overlap"
+    if state == "removed, row kept" and first in ("demo", "release"):  # not ours: left out (CL-915)
+        registry = load(tmp_path, program, db)
+        assert [(p.id, p.reason) for p in registry.left_out] == [(first, "prefix_overlap")]
+        assert first not in registry.installed
+    else:
+        assert refused(tmp_path, program, db) == "prefix_overlap"
 
 
 def test_migrations_that_cannot_be_read_count_as_migrations(

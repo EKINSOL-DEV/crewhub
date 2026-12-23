@@ -7,6 +7,7 @@ import { appState, notifyApp } from "./appBridge";
 
 /* CL-772: a lane alert's id (`lv_` + 12 Crockford characters, the server's `new_id`) and the closed categories of a blocked lane's alert
    (`domain/lanes.py` CATEGORY and RULE_CATEGORY, and "blocked"): anything else is never put into a notification. */
+const PLUGIN_ID = /^[a-z0-9-]{2,24}$/;
 const LANE_ALERT_ID = /^lv_[0123456789ABCDEFGHJKMNPQRSTVWXYZ]{12}$/;
 const LANE_CATEGORIES: readonly string[] = ["approval dialog", "question form", "trust dialog", "at capacity", "model switch", "error", "blocked"];
 
@@ -39,6 +40,7 @@ export interface NotifierEnv {
   openAgent?(name: string): void;
   /** CL-853 S3: the people screen (a person was marked restricted or converted back). */
   openUsers?(): void;
+  openPlugins?(): void;
 }
 
 export interface Notifier {
@@ -98,6 +100,19 @@ export function createNotifier(env: NotifierEnv): Notifier {
         unread.add(tag);
         env.setUnread(unread.size);
         if (env.shouldShow()) env.show({ kind: e.notify, title: who, body: translate("en", `notify.access_restriction.${event}`), tag, onClick: () => env.openUsers?.() });
+        return;
+      }
+      /* CL-915: an admin's notice that the server started without an installed plugin. It has no ticket: a click opens the plugins screen.
+         Only the plugin's id goes into the notification. */
+      if (e.type === "plugin.left_out" && e.notify === "plugin_left_out") {
+        const plugin = e.payload.pluginId;
+        if (typeof plugin !== "string" || !PLUGIN_ID.test(plugin) || e.seq <= last) return;
+        last = e.seq;
+        if (!env.enabled() || !env.background()) return;
+        const tag = `plugin-left-out-${e.seq}`;
+        unread.add(tag);
+        env.setUnread(unread.size);
+        if (env.shouldShow()) env.show({ kind: e.notify, title: plugin, body: env.label(e), tag, onClick: () => env.openPlugins?.() });
         return;
       }
       if (!e.notify || !e.ticket || e.seq <= last) return;
@@ -272,6 +287,7 @@ export function browserEnv(open: (ticketKey: string) => void, coordinator: Pick<
     openAgents: () => window.location.assign("/settings/agents"),
     openAgent: (name) => window.location.assign(`/settings/agents/${encodeURIComponent(name)}`),
     openUsers: () => window.location.assign("/settings/users"),
+    openPlugins: () => window.location.assign("/settings/plugins"),
   };
 }
 
@@ -292,6 +308,7 @@ export function desktopEnv(open: (ticketKey: string) => void): NotifierEnv {
     openAgents: () => window.location.assign("/settings/agents"),
     openAgent: (name) => window.location.assign(`/settings/agents/${encodeURIComponent(name)}`),
     openUsers: () => window.location.assign("/settings/users"),
+    openPlugins: () => window.location.assign("/settings/plugins"),
   };
 }
 
@@ -309,5 +326,6 @@ export function chooseEnv(browser: NotifierEnv, desktop: NotifierEnv, inApp: () 
     openAgents: () => pick().openAgents?.(),
     openAgent: (name) => pick().openAgent?.(name),
     openUsers: () => pick().openUsers?.(),
+    openPlugins: () => pick().openPlugins?.(),
   };
 }

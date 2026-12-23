@@ -26,6 +26,8 @@ from crewhub_loops.domain.event_visibility import event_visibility_sql as event_
 from crewhub_loops.domain.notifications import (
     ACCESS_RESTRICTION,
     COORDINATOR_BLOCKED,
+    PLUGIN_LEFT_OUT,
+    admin_plugin_notices,
     owner_access_notices,
     owner_notices,
     relevance,
@@ -272,6 +274,8 @@ def fetch_events(
             notes |= dict.fromkeys(
                 owner_access_notices(db, flt.notify_for, owner, rows), ACCESS_RESTRICTION
             )
+            # CL-915: the server started without an installed plugin, for every human admin
+            notes |= dict.fromkeys(admin_plugin_notices(db, flt.notify_for, rows), PLUGIN_LEFT_OUT)
     events = [
         _envelope(r, recipients.get(r["seq"], []), notes.get(r["seq"]), opens.get(r["seq"]))
         for r in rows

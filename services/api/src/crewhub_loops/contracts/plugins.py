@@ -128,8 +128,28 @@ class BuiltinOut(Response):
     removed_at: str = ""
 
 
+# CL-915: the loader's word for why it left a plugin out (`plugins/fit.py`)
+LeftOutReason = Literal[
+    "reserved_id", "prefix_overlap", "hook_version", "sdk_version", "requires_left_out"
+]
+
+
+class LeftOutOut(Response):
+    """CL-915: an installed plugin that is not running, because it no longer fits this version. It
+    has no switch, page or route; its data stays. `message` says why and what helps; `chain` names
+    the left-out plugins it needs, nearest first (`requires_left_out` only)."""
+
+    id: str
+    title: str
+    version: str
+    reason: LeftOutReason
+    message: str
+    chain: list[str] = Field(default_factory=list)
+
+
 class PluginsResponse(Response):
     plugins: list[PluginOut]
+    left_out: list[LeftOutOut] = Field(default_factory=list)  # CL-915: installed, not running
     builtins: list[BuiltinOut] = Field(default_factory=list)  # only the bundled built-ins
     # whether the operator's key file for the plugin secrets is usable here (`missing`: not placed)
     secrets_key: SecretsKeyState = "missing"

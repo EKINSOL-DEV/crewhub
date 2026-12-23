@@ -1257,6 +1257,45 @@ def test_a_cut_at_the_support_step_leaves_the_new_files_durable() -> None:
     assert world.update() == 0 and world.active
 
 
+def test_a_plugin_the_new_release_would_not_run_stops_the_update_before_anything_stops(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """CL-915: the old release keeps serving, and there is no option to go on."""
+    world = World()
+    check = "crewhub_loops.plugins.check"
+    for code, why in ((5, "would not run every plugin"), (4, "would not start"), (2, "could not")):
+        world.run.when_has(check, "--no-offer", code=code, out="crewhub-plugin-check: the why\n")
+        assert world.update_new() != 0
+        said = capsys.readouterr().err
+        assert why in said and "the why" in said
+        assert "The old release and its data were not touched" in said
+        assert world.active and world.pointer() == "v1" and world.seen == []
+        assert not world.fs.exists(XD / "releases/v2") and world.database()["rows"] == ["old"]
+    world.run.when_has(check, out="crewhub-plugin-check: 5 fit\n")
+    assert world.update_new() == 0 and world.pointer() == "v2"
+    # no database yet: the plugins themselves are still judged
+    world = World()
+    world.fs.unlink(XS / "state/crewhub.db")
+    world.run.when_has(check, "--no-database", code=5, out="crewhub-plugin-check: the why\n")
+    assert world.update_new() != 0 and world.active and world.pointer() == "v1"
+
+
+def test_an_update_that_stood_still_never_removes_the_release_another_one_made_active() -> None:
+    """CL-915. The order is forced: the first update builds, the second one finishes, and only then
+    does the build of the first one fail."""
+    world = World()
+
+    def build(release: Path, _uv: str) -> None:
+        world.fs.unlink(XD / "current")
+        world.fs.link(XD / "current", f"releases/{release.name}")
+        raise OSError("the build of the first one")
+
+    said: list[str] = []
+    assert world.update_new(build=build, out=said.append) != 0
+    assert world.pointer() == "v2" and world.fs.exists(XD / "releases/v2/RELEASE")
+    assert "v2 is the active release now" in "".join(said)
+
+
 def test_a_release_whose_support_files_cannot_be_installed_is_refused_before_anything_stops() -> (
     None
 ):

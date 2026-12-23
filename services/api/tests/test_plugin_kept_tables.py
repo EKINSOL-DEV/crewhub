@@ -1,5 +1,5 @@
 """CL-879: a removed plugin keeps its tables and its `plugin_schema` row. A later plugin whose table prefix overlaps a RECORDED id
-(`demo` against the kept `p_demo_other_notes`) would own them: the start is refused before anything migrates. A plugin re-added
+(`demo` against the kept `p_demo_other_notes`) would own them: it is left out before anything migrates (CL-915). A plugin re-added
 under its own id keeps working. In memory: two loads against one database, and a plugin's transaction that SQLite rolled back
 itself stays refused even when the plugin opens a second `ctx.write()` inside the block."""
 
@@ -18,7 +18,7 @@ from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.db.connection import Database
 from crewhub_loops.plugins.context import NestedWriteError, PluginContext
 from crewhub_loops.plugins.errors import PluginError
-from crewhub_loops.plugins.loader import setup_plugins
+from crewhub_loops.plugins.loader import PluginRegistry, setup_plugins
 from crewhub_loops.settings import Settings
 from world_db import migrated
 
@@ -33,21 +33,21 @@ def _plugin(directory: Path, plugin_id: str, register: str = "pass") -> None:
     (folder / "migrations" / "001_init.sql").write_text(f"CREATE TABLE {table} (id TEXT);")
 
 
-def _load(tmp_path: Path, db: Database, folder: str) -> None:
+def _load(tmp_path: Path, db: Database, folder: str) -> PluginRegistry:
     settings = Settings(
         state_dir=tmp_path,
         db_path=Path(":memory:"),
         plugins_dir=tmp_path / folder,
         watchdog_mode="off",
     )
-    setup_plugins(
+    return setup_plugins(
         FastAPI(docs_url=None, redoc_url=None, openapi_url=None),
         AppState(settings=settings, db=db, bus=Bus()),
     )
 
 
 @pytest.mark.parametrize(("kept", "new"), [("demo-other", "demo"), ("demo", "demo-other")])
-def test_a_plugin_whose_prefix_overlaps_a_kept_one_is_refused_before_it_migrates(
+def test_a_plugin_whose_prefix_overlaps_a_kept_one_is_left_out_before_it_migrates(
     tmp_path: Path, kept: str, new: str
 ) -> None:
     db = Database(":memory:")
@@ -55,19 +55,15 @@ def test_a_plugin_whose_prefix_overlaps_a_kept_one_is_refused_before_it_migrates
     _plugin(tmp_path / "first", kept)
     _load(tmp_path, db, "first")  # the first is installed, then removed: its table and its row stay
     _plugin(tmp_path / "second", new)
-    ran = tmp_path / "earlier_registered"
-    _plugin(
-        tmp_path / "second", "aaa", f"open({str(ran)!r}, 'w').close()"
-    )  # sorts before the new one
-    with pytest.raises(PluginError, match=f"{new}.*{kept}|{kept}.*{new}") as refused:
-        _load(tmp_path, db, "second")
-    assert refused.value.reason == "prefix_overlap" and refused.value.plugin == new
-    assert not ran.exists()  # the earlier plugin was not registered either
+    _plugin(tmp_path / "second", "aaa")  # another plugin: it loads as ever
+    second = _load(tmp_path, db, "second")
+    assert [(p.id, p.reason) for p in second.left_out] == [(new, "prefix_overlap")]
+    assert new in second.left_out[0].message and kept in second.left_out[0].message
+    assert list(second.installed) == ["aaa"]
     names = {r[0] for r in db.query("SELECT name FROM sqlite_master")}
     kept_table, new_table = (f"p_{n.replace('-', '_')}_notes" for n in (kept, new))
     assert kept_table in names and new_table not in names  # nothing of the new plugin migrated
-    assert [r[0] for r in db.query("SELECT plugin_id FROM plugin_schema")] == [kept]
-    assert "p_aaa_notes" not in names  # nor the earlier plugin
+    assert {r[0] for r in db.query("SELECT plugin_id FROM plugin_schema")} == {kept, "aaa"}
     _load(tmp_path, db, "first")  # added back under its own id: its kept tables are its own
     _plugin(
         tmp_path / "third", f"{kept}s"

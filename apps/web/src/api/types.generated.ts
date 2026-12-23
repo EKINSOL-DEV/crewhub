@@ -30,7 +30,7 @@ export type DeployState = 'requested' | 'running' | 'cancelling' | 'done' | 'fai
 
 export type EscalationOutcome = 'pending' | 'sent' | 'uncertain'
 
-export type EventType = 'ticket.created' | 'ticket.updated' | 'ticket.moved' | 'comment.created' | 'comment.updated' | 'comment.deleted' | 'link.added' | 'link.updated' | 'link.removed' | 'attachment.added' | 'dm.created' | 'dm.answered' | 'delivery.created' | 'delivery.updated' | 'team.updated' | 'agent_action.ambiguous' | 'agent_action.expired' | 'agent-action.updated' | 'ticket.progress' | 'ticket.archived' | 'ticket.unarchived' | 'release.created' | 'release.updated' | 'release.published' | 'release.deleted' | 'deploy.updated' | 'ticket.stalled' | 'ticket.resumed' | 'project.created' | 'project.updated' | 'project.reordered' | 'project.archived' | 'project.restored' | 'label.created' | 'label.updated' | 'label.deleted' | 'repo.created' | 'repo.updated' | 'repo.retired' | 'repo.unretired' | 'milestone.created' | 'milestone.updated' | 'milestone.completed' | 'milestone.cancelled' | 'milestone.archived' | 'milestone.restored' | 'milestone.deleted' | 'milestone.tickets_attached' | 'milestone.tickets_detached' | 'milestone.handoff' | 'milestone.handoff_withdrawn' | 'lane.alert' | 'lane-watch.updated' | 'host.reported' | 'onboarding.updated' | 'owner-request.updated' | 'agent.created' | 'agent.updated' | 'agent-membership.updated' | 'agent-right.granted' | 'agent-right.revoked' | 'lane.updated' | 'profile.updated' | 'policy.created' | 'feature.updated' | 'delegation.consumed' | 'automation.ran' | 'ticket.quiet' | 'report.created' | 'report.updated' | 'report.deleted' | 'report.commented' | 'report.comment_updated' | 'report.comment_deleted' | 'report.archived' | 'report.restored' | 'scheduled.run' | 'project-access.revised' | 'project-access.lead_triage' | 'project-access.definition_saved' | 'restriction.updated'
+export type EventType = 'ticket.created' | 'ticket.updated' | 'ticket.moved' | 'comment.created' | 'comment.updated' | 'comment.deleted' | 'link.added' | 'link.updated' | 'link.removed' | 'attachment.added' | 'dm.created' | 'dm.answered' | 'delivery.created' | 'delivery.updated' | 'team.updated' | 'agent_action.ambiguous' | 'agent_action.expired' | 'agent-action.updated' | 'ticket.progress' | 'ticket.archived' | 'ticket.unarchived' | 'release.created' | 'release.updated' | 'release.published' | 'release.deleted' | 'deploy.updated' | 'ticket.stalled' | 'ticket.resumed' | 'project.created' | 'project.updated' | 'project.reordered' | 'project.archived' | 'project.restored' | 'label.created' | 'label.updated' | 'label.deleted' | 'repo.created' | 'repo.updated' | 'repo.retired' | 'repo.unretired' | 'milestone.created' | 'milestone.updated' | 'milestone.completed' | 'milestone.cancelled' | 'milestone.archived' | 'milestone.restored' | 'milestone.deleted' | 'milestone.tickets_attached' | 'milestone.tickets_detached' | 'milestone.handoff' | 'milestone.handoff_withdrawn' | 'lane.alert' | 'lane-watch.updated' | 'host.reported' | 'onboarding.updated' | 'owner-request.updated' | 'agent.created' | 'agent.updated' | 'agent-membership.updated' | 'agent-right.granted' | 'agent-right.revoked' | 'lane.updated' | 'profile.updated' | 'policy.created' | 'feature.updated' | 'delegation.consumed' | 'automation.ran' | 'ticket.quiet' | 'report.created' | 'report.updated' | 'report.deleted' | 'report.commented' | 'report.comment_updated' | 'report.comment_deleted' | 'report.archived' | 'report.restored' | 'scheduled.run' | 'project-access.revised' | 'project-access.lead_triage' | 'project-access.definition_saved' | 'restriction.updated' | 'plugin.left_out'
 
 export type HandoffExclusion = 'planned' | 'in_progress' | 'review' | 'done' | 'assigned_other' | 'waiting' | 'archived' | 'carrier' | 'cap'
 
@@ -52,7 +52,7 @@ export type LeadStartAnswer = 'ok' | 'no_herdr' | 'no_program' | 'not_logged_in'
 
 export type MilestoneState = 'planned' | 'active' | 'done' | 'cancelled'
 
-export type NotifyType = 'new_ticket' | 'waiting_on_me' | 'comment_on_mine' | 'mention' | 'status_mine' | 'agent_done_question' | 'watchdog' | 'coordinator_blocked' | 'agent_action_ambiguous' | 'agent_action_expired' | 'access_restriction'
+export type NotifyType = 'new_ticket' | 'waiting_on_me' | 'comment_on_mine' | 'mention' | 'status_mine' | 'agent_done_question' | 'watchdog' | 'coordinator_blocked' | 'agent_action_ambiguous' | 'agent_action_expired' | 'access_restriction' | 'plugin_left_out'
 
 export type ObservedSource = 'probe' | 'started'
 
@@ -326,6 +326,8 @@ type JobsState = 'known_zero' | 'positive' | 'unknown'
 type JobsUpdater = 'on' | 'off' | 'unknown'
 
 type LaneStatus = 'working' | 'idle' | 'done' | 'blocked' | 'unknown'
+
+type LeftOutReason = 'reserved_id' | 'prefix_overlap' | 'hook_version' | 'sdk_version' | 'requires_left_out'
 
 type Outcome = 'allow' | 'conditional' | 'deny'
 
@@ -2458,8 +2460,20 @@ interface BuiltinOut {
   removedAt: string
 }
 
+/** CL-915: an installed plugin that is not running, because it no longer fits this version. It has no switch, page or route; its data stays. `message` says why and what helps; `chain` names the left-out plugins it needs, nearest first (`requires_left_out` only). */
+interface LeftOutOut {
+  id: string
+  title: string
+  version: string
+  reason: LeftOutReason
+  message: string
+  chain: string[]
+}
+
 export interface PluginsResponse {
   plugins: PluginOut[]
+  /** CL-915: installed, not running */
+  leftOut: LeftOutOut[]
   /** only the bundled built-ins */
   builtins: BuiltinOut[]
   /** whether the operator's key file for the plugin secrets is usable here (`missing`: not placed) */

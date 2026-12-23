@@ -5,16 +5,48 @@ The row stays
 when it is switched off: the plugin's data stays either way."""
 
 import sqlite3
+from collections.abc import Sequence
 from typing import Any
 
+from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal
+from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import audit, plugin_permissions, settings_store
 from crewhub_loops.domain.agent_access import require_human_admin
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.projects import get_project, require_active_project
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.timeutil import now_iso
+
+LEFT_OUT_TOLD = "plugin_left_out"  # meta key: `plugin_left_out:<id>@<version>`, value "1"
+
+
+def tell_admins_left_out(
+    db: Database, bus: Bus | None, plugins: Sequence[tuple[str, str, str]]
+) -> None:
+    """CL-915: one `plugin.left_out` event for each (id, version, reason) of a plugin the start left
+    out: the admins' notification. ONCE per plugin and version, whatever the number of starts; the
+    mark and the event are one transaction. A start with nothing new writes nothing."""
+    told = {(i, v): f"{LEFT_OUT_TOLD}:{i}@{v}" for i, v, _ in plugins}
+    new = [
+        p
+        for p in plugins
+        if db.query_one("SELECT 1 FROM meta WHERE key = ?", (told[p[0], p[1]],)) is None
+    ]
+    if not new:
+        return
+    with write_tx(db, bus) as tx:
+        for plugin_id, version, reason in new:
+            tx.execute(
+                "INSERT INTO meta (key, value, updated_at) VALUES (?, '1', ?)",
+                (told[plugin_id, version], now_iso()),
+            )
+            tx.emit(
+                "plugin.left_out",
+                actor_id="system",
+                payload={"pluginId": plugin_id, "version": version, "reason": reason},
+            )
 
 
 def switch_row(reader: Reader, project_id: str, plugin_id: str) -> sqlite3.Row | None:

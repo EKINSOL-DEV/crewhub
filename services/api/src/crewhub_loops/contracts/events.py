@@ -16,6 +16,7 @@ from crewhub_loops.contracts.common import (
     TicketRef,
 )
 from crewhub_loops.contracts.notifications import NotifyType
+from crewhub_loops.contracts.plugins import LeftOutReason
 
 EventType = Literal[
     "ticket.created",
@@ -102,6 +103,7 @@ EventType = Literal[
     "project-access.lead_triage",
     "project-access.definition_saved",
     "restriction.updated",
+    "plugin.left_out",
 ]
 
 # CL-654: the one hand list is the `EventType` Literal above; this tuple is read from it
@@ -124,10 +126,11 @@ ADMIN_EVENT_TYPES: tuple[str, ...] = (
     "project-access.lead_triage",
     "project-access.definition_saved",
     "restriction.updated",
+    "plugin.left_out",
 )
 
 
-# CL-654: the rows of the dashboard activity feed, named: 25 of the 81 event types are
+# CL-654: the rows of the dashboard activity feed, named: 25 of the 82 event types are
 # activity. Everything else is plumbing or audit and lives on its own screen: deliveries, lane
 # and host events, team and onboarding state, owner requests, project, label, repo and
 # milestone administration, agent administration and project access (`ADMIN_EVENT_TYPES`),
@@ -356,3 +359,12 @@ class RestrictionUpdatedPayload(Response):
     principal_id: str
     event: Literal["set", "cleared"]
     seq: int
+
+
+class PluginLeftOutPayload(Response):
+    """`plugin.left_out` (CL-915): an installed plugin no longer fits this version, so the server
+    started without it. Written once per plugin and version; `reason` is the loader's word."""
+
+    plugin_id: str
+    version: str
+    reason: LeftOutReason

@@ -8,15 +8,19 @@ from __future__ import annotations
 
 import argparse
 import errno
+import fcntl
+import importlib.util
 import json
 import os
 import re
 import socket
+import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 
-from source_errors import Refused
+from source_errors import Refused, refuse_half_update, way_out
 
 
 def valid_config(owner: str, port: int) -> None:
@@ -83,6 +87,37 @@ def read_config(path: Path) -> tuple[str, int]:
     return owner, port
 
 
+def copy_database(root: Path) -> None:
+    """A checked copy of the database beside `data/state`, before a half update may change it.
+    The function comes from `source/`: the installed program can be incomplete now."""
+    database, folder = root / "data/state/crewhub.db", root / "data"
+    if not database.exists():
+        return
+    path = root / "source/services/api/src/crewhub_loops/checked_copy.py"
+    spec = importlib.util.spec_from_file_location("checked_copy", path)
+    checked_copy = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(checked_copy)
+    copy = folder / time.strftime("crewhub-before-%Y%m%d-%H%M%S.db")
+    held = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)  # one copy at a time
+        if copy.exists():
+            raise FileExistsError(errno.EEXIST, "it exists already; try again")
+        checked_copy.copy(database, copy)
+    except checked_copy.Damaged:
+        raise Refused(
+            "the database is damaged, so it was not copied. Nothing was started"
+        ) from None
+    except (checked_copy.CopyFailed, OSError, sqlite3.Error) as exc:
+        why = str(exc) or "the copy is not good, the database itself is"
+        raise Refused(
+            f"the database could not be copied to {copy}: {why}. Nothing was started"
+        ) from exc
+    finally:
+        os.close(held)
+    print(f"The database is copied to {copy}")
+
+
 def main(argv: list[str] | None = None) -> int:
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -91,7 +126,14 @@ def main(argv: list[str] | None = None) -> int:
     init = commands.add_parser("init")
     init.add_argument("--owner", required=True)
     init.add_argument("--port", type=int, required=True)
-    commands.add_parser("start", help="run in this terminal; Ctrl+C stops the server")
+    start = commands.add_parser(
+        "start", help="run in this terminal; Ctrl+C stops the server"
+    )
+    start.add_argument(
+        "--after-backup",
+        action="store_true",
+        help="after an update that stopped halfway: copy the database, then try to start",
+    )
     commands.add_parser("serve", help=argparse.SUPPRESS)
     service = commands.add_parser("service", help="manage the macOS background service")
     service.add_argument("args", nargs=argparse.REMAINDER)
@@ -122,6 +164,22 @@ def main(argv: list[str] | None = None) -> int:
         raise Refused(
             "installation path is too long for the socket; use a shorter --dir"
         )
+    after_backup = args.command == "start" and args.after_backup
+    if (root / ".install-lock").exists():
+        raise Refused(
+            "installation is being rebuilt; wait for the installer to finish. If none is "
+            f"running, a power cut left the empty folder {root / '.install-lock'}: remove it"
+        )
+    if not after_backup:
+        refuse_half_update(root, service=args.command == "serve")
+    if args.command in ("start", "serve") and not (root / "crewhub").exists():
+        installer, _ = way_out(root, service=args.command == "serve")
+        print(
+            f"crewhub: the start command {root / 'crewhub'} is missing. CrewHub starts anyway; "
+            f"this makes it again: {installer}",
+            file=sys.stderr,
+            flush=True,
+        )
     env = environment(root, owner, port)
     for path in (root / "data/state", root / "data/uploads", root / "run"):
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -132,10 +190,6 @@ def main(argv: list[str] | None = None) -> int:
             env,
         )
     if args.command in ("start", "serve"):
-        if (root / ".install-lock").exists():
-            raise Refused(
-                "installation is being rebuilt; wait for the installer to finish"
-            )
         if not (root / "source/apps/web/dist/index.html").is_file():
             raise Refused("web build is missing; rerun the installer")
         # Fail before rotating the setup code or opening the database.
@@ -151,6 +205,8 @@ def main(argv: list[str] | None = None) -> int:
                     f"port {port} is already in use; stop that server or change port in config.json"
                 ) from exc
             raise Refused(f"cannot listen on 127.0.0.1:{port}: {exc.strerror}") from exc
+        if after_backup:
+            copy_database(root)
     if args.command == "serve":
         # launchd redirects output to a log: never issue or print a setup code here.
         # The interactive installer/setup-code command issues it after readiness.

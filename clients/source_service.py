@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
-import hashlib
 import json
 import os
 import plistlib
@@ -21,7 +20,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from source_errors import Refused
+from source_errors import Refused, refuse_half_update, service_plist
 from source_runtime import read_config
 
 # A smoke check's random token, passed to every service command it runs.
@@ -164,12 +163,10 @@ class Service:
         self.owner, self.port = (
             read_config(root / "config.json") if config_required else (None, None)
         )
-        self.label = (
-            "dev.crewhub.source." + hashlib.sha256(os.fsencode(root)).hexdigest()[:16]
-        )
+        self.plist = service_plist(root)
+        self.label = self.plist.stem
         self.domain = f"gui/{uid}"
         self.target = f"{self.domain}/{self.label}"
-        self.plist = self.home / "Library/LaunchAgents" / f"{self.label}.plist"
         # A copy of the plist kept when a failed start could not unload its job:
         # the autostart plist is removed, but the loaded job stays manageable.
         self.orphan = root / ".service-orphan.plist"
@@ -709,6 +706,7 @@ def main(root: Path, argv: list[str]) -> int:
     ):
         raise Refused("installation is being rebuilt; wait for the installer to finish")
     if args.action in ("install", "start", "restart"):
+        refuse_half_update(root, service=True)
         service.check_log_links()  # before any launchctl call, lock or stop
     if args.action == "status":
         return service.status()

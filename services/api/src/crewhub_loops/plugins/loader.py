@@ -7,7 +7,9 @@ default the image's
 manifest, a duplicate
 id, an unknown sdk, a folder name that is not the id byte for byte, a symlink in a folder, a
 migration that touches
-a table that is not the plugin's own: the start stops with ONE plain sentence naming the plugin."""
+a table that is not the plugin's own: the start stops with ONE plain sentence naming the plugin.
+The exception (CL-915, `plugins/fit.py`): a plugin of somebody else that no longer fits this version
+is left out, and the server starts."""
 
 import asyncio
 import importlib.abc
@@ -20,9 +22,10 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, Depends, FastAPI, Request, params
@@ -39,10 +42,11 @@ from crewhub_loops.contracts.plugins import (
     SUPPORTED_SDKS,
     PluginManifest,
 )
-from crewhub_loops.domain.feature_inventory import default_of, refuse_reserved_ids
+from crewhub_loops.domain.feature_inventory import default_of
+from crewhub_loops.domain.plugins import tell_admins_left_out
 from crewhub_loops.domain.projects import get_project
 from crewhub_loops.domain.tickets import get_ticket
-from crewhub_loops.plugins import bundled, hook_load, loader_state, migrations
+from crewhub_loops.plugins import bundled, fit, hook_load, loader_state, migrations
 from crewhub_loops.plugins.context import ContextBase, PluginContext
 from crewhub_loops.plugins.errors import PluginError, PluginOwnFailure
 from crewhub_loops.plugins.hook_context import Sdk2Context
@@ -102,6 +106,8 @@ class PluginRegistry:
     builtins: list["bundled.BuiltinState"] = field(default_factory=list)
     abandoned_timers: list["_WorkerCompletion"] = field(default_factory=list)
     enablement_graph: "Graph | None" = None
+    # CL-915: installed here, and not running because they no longer fit this version
+    left_out: tuple[fit.LeftOut, ...] = ()
 
     def list(self) -> list[Installed]:
         return [self.installed[k] for k in sorted(self.installed)]
@@ -111,8 +117,20 @@ class PluginRegistry:
 
 
 def read_manifest(folder: Path) -> PluginManifest:
-    """`plugin.json` of one folder, checked. The folder name is the id, byte for byte."""
+    """`plugin.json` of one folder, checked. The folder name is the id, byte for byte. A manifest
+    that does not fit this server's versions is a refusal here too (`_read_checked`)."""
+    manifest, misfit = _read_checked(folder)
+    if misfit is not None:
+        raise misfit.error
+    return manifest
+
+
+def _read_checked(folder: Path) -> tuple[PluginManifest, fit.Misfit | None]:
+    """The manifest, and why it does not fit this server's SDK or hook API (None: it fits). Those
+    two are answers, not refusals: `fit.left_out` decides whether the plugin is left out or stops
+    the start (CL-915). Everything else is refused here."""
     name = folder.name
+    misfit: fit.Misfit | None = None
     if PLUGIN_ID.fullmatch(name) is None:
         raise PluginError(
             f"plugin folder {name!r}: the id is 2 to 24 lower-case letters, digits and hyphens",
@@ -159,13 +177,38 @@ def read_manifest(folder: Path) -> PluginManifest:
             plugin=name,
         )
     if manifest.sdk not in SUPPORTED_SDKS:
-        raise PluginError(
-            f"plugin {name}: it is made for sdk {manifest.sdk},"
-            f" this server speaks sdk {' and '.join(str(v) for v in SUPPORTED_SDKS)}",
-            reason="invalid_manifest",
-            plugin=name,
+        misfit = fit.Misfit(
+            "sdk_version",
+            PluginError(
+                f"plugin {name}: it is made for sdk {manifest.sdk},"
+                f" this server speaks sdk {' and '.join(str(v) for v in SUPPORTED_SDKS)}",
+                reason="invalid_manifest",
+                plugin=name,
+            ),
         )
+    else:
+        misfit = _check_fields(manifest)
+    if name == CORE_PLUGIN:
+        raise PluginError(
+            f"plugin {name}: this id is the core's own", reason="invalid_manifest", plugin=name
+        )
+    if any(p.is_symlink() for p in folder.rglob("*")):
+        raise PluginError(
+            f"plugin {name}: a plugin folder holds no symlink", reason="symlink", plugin=name
+        )
+    return manifest, misfit
+
+
+def _check_fields(manifest: PluginManifest) -> fit.Misfit | None:
+    """The rules of the manifest's own SDK (one this server speaks). An SDK 2 hook range that
+    excludes this server is returned, and read FIRST: the other fields of such a plugin are for the
+    server it was made for, which may know commands, host tasks or secrets this one does not. The
+    rest is refused."""
+    name = manifest.id
     if manifest.sdk != SDK_VERSION:
+        misfit = _hook_misfit(manifest)
+        if misfit is not None:
+            return misfit
         _check_sdk2_manifest(manifest)
     elif manifest.commands:  # an SDK 1 plugin has no commands: a field that would do nothing
         raise PluginError(
@@ -179,10 +222,6 @@ def read_manifest(folder: Path) -> PluginManifest:
             reason="invalid_manifest",
             plugin=name,
         )
-    if name == CORE_PLUGIN:
-        raise PluginError(
-            f"plugin {name}: this id is the core's own", reason="invalid_manifest", plugin=name
-        )
     for wanted in manifest.host_tasks:
         if wanted not in CORE_TASKS or wanted in CORE_ONLY_TASKS:
             raise PluginError(
@@ -191,20 +230,32 @@ def read_manifest(folder: Path) -> PluginManifest:
                 reason="invalid_manifest",
                 plugin=name,
             )
-    if any(p.is_symlink() for p in folder.rglob("*")):
-        raise PluginError(
-            f"plugin {name}: a plugin folder holds no symlink", reason="symlink", plugin=name
-        )
-    return manifest
+    return None
+
+
+def _hook_misfit(manifest: PluginManifest) -> fit.Misfit | None:
+    """A hook API range that excludes this server. No range at all is refused later."""
+    wanted = manifest.requires.hooks
+    if wanted is None or satisfies(HOOK_API_VERSION, wanted):
+        return None
+    return fit.Misfit(
+        "hook_version",
+        PluginError(
+            f"plugin {manifest.id}: it needs the hook API {wanted},"
+            f" this server has {HOOK_API_VERSION}",
+            reason="invalid_manifest",
+            plugin=manifest.id,
+        ),
+    )
 
 
 def _check_sdk2_manifest(manifest: PluginManifest) -> None:
     """CL-852: an SDK 2 plugin declares no secrets, hosts or installation-wide routes yet, so a
-    manifest that declares them is refused (it could never use them), and the hook API it asks for
-    must be the one this server has. CL-858: it MAY declare host tasks and commands; the rule for
-    them (unique names, the closed table of commands, host tasks and `host_task.ask` together) is
-    the hook registry's own, applied here by `refuse_bad_capabilities`. A host task's name is
-    checked against the core's closed list in `read_manifest`."""
+    manifest that declares them is refused (it could never use them), and it must say which hook API
+    it needs (`_hook_misfit` judged the range). CL-858: it MAY declare host tasks and commands; the
+    rule for them (unique names, the closed table of commands, host tasks and `host_task.ask`
+    together) is the hook registry's own, applied here by `refuse_bad_capabilities`. A host task's
+    name is checked against the core's closed list in `_check_fields`."""
     name = manifest.id
     if manifest.secrets or manifest.hosts or manifest.installation_wide:
         raise PluginError(
@@ -214,17 +265,10 @@ def _check_sdk2_manifest(manifest: PluginManifest) -> None:
             plugin=name,
         )
     hook_load.refuse_bad_capabilities(manifest)  # the registry's ONE rule, at the manifest
-    wanted = manifest.requires.hooks
-    if wanted is None:
+    if manifest.requires.hooks is None:
         raise PluginError(
             f"plugin {name}: an sdk 2 plugin says which hook API it needs (requires.hooks)",
             reason="hooks_invalid",
-            plugin=name,
-        )
-    if not satisfies(HOOK_API_VERSION, wanted):
-        raise PluginError(
-            f"plugin {name}: it needs the hook API {wanted}, this server has {HOOK_API_VERSION}",
-            reason="invalid_manifest",
             plugin=name,
         )
 
@@ -235,26 +279,36 @@ class Found(list[tuple[Path, PluginManifest]]):
     answer, never a second reading of the package.
 
     `without_migrations`: the genuine ones whose package brings no migration, the only plugins an
-    overlap of table prefixes can spare (`_refuse_overlap`)."""
+    overlap of table prefixes can spare (`_refuse_overlap`).
+
+    `misfits`: what reading found of a manifest's SDK and hook API (CL-915)."""
 
     genuine: frozenset[str] = frozenset()
     without_migrations: frozenset[str] = frozenset()
+    misfits: Mapping[str, fit.Misfit] = MappingProxyType({})
+
+    def take_out(self, ids: Collection[str]) -> None:
+        self[:] = [(f, m) for f, m in self if m.id not in ids]
 
 
 def discover_plugins(directory: Path, removed: Collection[str] = ()) -> Found:
     """`removed`: the bundled built-ins an admin removed on purpose (CL-859 §1.5). Their folder,
     when it is there, is not read at all (a removed package may be broken and the start stays
-    clean); the package stays on disk."""
+    clean); the package stays on disk.
+
+    A plugin that does not fit this version is in the answer, and `leave_out` judges it: no caller
+    may load what this returns without it."""
     if not directory.is_dir():
         return Found()
     found = Found()
     seen: dict[str, Path] = {}
+    misfits: dict[str, fit.Misfit] = {}
     for folder in sorted(
         p
         for p in directory.iterdir()
         if p.is_dir() and not p.name.startswith((".", "_")) and p.name not in removed
     ):
-        manifest = read_manifest(folder)
+        manifest, misfit = _read_checked(folder)
         if manifest.id in seen:
             raise PluginError(
                 f"plugin {manifest.id}: two folders hold it"
@@ -264,13 +318,58 @@ def discover_plugins(directory: Path, removed: Collection[str] = ()) -> Found:
             )
         seen[manifest.id] = folder
         found.append((folder, manifest))
+        if misfit is not None:
+            misfits[manifest.id] = misfit
+    found.misfits = misfits
     found.genuine = frozenset(m.id for f, m in found if bundled.is_bundled(f, m))
     found.without_migrations = frozenset(
         m.id for f, m in found if m.id in found.genuine and not _brings_migrations(f)
     )
     _refuse_overlap([m.id for _, m in found], found.without_migrations)
-    _refuse_reserved(found, found.genuine)
+    # a changed built-in stops the start here, before anything is served from its folder
+    fit.refuse_reserved(
+        m.id for _, m in found if m.id in fit.SHIPPED_PLUGINS and m.id not in found.genuine
+    )
     return found
+
+
+def leave_out(found: Found, recorded: Collection[str]) -> tuple[fit.LeftOut, ...]:
+    """CL-915: take every plugin of somebody else that no longer fits out of `found` and return
+    them; refuse the start when one of ours does not fit. `recorded`: the ids with a
+    `plugin_schema` row. The one exemption from the reserved ids is a genuine bundled built-in
+    (`plugins/bundled.py`: the closed list of two names, the program's own folder, the reviewed
+    inventory)."""
+    out = fit.left_out(
+        [m for _, m in found],
+        found.misfits,
+        genuine=found.genuine,
+        recorded=recorded,
+        without_migrations=found.without_migrations,
+    )
+    found.take_out({p.id for p in out})
+    return out
+
+
+def judge(
+    directory: Path, removed: Collection[str], recorded: Collection[str]
+) -> tuple[Found, tuple[fit.LeftOut, ...]]:
+    """Everything the start decides from the folders and the kept rows alone: which plugins load and
+    which are left out, or the `PluginError` that stops it. No plugin code runs. The start and the
+    check before an update (`plugins/check.py`) both ask this, so they give one answer."""
+    found = discover_plugins(directory, removed)
+    bundled.require_present([m.id for _, m in found], removed)  # L5, dormant until R2
+    return found, leave_out(found, recorded)
+
+
+def refuse_unloadable(found: Found, removed: Collection[str]) -> None:
+    """What the start refuses later on, while it loads, and what can be seen without running a
+    plugin: no `plugin.py`, an SDK 2 one that names the server's internals, plugins that need each
+    other in a cycle. For the check before an update; the start asks the same functions itself."""
+    for folder, manifest in found:
+        _refuse_source(manifest, folder / "plugin.py")
+    hook_load.refuse_cycle(
+        [m for _, m in found], {m.id for _, m in found if m.sdk != SDK_VERSION}, removed
+    )
 
 
 def _brings_migrations(folder: Path) -> bool:
@@ -306,46 +405,6 @@ def _refuse_overlap(ids: list[str], spared: Collection[str] = ()) -> None:
                     reason="prefix_overlap",
                     plugin=b,
                 )
-
-
-def refuse_recorded_overlap(
-    ids: list[str], recorded: list[str], without_migrations: Collection[str] = ()
-) -> None:
-    """CL-879: a removed plugin keeps its tables and its `plugin_schema` row. A plugin whose table
-    prefix overlaps the prefix of a RECORDED id other than its own would own those kept tables
-    (`demo` and a kept `p_demo_other_notes`): refuse the start, before anything is migrated, naming
-    both. A plugin re-added under its own id keeps its tables.
-
-    `without_migrations`: the genuine bundled built-ins whose package brings none. One is spared
-    only when it has no row of its own either (a row means it has tables)."""
-    for a in ids:
-        if a in without_migrations and a not in recorded:
-            continue
-        for r in recorded:
-            if migrations.prefixes_overlap(a, r):
-                pa, pr = migrations.prefix_of(a), migrations.prefix_of(r)
-                raise PluginError(
-                    f"plugin {a}: its table names ({pa}...) overlap those of {r} ({pr}...),"
-                    f" a plugin that was installed here before and keeps its tables: rename {a}",
-                    reason="prefix_overlap",
-                    plugin=a,
-                )
-
-
-def _refuse_reserved(found: list[tuple[Path, PluginManifest]], genuine: Collection[str]) -> None:
-    """CL-848: an ID the feature catalogue already uses (a built-in feature, a setting) is not a
-    plugin's: two entries of one scope would share it. Stop the start, naming the plugin.
-    CL-859 R1a: the one exemption is a genuine bundled built-in (`plugins/bundled.py`: the closed
-    list of two names, the program's own folder, the reviewed inventory); everything else is
-    judged as ever."""
-    taken = refuse_reserved_ids([m.id for _, m in found if m.id not in genuine])
-    if taken is not None:
-        raise PluginError(
-            f"plugin {taken}: its id is one the feature catalogue already uses for a built-in"
-            " feature or a setting: rename the plugin",
-            reason="reserved_id",
-            plugin=taken,
-        )
 
 
 def _enforced(plugin_id: str, title: str) -> params.Depends:
@@ -506,8 +565,8 @@ def _loader(manifest: PluginManifest, folder: Path, path: Path, module_name: str
     return _SourceOnly(module_name, str(path))
 
 
-def _load_module(manifest: PluginManifest, folder: Path):  # type: ignore[no-untyped-def]
-    path = folder / "plugin.py"
+def _refuse_source(manifest: PluginManifest, path: Path) -> None:
+    """The refusals of `plugin.py` that need its text only."""
     if not path.is_file():
         raise PluginError(
             f"plugin {manifest.id}: there is no plugin.py",
@@ -523,6 +582,11 @@ def _load_module(manifest: PluginManifest, folder: Path):  # type: ignore[no-unt
                 reason="hooks_invalid",
                 plugin=manifest.id,
             )
+
+
+def _load_module(manifest: PluginManifest, folder: Path):  # type: ignore[no-untyped-def]
+    path = folder / "plugin.py"
+    _refuse_source(manifest, path)
     bundled_one = manifest.id in bundled.BUNDLED_BUILT_INS
     module_name = (
         loader_state.builtin_package(manifest.id)
@@ -618,14 +682,16 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
         decisions_open = (
             read is not None
         )  # unreadable removals: no built-in gets the decision hooks
-        found = discover_plugins(directory, removed.keys())
-        _serve_bundled_from_source(found)  # before any plugin is imported
-        bundled.require_present([m.id for _, m in found], removed.keys())  # L5, dormant until R2
-        refuse_recorded_overlap(
-            [m.id for _, m in found],
+        # CL-915: judged before anything of a plugin runs. Never added to `absent` below: a left-out
+        # plugin may carry the id of a built-in feature, and that feature is there
+        found, registry.left_out = judge(
+            directory,
+            removed.keys(),
             [r["plugin_id"] for r in state.db.query("SELECT plugin_id FROM plugin_schema")],
-            found.without_migrations,
         )
+        _serve_bundled_from_source(found)  # before any plugin is imported
+        for left in registry.left_out:  # one fixed line for each: it is counted
+            log.error("plugin %s: left out (%s)", left.id, left.reason)
         for folder, manifest in found:
             if manifest.sdk == SDK_VERSION:  # CL-852: SDK 1 loads exactly as before
                 stopped_at = folder.name
@@ -653,7 +719,10 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
         registry.enablement_graph = prepared.graph
         registry.builtins = bundled.builtin_states(found.genuine, removed, prepared.unavailable)
         for folder, manifest in prepared.ordered:  # only now does an SDK 2 plugin touch the DB
-            _migrate_sdk2(state, registry, manifest, folder)
+            if manifest.id in found.without_migrations:
+                _keep_tables(registry, manifest, folder)
+            else:
+                _migrate_sdk2(state, registry, manifest, folder)
         for _, manifest in prepared.ordered:  # and only when every migration went through
             _mount_sdk2(app, registry, manifest, prepared.contexts[manifest.id])
         hook_load.activate(
@@ -690,6 +759,12 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
     assert_plain_inclusions(app)  # CL-610.19: also for a router a plugin included in its own
     assert_routes_guarded(app)  # the boot check holds for what a plugin added too
     assert_route_kinds_known(app)  # CL-615: and only route kinds the checks judge
+    try:  # after the last refusal: only a server that starts tells the admins (CL-915)
+        tell_admins_left_out(
+            state.db, state.bus, [(p.id, p.version, p.reason) for p in registry.left_out]
+        )
+    except Exception as exc:  # noqa: BLE001 - a notice never stops the start; the lines are above
+        log.warning("plugins: the left-out notice failed (%s)", type(exc).__name__)
     return registry
 
 
@@ -723,6 +798,16 @@ def _migrate_sdk2(
         manifest.version,
         installed.version_applied,
         installed.version_applied - before,
+    )
+
+
+def _keep_tables(registry: PluginRegistry, manifest: PluginManifest, folder: Path) -> None:
+    """CL-915: a genuine built-in without migrations has no schema. A `plugin_schema` row with its
+    name is what a removed plugin of somebody else left: that row and its tables stay as they are,
+    and say nothing about this package."""
+    registry.installed[manifest.id] = Installed(manifest, folder)
+    log.info(
+        "plugin %s: loaded (sdk 2), version %s, no tables of its own", manifest.id, manifest.version
     )
 
 

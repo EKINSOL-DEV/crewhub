@@ -84,6 +84,33 @@ Open `http://127.0.0.1:8765` (your port), paste the code into **Setup code**, en
 `CHL_OWNER_USER_ID` of your env file as **User name**, choose a display name and password, and
 click **Create admin account**.
 
+## Update it
+
+Get the new version and build it. The running version is not touched yet.
+
+```sh
+git pull --ff-only
+docker compose --project-name crewhub-loops --env-file ~/.config/crewhub/compose.env -f compose.yaml -f compose.local.yaml build
+```
+
+**If you added a plugin of your own to `plugins/`**, ask the new version whether it still fits. This
+runs no plugin and changes nothing:
+
+```sh
+docker compose --project-name crewhub-loops --env-file ~/.config/crewhub/compose.env -f compose.yaml -f compose.local.yaml run --rm --no-deps api crewhub-plugin-check
+```
+
+- `fit this version`: go on.
+- `to go on without it`: the new version starts, but without the plugin that is named. Fix the plugin
+  and build again, or go on without it. Its data stays
+  ([what that means](plugins.md#a-plugin-that-no-longer-fits-is-left-out)).
+- `would not start`, `cannot check` or `made by a newer`: do not go on. Fix what the line says, build
+  again if you changed a plugin, and ask again.
+
+The new version can change the database in a way that an older version refuses. To be able to go back,
+stop crewhub (below) and copy your `CHL_STATE_HOME` folder first. Then start the new version with the
+command of step 4.
+
 ## Stop it
 
 ```sh

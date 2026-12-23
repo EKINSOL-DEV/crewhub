@@ -2,7 +2,7 @@
 
 THE ORDER (the coordinator's: stop, backup, migrate, flip ONE pointer, start; every name below is a STEP in `UPDATE_STEPS`, and the code calls `step(name)` at each boundary):
 (1) refuse early; VERIFY the signed release (`service_extract`: SHA256SUMS signed by the key pinned at install, the tarball's digest, slice 2's member check) and EXTRACT it
-into a fresh folder beside the old release (the old one keeps serving; nothing of the data is touched); (2) STOP: the journal and `XS/update/IN-PROGRESS` are written (the
+into a fresh folder beside the old release (the old one keeps serving; nothing of the data is touched), and ask it which plugin it would not run (CL-915); (2) STOP: the journal and `XS/update/IN-PROGRESS` are written (the
 launcher refuses every ordinary start from here), the units are stopped, BOTH ports must refuse connections, the owner lock is TAKEN; (3) BACKUP: a verified archive and a
 one-run proof, made DURABLE (files and folder) before the migration is journaled (no verified archive: nothing changed, the old release starts again); (4) MIGRATE through the
 launcher's CANDIDATE mode (the one-shot token, the inherited lock; it never listens), then `integrity_check` and the schema must be the new release's; (5) COMMIT: the ONE pointer
@@ -657,6 +657,34 @@ def _fetch_latest(cmd, deps, lay, manifest: dict) -> tuple[Path, Path] | None:  
 
 
 # ------------------------------------------------------------------------------------------------------------------------------ update
+PLUGIN_CHECK = "crewhub-plugin-check: "  # how the check begins each of its lines
+PLUGIN_CHECK_S = 120
+# what its exit codes 4 and 5 say; every other one (a database it cannot read, a newer one, a Python that fails) is not about a plugin
+PLUGIN_CHECK_SAYS = {4: "the new release would not start here", 5: "the new release would not run every plugin"}
+UNTOUCHED = "The old release and its data were not touched."  # not "still runs": the update can be asked for while the service is stopped
+
+
+def _check_plugins(cmd, deps, lay, release: Path) -> None:  # noqa: ANN001
+    """CL-915: ask the NEW release, with its own python, which plugin it would not run, while the old one still serves. It reads the live database read-only and runs no plugin. Anything
+    but a clean answer refuses the update: after the migration there is no way back but a restore. No database yet: nothing is kept, and the plugins themselves are still judged.
+    `-I -B`: the caller's environment does not count, and nothing is written into the release (its tree was hashed)."""
+    dbfile = lay.xs / "state" / "crewhub.db"
+    database = ["--db", str(dbfile)] if deps.fs.exists(dbfile) else ["--no-database"]
+    argv = [str(release / ".venv" / "bin" / "python"), "-I", "-B", "-m", "crewhub_loops.plugins.check", "--no-offer", "--plugins", str(release / "plugins"), *database]
+    env = {"HOME": str(lay.home), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+    try:
+        done = deps.run(argv, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=PLUGIN_CHECK_S, check=False)
+    except (OSError, subprocess.SubprocessError):
+        raise cmd.Refused(f"the update is refused, because the new release could not check the plugins. {UNTOUCHED}") from None
+    said = [line.removeprefix(PLUGIN_CHECK) for line in f"{done.stdout}\n{done.stderr}".splitlines() if line.startswith(PLUGIN_CHECK)]
+    if done.returncode != 0:
+        why = "".join(f"\n    {line}" for line in said) or f" its check of the plugins ended with exit code {done.returncode}"
+        what = PLUGIN_CHECK_SAYS.get(done.returncode, "the new release could not check the plugins")
+        raise cmd.Refused(f"the update is refused, because {what}:{why}\n{UNTOUCHED}")
+    for line in said:
+        deps.out(line)
+
+
 def cmd_update(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
     if getattr(args, "latest", False):
         if args.tarball is not None:
@@ -702,7 +730,7 @@ def cmd_update(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
     fs = deps.fs
     if fs.exists(new_rel):
         if _leftover_is_ours(deps, lay, tag):
-            fs.rmtree(new_rel)  # a staged release of an earlier update that never started (or was rolled back): this program made it, nothing uses it
+            _remove_release(deps, lay, tag)  # a staged release of an earlier update that never started (or was rolled back): this program made it, nothing uses it
         else:
             raise cmd.Refused(f"a release folder {tag} is already in {lay.xd / 'releases'} and this update did not make it: move it away, nothing was touched")
     jid = secrets.token_hex(8)
@@ -720,6 +748,7 @@ def cmd_update(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
         version, commit = service_extract.extract_release(fs, verified, new_rel, tag)
         _check_support(cmd, deps, lay, new_rel, manifest["port"])
         deps.build(new_rel, uv)
+        _check_plugins(cmd, deps, lay, new_rel)
         tree = deps.tree_hash(new_rel)
         service_fs.d_sync_tree(fs, new_rel)  # the built release (venv, .venv-ok, .tree-sha256 included) is durable BEFORE the journal moves on
         if lay.names.darwin:
@@ -729,7 +758,8 @@ def cmd_update(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
             _mac_check_agents(cmd, deps, lay, deadline=stop_deadline)
     except (service_extract.AssetsRefused, cmd.Refused, OSError, service_fs.UnsafePath, service_restore.RestoreRefused) as exc:
         if made_new:
-            fs.rmtree(new_rel)  # the old release is still serving: a half-made new one is simply removed
+            if _remove_release(deps, lay, tag) and fs.exists(new_rel):  # the old release is still serving: a half-made new one is simply removed
+                deps.out(f"The half-made release could not be removed completely. Remove {new_rel} by hand before you try this release again.")
         _remove_assets(fs, work)
         if isinstance(exc, (cmd.Refused, service_extract.AssetsRefused)):
             raise cmd.Refused(str(exc)) from None
@@ -780,7 +810,7 @@ def cmd_update(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
     except (cmd.Refused, service_backup.BackupFailed, OSError, service_fs.UnsafePath) as exc:
         why = str(exc) if isinstance(exc, (cmd.Refused, service_backup.BackupFailed)) else f"an error stopped the update ({type(exc).__name__})"
         running = _resume_old(cmd, deps, lay, jid, begin, lock, restore_from=None, reason=why)
-        fs.rmtree(new_rel)
+        _remove_release(deps, lay, tag)
         raise cmd.Refused(f"the update did not start: {why}; " + ("the old release is running again and nothing was changed" if running else DOWN)) from None
 
     # migrate behind the candidate mode (skipped when there is no database yet: the new release creates it on its first start)
@@ -821,6 +851,16 @@ def _leftover_is_ours(deps, lay, tag: str) -> bool:  # noqa: ANN001
         if "begin" not in phases or phases[-1] in ("rolled-back", "aborted"):
             return True
     return False
+
+
+def _remove_release(deps, lay, tag: str) -> bool:  # noqa: ANN001
+    """Remove a release folder this program made, but never the ACTIVE one: a second update at the same time can have finished with it while this one stood still
+    (CL-915). The pointer is read right before the removal; only a lock for the whole update would close the last moment between the two."""
+    if _pointer_tag(deps, lay) == tag:
+        deps.out(f"{tag} is the active release now, so another update finished it: its folder is kept.")
+        return False
+    deps.fs.rmtree(lay.xd / "releases" / tag)
+    return True
 
 
 def _remove_assets(fs, work: Path) -> None:  # noqa: ANN001

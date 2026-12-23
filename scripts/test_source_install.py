@@ -13,15 +13,19 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
+import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "clients"))
@@ -30,6 +34,9 @@ SPEC = importlib.util.spec_from_file_location(
 )
 runtime = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(runtime)
+
+import source_errors  # noqa: E402 - beside the runtime
+from source_errors import LAUNCHER_END, half_updated, refuse_half_update, service_plist  # noqa: E402 - beside the runtime
 
 
 class ReplacedProcess(Exception):
@@ -201,6 +208,183 @@ class RuntimeTests(unittest.TestCase):
         ):
             self.call("start")
 
+    def half_updated(self, line, head="ref: refs/heads/develop", branch=""):
+        """The installation with this line in its launcher, and `source/` on this commit."""
+        git = self.root / "source/.git"
+        (git / "refs/heads").mkdir(parents=True, exist_ok=True)
+        (git / "HEAD").write_text(head + "\n")
+        (git / "refs/heads/develop").write_text(branch + "\n")
+        launcher = self.root / "crewhub"
+        launcher.write_text(f"#!/usr/bin/env bash\n{line}\nexec python {LAUNCHER_END}\n")
+        return launcher
+
+    def outcome(self, *args, git=""):
+        """How a command ends: refused, or it got as far as running something. `git` answers when
+        the files of `source/.git` do not say the commit."""
+        answer = {"side_effect": git} if isinstance(git, Exception) else {}
+        asked = Mock(return_value=SimpleNamespace(stdout=git), **answer)
+        fake = SimpleNamespace(run=asked, SubprocessError=subprocess.SubprocessError)
+        with (
+            patch.object(source_errors, "subprocess", fake),
+            patch.object(runtime.socket, "socket"),
+            patch.object(runtime.subprocess, "run", side_effect=ReplacedProcess),
+            patch.object(runtime.os, "execve", side_effect=ReplacedProcess),
+        ):
+            try:
+                self.call(*args)
+            except ReplacedProcess:
+                return "ran"
+            except runtime.Refused as exc:
+                return str(exc)
+
+    def test_a_half_update_never_starts_and_says_the_one_command_that_solves_it(self):
+        """CL-915: it brought the database to the new version, with no copy and no way back."""
+        self.built_web()
+        old, new = "1" * 40, "2" * 40
+        commands = (["start"], ["serve"], ["setup-code"], ["users", "list"])
+        states = {
+            "cut off": lambda: self.half_updated("# installed: unfinished"),
+            "not begun": lambda: self.half_updated(f"# installed: {old}", new),
+            "a branch": lambda: self.half_updated(f"# installed: {old}", branch=new),
+            "after git gc": lambda: self.half_updated(f"# installed: {old}", "ref: refs/heads/gone"),
+            "a newer store": lambda: self.half_updated(
+                f"# installed: {old}", "ref: refs/heads/develop/.invalid"
+            ),
+            "empty launcher": lambda: self.half_updated("").write_text(""),
+            "half a launcher": lambda: self.half_updated("").write_text("#!/usr/bin/env bash\nexec"),
+            "cut off after the line": lambda: self.half_updated("", new).write_text(
+                f"#!/usr/bin/env bash\n# installed: {new}\nexec"
+            ),
+        }
+        home = self.root / "home"
+        plist = home / "Library/LaunchAgents" / service_plist(self.root).name
+        plist.parent.mkdir(parents=True)
+        self.enterContext(patch.dict(os.environ, {"HOME": str(home)}))
+        self.enterContext(patch.object(sys, "platform", "linux"))  # also when a Mac runs this
+        for name, state in states.items():
+            state()
+            for command in commands:
+                said = self.outcome(*command, git=new)
+                self.assertIn("stopped halfway", said, name)
+                self.assertIn(f"install-source.sh --dir {self.root}\n", said)
+                self.assertNotIn("service stop", said)  # there is none on Linux
+                self.assertNotIn("--service", said)
+                self.assertNotIn("/crewhub\" start", said)  # that can be the broken part
+        self.enterContext(patch.object(sys, "platform", "darwin"))
+        for loaded in (None, self.root / ".service-orphan.plist", plist):
+            if loaded:  # a Mac with the service: also when somebody types the command
+                loaded.touch()
+            for command in commands:
+                said = self.outcome(*command)
+                expected = bool(loaded) or command == ["serve"]
+                self.assertEqual("service stop && bash " in said, expected)
+                self.assertEqual(" --service\n" in said, expected)
+            with self.assertRaisesRegex(runtime.Refused, "service stop && bash"):
+                refuse_half_update(self.root, service=True)
+            if loaded:
+                loaded.unlink()
+
+    def test_the_printed_commands_work_for_every_folder_name(self):
+        root = Path("/srv/Crew Hub $HOME/it's")
+        python = f"{root}/source/services/api/.venv/bin/python"  # not the one that runs this
+        exists = self.enterContext(patch.object(Path, "exists", return_value=True))
+        runner = [python, f"{root}/source/clients/source_runtime.py", "--root", str(root)]
+        installer = ["bash", f"{root}/source/scripts/install-source.sh", "--dir", str(root)]
+        with patch.object(sys, "platform", "linux"):
+            again, after_backup = source_errors.way_out(root, service=True)
+        self.assertEqual(shlex.split(again), installer)
+        self.assertEqual(shlex.split(after_backup), [*runner, "start", "--after-backup"])
+        with patch.object(sys, "platform", "darwin"):
+            again, _ = source_errors.way_out(root, service=True)
+        self.assertEqual(
+            shlex.split(again), [*runner, "service", "stop", "&&", *installer, "--service"]
+        )
+        exists.return_value = False  # the environment is gone: `&&` must still get to the installer
+        self.assertEqual(shlex.split(source_errors.way_out(root)[1])[0], sys.executable)
+
+    def test_a_whole_installation_is_never_blocked(self):
+        self.built_web()
+        old, new = "1" * 40, "2" * 40
+        for state in (
+            ["", new],  # an older installer finished: it writes no such line
+            [f"# installed: {old}", old],
+            [f"# installed: {old}", "ref: refs/heads/develop", old],
+            [f"# installed: {old}", "ref: refs/heads/unknown"],
+            ["# installed: odd", new],
+        ):
+            launcher = self.half_updated(*state)
+            self.assertEqual(self.outcome("start"), "ran", state)
+            whole = launcher.read_text()
+            for changed in (whole[:-1], whole[:-1] + " # mine", whole + "\n", whole + "mine\n"):
+                launcher.write_text(changed)
+                self.assertEqual(self.outcome("start"), "ran", changed)
+        self.half_updated(f"# installed: {old}", "ref: refs/heads/unknown")
+        for no_answer in (OSError("no git"), subprocess.TimeoutExpired("git", 5)):
+            self.assertEqual(self.outcome("start", git=no_answer), "ran")
+        launcher.unlink()  # the macOS service does not need it: it starts, and says so once
+        for command in ("start", "serve"):
+            with contextlib.redirect_stderr(io.StringIO()) as said:
+                self.assertEqual(self.outcome(command), "ran")
+            self.assertEqual(said.getvalue().count("\n"), 1)
+            self.assertIn(f"{self.root}/crewhub is missing", said.getvalue())
+            self.assertIn(f"install-source.sh --dir {self.root}", said.getvalue())
+
+    def test_the_way_out_copies_the_database_before_anything_runs(self):
+        self.built_web()
+        self.half_updated("# installed: unfinished")
+        folder = self.root / "data/state"
+        folder.mkdir(parents=True)
+        package = self.root / "source/services/api/src/crewhub_loops"
+        package.mkdir(parents=True)
+        shutil.copy(REPO / "services/api/src/crewhub_loops/checked_copy.py", package)
+        (self.root / "data/.copy-in-progress.tmp").write_text("cut off in an earlier try")
+        with contextlib.closing(sqlite3.connect(folder / "crewhub.db")) as db:
+            db.execute("CREATE TABLE words (word)")
+            db.execute("INSERT INTO words VALUES ('mine')")
+            db.commit()
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(self.outcome("start", "--after-backup"), "ran")
+        (copy,) = (self.root / "data").glob("crewhub-before-*.db")
+        self.assertIn(str(copy), output.getvalue())
+        self.assertEqual(copy.stat().st_mode & 0o777, 0o600)
+        with contextlib.closing(sqlite3.connect(copy)) as db:
+            self.assertEqual(db.execute("SELECT word FROM words").fetchall(), [("mine",)])
+        copy.unlink()
+        (folder / "crewhub.db").write_text("not a database, and long enough to be read" * 30)
+        self.assertIn("not a database. Nothing", self.outcome("start", "--after-backup"))
+        self.assertEqual(list((self.root / "data").glob(".copy-in-progress*")), [])
+        self.assertEqual(list((self.root / "data").glob("crewhub-before-*")), [])
+
+    def test_the_copy_does_not_wait_for_ever_for_a_locked_database(self):
+        path = REPO / "services/api/src/crewhub_loops/checked_copy.py"
+        spec = importlib.util.spec_from_file_location("checked_copy", path)
+        checked_copy = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checked_copy)
+        busy, ok = sqlite3.SQLITE_BUSY, sqlite3.SQLITE_OK
+
+        def copied(*steps):
+            """SQLite's answers, each with the second it came at."""
+            clock = Mock()
+
+            def backup(_target, progress):
+                for second, status in steps:
+                    clock.monotonic.return_value = second
+                    progress(status, 1, 1)
+                raise EOFError  # it got through
+
+            source = Mock(backup=backup)
+            with (
+                patch.object(checked_copy, "time", clock),
+                patch.object(checked_copy, "read_only", return_value=source),
+            ):
+                checked_copy.copy(self.root / "a.db", self.root / "b.db")
+
+        with self.assertRaisesRegex(TimeoutError, "another program keeps the database locked"):
+            copied((0, busy), (20, busy), (31, busy))
+        with self.assertRaises(EOFError):  # one that goes on is never cut off
+            copied((0, busy), (20, ok), (500, ok), (501, busy), (530, busy))
+        self.assertEqual(list(self.root.glob(".copy-in-progress*")), [])
+
     def test_missing_build_does_not_rotate_setup_code(self):
         with (
             patch.object(runtime.subprocess, "run") as run,
@@ -306,9 +490,8 @@ if tool == 'npm' and os.environ.get('TEST_NPM_ENV'):
 if tool == 'git':
     if args[0] in ('clone', 'init'):
         dest = pathlib.Path(args[-1])
-        for path in ('.git', 'services/api/.venv/bin', 'apps/web', 'clients'):
+        for path in ('.git', 'services/api', 'apps/web', 'clients'):
             (dest / path).mkdir(parents=True, exist_ok=True)
-        (dest / 'services/api/.venv/bin/python').symlink_to(sys.executable)
         shutil.copyfile(os.environ['TEST_RUNTIME'], dest / 'clients/source_runtime.py')
         (dest / 'scripts').mkdir(exist_ok=True)
         helper = pathlib.Path(os.environ['TEST_RUNTIME']).parents[1] / 'scripts/publish_source_macos.py'
@@ -321,7 +504,8 @@ if tool == 'git':
         if 'fetch' in args:
             (dest / '.git/fetched').write_text(args[-1])
         elif args[2:4] == ['rev-parse', 'HEAD']:
-            print(os.environ.get('TEST_GIT_HEAD') or (dest / '.git/fetched').read_text())
+            fetched = dest / '.git/fetched'
+            print(os.environ.get('TEST_GIT_HEAD') or (fetched.read_text() if fetched.exists() else '0' * 40))
         elif args[2] == 'status':
             print(os.environ.get('TEST_GIT_DIRTY', ''), end='')
         elif args[2:] == ['remote', 'get-url', 'origin']:
@@ -336,6 +520,14 @@ elif tool == 'npm' and args == ['run', 'build']:
 elif tool == 'uv':
     if os.environ.get('TEST_FAIL_UV_STEP') in args:
         sys.exit(15)
+    env = pathlib.Path(os.environ['UV_PROJECT_ENVIRONMENT'])
+    if not (env / 'bin/python').exists():
+        (env / 'bin').mkdir(parents=True)
+        (env / 'bin/python').symlink_to(sys.executable)
+        (env / 'pyvenv.cfg').write_text('home = ' + os.path.dirname(os.path.realpath(sys.executable)))
+        site = 'lib/python%d.%d/site-packages/crewhub_loops' % sys.version_info[:2]
+        if os.path.isdir('src/crewhub_loops'):  # it answers for the plugins
+            shutil.copytree('src/crewhub_loops', env / site)
     if os.environ.get('TEST_UV_ENV'):
         pathlib.Path(os.environ['TEST_UV_ENV']).write_text(json.dumps({key: value for key, value in os.environ.items() if key.startswith('UV_')}))
 elif tool == 'node' and os.environ.get('TEST_NODE_VERSION') and '/tools/node/bin/' not in sys.argv[0]:
@@ -376,6 +568,9 @@ elif tool == 'curl':
         fake.chmod(0o700)
         for name in ("git", "curl", "uv", "node", "npm"):
             (self.bin / name).symlink_to(fake)
+        # Not the real one: it would wait for every disk of this computer.
+        self.sync = self.bin / "sync"
+        self.sync.symlink_to(shutil.which("true"))
 
     def bootstrap_tools(self):
         # Restrict PATH so a host's installed Node/uv cannot hide the missing-tool path.
@@ -694,6 +889,195 @@ else:
         self.assertEqual(resumed.returncode, 0, resumed.stderr)
         self.assertTrue((self.install / "config.json").is_file())
 
+    def everything(self):
+        """Every file, link, mode, time and content of the installation, but not of `tools/`."""
+        found = {}
+        for path in sorted(self.install.rglob("*")):
+            name = path.relative_to(self.install)
+            if name.parts[0] == "tools":
+                continue
+            stat = path.lstat()
+            content = path.readlink() if path.is_symlink() else path.is_file() and path.read_bytes()
+            changed = None if path.is_dir() else stat.st_mtime_ns
+            found[str(name)] = (stat.st_mode, stat.st_ino, changed, content)
+        return found
+
+    def test_a_refusal_over_a_plugin_leaves_the_installation_untouched(self):
+        """CL-915. A stand-in answers for the check: 5 unless the plugin may be left out."""
+        self.install = self.root / "Crew $HOME hub"
+        self.env["TEST_GIT_HEAD"] = old = "1" * 40
+        self.assertEqual(self.run_install().returncode, 0)
+        source = self.install / "source"
+        (source / "plugins/git").mkdir(parents=True)
+        (self.install / "data/state").mkdir(parents=True)
+        (self.install / "data/state/crewhub.db").write_text("the data")
+        package = source / "services/api/src/crewhub_loops/plugins"
+        package.mkdir(parents=True)
+        (package / "check.py").write_text(
+            "import pathlib, sys\n"
+            "own = pathlib.Path(sys.prefix).parent\n"
+            "assert sys.flags.isolated and (own / 'plugins/git').is_dir()\n"
+            "assert sys.argv[1:4] == ['--plugins', str(own / 'plugins'), '--db'], sys.argv\n"
+            "assert pathlib.Path(sys.argv[4]).read_text() == 'the data'\n"
+            "sys.exit(0 if '--leave-out=-old' in sys.argv else 5)\n"
+        )
+
+        def commands(said):
+            return [shlex.split(x) for x in said.splitlines() if x[:4] == "    "]
+
+        def refused():
+            before = self.everything()
+            self.log.unlink()
+            done = self.run_install()
+            self.assertEqual(done.returncode, 1, done.stderr)
+            self.assertEqual(self.everything(), before)
+            self.assertIn("Nothing was changed", done.stderr)
+            self.assertNotIn("npm", [call[0] for call in self.calls()])
+            return done.stderr
+
+        self.assertNotIn("does not start now", refused())  # the installed version itself: no way back
+        self.env["TEST_GIT_HEAD"] = "2" * 40
+        said = refused()
+        self.assertIn("CrewHub does not start now", said)
+        self.assertNotIn("usual", said)  # the program can be half changed by an older installer
+        checkout, again, after_backup = commands(said)
+        self.assertEqual(checkout, ["git", "-C", str(source), "checkout", old])
+        script = str(source / "scripts/install-source.sh")
+        self.assertEqual(again, ["bash", script, "--dir", str(self.install)])
+        self.assertEqual(after_backup[2:], ["--root", str(self.install), "start", "--after-backup"])
+        self.assertIn("After the checkout, do this instead", said)
+        self.env["TEST_FAIL_UV_STEP"] = "--no-editable"  # it cannot even be asked: no network
+        failed = self.run_install()
+        self.assertEqual(failed.returncode, 15, failed.stderr)
+        self.assertIn("nothing is changed yet", failed.stdout)
+        self.assertIn("the update is not finished", failed.stderr)
+        self.assertEqual(self.installed(), old)
+        del self.env["TEST_FAIL_UV_STEP"]
+        launcher = self.install / "crewhub"
+        launcher.write_text(launcher.read_text().replace(f"# installed: {old}\n", ""))
+        done = self.run_install()  # after an older installer: no commit to go by
+        self.assertEqual(self.installed(), "unfinished")
+        for said in (done.stderr, refused()):
+            self.assertNotIn("usual", said)
+            self.assertEqual(commands(said)[0], ["git", "-C", str(source), "reflog"])
+            self.assertEqual(commands(said)[1], again)
+            self.assertIn("instead of the two commands", said)
+        self.assertEqual(self.run_install("--leave-out", "-old").returncode, 0)
+        self.assertEqual(self.installed(), "2" * 40)
+        self.env["TEST_FAIL_BUILD"] = "1"  # half replaced: no commit is the installed one
+        self.assertNotEqual(self.run_install("--leave-out=-old").returncode, 0)
+        self.assertEqual(self.installed(), "unfinished")
+
+    def installed(self):
+        """The line of the launcher, or None."""
+        found = re.search("^# installed: (.*)$", (self.install / "crewhub").read_text(), re.M)
+        return found and found[1]
+
+    def test_the_mark_is_on_the_disk_before_the_first_change_also_without_a_launcher(self):
+        """CL-915. The macOS service starts without the launcher, and a power cut keeps no order."""
+        self.sync.unlink()
+        self.sync.write_text(
+            "#!/bin/sh\nline=$(sed -n 's/^# installed: //p' \"$TEST_INSTALL/crewhub\")\n"
+            'echo "[\\"sync\\", \\"$line\\"]" >> "$TEST_CALLS"\n'
+        )
+        self.sync.chmod(0o700)
+        self.env["TEST_INSTALL"] = str(self.install)
+        self.env["TEST_GIT_HEAD"] = commit = "1" * 40
+        self.assertEqual(self.run_install().returncode, 0)
+        (self.install / "crewhub").unlink()
+        self.log.unlink()
+        # A signal at the very moment the lock is made.
+        makes = self.bin / "mkdir"
+        makes.write_text(
+            f"#!/bin/sh\n{shutil.which('mkdir')} \"$@\" || exit\n"
+            'case "$*" in *.install-lock) kill -TERM "$PPID" ;; esac\n'
+        )
+        makes.chmod(0o700)
+        self.env["TEST_FAIL_BUILD"] = "1"
+        self.assertNotEqual(self.run_install().returncode, 0)
+        self.assertEqual(self.installed(), "unfinished")
+        self.assertFalse((self.install / ".install-lock").exists())
+        del self.env["TEST_FAIL_BUILD"]
+        self.log.unlink()
+        self.assertEqual(self.run_install().returncode, 0)
+        said = [c if c[0] == "sync" else c[0] for c in self.calls() if c[0] in ("sync", "uv", "npm")]
+        first = next(i for i, call in enumerate(said) if call in ("uv", "npm"))
+        self.assertEqual(said[first - 1], ["sync", "unfinished"])
+        self.assertEqual(said[-2:], [["sync", "unfinished"], ["sync", commit]])
+
+    def test_an_older_installer_after_a_new_one(self):
+        """CL-915. It writes no line: what it finished starts, what it left halfway does not."""
+        old, new = "1" * 40, "2" * 40
+        git = self.install / "source/.git"
+        older = self.root / "older.sh"
+        text = self.installer.read_text()
+        older.write_text(text.replace("\n# installed: '\"$1\"'\n", "\n").replace("write_launcher unfinished", ":"))
+
+        def run(commit, script=None, **env):
+            self.env["TEST_GIT_HEAD"] = commit
+            newer, self.installer = self.installer, script or self.installer
+            self.env.update(env)
+            try:
+                done = self.run_install()
+            finally:
+                self.installer = newer
+                for name in env:
+                    del self.env[name]
+            (git / "HEAD").write_text(commit + "\n")
+            return done.returncode, half_updated(self.install)
+
+        self.assertEqual(run(old), (0, False))
+        self.assertEqual(run(new, older), (0, False))
+        self.assertEqual(run(old), (0, False))
+        failed, refuses = run(new, older, TEST_FAIL_BUILD="1")
+        self.assertTrue(failed and refuses)
+        failed, refuses = run(new, TEST_FAIL_BUILD="1")
+        self.assertTrue(failed and refuses)
+        shutil.copytree(self.install, self.root / "copy", copy_function=shutil.copyfile)
+        self.assertTrue(half_updated(self.root / "copy"))  # a copy without the times of the files
+        self.assertEqual(run(new, older), (0, False))
+        (self.install / "crewhub").chmod(0)  # not readable: replaced
+        self.assertEqual(run(new), (0, False))
+        self.assertEqual(self.installed(), new)
+
+    def test_a_plugin_that_cannot_be_copied_or_removed_does_not_spoil_the_installation(self):
+        """CL-915: a read-only folder left the lock behind, and CrewHub never started again."""
+        self.assertEqual(self.run_install().returncode, 0)
+        source = self.install / "source"
+        package = source / "services/api/src/crewhub_loops/plugins"
+        package.mkdir(parents=True)
+        (package / "check.py").write_text("")
+        plugin = source / "plugins/mine"
+        plugin.mkdir(parents=True)
+        (plugin / "plugin.py").write_text("")
+        plugin.chmod(0o500)
+        self.addCleanup(plugin.chmod, 0o700)
+        done = self.run_install()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        (plugin / "plugin.py").chmod(0)
+        (source / "plugins/other").mkdir()
+        done = self.run_install()  # `cp` stops before the end, and the cleanup still removes all
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("cannot copy the plugins to check them", done.stderr)
+        self.assertFalse((self.install / ".install-lock").exists())
+        self.assertEqual(list(self.install.glob(".downloads.*")), [])
+
+    def test_a_second_interrupt_still_cleans_up_and_the_server_hears_the_next_one(self):
+        """CL-915. The slow `rmdir` stands for the cleanup of a large folder."""
+        script = self.installer.read_text()
+        body = script[script.index("cleanup() {") : script.index("trap cleanup EXIT")]
+        lock = self.root / "i/.install-lock"
+        lock.mkdir(parents=True)
+        probe = (
+            f"set -euo pipefail\nunfinished=\ninstall_dir='{lock.parent}'\n{body}\n"
+            "locked=yes\nlauncher_tmp=x\nrm() { return 1; }\n"  # what cannot be removed does not keep the lock
+            'rmdir() { kill -INT $$; kill -HUP $$; kill -TERM $$; command rmdir "$1"; }\n'
+            "cleanup\n[ ! -e \"$install_dir/.install-lock\" ] && echo clean\n"
+            "kill -INT $$\necho deaf\n"
+        )
+        done = subprocess.run(["bash", "-c", probe], capture_output=True, text=True)
+        self.assertEqual((done.stdout, done.returncode), ("clean\n", -signal.SIGINT), done.stderr)
+
     def test_paths_with_spaces_are_supported(self):
         self.install = self.root / "my install"
         result = self.run_install()
@@ -988,7 +1372,7 @@ class PublicationTests(unittest.TestCase):
         original = before + move + common + legacy.split(b"\n", 1)[1] + build
         self.assertEqual(
             hashlib.sha256(original).hexdigest(),
-            "c13ef6846588e8f8c03b7dd08df0cd0bb789d6ca82b20914f34dc386e3405d8e",
+            "f627a8c4b6944f212b6fbd2af8361e73dcdc9de9b41adf9dd249c69fc607a58d",
         )
 
 

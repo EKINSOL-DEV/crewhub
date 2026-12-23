@@ -1,0 +1,292 @@
+"""CL-915: an update does not stop a server over a plugin of somebody else that no longer fits: the server starts without it, says so,
+and touches nothing it owns. One of OUR plugins that does not fit still stops the start. In memory."""
+
+import json
+import logging
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+
+from crewhub_loops.api import security
+from crewhub_loops.api.bus import Bus
+from crewhub_loops.api.routers import health
+from crewhub_loops.api.routers.plugins import list_plugins
+from crewhub_loops.api.state import AppState
+from crewhub_loops.api.stream import EventFilter, fetch_events
+from crewhub_loops.auth.deps import Principal
+from crewhub_loops.contracts.plugins import PluginManifest
+from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import feature_catalogue
+from crewhub_loops.domain.notifications import update_prefs
+from crewhub_loops.hooks.nudge_views import DECISION_HOOKS
+from crewhub_loops.hooks.spec import Kind
+from crewhub_loops.hooks.specs import SPECS
+from crewhub_loops.plugins import fit, loader
+from crewhub_loops.plugins.errors import PluginError
+from crewhub_loops.plugins.hook_load import HOOKS_SERVICE_KEY
+from crewhub_loops.plugins.loader import PluginRegistry, setup_plugins
+from crewhub_loops.settings import Settings
+from world_db import migrated
+
+
+@pytest.fixture
+def db() -> Database:
+    made = Database(":memory:")
+    migrated(made)
+    return made
+
+
+def add(directory: Path, plugin_id: str, **manifest: Any) -> None:
+    """A plugin with a table, whose code fails loudly when anything imports it."""
+    folder = directory / plugin_id
+    (folder / "migrations").mkdir(parents=True)
+    fields = {"id": plugin_id, "version": "1.0.0", "title": plugin_id, "sdk": 1, **manifest}
+    (folder / "plugin.json").write_text(json.dumps(fields))
+    (folder / "plugin.py").write_text("raise RuntimeError('it ran')\n")
+    table = f"p_{plugin_id.replace('-', '_')}_notes"
+    (folder / "migrations" / "001_init.sql").write_text(f"CREATE TABLE {table} (id TEXT);")
+
+
+def state_for(directory: Path, db: Database) -> AppState:
+    settings = Settings(
+        state_dir=directory, db_path=Path(":memory:"), plugins_dir=directory, watchdog_mode="off"
+    )
+    return AppState(settings=settings, db=db, bus=Bus())
+
+
+def load(directory: Path, db: Database) -> PluginRegistry:
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    return setup_plugins(app, state_for(directory, db))
+
+
+def keep(db: Database, plugin_id: str) -> None:
+    with db.write() as w:
+        w.execute(
+            "INSERT INTO plugin_schema (plugin_id, version, checksum) VALUES (?, 1, ?)",
+            (plugin_id, "0" * 64),
+        )
+
+
+MISFITS: list[tuple[str, dict[str, Any], str]] = [
+    ("deploy", {}, "reserved_id"),
+    ("intake", {}, "reserved_id"),  # a plugin of our own, not shipped yet
+    ("notes-v2", {}, "prefix_overlap"),  # `notes` is kept here
+    ("future", {"sdk": 2, "requires": {"hooks": ">=99.0.0"}}, "hook_version"),
+    # what it asks for besides is for the server it was made for: the range is read first
+    (
+        "future-tools",
+        {
+            "sdk": 2,
+            "requires": {"hooks": ">=99.0.0"},
+            "commands": ["new.command"],
+            "hostTasks": ["new.task"],
+            "secrets": ["token"],
+        },
+        "hook_version",
+    ),
+    ("ancient", {"sdk": 99}, "sdk_version"),
+]
+
+
+@pytest.mark.parametrize(("plugin_id", "manifest", "reason"), MISFITS)
+def test_the_server_starts_without_a_plugin_that_no_longer_fits(
+    tmp_path: Path,
+    db: Database,
+    caplog: pytest.LogCaptureFixture,
+    plugin_id: str,
+    manifest: dict[str, Any],
+    reason: str,
+) -> None:
+    keep(db, "notes")
+    add(tmp_path, plugin_id, **manifest)
+    with caplog.at_level(logging.ERROR):
+        registry = load(tmp_path, db)
+    assert registry.list() == [] and registry.timers == []
+    assert [(p.id, p.reason) for p in registry.left_out] == [(plugin_id, reason)]
+    # the exact line: a release check counts it
+    assert [r.getMessage() for r in caplog.records] == [f"plugin {plugin_id}: left out ({reason})"]
+    # it did not migrate, and what was kept is still there
+    assert db.query("SELECT name FROM sqlite_master WHERE name GLOB 'p_*_notes'") == []
+    assert [r[0] for r in db.query("SELECT plugin_id FROM plugin_schema")] == ["notes"]
+
+
+def test_a_signed_in_person_reads_what_is_left_out_and_our_own_feature_stays(
+    tmp_path: Path, db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add(tmp_path, "deploy")
+    state = state_for(tmp_path, db)
+    setup_plugins(FastAPI(docs_url=None, redoc_url=None, openapi_url=None), state)
+    monkeypatch.setattr(health, "_connects", lambda *_: False)  # no port is tried
+    monkeypatch.setattr(health, "_watchdog_health", lambda _: None)  # no watchdog here
+    ada = Principal(id="ada", kind="user", display_name="Ada", via="session", role="admin")
+
+    def body(who: Principal | None) -> dict[str, Any]:
+        return health.health(SimpleNamespace(state=SimpleNamespace(principal=who)), state)  # type: ignore[arg-type]
+
+    assert body(ada)["leftOut"] == [{"id": "deploy", "reason": "reserved_id"}]
+    assert "leftOut" not in body(None)  # not for a stranger
+    listed = list_plugins(state, ada)
+    assert listed.plugins == [] and [p.id for p in listed.left_out] == ["deploy"]
+    # the built-in feature of the same name is not taken for the plugin that is gone
+    assert "deploy" in feature_catalogue._available(state.services["plugins"])
+
+
+def manifest_of(plugin_id: str, *needs: str) -> PluginManifest:
+    return PluginManifest.model_validate(
+        {
+            "id": plugin_id,
+            "version": "1.0.0",
+            "title": plugin_id,
+            "sdk": 1,
+            "requires": {"features": {n: ">=1.0.0" for n in needs}},
+        }
+    )
+
+
+def test_a_plugin_that_needs_a_left_out_one_is_left_out_with_the_chain() -> None:
+    out = fit.left_out(
+        [
+            manifest_of("aaa", "middle"),
+            manifest_of("middle", "deploy", "aaa"),  # and they need each other
+            manifest_of("deploy"),
+            manifest_of("missing", "not-here"),  # not installed is only reported, as ever
+            manifest_of("releases-view", "releases"),  # our own feature: it is there
+            manifest_of("hello", "deploy"),  # one of ours keeps running
+        ],
+        {},
+    )
+    assert [(p.id, p.reason, p.chain) for p in out] == [
+        ("aaa", "requires_left_out", ("middle", "deploy")),
+        ("deploy", "reserved_id", ()),
+        ("middle", "requires_left_out", ("deploy",)),
+    ]
+    assert "aaa: it needs middle, which needs deploy, and that is left out. plugin deploy:" in (
+        out[0].message
+    )
+
+
+def test_a_plugin_of_ours_that_does_not_fit_stops_the_start(tmp_path: Path, db: Database) -> None:
+    keep(db, "git-tools")
+    add(tmp_path, "git")  # its tables would include the kept ones
+    with pytest.raises(PluginError) as clash:
+        load(tmp_path, db)
+    assert (clash.value.reason, clash.value.plugin) == ("prefix_overlap", "git")
+    with pytest.raises(PluginError) as changed:  # a built-in that is not the approved package
+        fit.left_out([manifest_of("release-report")], {}, genuine=())
+    assert changed.value.reason == "reserved_id"
+    assert db.query("SELECT 1 FROM events WHERE type = 'plugin.left_out'") == []
+
+
+def test_our_own_plugins_are_the_folders_this_repository_ships() -> None:
+    plugins = Path(__file__).resolve().parents[3] / "plugins"
+    folders = {
+        p.name for p in plugins.iterdir() if p.is_dir() and not p.name.startswith((".", "_"))
+    }
+    assert folders == fit.SHIPPED_PLUGINS
+
+
+def test_the_rename_we_advise_works_for_a_plugin_with_tables(tmp_path: Path, db: Database) -> None:
+    """The steps of docs/plugins.md, one by one; its code reads its own table."""
+    keep(db, "deploy")
+    with db.write() as w:
+        w.execute("CREATE TABLE p_deploy_notes (id TEXT)")
+        w.execute("INSERT INTO p_deploy_notes VALUES ('kept')")
+    add(tmp_path, "deploy")
+    old, new = tmp_path / "deploy", tmp_path / "my-deploy"
+    (old / "plugin.py").write_text(
+        "def register(ctx):\n    assert ctx.read.query('SELECT id FROM p_deploy_notes') == []\n"
+    )
+    advice = load(tmp_path, db).left_out[0].message
+    assert "its folder, its id, and every p_deploy_ name in its migrations and code" in advice
+    # no name of our own making: a plugin that is gone may have left its switches or secrets there
+    assert "take a name that no plugin had here before" in advice and "my-" not in advice
+
+    def replace(path: Path, was: str, now: str) -> None:
+        path.write_text(path.read_text().replace(was, now))
+
+    old.rename(new)
+    replace(new / "plugin.json", '"deploy"', '"my-deploy"')
+    with pytest.raises(PluginError) as half:  # the folder and the id alone are not enough
+        load(tmp_path, db)
+    assert half.value.reason == "migration_refused"
+    replace(new / "migrations" / "001_init.sql", "p_deploy_", "p_my_deploy_")
+    replace(new / "plugin.py", "p_deploy_", "p_my_deploy_")
+    registry = load(tmp_path, db)
+    assert [i.manifest.id for i in registry.list()] == ["my-deploy"] and registry.left_out == ()
+    assert [r[0] for r in db.query("SELECT id FROM p_deploy_notes")] == ["kept"]
+
+
+def test_our_feature_of_the_same_name_does_not_count_as_absent(
+    tmp_path: Path, db: Database
+) -> None:
+    add(tmp_path, "deploy")
+    state = state_for(tmp_path, db)
+    setup_plugins(FastAPI(docs_url=None, redoc_url=None, openapi_url=None), state)
+    graph = state.services[HOOKS_SERVICE_KEY].enablement_graph
+    assert "deploy" in graph.versions and "deploy" not in graph.absent
+
+
+def test_the_notice_never_stops_a_start_and_waits_for_the_last_refusal(
+    tmp_path: Path, db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    told: list[object] = []
+
+    def fails(*args: object) -> None:
+        told.append(args)
+        raise RuntimeError("no notice today")
+
+    monkeypatch.setattr(loader, "tell_admins_left_out", fails)
+    add(tmp_path, "deploy")
+    assert [p.id for p in load(tmp_path, db).left_out] == ["deploy"]
+    assert len(told) == 1
+    monkeypatch.setattr(security, "assert_route_kinds_known", fails)  # the last thing that can stop
+    with pytest.raises(RuntimeError):
+        load(tmp_path, db)
+    assert len(told) == 2 and len(told[1]) == 1  # type: ignore[arg-type]  # the refusal, no notice
+
+
+def test_every_admin_hears_it_once_per_plugin_and_version(tmp_path: Path, db: Database) -> None:
+    with db.write() as w:
+        for who, role in (("ada", "admin"), ("bob", "admin"), ("cy", "member")):
+            w.execute(
+                "INSERT INTO principals (id, kind, display_name, created_at)"
+                " VALUES (?, 'user', ?, '2026-01-01T00:00:00Z')",
+                (who, who),
+            )
+            w.execute(
+                "INSERT INTO users (principal_id, role, updated_at)"
+                " VALUES (?, ?, '2026-01-01T00:00:00Z')",
+                (who, role),
+            )
+
+    def heard(who: str) -> list[tuple[str, str]]:
+        flt = EventFilter(viewer_id=who, notify_for=who)
+        rows, _ = fetch_events(db, after=0, limit=50, flt=flt)
+        return [
+            (e["payload"]["pluginId"], e["payload"]["version"])
+            for e in rows
+            if e.get("notify") == "plugin_left_out"
+        ]
+
+    add(tmp_path, "deploy")
+    load(tmp_path, db)
+    load(tmp_path, db)  # the next start says nothing new
+    path = tmp_path / "deploy" / "plugin.json"
+    path.write_text(path.read_text().replace("1.0.0", "1.1.0"))
+    load(tmp_path, db)
+    both = [("deploy", "1.0.0"), ("deploy", "1.1.0")]
+    assert (heard("ada"), heard("bob"), heard("cy")) == (both, both, [])
+    update_prefs(db, "bob", types={"plugin_left_out": False})
+    assert heard("bob") == []
+
+
+def test_no_hook_open_to_other_plugins_can_refuse() -> None:
+    """A left-out plugin's hooks do not run, so a refusal it made would silently be gone. Today it can make none. If this fails, a
+    refusing hook was opened to plugins of somebody else: first let `plugin.json` declare it and refuse an undeclared one at
+    `register`, so it can be read before the code runs, and say on the plugin's card and in the log that its refusals are off."""
+    opened = {s.name: s.kind for s in SPECS if s.name not in DECISION_HOOKS}
+    assert opened.pop("on_unload") is Kind.COLLECT  # at shutdown; what it returns is ignored
+    assert set(opened.values()) <= {Kind.ISOLATE, Kind.DEFERRED}

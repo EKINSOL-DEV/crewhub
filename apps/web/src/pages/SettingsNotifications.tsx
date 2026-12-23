@@ -226,7 +226,7 @@ export function SettingsTroubleshootingPage() {
 
 export function SettingsAlertsPage() {
   const { t } = useT();
-  const { isDesktop, isOwner } = useSession();
+  const { isDesktop, isOwner, isAdmin } = useSession();
   const { toastError } = useToast();
   const prefs = useNotificationPrefs();
   const patch = usePatchNotifications();
@@ -247,7 +247,7 @@ export function SettingsAlertsPage() {
           <p className="hint">{t(isDesktop ? "notify.types.hintApp" : "notify.types.hint")}</p>
           <LoadError query={prefs} what={t("notify.loadError")} />
           <ul className="notify-types" data-testid="notify-types">
-            {notifyTypesFor(isOwner).map((type) => (
+            {notifyTypesFor(isOwner, isAdmin).map((type) => (
               <li key={type}>
                 <Field
                   control="checkbox"

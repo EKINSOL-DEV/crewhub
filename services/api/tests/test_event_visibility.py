@@ -28,16 +28,16 @@ VIEWERS = {
 }
 EXPECTED = {
     "admin": (  # (the feed, the stream)
-        "1-12 16-17 20-28 82-83",
-        "1-84 86 88",  # CL-853 S2: 78-81 are the four admin-only project-access types
+        "1-12 16-17 20-28 83-84",
+        "1-85 87 89",  # 78-81: project access and restriction (CL-853); 82: a plugin left out (CL-915)
     ),
     "lead": (  # (the feed, the stream)
         "1-12 20-28",
-        "1-15 19-53 67-77 88",
+        "1-15 19-53 67-77 89",
     ),
     "operator": (  # (the feed, the stream)
-        "1-10 20-28 82-83",
-        "1-10 15 19-54 67-77 82-84 86 88",
+        "1-10 20-28 83-84",
+        "1-10 15 19-54 67-77 83-85 87 89",
     ),
     "viewer_key": (  # (the feed, the stream)
         "1-10 20-28",
@@ -45,7 +45,7 @@ EXPECTED = {
     ),
     "member": (  # (the feed, the stream)
         "1-10 20-28",
-        "1-10 15 19-51 67-77 85",
+        "1-10 15 19-51 67-77 86",
     ),
 }
 
