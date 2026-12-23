@@ -83,6 +83,7 @@ def test_a_no_has_a_reason_that_the_requester_reads_and_nothing_goes_on_the_tick
             "key": None,
             "reason": "Not in this project",
             "by": None,
+            "byMe": False,
         }
     }
     assert own["view"]["outcome"] == closed["request"]["view"]["outcome"]
@@ -90,6 +91,20 @@ def test_a_no_has_a_reason_that_the_requester_reads_and_nothing_goes_on_the_tick
     assert heard(asked) == [("reply_refused", "AL-1")]
     [team] = asked.ok(TRIAGER, "GET", "/inbox?closed=true")["requests"]
     assert [o["by"] for o in outcomes(team["request"]).values()] == ["Jo"]
+
+
+def test_only_who_said_no_reads_that_they_did_also_beside_somebody_of_the_same_name(
+    asked: Desk,
+) -> None:
+    with asked.app.db.write() as conn:
+        conn.execute("UPDATE principals SET display_name = 'Jo' WHERE id = ?", (BOTH.id,))
+    asked.ok(TRIAGER, "POST", "/followups/refuse", choice(asked, reason="No"))
+    said = {}
+    for who in (TRIAGER, BOTH):
+        [team] = asked.ok(who, "GET", "/inbox?closed=true")["requests"]
+        said[who.id] = [(o["by"], o["byMe"]) for o in outcomes(team["request"]).values()]
+    said[REQUESTER.id] = [(o["by"], o["byMe"]) for o in outcomes(mine(asked)[0]).values()]
+    assert said == {TRIAGER.id: [("Jo", True)], BOTH.id: [("Jo", False)], REQUESTER.id: [(None, False)]}  # fmt: skip
 
 
 def test_the_requester_also_hears_that_a_reply_went_with_the_ticket(asked: Desk) -> None:
@@ -145,7 +160,7 @@ def test_a_new_request_has_the_text_unchanged_and_nothing_of_the_old_one(asked: 
     assert (new["comesFrom"]["key"], new["comesFrom"]["by"]) == ("AL-1", None)
     assert old["comesFrom"] is None and old["ticket"]["followups"] == []
     [said] = outcomes(old).values()
-    assert said == {"kind": "new", "key": "AL-2", "reason": None, "by": None}
+    assert said == {"kind": "new", "key": "AL-2", "reason": None, "by": None, "byMe": False}
     item = asked.item()  # the only one that waits: judged from the start
     assert item["request"]["view"]["key"] == "AL-2"
     assert (item["classes"], item["notes"], item["accepted"]) == ([], [], None)

@@ -219,6 +219,26 @@ def test_a_project_archived_before_intake_was_ever_on_is_the_first_time_too(app:
         assert rina.requester("r1").ticket is None
 
 
+def test_the_look_at_the_archive_costs_the_same_with_more_accepted_requests(app: AppState) -> None:
+    with write_tx(app.db) as tx:
+        tx.emit("project.restored", actor_id="ada", project_id=PROJECT, payload={})
+    host, _ = mount(app, intake_package.validate, ours=OURS)
+    asked = []
+    for name in ("r1", "r2", "r3"):
+        with write_tx(app.db, app.bus) as tx:
+            Intake(tx, REQUESTER, PROJECT, host).submit(name, "Title", "Text")
+            jo = Intake(tx, TRIAGER, PROJECT, host)
+            jo.clarify(jo.triage(name).scope, frozenset({"copy"}), "Small")
+            jo.accept(jo.triage(name).scope, "backlog")
+        lines: list[str] = []
+        with write_tx(app.db) as tx:
+            tx.conn.set_trace_callback(lines.append)
+            assert intake_reopened.shows_ticket(tx, PROJECT)
+            tx.conn.set_trace_callback(None)
+        asked.append(len(lines))
+    assert asked[0] == asked[1] == asked[2]
+
+
 def test_the_switch_of_the_project_roles_counts(on: AppState) -> None:
     """Nothing switches it yet. Whoever builds that writes the line of `set_global_feature`."""
     _choose(on)

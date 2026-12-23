@@ -99,13 +99,9 @@ def _first_time(reader: Reader, project: str, last: Closed) -> Closed | None:
     if first is None or first["n"] is None:
         return None
     # The archive has other numbers than the switch: there, a ticket accepted before it came back
-    before = last.event and any(
-        reader.query_one(
-            "SELECT 1 FROM events WHERE type='ticket.created' AND ticket_id=? AND seq>?",
-            (ticket, last.event),
-        )
-        is None
-        for ticket in accepted(reader, project)
+    made = "SELECT ticket_id FROM events WHERE type='ticket.created' AND seq>?"
+    before = last.event and not {str(r[0]) for r in reader.query(made, (last.event,))}.issuperset(
+        accepted(reader, project)
     )
     return Closed(int(first["n"]), 0 if before else last.event)
 

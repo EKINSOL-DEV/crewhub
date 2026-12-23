@@ -131,13 +131,14 @@ class IntakeFileOut(Response):
 
 class IntakeOutcomeOut(Response):
     """What a triager chose for a reply after the acceptance. `key`: of the request that it became.
-    `reason`: of a no. `by`: only for who
-    handles the request."""
+    `reason`: of a no. `by`: only for who handles the request, and `by_me` when it was the reader
+    themselves (two people can have one name)."""
 
     kind: Literal["kept", "new", "refused"]
     key: str | None
     reason: str | None
     by: str | None
+    by_me: bool
     at: str
 
 

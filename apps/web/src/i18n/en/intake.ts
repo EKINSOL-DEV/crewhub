@@ -75,6 +75,7 @@ const intake: Record<string, string> = {
   "intake.more.why": "Why not? The requester reads this.",
   "intake.more.did.new": "This reply became request {key}.",
   "intake.more.did.refused": "You said no to this reply.",
+  "intake.more.by.refused": "{name} said no to this reply.",
   "intake.more.heard.kept": "The team put this reply with the ticket.",
   "intake.more.heard.new": "Your reply asks for something new, so it is a request of its own now: {key}. The team looks at it separately. Files did not go along: send them again there if they are needed.",
   "intake.more.heard.refused": "The team said no to this reply: {reason}",

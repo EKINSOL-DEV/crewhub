@@ -14,6 +14,7 @@ from crewhub_loops.domain import (
     intake_files,
     intake_mark,
     plugin_receipts,
+    project_access,
     restriction,
     write_journal,
 )
@@ -255,6 +256,33 @@ def test_a_request_is_asked_about_answered_and_accepted_and_outlives_the_switch(
     [file] = mine["files"]
     assert tess.get(file["url"]).content == b"mon 3"
     assert person.get(file["url"]).status_code == 404
+
+
+def test_a_triager_who_may_send_nothing_makes_a_request_of_a_reply(
+    real_door: Any, person: Any, tess: Any
+) -> None:
+    """The project roles are On. Only the right of the requester counts, not that of who clicks."""
+    assert project_access.position(real_door.db) == "on"
+    own = {"title": "Mine", "body": "From the triager", "attachmentIds": []}
+    assert tess.post(f"{ROOT}/requests", json=own).status_code == 403
+    _ok(tess, "POST", f"{ROOT}/acceptances", json=_to_accept(person, tess))
+    [mine] = _ok(person, "GET", f"{ROOT}/requests")["requests"]
+    reply = {"revision": mine["view"]["revision"], "body": "Also the month"}
+    _ok(person, "POST", f"{ROOT}/requests/{mine['requestId']}/reply", json=reply)
+    [item] = _ok(tess, "GET", f"{ROOT}/inbox")["requests"]
+    more = {"scope": item["scope"], "replyRevision": item["waitingModeration"][0]}
+
+    def requests() -> int:
+        return len(real_door.db.query("SELECT 1 FROM p_intake_requests"))
+
+    _roles(real_door, 4, "rosa", tess="triager")  # the requester may not send any more
+    assert tess.post(f"{ROOT}/followups/new", json=more).status_code == 403
+    assert requests() == 1
+    _roles(real_door, 5, "rina", tess="triager")
+    _ok(tess, "POST", f"{ROOT}/followups/new", json=more)
+    assert requests() == 2
+    bodies = [r["body"] for r in _ok(person, "GET", f"{ROOT}/requests")["requests"]]
+    assert sorted(bodies) == ["Also the month", "Show them"]
 
 
 def test_to_propose_and_take_back_makes_nothing_looser(

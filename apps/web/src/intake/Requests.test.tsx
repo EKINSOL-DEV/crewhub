@@ -222,10 +222,16 @@ test("a reply after the acceptance: keep it, make it a new request, or say no wi
   ]);
 
   type Said = NonNullable<IntakeRequestOut["messages"][number]["outcome"]>;
-  const chosen = (said: Partial<Said>): IntakeRequestOut => ({ ...row, messages: [{ ...row.messages[0], outcome: { kind: "new", key: null, reason: null, by: null, at: "2026-12-23T18:00:00Z", ...said } }] });
+  const chosen = (said: Partial<Said>): IntakeRequestOut => ({ ...row, messages: [{ ...row.messages[0], outcome: { kind: "new", key: null, reason: null, by: null, byMe: false, at: "2026-12-23T18:00:00Z", ...said } }] });
   view.rerender(<Inbox rows={[{ ...item, waitingModeration: [], request: chosen({ key: "R7", by: "Mira" }) }]} work={work} />);
   expect(view.getByText("This reply became request R7.").parentElement).toHaveTextContent("Mira");
   expect(view.queryByText("Make it a new request")).toBeNull();
+  const no = { kind: "refused", reason: "Not this year", by: "Mira" } as const;
+  for (const [byMe, line] of [[true, "You said no to this reply."], [false, "Mira said no to this reply."]] as const) {
+    view.rerender(<Inbox rows={[{ ...item, waitingModeration: [], request: chosen({ ...no, byMe }) }]} work={work} />);
+    expect(view.getAllByText(/ said no to this reply/).map((shown) => shown.textContent)).toEqual([line]);
+    expect(view.getByText("Not this year")).toBeInTheDocument();
+  }
   view.unmount();
 
   const { view: own, refresh } = personal([chosen({ key: "R7" })]);

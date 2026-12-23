@@ -16,12 +16,13 @@ from crewhub_loops.domain.intake_store import ENDINGS, StoredEvent, key_of
 @dataclass(frozen=True)
 class Outcome:
     """What a triager chose for a reply that came after the acceptance. The requester reads it under
-    that reply. `by`: only for who handles the request."""
+    that reply. `by`: only for who handles the request, and `by_me` when that is who reads it."""
 
     kind: Literal["kept", "new", "refused"]
     key: str | None  # of the request that it became
     reason: str | None  # of a no
     by: str | None
+    by_me: bool
     at: str
 
 
@@ -426,9 +427,11 @@ def render(
     key: str,
     *,
     ticket_visible: bool,
+    reader_id: str,
     team: bool = False,
 ) -> Request:
-    """As its requester reads it. `team`: for who handles it, with the name of who erased."""
+    """As its requester reads it. `team`: for who handles it, with the name of who erased.
+    `reader_id`: who reads it."""
     initial = events[0].payload
     terminal = decision(events)
     outcome: Waiting | Declined | Withdrawn | Accepted = Waiting()
@@ -461,7 +464,7 @@ def render(
     public = tuple(
         replace(
             message(reader, project, request_id, e),
-            outcome=_outcome(reader, project, chosen, team=team)
+            outcome=_outcome(reader, project, chosen, reader_id if team else None)
             if (chosen := looked.get(e.revision))
             else None,
         )
@@ -508,12 +511,14 @@ def _comes_from(
     )
 
 
-def _outcome(reader: Reader, project: str, event: StoredEvent, *, team: bool) -> Outcome:
+def _outcome(reader: Reader, project: str, event: StoredEvent, handler: str | None) -> Outcome:
+    """`handler`: who reads it, None for the requester."""
     kind = LOOKS[str(event.payload["audience"])]
     return Outcome(
         kind,
         key_of(reader, project, str(event.payload["request_id"])) if kind == "new" else None,
         str(event.payload["body"]) if kind == "refused" else None,
-        person(reader, event.actor_id) if team else None,
+        None if handler is None else person(reader, event.actor_id),
+        event.actor_id == handler,
         event.created_at,
     )

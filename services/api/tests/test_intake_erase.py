@@ -18,9 +18,12 @@ import pytest
 from crewhub_loops.api import intake as intake_routes
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.intake import removals_out
+from crewhub_loops.contracts.grill import QuestionIn
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import (
+    comments,
     erase_traces,
+    grill,
     intake_erase,
     intake_files,
     intake_notices,
@@ -29,6 +32,7 @@ from crewhub_loops.domain import (
     write_journal,
 )
 from crewhub_loops.domain import intake_store as store
+from crewhub_loops.domain.history import list_history
 from crewhub_loops.domain.intake_history import InvalidDecisionError
 from crewhub_loops.domain.intake_service import Intake
 from crewhub_loops.domain.tx import write_tx
@@ -55,6 +59,7 @@ from test_intake_service import (
 )
 from test_intake_service import world as world
 from test_plugin_intake_host import app as app
+from test_plugin_intake_host import change_roles
 
 WORDS = "Wtitel Wtekst Wnotitie Wvraag Wantwoord Wreden Wbestand".split()
 F1, F2 = "at_0000000000F1", "at_0000000000F2"
@@ -1003,6 +1008,72 @@ def test_the_ticket_says_it_and_offers_what_is_written_later(db: Database, tmp_p
         done = intake_erase.erase_request(by(tx), "r1", 9, files=False)
         assert done == intake_erase.Stayed()
     assert not db.query("SELECT 1 FROM p_intake_texts WHERE text LIKE '%Later%'")
+
+
+def holding(db: Database, word: str) -> set[str]:
+    """Every column of every table that holds the word."""
+    return {
+        f"{table['name']}.{column}"
+        for table in db.query("SELECT name FROM sqlite_schema WHERE type = 'table'")
+        for row in db.query(f'SELECT * FROM "{table["name"]}"')  # noqa: S608
+        for column in row.keys()  # noqa: SIM118 - a row gives its values
+        if word in str(row[column])
+    }
+
+
+def accepted(db: Database, folder: Path) -> str:
+    ask(db, folder)
+    with write_tx(db) as tx:
+        return by(tx, TRIAGER).accept(by(tx, TRIAGER).triage("r1").scope, "planned")
+
+
+def test_a_comment_that_was_deleted_earlier_still_holds_the_words_after_an_erase(
+    db: Database, tmp_path: Path
+) -> None:
+    """Deleting a comment only hides it. Whoever changes what stays here also looks at what the
+    page says before an erase."""
+    key = accepted(db, tmp_path)
+    text = "A deleted secret: Wgeheim"
+    body = {"v": 1, "profile": "ticket", "doc": {"type": "doc", "content": [
+        {"type": "paragraph", "content": [{"type": "text", "text": text}]}]}}  # fmt: skip
+    row = comments.create_comment(db, None, key, actor_id=ADMIN.id, body=body, body_text=text)
+    comments.delete_comment(db, None, str(row["id"]), actor_id=ADMIN.id)
+    erase(db, revision=6)
+    assert holding(db, "Wgeheim") == {
+        "comments.body_json",
+        "comments.body_text",
+        "ticket_history.old",
+    }
+    newest = list_history(db, key)[1][0]
+    assert newest == ({"commentId": row["id"], "text": text}, None)  # and the history gives it
+
+
+def test_a_question_card_still_holds_its_words_after_an_erase(db: Database, tmp_path: Path) -> None:
+    """The question, its choices and the answers, also when every comment of it was deleted."""
+    key = accepted(db, tmp_path)
+    with write_tx(db) as tx:
+        change_roles(tx, "leader", "lead_agent")
+    card = QuestionIn(question="Wask?", options=["Wpick", "Wleft"], multiple=True)
+    grill.post_questions(
+        db, None, key, actor_id="leader", questions=[card, "Else?"], addressee=ADMIN.id
+    )
+    grill.answer(db, None, key, 1, actor_id=ADMIN.id, chosen=["Wpick"])
+    grill.answer(db, None, key, 2, actor_id=ADMIN.id, text="Wsaid")
+    written = db.query("SELECT id FROM comments")
+    assert len(written) == 5  # two questions, two answers, and the one that sums them up
+    for row in written:
+        comments.delete_comment(db, None, str(row["id"]), actor_id=ADMIN.id, is_admin=True)
+    erase(db, revision=6)
+    comment = {"comments.body_json", "comments.body_text", "ticket_history.old"}
+    assert {word: holding(db, word) - comment for word in ("Wask", "Wpick", "Wleft", "Wsaid")} == {
+        "Wask": {"ticket_grill.question"},
+        "Wpick": {"ticket_grill.options", "ticket_grill.chosen"},
+        "Wleft": {"ticket_grill.options"},
+        "Wsaid": set(),
+    }
+    assert all(comment <= holding(db, word) for word in ("Wask", "Wpick", "Wleft", "Wsaid"))
+    first = grill.read(db, key)["questions"][0]  # and the card on the ticket still shows them
+    assert (first["question"], first["options"]) == ("Wask?", ["Wpick", "Wleft"])
 
 
 ROLE = (PROJECT, ADMIN.id)

@@ -26,9 +26,12 @@ function Outcome({ said }: { said: NonNullable<IntakeMessageOut["outcome"]> }) {
   const { kind, by } = said;
   const words = { key: said.key ?? "", reason: said.reason ?? t("intake.gone.title") };
   if (by === null) return <p className="intake-message" role="status"><Text>{t("intake.more.heard." + kind, words)}</Text></p>;
+  if (kind === "refused") return <div className="intake-line" role="status">
+    <span><strong>{said.byMe ? t("intake.more.did.refused") : t("intake.more.by.refused", { name: by || t("intake.gone.person") })}</strong> · <Time iso={said.at} /></span>
+    <p className="intake-message"><Text>{words.reason}</Text></p>
+  </div>;
   return <div className="intake-line" role="status">
-    <span><strong>{kind === "kept" ? t("intake.onTicket") : t("intake.more.did." + kind, words)}</strong>{by && ` · ${by}`} · <Time iso={said.at} /></span>
-    {kind === "refused" && <p className="intake-message"><Text>{words.reason}</Text></p>}
+    <span><strong>{kind === "kept" ? t("intake.onTicket") : t("intake.more.did.new", words)}</strong>{by && ` · ${by}`} · <Time iso={said.at} /></span>
   </div>;
 }
 

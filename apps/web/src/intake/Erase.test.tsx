@@ -16,6 +16,7 @@ test("before anything goes the page says what stays with the ticket, and asks on
   page({});
   fireEvent.click(screen.getByText("Erase or remove…"));
   expect(screen.getByText(/Ticket AL-1 has its own copy .* nobody can take them out/)).toBeInTheDocument();
+  expect(screen.getByText(/A comment that was deleted there is only hidden: its text stays too\. Questions that were asked there stay as well, with their choices and answers\.$/)).toBeInTheDocument();
   expect(screen.getByText("The text of a reply that became a new request also stands there: AL-7. Erase it there too.")).toBeInTheDocument();
   expect(screen.getByText("This text came from a reply to AL-3 and also stands there. Erase it there too.")).toBeInTheDocument();
   fireEvent.click(screen.getByLabelText("Also remove its 2 files"));

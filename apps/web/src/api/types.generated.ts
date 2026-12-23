@@ -2714,12 +2714,13 @@ export interface IntakeFileOut {
   url: string
 }
 
-/** What a triager chose for a reply after the acceptance. `key`: of the request that it became. `reason`: of a no. `by`: only for who handles the request. */
+/** What a triager chose for a reply after the acceptance. `key`: of the request that it became. `reason`: of a no. `by`: only for who handles the request, and `by_me` when it was the reader themselves (two people can have one name). */
 interface IntakeOutcomeOut {
   kind: 'kept' | 'new' | 'refused'
   key: string | null
   reason: string | null
   by: string | null
+  byMe: boolean
   at: string
 }
 

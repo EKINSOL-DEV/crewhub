@@ -28,7 +28,7 @@ const intakeNavigation: Record<string, string> = {
   "intake.erase.goes": "Erased for good: the title, the text, all messages and internal notes, the reasons, and what the lead quoted.",
   "intake.erase.unseen": "The reasons and what the lead quoted go too. You do not see those here.",
   "intake.erase.stays": "Not erased: who did what and when, the classes, how long each text was, and a line that says who erased it. Look first whether a class says too much.",
-  "intake.erase.ticket": "Ticket {key} has its own copy of the title and the text, and that copy stays. You can change them on the ticket, but the old ones stay in its history and nobody can take them out. Releases, reports and comments that repeat them stay too, and so do backups.",
+  "intake.erase.ticket": "Ticket {key} has its own copy of the title and the text, and that copy stays. You can change them on the ticket, but the old ones stay in its history and nobody can take them out. Releases, reports and comments that repeat them stay too, and so do backups. A comment that was deleted there is only hidden: its text stays too. Questions that were asked there stay as well, with their choices and answers.",
   "intake.erase.look": "Open {key}",
   "intake.erase.became": "The text of a reply that became a new request also stands there: {keys}. Erase it there too.",
   "intake.erase.cameFrom": "This text came from a reply to {key} and also stands there. Erase it there too.",

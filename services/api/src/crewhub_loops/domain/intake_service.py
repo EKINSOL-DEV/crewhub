@@ -814,7 +814,14 @@ class Intake(Session):
         project = require_active_project(self.tx, self.project_id)
         key = f"{project['key']}-{number}"
         return views.render(
-            self.tx, self.project_id, request_id, events, key, ticket_visible=visible, team=team
+            self.tx,
+            self.project_id,
+            request_id,
+            events,
+            key,
+            ticket_visible=visible,
+            reader_id=self.actor.id,
+            team=team,
         )
 
     def requester(self, request_id: str) -> views.Request:
