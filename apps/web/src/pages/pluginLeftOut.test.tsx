@@ -7,7 +7,7 @@ import type { LeftOutPlugin } from "../plugins/types";
 
 const reasons: LeftOutPlugin["reason"][] = ["reserved_id", "prefix_overlap", "hook_version", "sdk_version", "requires_left_out"];
 const leftOut = reasons.map((reason, n): LeftOutPlugin => ({
-  id: reason === "prefix_overlap" ? "scheduled-tasks-paused" : `p${n}`, title: `Plugin ${n}`, version: "1.0.0", reason, message: `sentence ${n}`, chain: reason === "requires_left_out" ? ["p9", "p0"] : [],
+  id: reason === "prefix_overlap" ? "scheduled-tasks-paused" : `p${n}`, title: `Plugin ${n}`, version: "1.0.0", reason, message: `sentence ${n}`, chain: reason === "requires_left_out" ? ["p9", "p0"] : [], strange: [],
 }));
 const who = { isAdmin: true };
 vi.mock("../api/plugins", () => ({
@@ -55,4 +55,14 @@ it("its old tab says that it is not running, not that it is unknown", () => {
     </MemoryRouter>,
   );
   expect(screen.getByTestId("plugin-left-out")).toHaveTextContent("The Plugin 0 plugin is not running");
+});
+
+it("a folder of crewhub itself with something strange in it says what to take out, and nothing about a new name", () => {
+  leftOut[0] = { ...leftOut[0]!, strange: ["notes.txt", "old/", "c", "d", "e", "f"] };
+  render(<SettingsPluginsPage />);
+  const card = within(screen.getByTestId("plugin-left-out-p0"));
+  expect(card.getByText(/does not belong there: plugins\/p0\/notes\.txt, plugins\/p0\/old\/, .*, and 1 more\.$/)).toBeInTheDocument();
+  expect(card.getByText("Take that out of the folder and start crewhub again.")).toBeInTheDocument();
+  expect(card.getByText(/runs again once it fits/)).toBeInTheDocument();
+  expect(card.queryByText(/[Rr]ename|old name/)).toBeNull();
 });

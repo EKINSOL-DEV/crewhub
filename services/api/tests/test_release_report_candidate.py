@@ -58,7 +58,8 @@ def package_entry() -> ModuleType:
     to this import. The source loader never reads or writes bytecode."""
     manifest = loader.read_manifest(PACKAGE)
     assert manifest.id == FEATURE and manifest.sdk == 2
-    assert {p.name for p in PACKAGE.iterdir()} == {"plugin.json", "plugin.py", "compose.py"}
+    names = {p.name for p in PACKAGE.iterdir()} - {bundled.FINDER_FILE}
+    assert names == {"plugin.json", "plugin.py", "compose.py"}
     assert bundled.inventory(PACKAGE.parent)[FEATURE]["package_sha256"] == PACKAGE_SHA256
     assert bundled.package_sha256(PACKAGE) == PACKAGE_SHA256
 

@@ -319,12 +319,14 @@ class Found(list[tuple[Path, PluginManifest]]):
     `misfits`: what reading found of a manifest's SDK and hook API (CL-915).
 
     `foreign`: folders with a name of `fit.NOT_OURS_IS_LEFT_OUT` that are not the genuine package.
-    They are left out (`leave_out`) and never run."""
+    They are left out (`leave_out`) and never run. `strange`: the files that do not belong in one
+    of these that is ours."""
 
     genuine: frozenset[str] = frozenset()
     without_migrations: frozenset[str] = frozenset()
     misfits: Mapping[str, fit.Misfit] = MappingProxyType({})
     foreign: frozenset[str] = frozenset()
+    strange: Mapping[str, tuple[str, ...]] = MappingProxyType({})
 
     def take_out(self, ids: Collection[str]) -> None:
         self[:] = [(f, m) for f, m in self if m.id not in ids]
@@ -368,6 +370,11 @@ def discover_plugins(directory: Path, removed: Collection[str] = ()) -> Found:
     found.foreign = frozenset(
         m.id for _, m in found if m.id in fit.NOT_OURS_IS_LEFT_OUT - found.genuine
     )
+    found.strange = {
+        m.id: names
+        for f, m in found
+        if m.id in found.foreign and (names := bundled.strange_files(f, m))
+    }
     # any other changed built-in stops the start here, before anything is served from its folder
     fit.refuse_reserved(
         m.id
@@ -390,6 +397,7 @@ def leave_out(found: Found, recorded: Collection[str]) -> tuple[fit.LeftOut, ...
         recorded=recorded,
         without_migrations=found.without_migrations,
         foreign=found.foreign,
+        strange=found.strange,
     )
     found.take_out({p.id for p in out})
     return out
@@ -400,7 +408,12 @@ def leave_out(found: Found, recorded: Collection[str]) -> tuple[fit.LeftOut, ...
 _NEEDED_BY = {
     "automations": ("automations_plugin", "on", "no automation rule runs"),
     "deploy": ("deploy_decider", "plugin", "no new deploy starts, one under way goes on"),
-    "milestones": ("milestones_decider", "plugin", "nothing new goes into a milestone"),
+    "milestones": (
+        "milestones_decider",
+        "plugin",
+        "no milestone is made, filled, edited or handed off;"
+        " taking tickets out and cancelling go on",
+    ),
     "release-report": ("builtin_report_decides", "on", "release reports wait"),
     "releases": ("releases_decider", "plugin", "no new release starts, one under way goes on"),
     "scheduled-tasks": ("scheduled_decider", "plugin", "no scheduled task starts a new run"),
@@ -412,19 +425,22 @@ _OPTIONAL_ELSEWHERE = bundled.LIFECYCLES | {"scheduled-tasks"}
 
 
 def _tell_not_ours(found: Found, directory: Path, settings: Settings) -> None:
-    """One line more for a folder in our name that is not our package: which folder, and what does
-    not run now."""
+    """One line more for a folder in our name that is not our package: which folder, what is wrong
+    with it, and what does not run now."""
     elsewhere = not bundled.same_folder(directory, bundled.program_plugins_dir())
     for plugin_id in sorted(found.foreign):
         setting, value, stops = _NEEDED_BY[plugin_id]
         needed = getattr(settings, setting) == value
         if elsewhere and plugin_id in _OPTIONAL_ELSEWHERE:
             needed = False
+        names = found.strange.get(plugin_id, ())
         log.error(
-            "plugin %s: the folder %s is not crewhub's own, unchanged package of this version, so"
-            " nothing in it runs. %s",
+            "plugin %s: the folder %s %s, so nothing in it runs on the server. %s",
             plugin_id,
             directory / plugin_id,
+            fit.what_is_strange(plugin_id, names)
+            if names
+            else "is not crewhub's own, unchanged package of this version",
             f"CHL_{setting.upper()} is {value} and needs it: {stops}"
             if needed
             else "crewhub does this work without it, so nothing else stops",

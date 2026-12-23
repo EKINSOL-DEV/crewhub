@@ -116,6 +116,7 @@ def _left_out(registry: PluginRegistry) -> list[LeftOutOut]:
             reason=p.reason,
             message=p.message,
             chain=list(p.chain),
+            strange=list(p.strange),
         )
         for p in registry.left_out
     ]

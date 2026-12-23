@@ -123,14 +123,21 @@ def test_the_two_pure_modules_are_byte_copies_of_cores_until_the_slice_that_remo
 
 
 def test_the_inventory_entries_are_the_hashes_of_the_complete_packages():
-    """No folder is copied or filtered: each folder must hold exactly its committed files (a
-    cache, a `.DS_Store` or an editor file fails here, as it would fail the loader) and hash to
-    the entry. `scripts/bundled_inventory.py --write` refuses a folder git calls not clean."""
-    assert {p.name for p in PACKAGE.iterdir()} == FILES
+    """No folder is copied: each folder must hold exactly its committed files (a cache or an editor
+    file fails here, as it would fail the loader; a `.DS_Store` counts nowhere) and hash to the
+    entry. `scripts/bundled_inventory.py --write` refuses a folder git calls not clean."""
+    finder = {bundled.FINDER_FILE}
+    assert {p.name for p in PACKAGE.iterdir()} - finder == FILES
     manifest = json.loads((PACKAGE / "plugin.json").read_text())
-    assert {p.name for p in REPORT_PACKAGE.iterdir()} == {"plugin.json", "plugin.py", "compose.py"}
+    report = {p.name for p in REPORT_PACKAGE.iterdir()} - finder
+    assert report == {"plugin.json", "plugin.py", "compose.py"}
     assert bundled.SHIPPED_BUNDLED == frozenset(SHIPPED)
-    assert bundled.inventory(ROOT / "plugins") == {
+    entries = bundled.inventory(ROOT / "plugins")
+    for feature, entry in entries.items():  # what a refusal can name is what is not in this list
+        folder = ROOT / "plugins" / feature
+        on_disk = {p for p in folder.rglob("*") if p.is_file() and p.name not in finder}
+        assert set(entry.pop("files")) == {p.relative_to(folder).as_posix() for p in on_disk}
+    assert entries == {
         "automations": {
             "id": "automations",
             "version": "0.1.0",
@@ -1334,7 +1341,8 @@ def test_no_package_file_holds_a_carriage_return_so_the_working_tree_is_the_blob
     on any platform (autocrlf or not) hashes as the inventory says."""
     for package in (PACKAGE, REPORT_PACKAGE):
         for path in package.iterdir():
-            assert b"\r" not in path.read_bytes(), path.name
+            if path.name != bundled.FINDER_FILE:
+                assert b"\r" not in path.read_bytes(), path.name
 
 
 def test_each_lead_of_an_attention_notice_names_its_own_lanes_as_core_does(

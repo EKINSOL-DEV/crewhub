@@ -2652,7 +2652,7 @@ export interface PluginRemovalRequest {
   revision: number
 }
 
-/** CL-915: an installed plugin that is not running, because it no longer fits this version. It has no switch, page or route; its data stays. `message` says why and what helps; `chain` names the left-out plugins it needs, nearest first (`requires_left_out` only). */
+/** CL-915: an installed plugin that is not running, because it no longer fits this version. It has no switch, page or route; its data stays. `message` says why and what helps; `chain` names the left-out plugins it needs, nearest first (`requires_left_out` only); `strange` the files to take out of a folder that came with crewhub, when nothing else is wrong with it. */
 interface LeftOutOut {
   id: string
   title: string
@@ -2660,6 +2660,7 @@ interface LeftOutOut {
   reason: LeftOutReason
   message: string
   chain: string[]
+  strange: string[]
 }
 
 export interface PluginsResponse {

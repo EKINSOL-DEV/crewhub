@@ -430,3 +430,63 @@ def test_a_folder_in_our_name_is_told_with_what_does_not_run(
     if not ours and name in loader._OPTIONAL_ELSEWHERE:
         needed = False
     assert said.endswith(f"needs it: {stops}" if needed else "so nothing else stops")
+
+
+_PUT_BACK = "put back the folder of this version"
+_OURS = "came with crewhub and holds what does not belong there: 'plugins/deploy/notes.txt'"
+
+
+@pytest.mark.parametrize(
+    ("wrong", "strange"),
+    [
+        ("a strange file", ("notes.txt",)),
+        ("a changed file", ()),
+        ("a missing file", ()),
+        ("another version", ()),
+        ("a strange and a changed file", ()),
+        ("a plugins folder elsewhere", ()),
+    ],
+)
+def test_each_thing_that_is_wrong_with_a_folder_in_our_name_has_one_sentence(
+    tmp_path: Path,
+    db: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    wrong: str,
+    strange: tuple[str, ...],
+) -> None:
+    """The page and the log agree: take out what is named, or put back the folder. Never both."""
+    program = tmp_path / "program"
+    monkeypatch.setattr(loader.bundled, "program_plugins_dir", lambda: program)
+    add(program, "deploy")
+    package = program / "deploy"
+    entry = {
+        "id": "deploy",
+        "version": "1.0.0",
+        "sdk": 2,
+        "package_sha256": bundled.package_sha256(package),
+        "files": ["migrations/001_init.sql", "plugin.json", "plugin.py"],
+    }
+    (program / "bundled.json").write_text(json.dumps({"format": 1, "plugins": [entry]}))
+    assert loader.discover_plugins(program).genuine == {"deploy"}  # nothing is wrong yet
+    directory = program
+    if "strange" in wrong:
+        (package / "notes.txt").write_text("mine")
+    if "changed" in wrong:
+        (package / "plugin.py").write_text("# mine")
+    if "missing" in wrong:
+        (package / "migrations" / "001_init.sql").unlink()
+    if "version" in wrong:
+        manifest = json.loads((package / "plugin.json").read_text())
+        (package / "plugin.json").write_text(json.dumps({**manifest, "version": "0.9.0"}))
+    if "elsewhere" in wrong:
+        directory = tmp_path / "own"
+        add(directory, "deploy")
+        (directory / "deploy" / "notes.txt").write_text("mine")
+
+    (left,) = load(directory, db).left_out
+    (line,) = [r.getMessage() for r in caplog.records if str(directory) in r.getMessage()]
+    assert left.strange == strange  # the page shows its own sentence for these names
+    assert [_OURS in said for said in (left.message, line)] == [bool(strange)] * 2
+    assert (_PUT_BACK in left.message) != bool(strange)
+    assert ("is not crewhub's own, unchanged package" in line) != bool(strange)

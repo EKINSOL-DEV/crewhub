@@ -15,6 +15,7 @@ nothing here reads a file or the database."""
 
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 
 from crewhub_loops.contracts.plugins import LeftOutReason, PluginManifest
 from crewhub_loops.domain.feature_inventory import refuse_reserved_ids
@@ -38,6 +39,8 @@ SHIPPED_PLUGINS = frozenset(
         "watchdog-nudge",
     }
 )
+
+_NONE: Mapping[str, tuple[str, ...]] = MappingProxyType({})
 
 ISSUES = "https://github.com/EKINSOL-DEV/crewhub/issues"
 
@@ -78,6 +81,7 @@ class LeftOut:
     reason: LeftOutReason
     message: str
     chain: tuple[str, ...] = ()
+    strange: tuple[str, ...] = ()  # what to take out of a folder of ours; the rest of it is right
 
 
 # Our genuine package (`plugins/bundled.py`) that does not FIT this server stops the start: that is
@@ -97,11 +101,26 @@ NOT_OURS_IS_LEFT_OUT = frozenset(
 )
 
 
-def refuse_reserved(ids: Iterable[str]) -> None:
+def what_is_strange(plugin_id: str, names: tuple[str, ...]) -> str:
+    shown = ", ".join(repr(f"plugins/{plugin_id}/{name}") for name in names[:5])
+    more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+    return f"came with crewhub and holds what does not belong there: {shown}{more}"
+
+
+def _take_out(plugin_id: str, names: tuple[str, ...]) -> str:
+    return (
+        f"plugin {plugin_id}: its folder {what_is_strange(plugin_id, names)}."
+        " Take that out of the folder and start crewhub again"
+    )
+
+
+def refuse_reserved(ids: Iterable[str], strange: Mapping[str, tuple[str, ...]] = _NONE) -> None:
     """CL-848: an ID the feature catalogue already uses (a built-in feature, a setting) is not a
     plugin's: two entries of one scope would share it. Nor is the name of a plugin of our own."""
     taken = refuse_reserved_ids(list(ids))
     if taken is not None:
+        if names := strange.get(taken, ()):
+            raise PluginError(_take_out(taken, names), reason="reserved_id", plugin=taken)
         # ours, changed or damaged: a new name is no way out for that one
         ours = "if this folder came with crewhub, put back the folder of this version; if not, "
         raise PluginError(
@@ -154,16 +173,18 @@ def left_out(
     recorded: Collection[str] = (),
     without_migrations: Collection[str] = (),
     foreign: Collection[str] = (),
+    strange: Mapping[str, tuple[str, ...]] = _NONE,
 ) -> tuple[LeftOut, ...]:
     """The plugins to leave out, in ID order; a `PluginError` when one of OURS does not fit.
     `misfits`: what reading the manifests found (the hook API and SDK versions); `genuine`: the
     bundled built-ins the start approved (their id is the feature's); `recorded`: the ids with a
-    `plugin_schema` row; `foreign`: those of `NOT_OURS_IS_LEFT_OUT` that are not genuine."""
+    `plugin_schema` row; `foreign`: those of `NOT_OURS_IS_LEFT_OUT` that are not genuine;
+    `strange`: per id, what does not belong in a folder of ours (`bundled.strange_files`)."""
     names: dict[str, Misfit] = {}
     for m in manifests:
         try:
             if m.id not in genuine:
-                refuse_reserved([m.id])
+                refuse_reserved([m.id], strange)
             refuse_recorded_overlap([m.id], recorded, without_migrations)
         except PluginError as exc:
             reserved = exc.reason == "reserved_id"
@@ -173,7 +194,14 @@ def left_out(
         if plugin_id in SHIPPED_PLUGINS and plugin_id not in foreign:
             raise found[plugin_id].error
     out = {
-        m.id: LeftOut(m.id, m.title, m.version, found[m.id].reason, str(found[m.id].error))
+        m.id: LeftOut(
+            m.id,
+            m.title,
+            m.version,
+            found[m.id].reason,
+            str(found[m.id].error),
+            strange=strange.get(m.id, ()) if found[m.id].reason == "reserved_id" else (),
+        )
         for m in manifests
         if m.id in found
     }
