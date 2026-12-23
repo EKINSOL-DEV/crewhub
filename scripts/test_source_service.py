@@ -912,6 +912,7 @@ class ServiceTests(unittest.TestCase):
             patch.object(runtime.subprocess, "run") as token,
             patch.object(runtime.os, "execve") as execute,
             patch.object(runtime.socket, "socket"),
+            patch.object(runtime, "OWN", self.root / "source"),  # not this repository
             contextlib.redirect_stdout(io.StringIO()) as output,
         ):
             runtime.main(["--root", str(self.root), "serve"])

@@ -586,9 +586,10 @@ FastAPI.openapi = _cached_openapi  # type: ignore[method-assign]
 
 
 def _warm_route_set(
-    state: Path, plugins_dir: Path | None
+    state: Path, plugins_dir: Path | None, *, schema: bool = True
 ) -> frozenset[tuple[str, tuple[str, ...]]]:
-    """CL-425: build one route set's schema outside any test (`plugins_dir=None`: the repository's plugins); returns its key."""
+    """CL-425: build one route set's schema outside any test (`plugins_dir=None`: the repository's plugins); returns its key.
+    `schema=False` (CL-923): start and stop the app only."""
     from fastapi.testclient import TestClient
 
     from crewhub_loops.api.main import create_app
@@ -605,7 +606,8 @@ def _warm_route_set(
         **({} if plugins_dir is None else {"plugins_dir": plugins_dir}),
     )
     with TestClient(create_app(settings), base_url="http://localhost") as client:
-        client.app.openapi()  # type: ignore[attr-defined]
+        if schema:
+            client.app.openapi()  # type: ignore[attr-defined]
         return _route_key(client.app)  # type: ignore[arg-type]
 
 
@@ -745,6 +747,7 @@ yaml.safe_load = _cached_safe_load  # type: ignore[assignment]
 # CL-425: the first 400 answer of a route set makes the handler ask `app.openapi()` (above: built once per route set, 0.4 s). A test that happened to be the first
 # to answer a 400 on a route set paid it in its own time (the "slowest tests" list). The route sets the tests start (the default app; an app with no plugin; an app with the
 # bitbucket plugin only: what test_host_tasks, test_bitbucket_plugin and the plugin tests make) are built HERE, before the first test, so no test carries the build.
+# CL-923: the default app's schema is the exception: two test modules need it and ask for it (tests/full_schema.py).
 def pytest_sessionstart(session: Any) -> None:
     import tempfile
 
@@ -770,11 +773,17 @@ def pytest_sessionstart(session: Any) -> None:
     global _never_made
     _never_made = unwritable_root(session.config._tmp_path_factory.getbasetemp())
 
+    # CL-923: the collector is off from here on, not only after the warm-up: nothing built below is garbage before the one collection at the end
+    import gc
+
+    gc.disable()
+
     # CL-875: the bitbucket-only route set is no longer built here, on every worker: only a worker that runs a module asking for `bitbucket_only_schema` builds it
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "no-plugins").mkdir()
-        _warm_route_set(root / "default", None)
+        # CL-923: the default app is started, but its schema (0.5 s) is built only in a worker that runs a module asking for it: tests/full_schema.py.
+        _warm_route_set(root / "default", None, schema=False)
         _core_key[:] = [
             _warm_route_set(root / "no-plugins-state", root / "no-plugins")
         ]  # CL-875: the core route set the bitbucket-only identity is measured against
@@ -785,15 +794,12 @@ def pytest_sessionstart(session: Any) -> None:
     # GC_EVERY tests, where no test's time is running.
     snapshots()
 
-    import gc
-
     gc.collect()
     gc.freeze()
-    gc.disable()
 
 
 GC_EVERY = 60  # tests between two collections
-GC_FULL_EVERY = 10  # every 10th collection is a FULL one (see `collect_between_tests`)
+GC_FULL_EVERY = 20  # every 20th collection is a FULL one (see `collect_between_tests`; CL-923: 10 before, the memory of a whole run stayed the same)
 _finished = 0
 _collections = 0
 
@@ -1346,7 +1352,7 @@ class RealDoor:
 
 def _end_read_log_timers() -> None:
     """A read-log flush timer is a `threading.Timer` whose function is `reader_log.flush`. `cancel` stops one that has not fired; one that HAS fired and is
-    running (it has taken the pending counts and cleared `_timer`, and waits for the database's write lock to write them) is not stopped by it. So every
+    running (it waits for the database's write lock to take and write the pending counts) is not stopped by it. So every
     such thread is cancelled AND joined: a running flush finishes into the database that is about to be put back, and nothing is left to write into it
     afterwards. (Holding the write lock across the restore would not do it: a flush waiting for the lock would then run right after the restore.)"""
     import threading
@@ -1464,6 +1470,9 @@ class _DoorWorld:
             mp.setattr(
                 "crewhub_loops.api.main.start_plugin_timers", _register_plugin_timers_only
             )  # no plugin timer is scheduled in a test world (see `RealDoor.plugin_timers`)
+            mp.setattr(
+                "crewhub_loops.api.main.PANE_SWEEP_S", 3600.0
+            )  # CL-923: a world outlives the real 3 s, so the sweep could run in the middle of a test; the tests call it themselves (read at the lifespan's start)
             before = desktop_proof._material  # noqa: SLF001  (a test's own secret, if it set one first, is put back)
             if proof_router:
                 desktop_proof.set_material(
@@ -1621,44 +1630,63 @@ def _looks_like_a_limiter(kind: type) -> bool:
     )
 
 
+# CL-923: what the scan does with an object depends on its class only, so that is worked out once per class (the scan runs before every door test). A plain value is a "leaf".
+_SCAN_SORTS: dict[type, str] = {}
+
+
+def _scan_sort(kind: type, known: tuple[type, ...]) -> str:
+    in_app = kind.__module__.startswith("crewhub_loops")
+    if issubclass(kind, known):
+        sort = "limiter"
+    elif in_app and _looks_like_a_limiter(kind):
+        sort = "unknown"
+    elif issubclass(kind, dict):
+        sort = "dict"
+    elif issubclass(kind, (list, tuple)):
+        sort = "list"
+    else:
+        sort = "object" if in_app else "leaf"
+    _SCAN_SORTS[kind] = sort
+    return sort
+
+
 def find_limiters(app: Any, depth: int = 7) -> list[tuple[str, Any]]:
     """Every limiter reachable from the app's state, and held by a global of a `crewhub_loops.api` module: (path, object). Fails, naming it, on a limiter-shaped type that has no clearing."""
     import sys
 
-    known = _limiter_clearers()
+    known = tuple(_limiter_clearers())
     found: list[tuple[str, Any]] = []
     unknown: list[str] = []
     seen: set[int] = set()
 
-    def walk(obj: Any, path: str, left: int) -> None:
-        if id(obj) in seen or left < 0:
+    def walk(obj: Any, path: tuple[Any, ...], left: int) -> None:
+        kind = type(obj)
+        sort = _SCAN_SORTS.get(kind) or _scan_sort(kind, known)
+        if sort == "leaf" or id(obj) in seen or left < 0:
             return
         seen.add(id(obj))
-        kind = type(obj)
-        if isinstance(obj, tuple(known)):
-            found.append((path, obj))
+        if sort == "limiter":
+            found.append((".".join(map(str, path)), obj))
             return
-        in_app = kind.__module__.startswith("crewhub_loops")
-        if in_app and _looks_like_a_limiter(kind):
-            unknown.append(f"{path}: {kind.__module__}.{kind.__name__}")
+        if sort == "unknown":
+            unknown.append(f"{'.'.join(map(str, path))}: {kind.__module__}.{kind.__name__}")
             return
-        if isinstance(obj, dict):
+        if sort == "dict":
             children = list(obj.items())
-        elif isinstance(obj, (list, tuple)):
+        elif sort == "list":
             children = list(enumerate(obj))
-        elif in_app and hasattr(obj, "__dict__"):
-            children = list(vars(obj).items())
         else:
-            return
+            children = list(getattr(obj, "__dict__", {}).items())
         for name, child in children:
-            walk(child, f"{path}.{name}", left - 1)
+            if _SCAN_SORTS.get(type(child)) != "leaf":
+                walk(child, (*path, name), left - 1)
 
-    walk(app.state._state, "app.state", depth)  # noqa: SLF001
+    walk(app.state._state, ("app.state",), depth)  # noqa: SLF001
     for name, module in list(sys.modules.items()):
         if name.startswith("crewhub_loops.api") and module is not None:
             for attr, value in list(vars(module).items()):
                 if not isinstance(value, (type, type(sys))) and not callable(value):
-                    walk(value, f"{name}.{attr}", 3)
+                    walk(value, (name, attr), 3)
     assert not unknown, (
         f"a limiter-shaped type that tests/conftest.py (`_limiter_clearers`) does not clear between tests: {unknown}"
     )
@@ -1773,8 +1801,8 @@ def real_door(
       the database is put back.
     - the uploads janitor: a daemon thread that sweeps once at the start and then every hour (`JANITOR_INTERVAL_SECONDS`), only in the world's own temp
       uploads folder and in-memory database; an hour is never reached by a module, and `close` joins it.
-    - `_pane_sweeper`: an asyncio task on the world's own loop that wakes every 3 s and returns at once unless a pane channel exists (none is made without a
-      view); it only touches the world's own in-memory state and is cancelled when the lifespan ends.
+    - `_pane_sweeper`: an asyncio task on the world's own loop. The real one wakes every 3 s, which a world outlives, and a sweep in the middle of a test would
+      end views that test still uses: a world is built with a sleep of an hour (CL-923), and it is cancelled when the lifespan ends.
     - the watchdog: `watchdog_mode="off"` starts no thread (a module that turns it on in `door_settings` owns the consequence); the service profile's
       provisioner and the sharing listener start only in a module whose settings ask for the service profile.
     - the TestClient's portal (an anyio event loop in a thread): the world's own infrastructure, closed with the world."""

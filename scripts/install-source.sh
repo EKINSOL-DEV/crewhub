@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Local source install; deliberately separate from the signed service installer.
+# Every step that can fail has its own `|| fail`, with a sentence that names it: do not lean on set -e.
+# In a ( ... ) block before || it does nothing, so such a block holds one step: ( cd DIR && step ).
 set -euo pipefail
 umask 077
 
 fail() { printf 'crewhub: %s\n' "$*" >&2; exit 1; }
+retry='solve what is said above, then run this installer again'
 usage() {
   cat <<'HELP'
 Usage: bash install-source.sh [--dir PATH] [--owner ID] [--port PORT] [--ref REF] [--commit SHA] [--no-start] [--service] [--leave-out PLUGIN] [--migrate-damaged]
@@ -75,7 +78,7 @@ while [[ $install_dir = */ ]]; do install_dir=${install_dir%/}; done
 parent=${install_dir%/*}
 while [ -n "$parent" ] && [ ! -d "$parent" ]; do parent=${parent%/*}; done
 tail=${install_dir#"$parent"}
-parent=$(cd -P "${parent:-/}" && pwd -P)
+parent=$(cd -P "${parent:-/}" && pwd -P) || fail "cannot open the folder above $install_dir; choose another --dir"
 install_dir=${parent%/}$tail
 if [ "$service" = yes ] && [ -z "$commit" ] && [ ! -d "$install_dir/source/.git" ]; then
   fail '--service needs --commit with a full SHA for a new checkout (see docs/install-macos-service.md)'
@@ -108,7 +111,7 @@ check_path "$install_dir/.crewhub-source-install"
 if [ -e "$install_dir" ] && [ ! -f "$install_dir/.crewhub-source-install" ]; then
   fail "directory already exists and is not a source install: $install_dir; use --dir with a new directory"
 fi
-mkdir -p "$install_dir"
+mkdir -p "$install_dir" || fail "cannot make the folder $install_dir; choose another --dir"
 check_install_dir
 # Unix sockets have a smaller limit on macOS; reject before downloading anything.
 [ "$(LC_ALL=C printf '%s' "$install_dir/run/api" | wc -c | tr -d ' ')" -lt 104 ] || fail 'installation path is too long for the agent socket; choose a shorter --dir'
@@ -119,9 +122,9 @@ for path in .downloads tools tools/{uv,node,node/bin,uv-cache,python,npm-cache} 
   check_path "$install_dir/$path"
 done
 if [ ! -e "$install_dir/.crewhub-source-install" ]; then
-  ( set -C; : > "$install_dir/.crewhub-source-install" )
+  ( set -C && : > "$install_dir/.crewhub-source-install" ) || fail "cannot write in $install_dir; $retry"
 fi
-mkdir -p "$install_dir/tools"
+mkdir -p "$install_dir/tools" || fail "cannot make the folder $install_dir/tools; $retry"
 cleanup() {
   trap '' HUP INT TERM # a second Ctrl-C must not leave the lock and the downloads behind
   if [ -n "${launcher_tmp:-}" ]; then rm -f "$launcher_tmp" || :; fi
@@ -139,7 +142,7 @@ cleanup() {
 # For a power cut: what comes next must not reach the disk before what was written until now. Only
 # the disk of this installation: another one can be slow or gone. (Apple's sync ignores the option.
 # It also starts the writing and does not wait, so a cut in the first seconds can still lose the mark.)
-to_disk() { sync -f "$install_dir" 2>/dev/null || sync; }
+to_disk() { sync -f "$install_dir" 2>/dev/null || sync || fail "cannot save everything to the disk (sync); $retry"; }
 # The launcher says what is installed (source_errors.half_updated): a commit, or `unfinished`. An
 # older installer writes no such line. Always a new whole file moved in place: a start may read it.
 write_launcher() {
@@ -149,13 +152,15 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")" && pwd -P)
 exec "$root/source/services/api/.venv/bin/python" "$root/source/clients/source_runtime.py" --root "$root" "$@"'
   check_launcher
-  launcher_tmp=$(mktemp "$install_dir/.crewhub.XXXXXXXX")
-  printf '%s\n' "$text" > "$launcher_tmp"
+  launcher_tmp=$(mktemp "$install_dir/.crewhub.XXXXXXXX") || fail "cannot make a file for the launcher; $retry"
+  printf '%s\n' "$text" > "$launcher_tmp" || fail "cannot write the launcher; $retry"
   [ "$(cat "$launcher_tmp"; printf x)" = "$text"$'\n'x ] || fail 'cannot write the launcher'
-  chmod 700 "$launcher_tmp"
+  chmod 700 "$launcher_tmp" || fail "cannot make the launcher a program; $retry"
   check_launcher
-  mv -f "$launcher_tmp" "$install_dir/crewhub"
+  mv -f "$launcher_tmp" "$install_dir/crewhub" || fail "cannot put the launcher in place; $retry"
   launcher_tmp=
+  # What the end says must be what a start does from now on, also when the flush below fails.
+  if [ "$1" = unfinished ]; then unfinished=yes; else unfinished=; fi
   to_disk
 }
 launcher_tmp=
@@ -169,7 +174,7 @@ trap '' HUP INT TERM
 mkdir "$install_dir/.install-lock" 2>/dev/null || fail "another install is running; if it was interrupted, remove $install_dir/.install-lock and retry"
 locked=yes
 trap - HUP INT TERM
-downloads=$(mktemp -d "$install_dir/.downloads.XXXXXXXX")
+downloads=$(mktemp -d "$install_dir/.downloads.XXXXXXXX") || fail "cannot make a folder for the downloads; $retry"
 fetch() {
   local url=$1 output=$2 hosts redirects=0 status next headers=$downloads/headers
   # Follow only the expected release/CDN hosts, validating each hop BEFORE curl.
@@ -184,7 +189,8 @@ fetch() {
       *) fail 'download redirect leaves the allowed HTTPS release hosts' ;;
     esac
     status=$(curl -q -fsS --proto '=https' --proto-redir '=https' --tlsv1.2 \
-      --retry 3 --connect-timeout 10 --max-time 120 --dump-header "$headers" --write-out '%{http_code}' "$url" -o "$output")
+      --retry 3 --connect-timeout 10 --max-time 120 --dump-header "$headers" --write-out '%{http_code}' "$url" -o "$output") ||
+      fail "cannot download $url; $retry"
     case "$status" in
       200) return ;;
       301|302|303|307|308)
@@ -224,22 +230,22 @@ if [ ! -d "$install_dir/source/.git" ]; then
   # publish with one rename: an interrupted download leaves no partial source.
   # The staged name is unique, so a checkout moved into a directory that
   # appeared at the target is recognised below and never taken for source/.
-  staged=$(mktemp -d "$downloads/checkout.XXXXXXXX")
+  staged=$(mktemp -d "$downloads/checkout.XXXXXXXX") || fail "cannot make a folder for the source; $retry"
   if [ -n "$commit" ]; then
     printf 'Downloading CrewHub commit %s…\n' "$commit"
-    git init --quiet "$staged"
-    git -C "$staged" remote add origin "$origin"
+    git init --quiet "$staged" || fail "cannot prepare the download of the source (git init); $retry"
+    git -C "$staged" remote add origin "$origin" || fail "cannot prepare the download of the source (git remote); $retry"
     GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C "$staged" \
       -c protocol.allow=never -c protocol.https.allow=always -c http.followRedirects=false \
-      fetch --depth 1 origin "$commit"
-    git -C "$staged" checkout --detach --quiet FETCH_HEAD
+      fetch --depth 1 origin "$commit" || fail "cannot download commit $commit (git fetch); $retry"
+    git -C "$staged" checkout --detach --quiet FETCH_HEAD || fail "cannot unpack commit $commit (git checkout); $retry"
     [ "$(git -C "$staged" rev-parse HEAD)" = "$commit" ] || fail 'downloaded source does not match the pinned commit'
     # A failed status is a failure, not an empty (clean) answer.
     staged_status=$(git -C "$staged" status --porcelain --untracked-files=normal) || fail 'cannot read the status of the downloaded source'
     [ -z "$staged_status" ] || fail 'downloaded source has local changes; check your git configuration (filters, hooks) and rerun'
   else
     printf 'Downloading CrewHub (%s)…\n' "$ref"
-    git clone --depth 1 --branch "$ref" "$origin" "$staged"
+    git clone --depth 1 --branch "$ref" "$origin" "$staged" || fail "cannot download $ref (git clone); $retry"
   fi
   # We hold .install-lock; still never move into or over an existing path.
   [ ! -e "$install_dir/source" ] && [ ! -L "$install_dir/source" ] || fail 'source directory appeared during download; nothing was replaced'
@@ -247,7 +253,8 @@ if [ ! -d "$install_dir/source/.git" ]; then
   if [ "$os" = darwin ]; then
     publisher=$staged/scripts/publish_source_macos.py
     require_macos_python
-    (
+    # (Every step in this block has its own fail.)
+    if ! (
     # Keep recovery advice local to publication. The helper supplies its own
     # specific refusal when the OS rejects the rename.
     fail() {
@@ -260,9 +267,9 @@ if [ ! -d "$install_dir/source/.git" ]; then
     [ -f "$publisher" ] && [ ! -L "$publisher" ] && [ ! -L "$staged/scripts" ] || fail 'this checkout lacks the macOS exclusive publication helper'
     remedy=
     /usr/bin/python3 -I -B "$publisher" "$staged" "$install_dir/source" || fail 'exclusive source publication failed'
-    )
+    ); then fail "cannot put the downloaded source in place; $retry"; fi
   else
-  mv "$staged" "$install_dir/source"
+  mv "$staged" "$install_dir/source" || fail "cannot put the downloaded source in place; $retry"
   # mv moves INTO a directory that appeared after the check instead of failing;
   # rename(2) cannot replace a non-empty one. Refuse anything but our checkout.
   if [ -L "$install_dir/source" ] || [ -e "$install_dir/source/${staged##*/}" ] || [ ! -d "$install_dir/source/.git" ]; then
@@ -290,6 +297,7 @@ if [ "$service" = yes ] && [ ! -f "$install_dir/source/clients/source_service.py
   fail 'this checkout predates service support; stop CrewHub, update its source checkout, then rerun (see docs/install-macos-service.md)'
 fi
 python_bin=$install_dir/source/services/api/.venv/bin/python
+not_stopped="CrewHub must be stopped first, and that is not certain. Nothing was changed; $retry"
 # Darwin ownership: select the check supported by the installed parser. A
 # damaged or missing virtual environment must not skip the preflight.
 if [ "$os" = darwin ]; then
@@ -310,7 +318,7 @@ if [ "$os" = darwin ]; then
   fi
   # A zero-byte executable can return success under Bash. Require a positive
   # result from the actual socket probe and inspect the installed parser.
-  mac_probe=$("$python_bin" -I -B - "$install_dir" "$service" "$verify_service" <<'MAC_PROBE'
+  if ! mac_probe=$("$python_bin" -I -B - "$install_dir" "$service" "$verify_service" <<'MAC_PROBE'
 import errno, os, socket, subprocess, sys
 from pathlib import Path
 
@@ -352,7 +360,7 @@ def probe(root, requested, trace):
 if __name__ == "__main__":
     print(probe(Path(sys.argv[1]), sys.argv[2] == "yes", sys.argv[3] == "yes"))
 MAC_PROBE
-  )
+  ); then fail "$not_stopped"; fi
   case "$mac_probe" in
     'crewhub-socket-ok ownership') verify_service=yes ;;
     'crewhub-socket-ok legacy'|'crewhub-socket-ok foreground') verify_service=no ;;
@@ -363,14 +371,14 @@ if [ "$os" = darwin ] && [ "$verify_service" = yes ]; then
   [ -f "$install_dir/source/clients/source_service.py" ] || fail 'cannot verify service ownership with this checkout'
   preflight=$python_bin
   if [ ! -x "$preflight" ]; then preflight=/usr/bin/python3; fi
-  ownership_proof=$(
+  if ! ownership_proof=$(
   "$preflight" -E -s -B "$install_dir/source/clients/source_runtime.py" --root "$install_dir" service check-stopped --check-ownership
-  )
+  ); then fail "$not_stopped"; fi
   [ "$ownership_proof" = crewhub-ownership-ok ] || fail 'Repair the installed Python interpreter and retry the ownership check.'
 else
 # Retain the preflight that validates the plist and refuses a loaded job.
 if [ "$os" = darwin ] && [ -x "$python_bin" ] && [ -f "$install_dir/source/clients/source_service.py" ]; then
-  "$python_bin" "$install_dir/source/clients/source_runtime.py" --root "$install_dir" service check-stopped
+  "$python_bin" "$install_dir/source/clients/source_runtime.py" --root "$install_dir" service check-stopped || fail "$not_stopped"
 fi
 fi # Darwin ownership
 # Darwin already probed this socket with the selected interpreter.
@@ -387,7 +395,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
             sys.exit("crewhub: cannot check whether this install is running; stop the server and check its socket before retrying")
     else:
         sys.exit("crewhub: this install is running; stop it with Ctrl+C before reinstalling")
-' "$install_dir/run/api"
+' "$install_dir/run/api" || fail "$not_stopped"
 elif [ -e "$install_dir/run/api" ]; then
   fail 'cannot check the existing socket without the installed Python; stop the server before repairing this install'
 fi
@@ -414,20 +422,18 @@ else
   esac
   [[ $uv_sha256 =~ ^[0-9a-f]{64}$ ]] || fail "missing pinned SHA-256 for uv $uv_version ($target); install uv first"
   archive=uv-$target.tar.gz
-  ( cd "$downloads"
-    fetch "$github_base/astral-sh/uv/releases/download/$uv_version/$archive" "$archive"
-    printf '%s  %s\n' "$uv_sha256" "$archive" > selected.sha256
-    verify_archive
-    tar -xzf "$archive" "uv-$target/uv"
-    mv "uv-$target/uv" "$install_dir/tools/uv"
-  )
+  fetch "$github_base/astral-sh/uv/releases/download/$uv_version/$archive" "$downloads/$archive"
+  printf '%s  %s\n' "$uv_sha256" "$archive" > "$downloads/selected.sha256" || fail "cannot write the checksum of uv; $retry"
+  ( cd "$downloads" && verify_archive ) || fail "the download of uv does not have the right checksum and was not used; $retry"
+  ( cd "$downloads" && tar -xzf "$archive" "uv-$target/uv" ) || fail "cannot unpack uv; $retry"
+  mv "$downloads/uv-$target/uv" "$install_dir/tools/uv" || fail "cannot put uv in place; $retry"
   uv_bin=$install_dir/tools/uv
 fi
 export UV_CACHE_DIR="$install_dir/tools/uv-cache"
 export UV_PYTHON_INSTALL_DIR="$install_dir/tools/python"
 # CL-915: source/ can already be the new version. A start sees that when the launcher names the
 # installed commit; one of an older installer names none, so it is marked now.
-new=$(git -C "$install_dir/source" rev-parse HEAD)
+new=$(git -C "$install_dir/source" rev-parse HEAD) || fail "cannot read which version source/ holds; $retry"
 installed=
 existing= # an installation, also when its launcher is gone: the macOS service does not need it
 for path in crewhub source/services/api/.venv data/state/crewhub.db; do
@@ -448,17 +454,16 @@ if [ -f "$install_dir/source/services/api/src/crewhub_loops/plugins/check.py" ];
   check_dir=$downloads/check
   database=(--no-database)
   [ ! -e "$install_dir/data/state/crewhub.db" ] || database=(--db "$install_dir/data/state/crewhub.db")
-  mkdir "$check_dir"
+  no_check="cannot prepare the check of the plugins. The installed program and your data were not changed; $retry"
+  mkdir "$check_dir" || fail "$no_check"
   if [ -d "$install_dir/source/plugins" ]; then
     cp -RP "$install_dir/source/plugins" "$check_dir/plugins" || fail 'cannot copy the plugins to check them; see the line above. Nothing was changed'
   fi
-  (
-    cd "$install_dir/source/services/api"
-    export UV_PROJECT_ENVIRONMENT="$check_dir/.venv"
-    sync_args=(sync --quiet --locked --python 3.13 --no-dev --group build)
-    "$uv_bin" "${sync_args[@]}" --no-install-project --no-build
-    "$uv_bin" "${sync_args[@]}" --no-editable --no-build-isolation --reinstall-package crewhub-loops-api
-  )
+  sync_args=(sync --quiet --locked --python 3.13 --no-dev --group build)
+  ( cd "$install_dir/source/services/api" && UV_PROJECT_ENVIRONMENT="$check_dir/.venv" \
+    "$uv_bin" "${sync_args[@]}" --no-install-project --no-build ) || fail "$no_check"
+  ( cd "$install_dir/source/services/api" && UV_PROJECT_ENVIRONMENT="$check_dir/.venv" \
+    "$uv_bin" "${sync_args[@]}" --no-editable --no-build-isolation --reinstall-package crewhub-loops-api ) || fail "$no_check"
   # An older version, when you go back to it, does not know the question about the database.
   look=()
   if grep -q -- --before-build "$install_dir/source/services/api/src/crewhub_loops/plugins/check.py"; then
@@ -521,13 +526,11 @@ if ! node_ok; then
     darwin-arm64) node_sha256=bed7eea5325e1108f32ce5228ddd6a5f0f08a499ee42aa7442aea583702f6057 ;;
   esac
   [[ $node_sha256 =~ ^[0-9a-f]{64}$ ]] || fail 'missing pinned Node SHA-256'
-  ( cd "$downloads"
-    printf '%s  %s\n' "$node_sha256" "$archive" > selected.sha256
-    verify_archive
-    tar -xzf "$archive"
-    rm -rf "$install_dir/tools/node"
-    mv "node-v${node_version}-${os}-${arch}" "$install_dir/tools/node"
-  )
+  printf '%s  %s\n' "$node_sha256" "$archive" > "$downloads/selected.sha256" || fail "cannot write the checksum of Node.js; $retry"
+  ( cd "$downloads" && verify_archive ) || fail "the download of Node.js does not have the right checksum and was not used; $retry"
+  ( cd "$downloads" && tar -xzf "$archive" ) || fail "cannot unpack Node.js; $retry"
+  rm -rf "$install_dir/tools/node" || fail "cannot remove the old Node.js in tools/node; $retry"
+  mv "$downloads/node-v${node_version}-${os}-${arch}" "$install_dir/tools/node" || fail "cannot put Node.js in place; $retry"
   # The earlier probe may have cached an older system Node before this directory existed.
   hash -r
   node_ok || fail 'Node could not run; install a supported Node.js runtime and rerun'
@@ -537,8 +540,8 @@ fi
 while IFS= read -r npm_setting; do unset "$npm_setting"; done < <(compgen -v | LC_ALL=C grep -i '^npm_config_')
 export npm_config_cache="$install_dir/tools/npm-cache"
 export npm_config_registry=https://registry.npmjs.org
-: > "$downloads/npm-userconfig"
-: > "$downloads/npm-globalconfig"
+: > "$downloads/npm-userconfig" || fail "cannot write the settings of npm; $retry"
+: > "$downloads/npm-globalconfig" || fail "cannot write the settings of npm; $retry"
 export npm_config_userconfig="$downloads/npm-userconfig"
 export npm_config_globalconfig="$downloads/npm-globalconfig"
 export npm_config_audit=false
@@ -549,17 +552,21 @@ if [ -n "$existing" ]; then # also for a rerun of the same commit
   write_launcher unfinished
   unfinished=yes
 fi
-(
-  cd "$install_dir/source/services/api"
-  # Install wheels first, including the build backend from uv.lock.
-  sync_args=(sync --locked --python 3.13 --no-dev --group build)
-  "$uv_bin" "${sync_args[@]}" --no-install-project --no-build
-  # A source update can leave pyproject.toml unchanged. Rebuild the local wheel.
-  "$uv_bin" "${sync_args[@]}" --no-editable --no-build-isolation --reinstall-package crewhub-loops-api
-)
-( cd "$install_dir/source/apps/web"; npm ci --ignore-scripts --no-audit --no-fund; npm run build )
+# CL-919: which commit the program itself is, for `start --after-backup` (source_errors.installed_commit).
+rm -f "$install_dir/source/services/api/.venv/crewhub-commit" || fail "cannot remove the old commit of the program; $retry"
+# Install wheels first, including the build backend from uv.lock.
+sync_args=(sync --locked --python 3.13 --no-dev --group build)
+( cd "$install_dir/source/services/api" &&
+  "$uv_bin" "${sync_args[@]}" --no-install-project --no-build ) || fail "cannot install the Python packages (uv sync); $retry"
+# A source update can leave pyproject.toml unchanged. Rebuild the local wheel.
+( cd "$install_dir/source/services/api" &&
+  "$uv_bin" "${sync_args[@]}" --no-editable --no-build-isolation --reinstall-package crewhub-loops-api ) || fail "cannot build and install the server (uv sync); $retry"
+printf '%s\n' "$new" > "$install_dir/source/services/api/.venv/crewhub-commit" || fail "cannot write down the commit of the program; $retry"
+( cd "$install_dir/source/apps/web" && npm ci --ignore-scripts --no-audit --no-fund ) || fail "cannot install the packages of the web app (npm ci); $retry"
+( cd "$install_dir/source/apps/web" && npm run build ) || fail "cannot build the web app (npm run build); $retry"
 python_bin=$install_dir/source/services/api/.venv/bin/python
-"$python_bin" "$install_dir/source/clients/source_runtime.py" --root "$install_dir" init --owner "$owner" --port "$port"
+"$python_bin" "$install_dir/source/clients/source_runtime.py" --root "$install_dir" init --owner "$owner" --port "$port" ||
+  fail "cannot save the settings in config.json; $retry"
 to_disk # all of the new version, before the launcher says so
 write_launcher "$new"
 unfinished=

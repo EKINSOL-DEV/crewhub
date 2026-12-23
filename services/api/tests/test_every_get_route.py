@@ -26,7 +26,10 @@ from crewhub_loops.domain.agent_validation import agent_home
 from crewhub_loops.domain.write_journal import net_changes
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import now_iso
+from full_schema import full_schema  # noqa: F401  (a fixture)
 from owner_id import OWNER_ID
+
+pytestmark = pytest.mark.usefixtures("full_schema")
 
 
 def plain_doc(text: str) -> dict[str, object]:

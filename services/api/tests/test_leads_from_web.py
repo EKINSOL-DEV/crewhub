@@ -6,21 +6,20 @@ project cannot be started from the web; and a server on files authority is refus
 
 from collections.abc import Iterator
 from datetime import timedelta
-from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from crewhub_loops.api.main import create_app
 from crewhub_loops.auth.agents import fingerprint_of, key_digest
 from crewhub_loops.auth.hosts import HostKeys, host_key_digest
 from crewhub_loops.auth.service import SESSION_COOKIE, token_hash
 from crewhub_loops.domain import project_starts
-from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import now_iso, to_iso, utcnow
 from other_host import record_other_host
 from owner_id import OWNER_ID
+from shared_app import served, shared_app
 
 KEY_A, KEY_B = "chh_" + "E" * 43, "chh_" + "F" * 43
 AGENT_KEY = "chl_" + "b" * 43
@@ -128,16 +127,15 @@ class World:
 
 
 @pytest.fixture
-def world(tmp_path: Path) -> Iterator[World]:
-    settings = Settings(
-        state_dir=tmp_path,
-        db_path=Path(":memory:"),
-        uploads_dir=tmp_path / "u",
-        config_dir=Path(__file__).resolve().parents[3] / "config",
-        watchdog_mode="off",
-    )
-    with TestClient(create_app(settings), base_url="http://localhost") as client:
-        yield World(client, settings.public_url)
+def app(real_door: object, monkeypatch: pytest.MonkeyPatch) -> Iterator[FastAPI]:
+    """One app for the module (tests/shared_app.py): before every test its database is put back."""
+    yield from shared_app(real_door, monkeypatch)
+
+
+@pytest.fixture
+def world(app: FastAPI) -> Iterator[World]:
+    with served(app) as client:
+        yield World(client, app.state.chl.settings.public_url)
 
 
 def test_the_owners_click_makes_the_project_and_its_lead_for_one_computer_and_a_repo_start_waits_for_its_clone(

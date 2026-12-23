@@ -55,6 +55,9 @@ class RuntimeTests(unittest.TestCase):
         step = patch.object(runtime, "migrate_first")  # CL-926: a program of its own
         step.start()
         self.addCleanup(step.stop)
+        own = patch.object(runtime, "OWN", self.root / "source")  # not this repository
+        own.start()
+        self.addCleanup(own.stop)
         self.call("init", "--owner", "test-owner", "--port", "18765")
 
     def call(self, *args):
@@ -90,6 +93,28 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(env["CHL_PUBLIC_URL"], env["CHL_ALLOWED_ORIGINS"])
         self.assertEqual(env["CHL_COOKIE_SECURE"], "false")
         self.assertEqual(env["TERM"], "xterm")
+
+    def test_a_version_keeps_its_own_folder_when_the_link_moves(self):
+        """CL-919, CL-926: `source` is a link; our plugins never come from another version."""
+        for name in ("a", "b"):
+            clients = self.root / "versions" / name / "clients"
+            clients.mkdir(parents=True)
+            shutil.copy(REPO / "clients/source_runtime.py", clients)
+            python = clients.parent / "services/api/.venv/bin/python"
+            python.parent.mkdir(parents=True)
+            python.touch()
+        (self.root / "source").symlink_to("versions/a")
+        spec = importlib.util.spec_from_file_location(
+            "linked_runtime", self.root / "source/clients/source_runtime.py"
+        )
+        linked = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(linked)
+        (self.root / "source").unlink()
+        (self.root / "source").symlink_to("versions/b")
+        env, own = linked.environment(self.root, "test-owner", 18765), self.root / "versions/a"
+        self.assertEqual(env["CHL_PLUGINS_DIR"], str(own / "plugins"))
+        self.assertEqual(env["CHL_WEB_DIR"], str(own / "apps/web/dist"))
+        self.assertEqual(linked.program_python(), str(own / "services/api/.venv/bin/python"))
 
     def test_macos_images_use_memory_watchdog(self):
         for platform_name, expected in (("darwin", "true"), ("linux", "false")):
@@ -379,6 +404,42 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn("not a database. Nothing", self.outcome("start", "--after-backup"))
         self.assertEqual(list((self.root / "data").glob(".copy-in-progress*")), [])
         self.assertEqual(list((self.root / "data").glob("crewhub-before-*")), [])
+
+    def test_an_old_program_never_runs_the_new_migration_of_a_plugin(self):
+        """CL-919. Halfway an update `source/plugins` is new already, the program may be old."""
+        self.built_web()
+        old, new = "1" * 40, "2" * 40
+        database = self.root / "data/state/crewhub.db"
+        database.parent.mkdir(parents=True)
+        with contextlib.closing(sqlite3.connect(database)) as db:
+            db.execute("CREATE TABLE plugin_schema (plugin_id TEXT, version INTEGER)")
+            db.execute("INSERT INTO plugin_schema VALUES ('git', 1)")
+            db.commit()
+        migrations = self.root / "source/plugins/git/migrations"
+        migrations.mkdir(parents=True)
+        (migrations / "001_first.sql").touch()
+        note = self.root / "source/services/api/.venv/crewhub-commit"
+        note.parent.mkdir(parents=True)
+        copied = self.enterContext(patch.object(runtime, "copy_database"))
+        start = ["start", "--after-backup"]
+        self.half_updated(f"# installed: {old}", new)
+        self.assertEqual(self.outcome(*start), "ran")  # nothing new for the plugin
+        copied.reset_mock()
+        (migrations / "002_more.sql").touch()
+        for line, program in ((old, old), ("unfinished", old), ("unfinished", None)):
+            self.half_updated(f"# installed: {line}", new)
+            note.write_text(program) if program else note.unlink()
+            said = self.outcome(*start)
+            self.assertIn("for the newer one: git. Nothing was started", said)
+            self.assertIn(f"install-source.sh --dir {self.root}\n", said)
+            self.assertIn(f"checkout {old}" if line == old else "reflog", said)
+        copied.assert_not_called()
+        note.write_text(new)  # the program is the new one, only the web app was not built yet
+        self.assertEqual(self.outcome(*start), "ran")
+        note.unlink()
+        (migrations / "002_more.sql").unlink()  # gone back with Git
+        self.half_updated("# installed: unfinished", old)
+        self.assertEqual(self.outcome(*start), "ran")
 
     def test_the_copy_does_not_wait_for_ever_for_a_locked_database(self):
         path = REPO / "services/api/src/crewhub_loops/checked_copy.py"
@@ -800,7 +861,7 @@ elif tool == 'curl':
                 self.log.unlink(missing_ok=True)
                 self.env["TEST_FAIL_UV_STEP"] = step
                 result = self.run_install()
-                self.assertEqual(result.returncode, 15, result.stderr)
+                self.assertEqual(result.returncode, 1, result.stderr)
                 tools = [call[0] for call in self.calls()]
                 self.assertEqual(tools.count("uv"), count)
                 self.assertNotIn("npm", tools)
@@ -973,7 +1034,7 @@ else:
         self.assertIn("After the checkout, do this instead", said)
         self.env["TEST_FAIL_UV_STEP"] = "--no-editable"  # it cannot even be asked: no network
         failed = self.run_install()
-        self.assertEqual(failed.returncode, 15, failed.stderr)
+        self.assertEqual(failed.returncode, 1, failed.stderr)
         self.assertIn("nothing is changed yet", failed.stdout)
         self.assertIn("the update is not finished", failed.stderr)
         self.assertEqual(self.installed(), old)
@@ -1032,6 +1093,12 @@ else:
         self.env["TEST_FAIL_BUILD"] = "1"
         self.assertNotEqual(self.run_install().returncode, 0)
         self.assertEqual(self.installed(), "unfinished")
+        note = self.install / "source/services/api/.venv/crewhub-commit"
+        self.assertEqual(note.read_text(), commit + "\n")  # the program is whole, the web is not
+        self.env["TEST_FAIL_UV_STEP"] = "--no-editable"
+        self.assertNotEqual(self.run_install().returncode, 0)
+        self.assertFalse(note.exists())
+        del self.env["TEST_FAIL_UV_STEP"]
         self.assertFalse((self.install / ".install-lock").exists())
         del self.env["TEST_FAIL_BUILD"]
         self.log.unlink()
@@ -1313,7 +1380,7 @@ class DarwinProbeTests(unittest.TestCase):
         self.assertIn("'crewhub-socket-ok legacy'|'crewhub-socket-ok foreground') verify_service=no", self.script)
         legacy = self.script.split("# Retain the preflight", 1)[1].split("fi # Darwin ownership", 1)[0]
         self.assertIn('"$python_bin" "$install_dir/source/clients/source_runtime.py" '
-                      '--root "$install_dir" service check-stopped\n', legacy)
+                      '--root "$install_dir" service check-stopped || fail', legacy)
         self.client.connect.side_effect = None
         with self.assertRaisesRegex(SystemExit, "service stop"):
             self.probe(self.root, True, True)
@@ -1408,7 +1475,7 @@ class PublicationTests(unittest.TestCase):
         original = before + move + common + legacy.split(b"\n", 1)[1] + build
         self.assertEqual(
             hashlib.sha256(original).hexdigest(),
-            "31510478abff23590fd23127da3b8c3155d19940fc365c208d3700c83803bd9a",
+            "330c7a3c8ea9ebb9676a1080064c77c4275941579909cdbc9805a7e2ba859dca",
         )
 
 

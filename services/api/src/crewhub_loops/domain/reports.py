@@ -829,7 +829,11 @@ def release_report_due(reader: Reader, *, now: datetime) -> bool:
 
 
 def retry_due_release_report(
-    db: Database, bus: Bus | None, *, target: report_input.ReportInput | None = None
+    db: Database,
+    bus: Bus | None,
+    *,
+    target: report_input.ReportInput | None = None,
+    stopping: Callable[[], bool] = lambda: False,
 ) -> bool:
     """Process at most one record due now. Recheck after acquiring the write lock
     because another writer may have acted or the clock may have moved back.
@@ -837,6 +841,9 @@ def retry_due_release_report(
     The same write transaction selects and resolves the record, so a second worker
     sees the new deadline or the completed report. No historical release is inferred
     to need a report. A disabled project must not block other projects in the queue.
+
+    `stopping`: waiting for the database can outlast the server. Once it says yes, no report
+    and no backoff is begun. The record stays due for the next start.
     """
     due = None
     try:
@@ -844,6 +851,8 @@ def retry_due_release_report(
             report_input.pending(db, target) as pending,
             write_tx(db, bus, after_commit=pending) as tx,
         ):
+            if stopping():
+                return False
             now = utcnow()
             due = tx.query_one(_DUE_RELEASE_REPORT, (to_iso(now),))
             if due is None:
@@ -864,7 +873,7 @@ def retry_due_release_report(
                     pending.capture(written)
             return True
     except Exception:
-        if due is not None:
+        if due is not None and not stopping():
             # A full rollback loses any in-transaction backoff. Yield the queue to
             # other projects, preserving the original exception if storage is down.
             with suppress(Exception):

@@ -20,7 +20,18 @@ import sys
 import time
 from pathlib import Path
 
-from source_errors import Refused, refuse_half_update, way_out
+from source_errors import Refused, refuse_half_update, refuse_newer_plugins, way_out
+
+# CL-926: the real folder of THIS version, settled once, at the start. `<root>/source` may be a link,
+# and an update can point it at another version while this one runs. Everything of the program comes
+# from here; what is printed for a person or kept in the macOS service file says `<root>/source`.
+OWN = Path(__file__).resolve().parents[1]
+
+
+def program_python() -> str:
+    """The Python of this version. Without one (stopping a service with the system's), our own."""
+    own = OWN / "services/api/.venv/bin/python"
+    return str(own) if own.exists() else sys.executable
 
 
 def valid_config(owner: str, port: int) -> None:
@@ -46,7 +57,6 @@ def environment(root: Path, owner: str, port: int) -> dict[str, str]:
         for key, value in os.environ.items()
         if not key.upper().startswith("CHL_")
     }
-    source = root / "source"
     origin = f"http://127.0.0.1:{port}"
     env.update(
         {
@@ -54,10 +64,10 @@ def environment(root: Path, owner: str, port: int) -> dict[str, str]:
             "CHL_STATE_DIR": str(root / "data/state"),
             "CHL_UPLOADS_DIR": str(root / "data/uploads"),
             "CHL_SOCKET_PATH": str(root / "run/api"),
-            "CHL_CONFIG_DIR": str(source / "config/generic"),
-            "CHL_PLUGINS_DIR": str(source / "plugins"),
-            "CHL_SKILLS_DIR": str(source / "skills"),
-            "CHL_WEB_DIR": str(source / "apps/web/dist"),
+            "CHL_CONFIG_DIR": str(OWN / "config/generic"),
+            "CHL_PLUGINS_DIR": str(OWN / "plugins"),
+            "CHL_SKILLS_DIR": str(OWN / "skills"),
+            "CHL_WEB_DIR": str(OWN / "apps/web/dist"),
             "CHL_AGENT_HOME": str(Path.home()),
             "CHL_HOST": "127.0.0.1",
             "CHL_PORT": str(port),
@@ -89,11 +99,11 @@ def read_config(path: Path) -> tuple[str, int]:
 
 def copy_database(root: Path, *, damaged: bool = False) -> None:
     """A checked copy of the database beside `data/state`, before a half update may change it.
-    The function comes from `source/`: the installed program can be incomplete now."""
+    The function comes from the source files: the installed program can be incomplete now."""
     database, folder = root / "data/state/crewhub.db", root / "data"
     if not database.exists():
         return
-    path = root / "source/services/api/src/crewhub_loops/checked_copy.py"
+    path = OWN / "services/api/src/crewhub_loops/checked_copy.py"
     spec = importlib.util.spec_from_file_location("checked_copy", path)
     checked_copy = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(checked_copy)
@@ -123,7 +133,7 @@ def copy_database(root: Path, *, damaged: bool = False) -> None:
 def migrate_first(env: dict[str, str], *, damaged: bool = False) -> None:
     """CL-926: copy and migrate the database in view, before anything else opens it, and on a Mac
     before the service is loaded: that start has 60 seconds. Nothing to migrate: it does nothing."""
-    argv = [sys.executable, "-m", "crewhub_loops.serve", "--migrate-only"]
+    argv = [program_python(), "-m", "crewhub_loops.serve", "--migrate-only"]
     argv += ["--migrate-damaged"] if damaged else []
     if subprocess.run(argv, env=env, check=False).returncode:
         raise Refused("nothing was started; the reason is above")
@@ -204,13 +214,14 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command in ("users", "setup-code"):
         migrate_first(env)
     if args.command == "users":
+        python = program_python()
         os.execve(
-            sys.executable,
-            [sys.executable, "-m", "crewhub_loops.auth.users_cli", *args.args],
+            python,
+            [python, "-m", "crewhub_loops.auth.users_cli", *args.args],
             env,
         )
     if args.command in ("start", "serve"):
-        if not (root / "source/apps/web/dist/index.html").is_file():
+        if not (OWN / "apps/web/dist/index.html").is_file():
             raise Refused("web build is missing; rerun the installer")
         # Fail before rotating the setup code or opening the database.
         try:
@@ -226,18 +237,19 @@ def main(argv: list[str] | None = None) -> int:
                 ) from exc
             raise Refused(f"cannot listen on 127.0.0.1:{port}: {exc.strerror}") from exc
         if after_backup:
+            refuse_newer_plugins(root)
             copy_database(root, damaged=args.migrate_damaged)
         elif args.command == "start":
             migrate_first(env, damaged=args.migrate_damaged)
     if args.command == "serve":
         # launchd redirects output to a log: never issue or print a setup code here.
         # The interactive installer/setup-code command issues it after readiness.
-        os.execve(sys.executable, [sys.executable, "-m", "crewhub_loops.serve"], env)
+        os.execve(program_python(), [program_python(), "-m", "crewhub_loops.serve"], env)
         return 0
     # The token CLI returns 3 once the first account exists. Keep the token off
     # files and URLs; write it to stdout (the caller may explicitly redirect it).
     result = subprocess.run(
-        [sys.executable, "-m", "crewhub_loops.auth.setup_token"],
+        [program_python(), "-m", "crewhub_loops.auth.setup_token"],
         env=env,
         capture_output=True,
         text=True,
@@ -261,7 +273,7 @@ def main(argv: list[str] | None = None) -> int:
         f"\nStarting CrewHub at http://127.0.0.1:{port}/ — wait for 'Application startup complete'."
     )
     print("Press Ctrl+C to stop; run this command again to restart.", flush=True)
-    os.execve(sys.executable, [sys.executable, "-m", "crewhub_loops.serve"], env)
+    os.execve(program_python(), [program_python(), "-m", "crewhub_loops.serve"], env)
     return 0
 
 

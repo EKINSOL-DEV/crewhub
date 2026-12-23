@@ -546,7 +546,7 @@ def api_address() -> str:
 
 
 SOCKET_WAIT_S = 20.0  # CL-205: how long a request waits for an API socket that is missing or refusing (a deploy recreates the API for a few seconds)
-ADMIN_SOCKET_WAIT_S = 6.0  # CL-601: the most an ADMIN call a person typed waits for a recreated socket (a deploy's gap is 0.5 to 2.2 s); `CREWHUB_SOCKET_WAIT_S` below it lowers it, 0 turns it off
+ADMIN_SOCKET_WAIT_S = 20.0  # CL-601, CL-917: the most an ADMIN call a person typed waits for a recreated socket (a deploy's gap is 0.5 to 2.2 s, and up to 17 s with an open write); `CREWHUB_SOCKET_WAIT_S` below it lowers it, 0 turns it off
 _sleep = time.sleep  # the two the wait uses, in one place so a test can drive the clock
 _now = time.monotonic
 
@@ -6743,7 +6743,7 @@ class AdminApi(Api):
             bearer=self._admin_key,  # CL-410: the one reader (no link anywhere, ONE link, 0400)
             headers=extra,
             labelled=False,
-            wait_cap_s=ADMIN_SOCKET_WAIT_S,  # CL-601: waits for a recreated socket like an agent call, but at most six seconds (a person is typing)
+            wait_cap_s=ADMIN_SOCKET_WAIT_S,  # CL-601: waits for a recreated socket like an agent call, with a ceiling of its own
         )
         self.message_id = message_id
         self.owner_ticket = owner_ticket

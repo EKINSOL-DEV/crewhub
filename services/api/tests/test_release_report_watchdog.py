@@ -259,6 +259,35 @@ def test_a_failed_tick_or_a_stop_during_the_probe_never_starts_a_retry(
     assert _pending(db, rid) == ("1.2.3", 0, to_iso(moment(60)))
 
 
+@pytest.mark.parametrize("where", ["waiting for the database", "a report that fails"])
+def test_a_stop_during_a_retry_begins_no_further_write_and_the_next_start_delivers(
+    pending: tuple[Database, str], monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    db, rid = pending
+    worker = Watchdog(db, Bus(), Settings.model_construct())
+    with monkeypatch.context() as stopped:
+        if where == "waiting for the database":
+
+            def waits(*args, **kwargs):
+                worker.close()
+                return write_tx(*args, **kwargs)
+
+            stopped.setattr(reports, "write_tx", waits)
+        else:
+
+            def fails(tx, facts):
+                worker.close()
+                raise RuntimeError
+
+            stopped.setattr(reports, "_write_publication", fails)
+        tick(worker, stopped, 120)
+    assert _pending(db, rid) == ("1.2.3", 0, to_iso(moment(60)))
+    assert not db.query("SELECT id FROM reports")
+    tick(Watchdog(db, Bus(), Settings.model_construct()), monkeypatch, 240)
+    assert _pending(db, rid) == (None, None, None)
+    assert len(db.query("SELECT id FROM reports")) == 1
+
+
 def test_neither_off_mode_nor_the_fast_task_loop_handles_reports(
     pending: tuple[Database, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

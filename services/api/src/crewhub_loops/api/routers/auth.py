@@ -1,7 +1,6 @@
 """Login, logout and the caller's own account (PLAN §2, §7)."""
 
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Annotated
 
@@ -33,6 +32,7 @@ from crewhub_loops.contracts.auth import (
 from crewhub_loops.domain import activity_seen, desktop_sharing
 from crewhub_loops.domain.agent_access import is_owner
 from crewhub_loops.domain.project_access import is_restricted
+from crewhub_loops.shutdown import process_pool
 
 MOUNT_ORDER = 10  # CL-592.1: where create_app mounts this router (today's order)
 ACCESS = {  # CL-592.1: routes this router opens to a key class (api/declare.py ACCESS_KINDS)
@@ -64,12 +64,8 @@ MAX_LOGIN_BODY_BYTES = 8 * 1024
 # untrusted attempts and one for attempts on a valid device cookie, so strangers cannot queue
 # ahead of a known device. Together they run at most MAX_CONCURRENT_VERIFIES verifies.
 TRUSTED_LOGIN_WORKERS = 1
-_LOGIN_POOL = ThreadPoolExecutor(
-    max_workers=MAX_CONCURRENT_VERIFIES - TRUSTED_LOGIN_WORKERS, thread_name_prefix="login"
-)
-_TRUSTED_POOL = ThreadPoolExecutor(
-    max_workers=TRUSTED_LOGIN_WORKERS, thread_name_prefix="login-device"
-)
+_LOGIN_POOL = process_pool(MAX_CONCURRENT_VERIFIES - TRUSTED_LOGIN_WORKERS, "login")
+_TRUSTED_POOL = process_pool(TRUSTED_LOGIN_WORKERS, "login-device")
 
 
 def auth_of(state: Annotated[AppState, Depends(get_state)]) -> AuthService:

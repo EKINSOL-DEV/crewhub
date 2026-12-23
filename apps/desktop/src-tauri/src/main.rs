@@ -4,7 +4,7 @@
 //! when `/api/health` answers, the window shows the API's own web app on `http://127.0.0.1:<port>` (same origin as in a browser). The window has NO Tauri
 //! capability (see capabilities/default.json): pages cannot call the app; the app only evaluates text into its OWN pages and navigates the window.
 //! A taken port is waited for up to 5 s (a probe every 250 ms: the holder is usually this app's own previous sidecar), then told and OFFERED a different one (menu); it is never changed silently. Single instance. Closing the window hides it; Quit stops the
-//! sidecar (SIGTERM, 5 s, SIGKILL, by pid). If the app itself is killed, the sidecar's parent-pid watchdog stops it.
+//! sidecar (SIGTERM, 15 s, SIGKILL, by pid). If the app itself is killed, the sidecar's parent-pid watchdog stops it.
 //!
 //! Development knobs (not settings): `CHL_SIDECAR_BIN` (the sidecar program), `CHL_APP_DATA` (the data folder). The lab's own knobs are in labknobs.rs,
 //! compiled in only with the feature `lab`.
@@ -167,7 +167,7 @@ fn stop_child_locked(app: &AppHandle, token: &stack::StackToken) {
 /// every `SIGNAL_RETRY` while the request is pending, so a quit refused during an update goes through when the update ends or fails; once the road is entered it stops asking.
 /// A signal ends the process at once (`_exit`) only when `QUIESCENT` is set: the copier, the helper, the jobs and the engine are stopped AND reaped and only the release of the instance lock is
 /// left, so a reopened app can never run beside something this one still runs. Before that a second signal changes nothing: the road goes on with its own bounds (the helper 1 s, the jobs
-/// `STOP_SUPERVISOR_S`, the engine 5 s, then SIGKILL).
+/// `STOP_SUPERVISOR_S`, the engine `STOP_SERVER_S`, then SIGKILL).
 static EXITING: AtomicBool = AtomicBool::new(false);
 static QUIESCENT: AtomicBool = AtomicBool::new(false);
 static SIGNALLED: AtomicBool = AtomicBool::new(false);
@@ -267,7 +267,7 @@ fn stop_children(app: &AppHandle, token: Option<&stack::StackToken>) {
     if let Some(mut child) = taken {
         match token {
             Some(token) => sidecar::stop(&mut child, token),
-            None => sidecar::stop_at_exit(&mut child, 5),
+            None => sidecar::stop_at_exit(&mut child, sidecar::STOP_SERVER_S),
         }
         note(&state.data, "sidecar stopped");
     }

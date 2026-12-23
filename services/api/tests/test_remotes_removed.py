@@ -33,8 +33,11 @@ from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import now_iso, to_iso, utcnow
+from full_schema import full_schema  # noqa: F401  (a fixture)
 from test_cli_logins import OWNER, RAW, REPO_CONFIG, make_login, project_and_new_lead
 from world_db import migrated, on_conn
+
+pytestmark = pytest.mark.usefixtures("full_schema")
 
 ROUTE_ACCESS = Path(__file__).resolve().parents[3] / "docs" / "route-access.txt"
 GONE = (

@@ -420,18 +420,22 @@ class ReaderReadLog:
             who = state.get("reader_log")
             if who is not None and not state.get("reader_paced"):  # past the pace: no row
                 route = getattr(scope.get("route"), "path", None) or "-"
-                await anyio.to_thread.run_sync(
-                    lambda: reader_log.record(
-                        scope["app"].state.chl.db,
-                        agent_id=who[0],
-                        fingerprint=who[1],
-                        method=scope["method"],
-                        route=route,
-                        project=state.get("reader_project"),
-                        status=status["code"],
-                        aggregate=who[2],
-                    )
+                db = scope["app"].state.chl.db
+                reader_log.record(  # in memory, here: no thread, so the stop cannot miss it
+                    db,
+                    agent_id=who[0],
+                    fingerprint=who[1],
+                    method=scope["method"],
+                    route=route,
+                    project=state.get("reader_project"),
+                    status=status["code"],
+                    aggregate=who[2],
                 )
+                if not who[2]:  # a viewer's counts are written once a minute
+                    try:
+                        await db.workers.run_sync(reader_log.flush, db)
+                    except WorkersClosedError:
+                        reader_log.warn_unflushed()
 
 
 class NoStore:

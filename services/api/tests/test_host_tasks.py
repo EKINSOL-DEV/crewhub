@@ -15,17 +15,16 @@ from fastapi.testclient import TestClient
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
-from crewhub_loops.api.main import create_app
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.auth.hosts import HostKeys, host_key_digest
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.loader import PluginRegistry, discover_plugins, read_manifest
-from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import now_iso
 from other_host import record_other_host
 from owner_id import OWNER_ID
 from sdk2_context import opened_sdk2_context
+from shared_app import served, shared_app
 
 ADMIN = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
 LEAD = Principal(
@@ -103,22 +102,23 @@ class World:
         return self.db.query_one("SELECT state FROM host_tasks WHERE id = ?", (task_id,))["state"]
 
 
-@pytest.fixture
-def world(tmp_path: Path) -> Iterator[World]:
+def door_settings(tmp_path: Path) -> dict[str, Any]:
     plugins = tmp_path / "plugins"
     make_plugin(plugins, "bbplug", {"hostTasks": [TASK]})
     make_plugin(plugins, "quiet", {})
-    settings = Settings(
-        state_dir=tmp_path,
-        db_path=Path(":memory:"),
-        uploads_dir=tmp_path / "u",
-        config_dir=ROOT / "config",
-        plugins_dir=plugins,
-        watchdog_mode="off",
-    )
-    app: FastAPI = create_app(settings)
-    with TestClient(app, base_url="http://localhost") as client:
-        yield World(client, settings.public_url)
+    return {"plugins_dir": plugins}
+
+
+@pytest.fixture
+def app(real_door: object, monkeypatch: pytest.MonkeyPatch) -> Iterator[FastAPI]:
+    """One app for the module (tests/shared_app.py): before every test its database is put back."""
+    yield from shared_app(real_door, monkeypatch)
+
+
+@pytest.fixture
+def world(app: FastAPI) -> Iterator[World]:
+    with served(app) as client:
+        yield World(client, app.state.chl.settings.public_url)
 
 
 def test_a_task_is_asked_read_once_and_answered_and_the_audit_holds_no_result(world: World) -> None:

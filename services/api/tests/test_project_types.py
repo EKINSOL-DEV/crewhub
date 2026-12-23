@@ -5,8 +5,10 @@ import logging
 import shutil
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from conftest import TEST_HOME, copy_tests_seed
@@ -19,6 +21,7 @@ from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import now_iso
 from migration_snapshot import restore_prefix
 from owner_id import OWNER_ID
+from shared_app import served, shared_app
 from world_db import migrated, on_conn
 
 REPO = Path(__file__).resolve().parents[3]
@@ -73,10 +76,7 @@ def test_a_type_with_a_missing_skill_is_left_out_and_a_bad_file_is_empty(
     assert read_project_types(config, SKILLS) == []
 
 
-@pytest.fixture
-def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
-    monkeypatch.setenv("CHL_AGENT_HOME", TEST_HOME)
-    config = tmp_path / "config"
+def make_config(config: Path) -> None:
     shutil.copytree(REPO / "config", config)
     copy_tests_seed(
         config
@@ -86,26 +86,69 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClie
     ).write_text(  # the starter templates stay the repo's own: the seed assigns these
         json.dumps({"types": [entry("development", "feature"), entry("marketing", "marketing")]})
     )
+
+
+def lanes_in_the_database(app: FastAPI) -> None:
+    # the database owns the lanes; the lead exists in the seed
+    with app.state.chl.db.write() as conn:
+        conn.execute(
+            "INSERT INTO meta (key, value, updated_at) VALUES ('lanes_authority', 'db', ?)"
+            " ON CONFLICT(key) DO UPDATE SET value = 'db'",
+            (now_iso(),),
+        )
+
+
+def files_of(config: Path) -> dict[str, tuple[int, int]]:
+    """Every file of a config folder, with its size and the time it was last written."""
+    stats = {str(p.relative_to(config)): p.stat() for p in config.rglob("*") if p.is_file()}
+    return {name: (stat.st_size, stat.st_mtime_ns) for name, stat in stats.items()}
+
+
+@pytest.fixture(scope="module", autouse=True)
+def shared_config(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+) -> tuple[Path, dict[str, tuple[int, int]]]:
+    """CL-923: the config folder of the module's one app, named to the door world as an absolute `DOOR_CONFIG`."""
+    config = tmp_path_factory.mktemp("project-types") / "config"
+    make_config(config)
+    request.module.DOOR_CONFIG = str(config)
+    return config, files_of(config)
+
+
+@pytest.fixture
+def client(
+    real_door: Any, monkeypatch: pytest.MonkeyPatch, shared_config: tuple[Path, dict]
+) -> Iterator[TestClient]:
+    """The module's one app (tests/shared_app.py): before every test its database is put back. Its config folder is NOT put back: a test that
+    changes a file of it fails here, and asks for `own_client` instead."""
+    config, before = shared_config
+    for app in shared_app(real_door, monkeypatch):
+        assert app.state.chl.settings.config_dir == config
+        app.dependency_overrides[current_principal] = lambda: ADMIN
+        lanes_in_the_database(app)
+        with served(app, headers={"origin": app.state.chl.settings.public_url}) as http:
+            yield http
+    assert files_of(config) == before, "a test changed the config folder the module shares"
+
+
+@pytest.fixture
+def own_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    """An app and a config folder of the test's own: for a test that writes in that folder."""
+    monkeypatch.setenv("CHL_AGENT_HOME", TEST_HOME)
+    config = tmp_path / "config"
+    make_config(config)
     settings = Settings(
         state_dir=tmp_path, db_path=Path(":memory:"), uploads_dir=tmp_path / "uploads",
         config_dir=config, watchdog_mode="off",
     )  # fmt: skip
     app = create_app(settings)
     app.dependency_overrides[current_principal] = lambda: ADMIN
-    http = TestClient(app, base_url="http://localhost", headers={"origin": settings.public_url})
-    http.__enter__()
-    with (
-        app.state.chl.db.write() as conn
-    ):  # the database owns the lanes; the lead exists in the seed
-        conn.execute(
-            "INSERT INTO meta (key, value, updated_at) VALUES ('lanes_authority', 'db', ?)"
-            " ON CONFLICT(key) DO UPDATE SET value = 'db'",
-            (now_iso(),),
-        )
-    yield http
-    http.__exit__(
-        None, None, None
-    )  # the app's lifespan ends: no plugin timer of it outlives the test
+    # leaving the block ends the app's lifespan: no plugin timer of it outlives the test
+    with TestClient(
+        app, base_url="http://localhost", headers={"origin": settings.public_url}
+    ) as http:
+        lanes_in_the_database(app)
+        yield http
 
 
 def test_the_route_answers_the_list_and_a_project_takes_sets_and_clears_a_type(
@@ -732,9 +775,10 @@ def test_a_local_edit_between_the_preview_and_the_apply_is_a_409_even_while_it_i
 
 
 def test_a_copy_never_takes_a_built_in_id_or_a_name_the_file_brings_and_never_touches_a_built_in(
-    client: TestClient,
+    own_client: TestClient,
 ) -> None:
     """The outside review P1b and P2 on #806: copy names avoid every built-in id and every incoming name; a type whose template clashes is a clash."""
+    client = own_client  # it adds a built-in type to the config file
     config = client.app.state.chl.settings.config_dir  # type: ignore[attr-defined]
     listed = json.loads((config / "project-types.json").read_text())
     listed["types"].append(

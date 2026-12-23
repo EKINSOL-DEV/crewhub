@@ -13,6 +13,7 @@ needs a real folder sets the variable itself, after the fixture. `test_child_env
 `Settings` has its variable here (a new one fails that test until it is covered)."""
 
 import errno
+import functools
 from pathlib import Path
 
 import pytest
@@ -148,6 +149,15 @@ def unwritable_root(base: Path) -> Path:
     )
 
 
+@functools.lru_cache(maxsize=1)
+def _safe_values(root: Path, paths: tuple[tuple[str, str], ...]) -> tuple[tuple[str, str], ...]:
+    """CL-923: the value of every name under this root, as text. Only the last root is kept: nearly every test asks for its worker's never-made folder."""
+    return (
+        *((name, str(root / relative)) for name, relative in paths),
+        ("HOME", str(private_home(root))),
+    )
+
+
 def set_safe_defaults(
     monkeypatch: pytest.MonkeyPatch, root: Path, *, make_home: bool = True
 ) -> dict[str, str]:
@@ -155,11 +165,9 @@ def set_safe_defaults(
     folder strictly under it, so a missing one is a different answer), and remove the mode switches; returns what was set. Everything that is relative to HOME (the backup
     client's config and state, the Claude and Codex configuration and skill installs, the host client's `~/.local` folders, `lane-watch`'s `~` spool) follows it.
     `make_home=False` (CL-836: the autouse defaults under `unwritable_root`) points HOME at the same place and makes nothing."""
-    set_to = {name: str(root / relative) for name, relative in SAFE_PATHS.items()}
-    home = private_home(root)
+    set_to = dict(_safe_values(root, tuple(SAFE_PATHS.items())))
     if make_home:
-        home.mkdir(exist_ok=True)
-    set_to["HOME"] = str(home)
+        private_home(root).mkdir(exist_ok=True)
     for name, value in set_to.items():
         monkeypatch.setenv(name, value)
     for name in (*MODE_SWITCHES, *UNSET):

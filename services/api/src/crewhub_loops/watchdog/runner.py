@@ -200,7 +200,7 @@ class Watchdog:
             return
         try:
             if reports.release_report_due(self._db, now=moment) and not self._stop.is_set():
-                reports.retry_due_release_report(self._db, self._bus)
+                reports.retry_due_release_report(self._db, self._bus, stopping=self._stop.is_set)
         except Exception as exc:
             if isinstance(exc, sqlite3.ProgrammingError):
                 # A bad binding in recovery must not stop unrelated work on an open database.

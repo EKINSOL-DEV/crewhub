@@ -6,7 +6,8 @@ outside the database is put back before and after each test by `as_built`, or fa
 first use (the stream limiter) are removed; a change of the settings or of the routes fails. `test_cli_logins.py` proves the reset.
 
 NOT put back: the counters a service keeps in process memory for the life of the app, for example `CliLogins._touched` (when a login was last
-seen), the event bus's counters and the permission observer's counters. They carry over from one test to the next, so no test may assert on
+seen) and the same time of an agent's key and a computer's key (written once, so only the first test that uses the key writes it), the event
+bus's counters and the permission observer's counters. They carry over from one test to the next, so no test may assert on
 them through the shared app: a test that needs one builds its own app.
 
 The baseline (what the app was as built) and the world's portal are kept ON the app (`app.state`), so they live and die with it.

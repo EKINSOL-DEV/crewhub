@@ -98,8 +98,10 @@ if [ -n "${CHL_API_TEST_WORKERS+set}" ]; then
     *) api_workers=$CHL_API_TEST_WORKERS; api_workers_note="$api_workers_note, override CHL_API_TEST_WORKERS=$CHL_API_TEST_WORKERS" ;;
   esac
 fi
+# CL-923: pytest's output is also kept in a file, for the time line at the end. pipefail: the step still fails when pytest does.
+api_out=$TMPDIR/api-tests.out
 if [ "$api_workers_ok" -eq 1 ]; then
-  run "api: tests (in memory, $api_workers workers $api_workers_note, loadfile)" bash -c "cd $API && $UV run pytest -q $pytest_report -p no:cacheprovider -o write_journal_strict=full -o \"write_sites_seen=\$TMPDIR/write-sites-seen.json\" -n $api_workers --dist loadfile tests"
+  run "api: tests (in memory, $api_workers workers $api_workers_note, loadfile)" bash -c "set -o pipefail; cd $API && $UV run pytest -q $pytest_report -p no:cacheprovider -o write_journal_strict=full -o \"write_sites_seen=\$TMPDIR/write-sites-seen.json\" -n $api_workers --dist loadfile tests | tee \"\$TMPDIR/api-tests.out\""
 else
   step "api: tests (in memory, loadfile)"
   echo "refused: CHL_API_TEST_WORKERS must be a positive integer (unset it to pick the workers from the core count)"
@@ -500,6 +502,22 @@ report_public_skip infra/release-job/Dockerfile "release job base image pin chec
 python3 scripts/check_dockerfile_pins.py || mark "images: a base image is not pinned by digest"
 
 printf '\ndone in %ss (tests: only the in-memory API set, a fresh start 6/10)\n' "$(( $(date +%s) - t_start ))"
+# CL-923: how long the API tests took, by pytest's own count, beside the project's limit. A warning only: it never makes the check red. The limit is judged with the check's own
+# 4 workers only; with another count, or in CI (a slower machine), the line gives the numbers alone.
+api_limit=30
+api_line=$({ grep -oE '[0-9]+ passed.* in [0-9]+(\.[0-9]+)?s' "$api_out" | tail -n 1; } 2>/dev/null) || api_line=
+api_count=${api_line%% passed*}
+api_time=${api_line##* in }
+api_time=${api_time%%s*}
+if [ -z "$api_line" ]; then
+  echo "API tests: the time could not be read"
+elif [ "$api_workers" != 4 ] || [ -n "${CHL_API_TEST_WORKERS+set}" ] || [ -n "${CI:-}" ]; then
+  echo "API tests: $api_count passed in $api_time s with $api_workers workers (the limit of $api_limit s is for 4 workers outside CI)"
+elif [ "${api_time%%.*}" -ge "$api_limit" ]; then
+  printf '\033[33mWARNING\033[0m: API tests: %s passed in %s s; the limit is under %s s. Other work on this machine also makes them slower. This does not fail the check.\n' "$api_count" "$api_time" "$api_limit"
+else
+  echo "API tests: $api_count passed in $api_time s (limit $api_limit s)"
+fi
 if [ -s "$failed_file" ] || [ "$mark_lost" -ne 0 ]; then
   printf '\nfailed steps:\n'
   { sed 's/^/  - /' "$failed_file"; } 2>/dev/null || echo "  - the list of failed steps could not be read"

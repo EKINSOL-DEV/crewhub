@@ -281,6 +281,11 @@ If that prints nothing, `crewhub` itself is the broken part. This does the same 
   --root ~/.local/share/crewhub-source start --after-backup
 ```
 
+If the program is still the old version and a plugin in `source/` brings a new migration, this
+start refuses and changes nothing: the old program never changes your database for a newer plugin.
+The message names the plugin, and says how to go on or how to go back. Going back works without
+a network.
+
 The start can still fail, because the program itself may be incomplete. If it starts, the
 database can become the new version, and you may see the old web app until the installer
 has run. The message names the copy: `data/crewhub-before-<date>.db`. It holds the
