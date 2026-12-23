@@ -5,7 +5,7 @@
     2
   ],
   "status": {
-    "called": "the server reaches this hook; while the hook API is in observe mode it records the call and runs no plugin code",
-    "declared_only": "the hook is declared and the server does not call it yet; a registration is accepted only where its own description says the hook is open to plugins (on_state_changed is; the watchdog decision hooks are not, and a plugin that registers one is refused)"
+    "called": "the server runs the function a plugin registered for this hook",
+    "declared_only": "the hook is declared and the server runs no plugin code for it yet"
   }
 }
