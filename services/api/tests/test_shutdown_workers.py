@@ -4,7 +4,7 @@ import asyncio
 import inspect
 import sqlite3
 from concurrent.futures import Future
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import closing, nullcontext
 from contextvars import copy_context
 from functools import partial
 from types import SimpleNamespace, coroutine
@@ -436,43 +436,13 @@ def test_interrupted_daemon_start_disarms_a_late_writer(db, monkeypatch):
 def batch(monkeypatch):
     pending = {("agent", "sample", "GET", "route", 200, "minute"): [3, "project"]}
     monkeypatch.setattr(reader_log, "_counts", pending)
-    monkeypatch.setattr(reader_log, "_writing", {})
+    monkeypatch.setattr(reader_log, "_rows", [])
+    monkeypatch.setattr(reader_log, "_writing", 0)
     monkeypatch.setattr(reader_log, "_timer", Mock())
     monkeypatch.setattr(reader_log, "_flushed_at", 0)
     monkeypatch.setattr(reader_log, "_pruned_at", 0)
     monkeypatch.setattr(reader_log, "time", SimpleNamespace(monotonic=lambda: 60))
     return pending
-
-
-def test_shutdown_sees_the_hits_taken_by_the_timer_before_the_write(db, batch, monkeypatch, caplog):
-    conn = Mock()
-
-    @contextmanager
-    def write():
-        assert not batch
-        still_in_use(db)
-        yield conn
-
-    monkeypatch.setattr(db, "write", write)
-    reader_log.flush(db)
-    assert "3 pending hits" in caplog.text
-    assert "project" not in caplog.text
-    assert conn.executemany.call_args.args[1][0][-1] == 3
-    assert not reader_log._writing
-    closes(db)
-
-
-def test_late_timer_leaves_the_batch_to_the_shutdown_coordinator(db, batch, monkeypatch):
-    conn = Mock()
-    monkeypatch.setattr(db, "write", lambda: nullcontext(conn))
-    assert db.workers.seal_if_idle()
-    reader_log.flush(db)
-    assert batch
-    conn.executemany.assert_not_called()
-    main._finish_database(db, ShutdownClock(now=lambda: 0, deadline=2), safe=True)
-    assert not batch
-    reader_log.flush(db)
-    conn.executemany.assert_called_once()
 
 
 @pytest.fixture
@@ -489,23 +459,120 @@ def reads(db):
     return lambda: [row["hits"] for row in db.query("SELECT hits FROM reader_reads")]
 
 
-def stop_in_time(db):
-    main._finish_database(db, ShutdownClock(now=lambda: 0, deadline=2), safe=True)
+def stop_in_time(db, *, safe=True):
+    main._finish_database(db, ShutdownClock(now=lambda: 0, deadline=2), safe=safe)
 
 
-def test_stop_writes_the_viewer_hits_while_a_job_keeps_the_database(db, batch, reads, caplog):
-    finish = db.workers.reserve()
-    stop_in_time(db)
+UNSURE = "Shutdown could not confirm the final read log write (3 reads)"
+LEFT_OPEN = "Database left open at shutdown because a worker may still be using it"
+
+
+def test_stop_says_which_reads_an_open_transaction_still_holds(
+    db, batch, reads, monkeypatch, caplog
+):
+    insert = reader_log._insert
+
+    def stop_before_the_commit(*args):
+        insert(*args)
+        assert not batch
+        stop_in_time(db)
+
+    monkeypatch.setattr(reader_log, "_insert", stop_before_the_commit)
+    reader_log.flush(db)
+    assert caplog.messages == [UNSURE, LEFT_OPEN]
     assert reads() == [3]
-    assert caplog.messages == [
-        "Database left open at shutdown because a worker may still be using it"
-    ]
+
+
+def test_a_stored_batch_is_never_reported_once_the_database_is_free(db, batch, reads, monkeypatch):
+    # CL-922: the mark used to outlive the commit, so a stop in between warned about stored rows.
+    seen = []
+    release = type(db.lock).release
+
+    def spy(lock):
+        if not batch:
+            seen.append((lock._block.active, reader_log._writing))
+        release(lock)
+
+    monkeypatch.setattr(type(db.lock), "release", spy)
+    reader_log.flush(db)
+    # The write block leaves the lock first, then the outer hold: that one frees the database.
+    assert seen[-1] == (None, 0)
+    monkeypatch.undo()
+    assert reads() == [3]
+
+
+def test_reads_kept_out_by_a_late_write_are_stored_before_the_process_ends(db, batch, reads):
+    clock = ShutdownClock(now=lambda: 0, deadline=2)
+    with db.write():  # still open when the stop wants to write
+        main._finish_database(db, clock, safe=True)
+        assert not clock.hold_database(0)
+    assert reads() == []
+    assert clock.hold_database(0)
+    assert reads() == [3]
+
+
+def test_late_timer_leaves_the_batch_to_the_shutdown_coordinator(db, batch, reads):
+    assert db.workers.seal_if_idle()
+    reader_log.flush(db)
+    assert batch
+    assert reads() == []
+
+
+@pytest.mark.parametrize("busy", ["job", "worker that did not stop"])
+def test_stop_writes_the_reads_while_something_keeps_the_database(db, batch, reads, caplog, busy):
+    finish = db.workers.reserve() if busy == "job" else Mock()
+    stop_in_time(db, safe=busy == "job")
+    assert reads() == [3]
+    assert caplog.messages == [LEFT_OPEN]
     assert db.pragma("busy_timeout") == 5000
     reader_log.flush(db)  # a timer that comes late
     with db.write() as conn:  # the job goes on
         conn.execute("INSERT INTO reader_reads (hits) VALUES (1)")
     finish()
     assert reads() == [3, 1]
+
+
+@pytest.mark.parametrize("moment", ["queued", "cancelled"])
+def test_stop_writes_a_read_whose_own_write_never_ran(db, batch, reads, monkeypatch, moment):
+    """The answer is out, the thread that stores its log line has not started."""
+    batch.clear()
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200})
+
+    monkeypatch.setattr(shutdown.anyio.to_thread, "run_sync", handoff)
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/api/tickets",
+        "app": SimpleNamespace(state=SimpleNamespace(chl=SimpleNamespace(db=db))),
+        "state": {"reader_log": ("agent", "f" * 12, False)},
+    }
+    step = security.ReaderReadLog(app)(scope, AsyncMock(), AsyncMock())
+    step.send(None)
+    if moment == "cancelled":
+        with pytest.raises(asyncio.CancelledError):
+            step.throw(asyncio.CancelledError())
+    stop_in_time(db)
+    if moment == "queued":
+        assert [row["status"] for row in db.query("SELECT status FROM reader_reads")] == [200]
+        step.close()
+    assert not reader_log._rows
+
+
+def test_a_read_waits_for_the_next_write_when_the_database_refuses_one(
+    db, batch, reads, monkeypatch
+):
+    with monkeypatch.context() as busy:
+        busy.setattr(db, "write", Mock(side_effect=sqlite3.OperationalError("database is locked")))
+        reader_log.flush(db)
+        assert batch
+        busy.setattr(reader_log, "WAITING_MAX", 0)
+        reader_log.flush(db)
+        assert not batch  # it never grows without a bound
+    batch[("agent", "sample", "GET", "route", 200, "minute")] = [2, None]
+    reader_log.flush(db)
+    assert reads() == [2]
 
 
 def test_stop_writes_the_hits_and_leaves_the_due_retention_to_the_next_start(
@@ -517,25 +584,6 @@ def test_stop_writes_the_hits_and_leaves_the_due_retention_to_the_next_start(
     db.workers.reserve()
     stop_in_time(db)
     assert reads() == [9, 3]
-
-
-@pytest.mark.parametrize("holder", ["log lock", "timer"])
-def test_stop_leaves_a_batch_it_cannot_take_and_says_so(
-    db, batch, reads, monkeypatch, caplog, holder
-):
-    db.workers.reserve()
-    if holder == "timer":
-        batch.clear()
-        monkeypatch.setattr(reader_log, "_writing", {1: 3})
-        stop_in_time(db)
-    else:
-        with reader_log._lock:
-            stop_in_time(db)
-        assert batch
-    reason = "3 pending hits" if holder == "timer" else "batch busy"
-    assert f"Shutdown skipped the final viewer log flush ({reason})" in caplog.messages
-    assert reads() == []
-    assert db.pragma("busy_timeout") == 5000
 
 
 @pytest.fixture

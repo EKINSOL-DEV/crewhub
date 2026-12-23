@@ -54,7 +54,10 @@ Nothing of them lands under the real HOME except what S5 defines (the secrets fo
 ## The background jobs (S7)
 
 `crewhub-sidecar supervise` (sidecar/supervisor.py) is ONE child of the app that starts, watches and stops the three jobs; the shell starts it after the API
-answers and stops it first when the app quits (SIGTERM, 8 s, SIGKILL, by the saved pid).
+answers and stops it first when the app quits (SIGTERM, 15 s, SIGKILL, by the saved pid). The server is stopped after it, also with
+at most 15 s: a ceiling, its ordinary stop takes under a second. Logging out or shutting down can be stricter than the app: macOS and Linux decide
+themselves how long a program gets, and a computer that ends the app or the server earlier can cut off a write that is still open. That
+write is then undone; the database stays whole.
 
 | Job | Starts when | Environment (besides the fixed names) | Reads which key |
 |---|---|---|---|

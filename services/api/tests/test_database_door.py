@@ -166,6 +166,7 @@ REVIEWED = {
     (CONNECTION, "Database", "reading"): "HANDS OUT a ReadTx (no connection) for one block, under the lock",
     (CONNECTION, "Database", "exclusive"): "HANDS OUT the raw handle for one block, under the lock: the named door",
     (CONNECTION, "Database", "authorizer_open"): "only the id() of the object: no statement",
+    (CONNECTION, "Database", "hold_for_exit"): "asks if a write is open and keeps the lock for the exit: hands nothing out",
     (CONNECTION, "Database", "lock_held"): "asks the lock's owner only: hands nothing out",
     (CONNECTION, "Database", "owns"): "an identity comparison: no statement",
     (CONNECTION, "Database", "authorizing"): "an alias taken just before `with self.lock:`; its uses are inside",
@@ -192,6 +193,11 @@ PINNED = {  # (class, method) -> [(number of the `with self.lock` block, stateme
     ],
     ("Database", "close"): [
         (1, 'self._shared_conn.close()'),
+    ],
+    ("Database", "hold_for_exit"): [
+        (0, 'writing = not self.closed and self._shared_conn.in_transaction'),
+        (0, 'writing'),
+        (0, 'return not writing'),
     ],
     ("Database", "pragma"): [
         (1, "row = self._shared_conn.execute(f'PRAGMA {name}').fetchone()"),
@@ -305,8 +311,9 @@ def door_misuse(text: str, rel: str) -> list[str]:
     receiver) may appear ONLY as the direct manager of a `with` (`with self.lock:`, `with
     self.exclusive(..) as c:`). An argument, an assignment, a return, a lambda, a comprehension, a
     module function, a bare name or a string naming one is refused, so a lock-holding handle cannot be
-    made anywhere but in a `with` that a reviewed method pins. Two uses of the real file are named:
-    the creation of the lock in `__init__` and the owner test of `lock_held`."""
+    made anywhere but in a `with` that a reviewed method pins. Three uses of the real file are named:
+    the creation of the lock in `__init__`, the owner test of `lock_held`, and the two calls of
+    `hold_for_exit`, which keeps the lock until the process is gone (CL-917)."""
     tree = ast.parse(text)
     allowed: set[int] = set()
     parent: dict[int, ast.AST] = {}
@@ -332,7 +339,7 @@ def door_misuse(text: str, rel: str) -> list[str]:
                 break
         return cls, fn
 
-    def named_use(n: ast.AST) -> bool:  # the two uses of the real file
+    def named_use(n: ast.AST) -> bool:  # the three uses of the real file
         if not (isinstance(n, ast.Attribute) and n.attr == "lock"):
             return False
         up = parent.get(id(n))
@@ -344,9 +351,12 @@ def door_misuse(text: str, rel: str) -> list[str]:
                 and ast.unparse(up)
                 == "self.lock = _DatabaseLock(threading.RLock(), self._write_block)"
             )
+        call = parent.get(id(up)) if isinstance(up, ast.Attribute) else None
+        said = ast.unparse(call) if isinstance(call, ast.Call) else ""
         if rel == CONNECTION and where == ("Database", "lock_held"):  # that exact call
-            call = parent.get(id(up)) if isinstance(up, ast.Attribute) else None
-            return isinstance(call, ast.Call) and ast.unparse(call) == "self.lock._is_owned()"
+            return said == "self.lock._is_owned()"
+        if rel == CONNECTION and where == ("Database", "hold_for_exit"):  # those exact two
+            return said in ("self.lock.acquire(timeout=max(0.0, timeout))", "self.lock.release()")
         return False
 
     found: list[str] = []
@@ -575,6 +585,23 @@ def test_inside_db_only_reviewed_methods_name_the_shared_connection_as_pinned() 
     )
     assert touched == set(REVIEWED)
     assert reading_sites((base / READING).read_text(encoding="utf-8")) == READ_PINNED
+
+
+def test_only_hold_for_exit_may_take_the_lock_by_hand() -> None:
+    take, give = "self.lock.acquire(timeout=max(0.0, timeout))", "self.lock.release()"
+
+    def misused(call: str, method: str = "hold_for_exit", cls: str = "Database") -> bool:
+        text = f"class {cls}:\n    def {method}(self, timeout):\n        {call}\n"
+        return bool(door_misuse(text, CONNECTION))
+
+    for call in (take, give):
+        assert not misused(call)
+        assert misused(call, method="query") and misused(call, cls="Other")
+        assert door_misuse(f"def hold_for_exit(self, timeout):\n    {call}\n", CONNECTION)
+        assert door_misuse(
+            f"class Database:\n    def hold_for_exit(self, timeout):\n        {call}\n", READING
+        )
+    assert misused("self.lock.acquire()") and misused("keep = self.lock")
 
 
 def test_the_guard_of_the_lock_refuses_every_way_a_handle_can_get_out_of_a_reviewed_method() -> (

@@ -200,6 +200,7 @@ class Database:
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self.workers = DatabaseWorkers()
+        self.closed = False
         # CL-885: whether a write block of this connection is open (read and set only under
         # `lock`, so it is this thread's), and who opened it (`block_owner`)
         self._write_block = _WriteBlock()
@@ -228,6 +229,7 @@ class Database:
     def close(self) -> None:
         with self.lock:
             self._shared_conn.close()
+            self.closed = True
 
     def close_if_idle(self, *, workers_stopped: bool) -> bool:
         """Only the shutdown coordinator knows whether every worker has stopped.
@@ -237,6 +239,16 @@ class Database:
             return False
         self.close()
         return True
+
+    def hold_for_exit(self, timeout: float) -> bool:
+        """For a process about to end itself: True when no write transaction is open. The lock is
+        then KEPT, so none can begin either. False: somebody still has the database."""
+        if not self.lock.acquire(timeout=max(0.0, timeout)):
+            return False
+        writing = not self.closed and self._shared_conn.in_transaction
+        if writing:  # a cancelled request of this same thread (the lock reenters)
+            self.lock.release()
+        return not writing
 
     def checkpoint_on_start(self) -> bool:
         """After schema checks and before workers start, reclaim any WAL left by an earlier exit."""

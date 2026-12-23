@@ -453,6 +453,7 @@ def test_the_log_is_kept_30_days_for_every_reader_and_the_pacer_forgets_idle_key
         project=None,
         status=200,
     )
+    reader_log.flush(world.db)
     assert world.db.query_one("SELECT count(*) AS n FROM reader_reads WHERE ts < '2021'")["n"] == 0
     clock = [0.0]
     pacer = ReaderPacer(lambda: clock[0])

@@ -1346,7 +1346,7 @@ class RealDoor:
 
 def _end_read_log_timers() -> None:
     """A read-log flush timer is a `threading.Timer` whose function is `reader_log.flush`. `cancel` stops one that has not fired; one that HAS fired and is
-    running (it has taken the pending counts and cleared `_timer`, and waits for the database's write lock to write them) is not stopped by it. So every
+    running (it waits for the database's write lock to take and write the pending counts) is not stopped by it. So every
     such thread is cancelled AND joined: a running flush finishes into the database that is about to be put back, and nothing is left to write into it
     afterwards. (Holding the write lock across the restore would not do it: a flush waiting for the lock would then run right after the restore.)"""
     import threading
