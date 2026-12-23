@@ -240,6 +240,7 @@ const ticket = {
   "ticket.system.detail.prompt_stalled": "the prompt got stuck",
   "ticket.system.detail.crashed": "the agent crashed",
   "ticket.system.detail.agent_missing": "the agent does not exist",
+  "ticket.system.detail.route_refused": "the address of its lane is not valid",
   "ticket.task.done": "done",
   "ticket.table.label": "Table",
   "ticket.task.open": "open",

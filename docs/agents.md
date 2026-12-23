@@ -521,19 +521,29 @@ postman: [ev 1044] ticket AP-12 "Fix the login redirect" moved to Planned by own
   3. Move the card to where the work now is: `crewhub ticket move AP-12 in_progress` (later `review`; see "Finishing a ticket").
 - `crewhub queue` lists what is still pending if you lost a line.
 - `POST /api/deliveries/<id>/seen`, with your own key, says that you have read one: a waiting comment or mention is then not typed any more. Only its recipient can say so, one by one; opening the queue or the ticket does not.
+- **Many comments at once.** When more than 10 ordinary comments and mentions wait for you, you get one line for all of them:
+  `postman: [ev 1042] 37 comments on 12 tickets wait for you. List them with: crewhub queue --line 1042`. That command shows, per ticket, how many and
+  the command that reads everything written there since the oldest of them, replies in old threads too. Read them all: they do not come again. Each comment still has its own line in the history of its ticket.
+  New tickets, assignments, planned and stalled tickets, chat messages, wake-ups, answers, everything of a question card, what an automation asks and
+  what a person wrote on a ticket after you asked something there always come one by one. When nobody is sure that the one line arrived, the
+  comments behind it keep waiting and a next line counts them again (then only that next line lists them).
 
 If a delivery could not reach you, the ticket gets a system comment (`retrying`, `unroutable`, `uncertain`);
-that is for the operator, not for you to answer.
+that is for the operator, not for you to answer. A lane that herdr does not know is looked for during 10 minutes; then everything that
+waited that long for it is given up (`unroutable`) at once.
 
 ### Unsent lines and a lane's input box
 
 herdr sometimes types a line into a box and does not submit it. Postman looks at your box before it prompts you: if it holds text
-(`typed`), something it cannot read (`unknown`) or a question of the tool instead of a box (`dialog`), the delivery waits (`input_obstructed`) and is tried again later, never appended to
-your draft; after three tries the coordinator is told. A ghost suggestion or an empty box does not stop a delivery.
+(`typed`), something it cannot read (`unknown`) or a question of the tool instead of a box (`dialog`), the delivery waits (`input_obstructed`) and is never appended to
+your draft. The same goes for an open question and a herdr that does not answer. Postman then looks at you again every 5 minutes, one look for
+everything that waits for you, for as long as it takes; when you are free it all comes, in order. After 10 minutes (at once when your lane is not there) a chat message says to its
+sender why it waits, and the delivery no longer keeps its project from being archived (then it ends as `unroutable`, `project_archived`).
+A ghost suggestion or an empty box does not stop a delivery.
 Everybody is served in turn: hundreds of waiting lines for one agent never keep the lines of another one waiting.
 While ticket notices or chat messages wait longer than 30 minutes, the coordinator gets one line about it, again every 30 minutes (`NOT DELIVERED`: how many, since when, for whom,
-and when each of them last got a ticket notice), and an admin sees it above every page of the web. The server knows that from what still waits, so it also shows when the
-postman was woken and did nothing, or when its watcher has stopped. An operator agent that asks the server
+what is in the way of each of them and when they last got a ticket notice; chat without a name), and an admin sees it above every page of the web. The server knows that from what still waits, so it also shows when the
+postman was woken and did nothing. When the watcher itself has said nothing for 15 minutes the page says so, also when nothing waits yet. An operator agent that asks the server
 for the same list gets it without the chat messages. A ticket notice that its recipient marked as seen cannot be sent again.
 
 - `crewhub lane event N` prints the alert behind a wake line `[lv N]` (`lane: [lv 7] dev-1 blocked …`): its kind and category, the lead, the ticket and how it was found (`validated`, or `none`; `inferred` only on alerts from before CL-173), the evidence (state, sequence number, job count, rule id, times) and the delivery. It never prints a line of the worker's screen. A lead sees its own alerts, an operator all.
@@ -548,13 +558,21 @@ for the same list gets it without the chat messages. A ticket notice that its re
   nor anything on a ticket that now waits on this agent. A QUESTION that somebody wrote as an ordinary comment is an ordinary comment: save
   `crewhub queue --json` as that agent first. Notices under an old name of the agent are shown apart and stay; in the ten minutes after its login came back
   nothing is settled.
+- **You have already read a ticket** that notices still wait for (for one waiting comment or mention there is `/seen`, above; this is for a whole ticket): `crewhub ticket have-read KEY --through COMMENT` counts your own notices up to and including that
+  comment, and the line it shows ends them as `read_by_recipient` ("declared as read", never delivered). Declare a ticket only when you have really read it:
+  the event says that you said so, and it cannot be undone. The wait on the ticket stays. An answer, anything of a question card or made by an automation, an assignment, a
+  chat message, a comment that was edited later and a new ticket whose title or description changed later (also by an added file) still come. So do a
+  reminder about a quiet ticket and the notice of a ticket without a comment. A second comment that a person wrote after an answer is an ordinary one here, and ends. You may name a comment of your own: that says that you read everything before it, and ends those notices too.
 - A box that cannot be read (herdr failed, timed out, blank screen, unusable key) or a parser file that is present but broken counts like a
-  typed one: the delivery waits (`input_obstructed`, three attempts, then the coordinator is told). Only a genuinely missing `crewhub_input.py` falls
-  back to the old behaviour (no check), and then `lane show-input` exits 3.
+  typed one: the delivery waits (`input_obstructed`). So does a missing `crewhub_input.py`, for every
+  kind of delivery; `lane show-input` then exits 3.
 - The two files `crewhub.py` and `crewhub_input.py` are installed together (`~/.local/bin/crewhub` and next to it).
-- postman-watch prompts postman once per set of due deliveries and never a second time for the same set, also not after a restart of the
-  watcher (the attempted set is written to `watch-state.json` next to the receipts before the prompt is typed): an uncertain wake-up is
-  not retried automatically. It waits until the deliveries are consumed or something new is due; delete the file to force a new one.
+- postman-watch prompts postman once for the same due deliveries, also after a restart of the watcher (the attempted set is written to
+  `watch-state.json` next to the receipts before the prompt is typed): an uncertain wake-up is not retried automatically. The next one comes
+  when something new is due, or when the last one worked: postman looked at one or more of its deliveries (delivered, seen, given up, or put
+  off because the recipient was in the way) and others are still due, because one run takes five. It comes at once when something was finished
+  or something due was never looked at; when all was looked at and nothing was finished, at most once in 5 minutes. A postman that does
+  nothing gets one wake-up. Delete the file to force a new one.
 
 ## Releases (leads)
 

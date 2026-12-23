@@ -112,7 +112,7 @@ These routes serve other purposes or require different access.
 | `/api/me/bubbles` | Admin only, chat bubbles of a person. |
 | `/api/notifications` | Router lane only. |
 | `/api/deliveries/dm-due` | Router lane only. |
-| `/api/deliveries/late` | Operators only: per agent how much has been due for longer than 30 minutes, since when, when a ticket notice last reached it and why; apart from that what stands still on purpose, and whether the coordinator was told (`{late: [{agent, count, since, delivered, why}], apart: [{agent, count, since, why}], coordinator}`). |
+| `/api/deliveries/late` | Operators only: per agent how much has been due for longer than 30 minutes, since when, when a ticket notice last reached it, what is in its way and why; apart from that what stands still on purpose, whether the coordinator was told, and since when the service that delivers has not asked for work, once that is 15 minutes (`{late: [{agent, count, since, delivered, inTheWay, why}], apart: [{agent, count, since, why}], coordinator, watcherSilentSince}`). |
 | `/api/lane-watch/state` | Operators and leads (a lead: its own workers and itself); the lane-watch probe: its own host. No screen text. |
 | `/api/lane-watch/alerts` | Operators and leads (a lead: its own alerts). Newest first, with evidence, decision and delivery. |
 | `/api/lane-watch/alerts/{ident}` | The same, one alert by `lv_…` id or by the number of `[lv N]`; another lead's is `404`. |

@@ -261,6 +261,8 @@ GET	/api/deliveries	guard	api.routers.deliveries._reader_or_operator, auth.deps.
 POST	/api/deliveries/claim	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_agent_role(roles=('router',)), auth.deps.scoped_principal	all
 POST	/api/deliveries/claim	write-boundary	exempt:system_role	all
 GET	/api/deliveries/dm-due	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_agent_role(roles=('router',)), auth.deps.scoped_principal	all
+POST	/api/deliveries/have-read	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_agent, auth.deps.scoped_principal	all
+POST	/api/deliveries/have-read	write-boundary	exempt:own_object	all
 GET	/api/deliveries/lane-due	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_agent_role(roles=('router',)), auth.deps.scoped_principal	all
 GET	/api/deliveries/late	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_operator, auth.deps.scoped_principal	all
 POST	/api/deliveries/settle	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_operator, auth.deps.scoped_principal	all

@@ -1243,6 +1243,8 @@ export interface DeliveriesResponse {
 export interface QueueResponse {
   deliveries: DeliveryOut[]
   tickets: TicketSummary[]
+  /** with `line`: per ticket id, when its oldest comment was written */
+  since: Record<string, string>
 }
 
 export interface DeliveryRoute {
@@ -1280,8 +1282,8 @@ export interface LateRecipient {
   since: string
   /** when a ticket notice last reached this agent; null: never */
   delivered: string | null
-  /** the last try found text in its input field, so nothing was typed */
-  fieldFull: boolean
+  /** what the last look found: text in its input field, an open question, no answer, no lane */
+  inTheWay: 'input' | 'question' | 'unreachable' | 'missing' | null
   /** the watcher does not ask for work any more; or it asks, and yet they stay: with a postman lane, or without one (the watcher delivers by itself) */
   why: 'watcher_silent' | 'not_picked_up' | 'not_arriving'
 }
@@ -1301,6 +1303,8 @@ export interface LateResponse {
   apart: ApartRecipient[]
   /** did the last line to the coordinator arrive; "nobody": no agent holds that role */
   coordinator: 'told' | 'not_told' | 'nobody'
+  /** the watcher has not asked for work since then (15 minutes or more), also when nothing waits */
+  watcherSilentSince: string | null
 }
 
 export interface LaneDueResponse {
@@ -1322,10 +1326,12 @@ export interface UncertainRequest {
 
 export interface UnroutableRequest {
   attemptId: string
-  code: 'agent_missing'
+  code: 'agent_missing' | 'route_refused'
 }
 
 export interface NoticeResponse {
+  /** after this report; CL-925: `unroutable` answers `pending` while it waits for the lane */
+  state: DeliveryState
   /** True when this report wrote a NEW notice (to the coordinator; for a DM, to its author) */
   notified: boolean
   /** @deprecated the old name of `notified`, with the same value; it goes after release 2 (CL-491.2 PR-2a') */
@@ -1500,6 +1506,8 @@ export interface DmMessage {
   deliveryError: string | null
   answeredAt: string | null
   state: 'queued' | 'delivered' | 'answered'
+  /** CL-925: why this message still waits, after 10 minutes (no lane: at once); null: no word */
+  deliveryWait: 'input' | 'question' | 'unreachable' | 'missing' | null
   /** CL-532 G: an agent waits on its terminal */
   kind?: 'terminal_wait' | null
 }
@@ -1636,7 +1644,7 @@ export interface DeliveryCreatedPayload {
 export interface DeliveryUpdatedPayload {
   deliveryId: string
   state: DeliveryState
-  /** CL-925: `settled_without_delivery` when an operator ended it unsent */
+  /** CL-925: ended unsent: `settled_without_delivery`, `read_by_recipient` */
   code?: string | null
 }
 

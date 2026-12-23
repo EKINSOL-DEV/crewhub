@@ -51,6 +51,8 @@ p.bubble-message-text { white-space: pre-wrap; overflow-wrap: anywhere; }
   .bubble-dialog > .card-chat.bubble-chat { position: static; width: 100%; height: 100%; max-height: none; }
   .bubble-dialog .chat-compose { padding-bottom: max(var(--space-2), env(safe-area-inset-bottom)); }
 }
+/* A note under a message, on its own line, as far below the state chip as the button beside such a note. */
+.bubble-chat .comment-body > .chip-wrap { display: flex; width: fit-content; margin-top: var(--space-2); }
 .bubble-read-marker { display: block; height: 1px; width: 1px; }
 
 /* Attachments in the compose area (CL-179): a row of file chips above the box (one line, scrolling sideways on a phone), and the drop highlight. Each chip state has its own

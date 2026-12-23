@@ -18,6 +18,7 @@ import json
 import logging
 import sqlite3
 import time
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
@@ -26,7 +27,14 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import comments as comments_service
-from crewhub_loops.domain import dm, identity_migration, lane_marks, needs_login, shadow_tap
+from crewhub_loops.domain import (
+    delivery_wait,
+    dm,
+    identity_migration,
+    lane_marks,
+    needs_login,
+    shadow_tap,
+)
 from crewhub_loops.domain.common import (
     Reader,
     clip,
@@ -58,7 +66,7 @@ __all__ = ["MAX_DELIVERY_LINE", "WORKFLOW_SENTENCE", "one_line"]
 logger = logging.getLogger(__name__)
 
 LEASE_SECONDS = 120
-RETRY_DELAY_SECONDS = 300
+RETRY_DELAY_SECONDS = 300  # these two: scheduled runs only; for the others see `delivery_wait`
 MAX_ATTEMPTS = 3
 NOTIFICATION_LEASE_SECONDS = 120
 OPEN_QUEUE_STATES = ("pending", "claimed", "uncertain", "forwarded")
@@ -90,6 +98,16 @@ def get_delivery(reader: Reader, delivery_id: str, *, viewer_id: str | None = No
     elif viewer_id is not None:
         dm.require_delivery_participant(reader, row, viewer_id)
     return row
+
+
+# CL-925: who has a delivery in somebody's hands now, until its lease ends. Nothing else for them is
+# claimed, so a second client cannot type the next line before this one. A lease that ends later
+# than a hold can (the clock was set back) keeps only its own delivery waiting. Scheduled
+# runs are not part of it: they can go to another lane than the recipient's.
+_IN_HAND_SQL = (
+    "(SELECT recipient_id FROM deliveries WHERE state = 'claimed' AND lease_until >= :now"
+    " AND lease_until <= :hold_end AND reason != 'scheduled')"
+)
 
 
 def _due_sql() -> str:
@@ -126,7 +144,7 @@ def list_deliveries(
     `reason` keeps only one kind (the postman's fast path asks for `dm`)."""
     clauses: list[str] = [] if transport else [dm.delivery_visibility_sql()]
     params: dict[str, object] = {
-        "now": to_iso(now or utcnow()),
+        **delivery_wait.hold_params(now or utcnow()),
         "limit": limit,
         "viewer": viewer_id,
     }
@@ -143,7 +161,10 @@ def list_deliveries(
         # CL-329: an agent whose login expired takes nothing: its deliveries wait in order
         clauses.append(needs_login.HOLD_SQL)
     if due:
+        clauses.append(delivery_wait.HOLD_SQL)  # CL-925: its field is full: one look for all
         clauses.append(_due_sql())
+    if due and transport:  # a claim, or the question whether one would find something
+        clauses.append(f"(reason = 'scheduled' OR recipient_id NOT IN {_IN_HAND_SQL})")
     where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
     if due:
         rows = reader.query(
@@ -689,6 +710,8 @@ _ELIGIBLE_LANE_SQL = (
     " AND ra.external = 0 AND a.external = 0"
     # CL-329: a lead whose login expired is typed nothing, a wake included
     " AND d.recipient_id NOT IN (SELECT agent_id FROM agent_login_state WHERE cleared_at IS NULL)"
+    f" AND a.principal_id NOT IN {delivery_wait.HELD_SQL}"  # CL-925, by the name it goes to
+    f" AND a.principal_id NOT IN {_IN_HAND_SQL}"
     " AND ((d.state = 'pending' AND (d.next_attempt_at IS NULL"
     " OR d.next_attempt_at <= :now)) OR (d.state = 'claimed' AND d.lease_until < :now"
     " AND d.attempt_started_at IS NULL))"
@@ -720,7 +743,7 @@ def _eligible_lane_row(reader: Reader, now: datetime) -> sqlite3.Row | None:
         {
             **_nudge_params(),
             "nudge": int(_mode_is_nudge(reader)),
-            "now": to_iso(now),
+            **delivery_wait.hold_params(now),
             "stale": to_iso(now - timedelta(seconds=LANE_STALE_SECONDS)),
             "fresh": to_iso(now - timedelta(seconds=LANE_OBS_FRESH_SECONDS)),
         },
@@ -859,19 +882,15 @@ def claim(
             if not rows:
                 return None
             row = _alias_retarget(tx, rows[0])
+            if row["recipient_id"] != rows[0]["recipient_id"]:
+                continue  # moved to its new name: picked again if nothing keeps that one waiting
             if _is_external(tx, str(row["recipient_id"])):
                 # CL-314: never claimed, whatever picked it (the list excludes them; this is the
                 # claim's own refusal). Not now, and not by this claim again.
                 _defer(tx, row, moment)
                 continue
             kind = _kind(row)
-            # the kind's own reason first (a deleted draft, a stall that is over, a ticket blocked
-            # again), then the send-time check every kind has (hand-off undone, comment gone)
-            verdict = kind.pre_claim(tx, row, moment, watchdog_cfg)
-            if verdict is None:
-                code = kind.send_check(tx, row)
-                if code is not None:
-                    verdict = ClaimVerdict("settle", code)
+            verdict = _before_send(tx, row, moment, watchdog_cfg)
             if verdict is not None and verdict.action == "defer":
                 _defer(tx, row, moment)  # not now: nothing is sent, the queue moves on
                 continue
@@ -928,6 +947,9 @@ def claim(
                 continue
             attempt_id = new_id("ax_")
             lease_until = iso_after(LEASE_SECONDS, base=moment)
+            from crewhub_loops.domain import delivery_summary  # noqa: PLC0415 - import cycle
+
+            summary = delivery_summary.line(tx, row, attempt_id, session, moment, watchdog_cfg)
             cur = tx.execute(
                 "UPDATE deliveries SET state = 'claimed', attempt_id = :attempt,"  # noqa: S608
                 f" lease_until = :lease, attempt_started_at = NULL, attempted_session = :session,"
@@ -944,7 +966,7 @@ def claim(
             if cur.rowcount != 1:
                 return None
             _emit_updated(tx, row, "claimed", actor_id)
-            message = _route_message(tx, row, public_url, moment, watchdog_cfg)
+            message = summary or _route_message(tx, row, public_url, moment, watchdog_cfg)
             fresh = get_delivery(tx, str(row["id"]))
             return {
                 "delivery": fresh,
@@ -957,6 +979,30 @@ def claim(
                     "message": message,
                 },
             }
+
+
+def _before_send(
+    tx: Tx, row: sqlite3.Row, now: datetime, cfg: "WatchdogConfig | None"
+) -> ClaimVerdict | None:
+    """Is there still something to say? The kind's own reason first (a deleted draft, a stall that
+    is over, a ticket blocked again), then the send-time check every kind has (hand-off undone,
+    comment gone)."""
+    verdict = _kind(row).pre_claim(tx, row, now, cfg)
+    if verdict is not None:
+        return verdict
+    code = _kind(row).send_check(tx, row)
+    return None if code is None else ClaimVerdict("settle", code)
+
+
+def may_go(
+    tx: Tx, row: sqlite3.Row, session: str, now: datetime, cfg: "WatchdogConfig | None"
+) -> bool:
+    """Would the claim hand this one out too, to the same session?"""
+    return (
+        _before_send(tx, row, now, cfg) is None
+        and recipient_ineligible(tx, row) is None
+        and _session(tx, row) == session
+    )
 
 
 RELEASE_WITHDRAWN = "release_deleted"
@@ -1110,7 +1156,7 @@ def _finish(
         " WHERE id = ?",
         (state, code, now_iso(), row["id"]),
     )
-    _emit_updated(tx, row, state, actor_id, SETTLED if code == SETTLED else None)
+    _emit_updated(tx, row, state, actor_id, code if code in (SETTLED, READ) else None)
     if system_code is not None and row["ticket_id"] is not None:  # a ticket's thread only
         comments_service.add_system_comment(tx, row, system_code, code)
     return _write_notice(tx, row, state, code or row["last_error"]) if notify else False
@@ -1224,6 +1270,8 @@ def started(
                     "UPDATE deliveries SET attempt_started_at = ?, updated_at = ? WHERE id = ?",
                     (now_iso(), now_iso(), delivery_id),
                 )
+                if row["reason"] != "scheduled":
+                    delivery_wait.free(tx, str(row["recipient_id"]), moment)
     if outcome:  # raised after the commit: the settlement (or deferral) itself must stay
         raise ApiError("stale_attempt", outcome, None if reason is None else {"reason": reason})
 
@@ -1246,16 +1294,19 @@ def forwarded(
                 " AND sent_at IS NULL AND claimed_at IS NULL",
                 (delivery_id,),
             )
-        _finish(
-            tx,
-            row,
-            state="forwarded",
-            code=None,
-            actor_id=actor_id,
-            system_code="forwarded",
-            notify=False,
-        )
-        _kind(row).on_forwarded(tx, row, actor_id)
+        from crewhub_loops.domain import delivery_summary  # noqa: PLC0415 - import cycle
+
+        for each in (row, *delivery_summary.typed(tx, row)):  # and what its line covered (CL-929)
+            _finish(
+                tx,
+                each,
+                state="forwarded",
+                code=None,
+                actor_id=actor_id,
+                system_code="forwarded",
+                notify=False,
+            )
+            _kind(each).on_forwarded(tx, each, actor_id)
 
 
 def _lane_delivered(tx: Tx, row: sqlite3.Row, actor_id: str) -> None:
@@ -1301,17 +1352,17 @@ def retry_later(
     actor_id: str,
     now: datetime | None = None,
 ) -> tuple[str, bool]:
-    """`pending` again in 300 s, attempts+1; the third attempt becomes `unroutable`."""
+    """Not now. A busy recipient: again in 10 s. A full field, an open question or a herdr that does
+    not answer: the RECIPIENT is held (`delivery_wait`), as long as it takes. A scheduled run keeps
+    its own rule: again in 300 s, and the third try is the last. A send that started is never put
+    back, whatever the reason: it may have been typed."""
     moment = now or utcnow()
     with write_tx(db, bus) as tx:
         row = _current(tx, delivery_id, attempt_id)
         if row["state"] != "claimed":
             raise ApiError("stale_attempt", "This attempt is no longer claimed")
+        _not_started(row)
         if code in BUSY_CODES:
-            if row["attempt_started_at"] is not None:
-                raise ApiError(
-                    "stale_attempt", "This attempt already started: it cannot be deferred"
-                )
             # A busy lead (`lead_busy`, lane wakes only) or a recipient another process is typing
             # to (`recipient_busy`) is a deferral, not a failed attempt: attempts stay as they are.
             kind = _kind(row)
@@ -1321,11 +1372,18 @@ def retry_later(
                     "lead_busy is for lane wakes and scheduled runs",
                     {"field": "code"},
                 )
-            # a busy lead is held by its own lane state; a lane wake behind another typer's lock is
-            # due at once too (the lock lasts one send); other kinds look again in 10 s
-            _defer_busy(tx, row, moment, 0 if kind.retry_at_once else LANE_BUSY_SECONDS)
+            # Again in 10 s, a lane wake too (CL-925): the other typer may look for that long, and a
+            # wake that is due at once would be claimed again before anybody else's
+            _defer_busy(tx, row, moment)
             tx.execute("UPDATE deliveries SET last_error = ? WHERE id = ?", (code, delivery_id))
+            if row["reason"] != "scheduled":
+                delivery_wait.seen(tx, str(row["recipient_id"]), moment)
             _emit_updated(tx, row, "pending", actor_id)
+            return "pending", False
+        if row["reason"] != "scheduled":
+            _not_expired(row, moment)
+            delivery_wait.hold(tx, str(row["recipient_id"]), code, moment)
+            _put_back(tx, row, code, actor_id, moment)
             return "pending", False
         attempts = int(row["attempts"]) + 1
         if attempts >= MAX_ATTEMPTS:
@@ -1358,6 +1416,73 @@ def retry_later(
         return "pending", False
 
 
+def _not_started(row: sqlite3.Row) -> None:
+    if row["attempt_started_at"] is not None:
+        raise ApiError("stale_attempt", "This attempt already started: it cannot be deferred")
+
+
+def _not_expired(row: sqlite3.Row, now: datetime) -> None:
+    """What an attempt saw says nothing about the recipient once its time is over."""
+    if row["lease_until"] is None or str(row["lease_until"]) < to_iso(now):
+        raise ApiError("stale_attempt", "This attempt took too long")
+
+
+def _put_back(tx: Tx, row: sqlite3.Row, code: str, actor_id: str, now: datetime) -> None:
+    """`pending` again, as due as it was: its recipient is held, not the row. `attempts` counts no
+    waits, and `next_attempt_at` stays: it can say when the row was requeued."""
+    tx.execute(
+        "UPDATE deliveries SET state = 'pending', attempt_id = NULL, lease_until = NULL,"
+        " last_error = ?, updated_at = ? WHERE id = ?",
+        (code, to_iso(now), row["id"]),
+    )
+    _emit_updated(tx, row, "pending", actor_id)
+    if row["ticket_id"] is not None:
+        comments_service.add_system_comment(tx, row, "retrying", code)
+
+
+def give_up(
+    tx: Tx,
+    rows: list[sqlite3.Row],
+    code: str,
+    actor_id: str,
+    now: datetime,
+    cfg: "WatchdogConfig | None" = None,
+) -> bool:
+    """End unsent deliveries as `unroutable`, each visibly at its own place (its ticket, its chat
+    message). The coordinator gets one line per recipient, however many there are, and the log too.
+    One that has nothing to say any more ends silently, as at a claim."""
+    recipients: dict[str, list[sqlite3.Row]] = {}
+    for row in rows:
+        verdict = _before_send(tx, row, now, cfg)
+        if verdict is not None and verdict.action == "settle":
+            _settle_withdrawn(tx, row, actor_id, verdict.code)
+            continue
+        recipients.setdefault(str(row["recipient_id"]), []).append(row)
+    noticed = False
+    for recipient, theirs in recipients.items():
+        for_coordinator = [r for r in theirs if r["reason"] != "dm"]
+        for row in theirs:
+            noticed |= _finish(
+                tx,
+                row,
+                state="unroutable",
+                code=code,
+                actor_id=actor_id,
+                system_code="unroutable",
+                notify=row["reason"] == "dm" or len(for_coordinator) == 1,
+            )
+        if for_coordinator:
+            line = delivery_wait.given_up_line(recipient, len(for_coordinator), code)
+            tx.warnings.append(line)
+        if len(for_coordinator) > 1:
+            key = f"given_up:{for_coordinator[0]['id']}:{now_iso()}"
+            told = notify_coordinator(
+                tx, code=delivery_wait.GIVEN_UP_CODE, dedupe_key=key, subject=line
+            )
+            noticed |= told is not None
+    return noticed
+
+
 def uncertain(
     db: Database, bus: Bus | None, delivery_id: str, attempt_id: str, code: str, actor_id: str
 ) -> bool:
@@ -1380,23 +1505,40 @@ def uncertain(
 
 
 def unroutable(
-    db: Database, bus: Bus | None, delivery_id: str, attempt_id: str, code: str, actor_id: str
-) -> bool:
+    db: Database,
+    bus: Bus | None,
+    delivery_id: str,
+    attempt_id: str,
+    code: str,
+    actor_id: str,
+    now: datetime | None = None,
+    watchdog_cfg: "WatchdogConfig | None" = None,
+) -> tuple[str, bool]:
+    """`route_refused`: the client cannot use this address; only this delivery ends, at once.
+    `agent_missing`: herdr does not know the lane. A lane that restarts is gone for a moment, so
+    the recipient is held first; when it was missing at every look for ten minutes, everything that
+    waited that long for it ends at once. (the state now, was a notice written)."""
+    moment = now or utcnow()
     with write_tx(db, bus) as tx:
         row = _current(tx, delivery_id, attempt_id)
         if row["state"] == "unroutable":
-            return False
+            return "unroutable", False
         if row["state"] != "claimed":
             raise ApiError("stale_attempt", "This attempt is no longer claimed")
-        return _finish(
-            tx,
-            row,
-            state="unroutable",
-            code=code,
-            actor_id=actor_id,
-            system_code="unroutable",
-            notify=True,
-        )
+        _not_started(row)
+        rows = [row]
+        if row["reason"] != "scheduled" and code == "agent_missing":
+            _not_expired(row, moment)
+            recipient, session = str(row["recipient_id"]), str(row["attempted_session"])
+            gone = delivery_wait.hold(tx, recipient, code, moment, session)
+            rows = delivery_wait.waiting_of(tx, recipient, moment, delivery_id) if gone else []
+            # only what would go, asked now, to the session where it was looked for
+            rows = [r for r in rows if _session(tx, r) == session]
+        notified = give_up(tx, rows, code, actor_id, moment, watchdog_cfg)
+        if any(r["id"] == row["id"] for r in rows):
+            return str(get_delivery(tx, delivery_id)["state"]), notified
+        _put_back(tx, row, code, actor_id, moment)
+        return "pending", notified
 
 
 def settle_dead_lane_wakes(tx: Tx, now: datetime, actor_id: str = "system") -> None:
@@ -1421,6 +1563,8 @@ def settle_dead_lane_wakes(tx: Tx, now: datetime, actor_id: str = "system") -> N
         {"now": to_iso(now), "cutoff": cutoff},
     ):
         gone = row["alert_state"] != "open"
+        if not gone:  # CL-925: too old because its recipient is in the way: that is said now
+            delivery_wait.tell_too_old(tx, str(row["recipient_id"]), now)
         _settle_withdrawn(tx, row, actor_id, LANE_RESOLVED if gone else LANE_STALE)
     for code, mark_sql in (
         (LANE_ACKED, lane_marks.ACKED_SQL),
@@ -1554,9 +1698,9 @@ def requeue(db: Database, bus: Bus | None, delivery_id: str, actor_id: str) -> N
             )
         tx.execute(
             "UPDATE deliveries SET state = 'pending', attempts = 0, attempt_id = NULL,"
-            " attempt_started_at = NULL, lease_until = NULL, next_attempt_at = NULL,"
+            " attempt_started_at = NULL, lease_until = NULL, next_attempt_at = ?,"
             " last_error = NULL, updated_at = ? WHERE id = ?",
-            (now_iso(), delivery_id),
+            (now_iso(), now_iso(), delivery_id),  # its wait starts now (`delivery_wait`)
         )
         _emit_updated(tx, row, "pending", actor_id)
 
@@ -1564,6 +1708,7 @@ def requeue(db: Database, bus: Bus | None, delivery_id: str, actor_id: str) -> N
 # CL-925: an operator ends waiting comment notices of one agent unsent. The code is what every
 # reader of the row and of its event sees: the notice was never delivered.
 SETTLED = "settled_without_delivery"
+READ = "read_by_recipient"  # its agent declared it as read: the event says who, nobody can check it
 SETTLE_LIMIT = 500
 _SETTLE_REASONS = ("comment", "mention")
 
@@ -1597,28 +1742,49 @@ def _card_thread(reader: Reader, root_id: str, ticket_id: str) -> bool:
     )
 
 
-def find_settlement(reader: Reader, recipient_id: str, before: datetime) -> Settlement:
-    """Reads only. The rule is: in doubt a notice stays, for a wrongly settled one is lost. Never
-    chosen: every other reason; an answer; a comment in the thread of a question card; a comment an
-    automation made (it asks for work); anything on a ticket that now waits on this agent; a notice
-    the postman has claimed (it may be typed right now); anything made at or after `before`.
+def _read_up_to(
+    reader: Reader, ticket_id: str, comment_id: str
+) -> Callable[[sqlite3.Row, str | None], str | None]:
+    """The exceptions of an agent that declares ONE ticket read up to and including one comment. It
+    gets what `find_settlement` says of a notice and gives why that stays, or None. Later means a
+    higher event number, never the clock: a new reply in an old thread is later. A comment that was
+    edited after the named one was written stays: the agent may have read the old text. So does the
+    notice of a new ticket whose title or description changed since (a file is added that way)."""
+    named = reader.query_one(
+        "SELECT e.seq FROM comments c JOIN events e ON e.ticket_id = c.ticket_id"
+        " AND e.type = 'comment.created' AND json_extract(e.payload, '$.commentId') = c.id"
+        " WHERE c.id = ? AND c.ticket_id = ? AND c.kind = 'normal' AND c.deleted_at IS NULL",
+        (comment_id, ticket_id),
+    )
+    if named is None:
+        raise ApiError("not_found", "No such ticket, or no such comment on it")
+    edits = reader.query(
+        "SELECT coalesce(json_extract(payload, '$.commentId'), 'new_ticket') AS id FROM events"
+        " WHERE ticket_id = ? AND seq > ? AND (type = 'comment.updated' OR EXISTS ("
+        "SELECT 1 FROM json_each(payload, '$.changed') WHERE events.type = 'ticket.updated'"
+        " AND value IN ('title', 'body')))",
+        (ticket_id, named["seq"]),
+    )
+    edited = {row["id"] for row in edits}
 
-    An answer is what the SERVER took as one: the comment cleared the wait, whatever kind of
-    question had set it. It says so in the event right after the comment's own, in the same write
-    (`comments._in_progress_reply` and `_review_reply`). A question can also set no wait (the ticket
-    waited on somebody else), and an answer can have a second part: so whatever a person writes on a
-    ticket after this agent asked a question there stays too."""
-    if before > utcnow():
-        raise ApiError("validation_error", "`before` is in the future", {"field": "before"})
-    if before.year < 2020:  # a typing mistake; and a year below 1000 would compare wrongly as text
-        raise ApiError("validation_error", "`before` is before 2020", {"field": "before"})
-    principal = get_principal(reader, recipient_id)
-    if principal is None or principal["kind"] != "agent":
-        raise ApiError("not_found", "No such agent")
-    require_not_renamed(reader, recipient_id, "recipientId")
-    limit = to_iso(before)
-    chosen: list[sqlite3.Row] = []
-    left: dict[str, int] = {}
+    def stays(row: sqlite3.Row, kept: str | None) -> str | None:
+        if kept not in (None, "waits_on_agent", "after_question", "new_ticket"):
+            return kept
+        if row["state"] == "claimed":
+            return "being_delivered"
+        if row["event_seq"] > named["seq"]:
+            return "newer"
+        return "edited" if (row["comment_id"] or row["reason"]) in edited else None
+
+    return stays
+
+
+def sort_out(
+    reader: Reader, recipient_id: str, limit: str | None = None, ticket_id: str | None = None
+) -> Iterator[tuple[sqlite3.Row, str | None]]:
+    """The waiting ticket notices of one agent, oldest first, each with why it is NOT an ordinary
+    comment or mention from before `limit` (None: it is one). The rule is told in
+    `find_settlement`."""
     card_threads: dict[str, bool] = {}  # each thread is looked at once
     for row in reader.query(
         "SELECT d.*, c.root_id, c.edited_at AS comment_edited_at,"
@@ -1637,15 +1803,16 @@ def find_settlement(reader: Reader, recipient_id: str, before: datetime) -> Sett
         " LEFT JOIN principals writer ON writer.id = c.author_id"
         " LEFT JOIN events made ON made.seq = d.event_seq"
         " LEFT JOIN events after ON after.seq = d.event_seq + 1"
-        " WHERE d.recipient_id = ? AND d.ticket_id IS NOT NULL"
+        " WHERE d.recipient_id = ? AND d.ticket_id = coalesce(?, d.ticket_id)"
         " AND d.state IN ('pending', 'claimed') ORDER BY d.rowid",
-        (recipient_id,),
+        (recipient_id, ticket_id),
     ):
+        kept: str | None = None
         if row["reason"] not in _SETTLE_REASONS or row["root_id"] is None:
             kept = str(row["reason"])
         elif row["state"] == "claimed":
             kept = "being_delivered"
-        elif str(row["created_at"]) >= limit:
+        elif limit is not None and str(row["created_at"]) >= limit:
             kept = "newer"
         elif row["automated"]:
             kept = "automation"
@@ -1661,10 +1828,46 @@ def find_settlement(reader: Reader, recipient_id: str, before: datetime) -> Sett
                 kept = "waits_on_agent"
             elif row["after_question"]:
                 kept = "after_question"
-            else:
-                chosen.append(row)
-                continue
-        left[kept] = left.get(kept, 0) + 1
+        yield row, kept
+
+
+def find_settlement(
+    reader: Reader, recipient_id: str, before: datetime, read: tuple[str, str] | None = None
+) -> Settlement:
+    """Reads only. The rule is: in doubt a notice stays, for a wrongly settled one is lost. Never
+    chosen: every other reason; an answer; a comment in the thread of a question card; a comment an
+    automation made (it asks for work); anything on a ticket that now waits on this agent; a notice
+    the postman has claimed (it may be typed right now); anything made at or after `before`.
+
+    An answer is what the SERVER took as one: the comment cleared the wait, whatever kind of
+    question had set it. It says so in the event right after the comment's own, in the same write
+    (`comments._in_progress_reply` and `_review_reply`). A question can also set no wait (the ticket
+    waited on somebody else), and an answer can have a second part: so whatever a person writes on a
+    ticket after this agent asked a question there stays too.
+
+    `read` (a ticket and a comment on it): this agent declares that it has read that ticket up to
+    there; then only that ticket counts, with the exceptions of `_read_up_to`."""
+    stays = _read_up_to(reader, *read) if read else None
+    if before > utcnow():
+        raise ApiError("validation_error", "`before` is in the future", {"field": "before"})
+    if before.year < 2020:  # a typing mistake; and a year below 1000 would compare wrongly as text
+        raise ApiError("validation_error", "`before` is before 2020", {"field": "before"})
+    principal = get_principal(reader, recipient_id)
+    if principal is None or principal["kind"] != "agent":
+        raise ApiError("not_found", "No such agent")
+    require_not_renamed(reader, recipient_id, "recipientId")
+    limit = to_iso(before)
+    chosen: list[sqlite3.Row] = []
+    left: dict[str, int] = {}
+    for row, kept in sort_out(
+        reader, recipient_id, None if read else limit, read[0] if read else None
+    ):
+        if stays:
+            kept = stays(row, kept)
+        if kept is None:
+            chosen.append(row)
+        else:
+            left[kept] = left.get(kept, 0) + 1
     old_names = {
         str(row["recipient_id"]): int(row["n"])
         for row in reader.query(
@@ -1678,7 +1881,9 @@ def find_settlement(reader: Reader, recipient_id: str, before: datetime) -> Sett
     # with the state of each: a comment that was edited since, or a notice that was claimed and came
     # back, is no longer what was counted
     parts = ("id", "updated_at", "attempts", "comment_edited_at")
-    named = json.dumps([recipient_id, limit, [[row[part] for part in parts] for row in chosen]])
+    named = json.dumps(
+        [recipient_id, read or limit, [[row[part] for part in parts] for row in chosen]]
+    )
     code = hashlib.sha256(named.encode()).hexdigest()[:16]
     return Settlement(chosen, left, old_names, code)
 
@@ -1691,35 +1896,36 @@ def settle_comment_notices(
     count: int,
     code: str,
     actor_id: str,
+    read: tuple[str, str] | None = None,
 ) -> Settlement:
-    """End what `find_settlement` finds, unsent: `obsolete` with `last_error = SETTLED` and one
+    """End what `find_settlement` finds, unsent: `obsolete` with `SETTLED` (or `READ`) and one
     event each, no comment, no alert. It cannot be undone. The set is found again inside the write:
     another count or another `code` is a 409 and nothing changes."""
     with write_tx(db, bus) as tx:
-        found = find_settlement(tx, recipient_id, before)
+        found = find_settlement(tx, recipient_id, before, read)
         n = len(found.chosen)
         if (count, code) != (n, found.code):
             raise ApiError(
                 "conflict",
-                f"The count is {n} now, not {count}: nothing was settled"
+                f"The count is {n} now, not {count}: nothing was changed now."
+                " Run it again without --confirm"
                 if count != n
                 else f"The count is still {n}, but the notices are not the same, or changed"
-                " since: nothing was settled",
+                " since: nothing was changed now. Run it again without --confirm",
                 {"count": n},
             )
         if n > SETTLE_LIMIT:
             raise ApiError(
-                "conflict", f"More than {SETTLE_LIMIT} at once: choose an earlier `before`"
+                "conflict", f"More than {SETTLE_LIMIT} at once: choose an earlier moment"
             )
-        if needs_login.came_back(tx, recipient_id):
+        if until := needs_login.back_until(tx, recipient_id):
             # the web says "N held messages were delivered" for these minutes, with N fixed at login
             raise ApiError(
                 "conflict",
-                "The login of this agent came back less than"
-                f" {needs_login.BACK_WINDOW_S // 60} minutes ago: settle after that",
+                f"The login of this agent came back a moment ago: try again after {until}",
             )
         for row in found.chosen:
-            _settle_withdrawn(tx, row, actor_id, SETTLED)
+            _settle_withdrawn(tx, row, actor_id, READ if read else SETTLED)
             tx.execute(  # an alert of an earlier try: there is nothing left to look at
                 "DELETE FROM notifications WHERE delivery_id = ?"
                 " AND sent_at IS NULL AND claimed_at IS NULL",

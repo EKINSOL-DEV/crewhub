@@ -242,7 +242,7 @@ class DeliveryCreatedPayload(Response):
 class DeliveryUpdatedPayload(Response):
     delivery_id: str
     state: DeliveryState
-    code: str | None = None  # CL-925: `settled_without_delivery` when an operator ended it unsent
+    code: str | None = None  # CL-925: ended unsent: `settled_without_delivery`, `read_by_recipient`
 
 
 class CommentEventPayload(Response):

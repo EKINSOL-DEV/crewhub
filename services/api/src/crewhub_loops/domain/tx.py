@@ -70,6 +70,7 @@ class Tx:
     def __init__(self, conn: sqlite3.Connection) -> None:
         self.conn = conn
         self.max_seq = 0
+        self.warnings: list[str] = []  # for the log, once this transaction has committed
         # CL-312 S4: the events of this transaction that automations may react to (the one hook:
         # `write_tx` runs them after the body, before COMMIT). Filled by `emit`.
         self.automation_candidates: list[dict[str, Any]] = []
@@ -578,6 +579,8 @@ def write_tx(
     if outcome.get("dropped"):
         return  # rolled back by a commit guard: no after_commit, no bus notification
     # Committed (the block above raised nothing).
+    for line in tx.warnings:
+        logger.warning("%s", line)
     if after_commit is not None:
         try:
             after_commit()

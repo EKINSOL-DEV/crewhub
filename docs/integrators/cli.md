@@ -65,7 +65,7 @@ crewhub dm list press-lead --json    # exit 1 (feature off: the global flag bubb
 |---|---|---|
 | `crewhub me` | `GET /api/auth/me` | The caller. |
 | `crewhub agents limits` | `GET /api/limits` | Read-only, any signed-in caller. `builders per lead: 16 (you run 5)` and `simultaneous agents: no limit (6 live)`; `--json` gives `{buildersPerLead, youRun, simultaneousAgents: {limit, live}}`, `null` = no limit (`youRun` null: the caller leads no project). A lead checks it **before it starts a builder**: the server cannot refuse a start made through herdr. `youRun` is what crewhub knows (live lanes of the agents that are members of your projects, not your own). |
-| `crewhub queue` | `GET /api/agents/me/queue` | The **caller's own** deliveries and tickets. |
+| `crewhub queue` | `GET /api/agents/me/queue` | The **caller's own** deliveries and tickets. `--line N` (`?line=N`): only the deliveries that the typed line `[ev N]` counted, no tickets. |
 | `crewhub rules show (--project SLUG \| --ticket KEY)` | `GET /api/projects/{slug}/rules`, `GET /api/tickets/{ref}/rules` | Read-only (CL-115). The review and process rules to follow: a project's values, or for a ticket the effective values with their source (`default`, `project`, `ticket`) and a `rulesHash` you can cite ("followed rules `ab12...`"). Only people change rules or overrides, in the web app; there is no write command. |
 | `crewhub ticket show REF [--attachments]` | `GET /api/tickets/{ref}` | `--attachments` downloads files to disk: a local write. A rejected ticket prints `REJECTED (won't do): <reason>`. |
 | `crewhub ticket list [--status S] [--project SLUG] [--assignee NAME or me] [--limit N]` | `GET /api/tickets` | Read-only. One line per ticket: key, status, assignee, **age in status** (`45s`, `12m`, `5h`, `3d`), title; newest update first, at most `--limit` (default 50, up to 500). `--json` gives `{tickets, more}` with every field. Any signed-in caller sees every ticket of the active projects (an archived project only when named with `--project`); `--assignee none` lists the unassigned. |
@@ -78,7 +78,7 @@ crewhub dm list press-lead --json    # exit 1 (feature off: the global flag bubb
 | `crewhub dm list AGENT`, `dm read MSG` | chat routes | Chat is visible to the thread's agent and admins; 409 while `bubbles` is off. `dm read` prints one reference line per attachment (`[image: name, at_…]`, `[file: …]`); `crewhub attachment get AT_ID` fetches it (CL-179). |
 | `crewhub deliveries list` | `GET /api/deliveries` | Router lane or operator only; 403 for a plain key. |
 
-Commands that **write** (not for a viewer): `ticket new|comment|progress|move|assign|wait|done|label|block|unblock`
+Commands that **write** (not for a viewer): `ticket new|comment|progress|move|assign|wait|done|have-read|label|block|unblock`
 (`ticket move REF done --reject --reason TEXT` closes as rejected: a person's key only, agents get `human_only_done`),
 `link add`, `dm reply`, `release notes|tagged|app-note|publish`, `deploy claim|report` (the operator agent only), `milestone ... new|attach|detach|handoff`,
 `deliver next`, `deliveries requeue`, `deliveries settle` (operators; without `--confirm` and `--code` it only counts), `worker close`, `agents ...`, `skill install`, `admin request`. Commands that

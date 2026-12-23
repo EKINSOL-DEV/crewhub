@@ -93,6 +93,7 @@ class World:
                 " attempt_started_at = NULL, created_at = '2026-12-01', updated_at = '2026-12-01'"
             )
             conn.execute("DELETE FROM notifications")
+            conn.execute("DELETE FROM meta WHERE key LIKE 'delivery_wait:%'")
             conn.execute(
                 "INSERT OR IGNORE INTO agent_lanes (id, agent_id, session, name, kind)"
                 " VALUES ('ln_postman', 'postman', 's', 'postman', 'claude')"
@@ -100,6 +101,8 @@ class World:
         self.boss = str(coordinator_id(self.db))
         for module in (timeutil, deliveries, router):
             monkeypatch.setattr(module, "utcnow", lambda: self.now)
+        running = lambda: (self.now - START).total_seconds()  # noqa: E731
+        monkeypatch.setattr(deliveries.delivery_wait, "_running", running)
         monkeypatch.setenv("POSTMAN_WATCH_STATE", str(tmp / "watch.json"))
         monkeypatch.setenv("POSTMAN_RECEIPTS_DIR", str(tmp / "receipts"))
         lanes = tmp / "run"
@@ -109,6 +112,9 @@ class World:
             "run_herdr": self._type,
             "read_box": lambda _, agent: SimpleNamespace(state=self.box.get(agent, "empty")),
             "lanes_path": lambda: lanes / "crewhub-lanes",
+            "_wall_now": lambda: self.now.timestamp(),
+            "_now": lambda: self.now.timestamp(),
+            "_sleep": self._pass,
             "flush_receipts": lambda _: (0, 0),
             "write_receipt": lambda *_: SimpleNamespace(unlink=lambda **_: None),
             "emit": lambda _args, data, _text: self.results.append(data["results"]),
@@ -119,6 +125,9 @@ class World:
     def start(self, mode: str = "lane") -> None:
         self.nudger = watch.Nudger(cli, self, "s", mode)
         self.nudger._run_delivery = self.deliver_next
+
+    def _pass(self, seconds: float) -> None:
+        self.now += timedelta(seconds=seconds)
 
     def _type(self, argv: list[str], *_: Any, **__: Any) -> Any:
         agent, line = argv[-2], argv[-1]

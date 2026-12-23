@@ -26,7 +26,8 @@ def test_many_for_one_keep_nobody_else_waiting(world: World, mode: str, field: s
     world.comments(1, to=OTHER)
     world.check(after=1)
     first = [who for who, _ in world.typed[:5]]  # one round of `deliver next`
-    assert (first.count(OTHER), first.count(LEAD)) == (1, 4 if field == "empty" else 0)
+    # the 400 are one line together (CL-929)
+    assert (first.count(OTHER), first.count(LEAD)) == (1, 1 if field == "empty" else 0)
 
 
 @pytest.mark.parametrize("who", [OTHER, LEAD])
@@ -40,4 +41,5 @@ def test_something_new_wakes_the_postman_that_ignored_a_wake_up(world: World, wh
     assert world.typed == []  # nothing new: it is not woken for the same again
     world.comments(1, to=who)
     world.check(after=1)
-    assert (world.got(LEAD), world.got(OTHER)) == ((4, 1) if who == OTHER else (5, 0))
+    assert (world.got(LEAD), world.got(OTHER)) == ((1, 1) if who == OTHER else (1, 0))
+    assert world.pending() == []

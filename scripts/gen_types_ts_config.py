@@ -428,7 +428,7 @@ OPTIONAL: dict[str, tuple[tuple[str, ...], str]] = {
     ),
     "DeliveryUpdatedPayload": (
         ("code",),
-        "the event carries `code` only when an operator ended the notice unsent (CL-925)",
+        "the event carries `code` only when an operator or the recipient ended the notice unsent (CL-925)",
     ),
     "DesktopAssistantOut": (
         ("trustTerminal",),

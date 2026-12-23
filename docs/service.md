@@ -160,6 +160,21 @@ Run `tailscale serve` yourself and point it at the **sharing port only** (`8421`
 Then paste your machine's `<machine>.<tailnet>.ts.net` name on the page. The sharing port is open only while that name is stored and your account exists. After a
 change of the port or of the name, `crewhub service restart` is the restart step; there is no Docker command.
 
+### When many agents are busy: how often delivery looks
+
+A message is never typed over a full input field or an open question. The delivery service then looks at that agent again after 5 minutes, one look for all that
+waits for it, for as long as it takes. One run takes five messages, so with a postman lane the service wakes it again while there is something left to look at.
+Measured on a test host with stand-ins for the terminals and the clock, one hour with nobody free among the busy ones:
+
+| Agents busy at the same time | Wake-ups of the postman in that hour | A free agent behind them has its message within |
+|---|---|---|
+| 12 | 14 | 2 minutes |
+| 22 | 16 | 4 minutes |
+| 45 | 20 | 9 minutes |
+
+A field that comes free among twelve busy ones has its message within 15 minutes. Looking costs a message nothing: it is not given up sooner. A postman that does
+nothing gets one wake-up for the same messages, and what waits longer than 30 minutes stands above every page for an admin.
+
 ## Windows through WSL (CL-536 slice 8)
 
 Windows runs the service inside **WSL with systemd** and nothing native. `crewhub service install` checks BOTH that `/etc/wsl.conf` has `[boot]` with `systemd=true` and that a systemd

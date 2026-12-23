@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
-from crewhub_loops.domain import late_deliveries, nudge_text, shadow_tap
+from crewhub_loops.domain import delivery_wait, late_deliveries, nudge_text, shadow_tap
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.deliveries import one_line
 from crewhub_loops.domain.shadow_tap import ShadowCompose
@@ -492,7 +492,7 @@ def claimed_line(reader: Reader, notification_id: str, now: datetime) -> str | N
 
 def line_for(reader: Reader, row: Mapping[str, Any], now: datetime) -> str | None:
     """The line of a watchdog notification, `None` for any other code or when it cannot be said."""
-    if row["code"] == late_deliveries.CODE:
+    if row["code"] in (late_deliveries.CODE, delivery_wait.GIVEN_UP_CODE):
         return str(row["subject"])  # CL-925: finished when it was made
     if row["code"] == "agent_limit_exceeded":
         return _limit_exceeded(row)

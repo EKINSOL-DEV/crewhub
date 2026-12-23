@@ -48,6 +48,7 @@ Copy this file to another folder only together with them.
     crewhub deliver next [--limit N] [--reason R]  (postman: forward due deliveries through herdr)
     crewhub deliveries list [--state S] [--due] | requeue DL --confirm-no-sender
     crewhub deliveries settle --to AGENT --before TIME [--confirm N --code CODE]   (operators: end waiting comments and mentions without delivery; without --confirm it only counts)
+    crewhub ticket have-read KEY --through COMMENT [--confirm N --code CODE]   (your own waiting notices on a ticket you have really read, up to that comment; without --confirm it only counts)
     crewhub lane show-input NAME [--session S]   (read-only: state, length, hash; the text only on a TTY)
     crewhub lane event N   (read-only: the alert behind a wake line [lv N], with its evidence, never screen text)
     crewhub worker close NAME [--session S] [--yes] [--force]   (a lead: /exit its finished worker, close the pane)
@@ -1438,6 +1439,14 @@ def cmd_me(api: Api, args: argparse.Namespace) -> int:
 
 
 def cmd_queue(api: Api, args: argparse.Namespace) -> int:
+    if args.line is not None:  # CL-929: what one typed line stands for, per ticket, with the command that reads it
+        data = api.request("GET", f"/api/agents/me/queue?line={args.line}")
+        if "since" not in data:  # an older server ignores `line` and answers with the whole queue
+            raise CliError("this server is older than this command: see your tickets with `crewhub queue`, then read each one with `crewhub ticket comments KEY`")
+        behind = [str(d["ticketId"]) for d in data["deliveries"] if d.get("commentId")]
+        lines = [f"{behind.count(ticket)} on one ticket: crewhub ticket comments {ticket} --since {at}" for ticket, at in data["since"].items()]
+        emit(args, data, "\n".join(lines) if lines else "no comments behind this line")
+        return EXIT_OK
     data = api.request("GET", "/api/agents/me/queue")
     lines = [
         f"delivery {d.get('id')} {d.get('state')} {d.get('reason')}"
@@ -3411,8 +3420,8 @@ def herdr_agent_get(session: str, agent: str, timeout: float = 10.0) -> dict[str
 
 
 # -- the input box of a lane (W6b; PLAN-watchdog §5.4-§5.6) ------------------------------------
-# The parser is `crewhub_input.py`, loaded lazily from next to this file. Without it postman runs as
-# it always did (no input check) and the `lane` commands fail closed (exit 3).
+# The parser is `crewhub_input.py`, loaded lazily from next to this file. Without it nothing is
+# typed (CL-925) and the `lane` commands fail closed (exit 3).
 
 _INPUT: list[Any] = []  # [module | None (missing) | ParserBroken]: decided once
 
@@ -3423,8 +3432,7 @@ class ParserBroken(Exception):
 
 
 def input_module() -> Any | None:
-    """The parser module; `None` only when the file is genuinely missing (postman then runs as it always
-    did); `ParserBroken` for everything else that goes wrong while loading it."""
+    """The parser module; `None` only when the file is genuinely missing; `ParserBroken` for everything else that goes wrong while loading it."""
     if not _INPUT:
         found: Any
         try:
@@ -3453,7 +3461,7 @@ class BoxUnreadable(Exception):
 def read_box(session: str, agent: str) -> Any | None:
     """The lane's input box as an `InputState` from ONE fresh read (`herdr agent read`, argv, bounded).
 
-    `None` only when the parser module is missing (postman then runs as it always did). Every other
+    `None` only when the parser module is missing: nobody types then. Every other
     failure raises `BoxUnreadable`: a blank or failed read is not evidence that the box is empty."""
     try:
         module = input_module()
@@ -3594,6 +3602,23 @@ def _post_quietly(api: Api, path: str, body: dict[str, Any]) -> bool:
         return False
 
 
+def _not_sent(api: Api, base: str, attempt: dict[str, str], code: str) -> str:
+    """Report a delivery that could not be typed and say what the SERVER made of it (CL-925): `retry-later` (it waits), `unroutable` (given up)
+    or `unreported` (no answer: the claim runs out and it is due again)."""
+    missing = code in ("agent_missing", "route_refused")
+    try:
+        answer = api.request("POST", f"{base}/{'unroutable' if missing else 'retry-later'}", {**attempt, "code": code})
+    except CliError as exc:
+        if exc.code == EXIT_AUTH:
+            raise
+        print(f"crewhub: {base}: {exc}", file=sys.stderr)
+        return "unreported"
+    state = answer.get("state") if isinstance(answer, dict) else None
+    if state is None:  # an older server: it ended a missing lane at once
+        state = "unroutable" if missing else "pending"
+    return "unroutable" if state == "unroutable" else "retry-later"
+
+
 class LockUnsafe(Exception):
     """The lock directory or file is not ours alone (a symlink, another owner): never send then."""
 
@@ -3721,7 +3746,7 @@ def acquire_recipient_lock(session: str, agent: str) -> int | None:
 
 def mark_forwarded(session: str, agent: str) -> None:
     """Right after a prompt was typed to the recipient: stamp the moment (the stamp file's mtime), so a
-    host action that wants a quiet lead can hold off for a moment (herdr may still show the recipient idle, CL-100; nothing reads the stamp today). Best effort, and never an
+    host action that wants a quiet lead can hold off for a moment (herdr may still show the recipient idle, CL-100), and the next delivery knows whose line may stand in the box (`_typed_just_now`). Best effort, and never an
     error AFTER the prompt was typed (that would misreport a delivery that happened): the lock, not the stamp,
     is what keeps two typists apart. The stamp is opened O_NOFOLLOW|O_NONBLOCK (a FIFO must not hang the postman
     while it holds the recipient lock) and must be a regular file of ours, else it is left alone and a line
@@ -3754,6 +3779,26 @@ def mark_forwarded(session: str, agent: str) -> None:
         os.close(fd)
 
 
+OWN_LINE_S = 20.0  # this long after a line of our own the box may still show it
+OWN_LINE_WAIT_S = 10.0  # and this long at most it is looked at again, every second
+
+
+def _typed_just_now(session: str, agent: str) -> bool:
+    """Did a postman type a line to this recipient less than `OWN_LINE_S` ago (the stamp of `mark_forwarded`, so also in the run before this
+    one)? Only used to look again: nothing is ever typed because of it. No stamp, or one that cannot be read: no."""
+    try:
+        directory = open_lanes_dir(create=False)
+        if directory is None:
+            return False
+        try:
+            info = os.stat(f"{session}--{agent}.forwarded", dir_fd=directory, follow_symlinks=False)
+        finally:
+            os.close(directory)
+    except (OSError, LockUnsafe):
+        return False
+    return 0 <= _wall_now() - info.st_mtime < OWN_LINE_S
+
+
 def release_recipient_lock(fd: int) -> None:
     try:
         fcntl.flock(fd, fcntl.LOCK_UN)
@@ -3778,8 +3823,7 @@ def deliver_one(api: Api, got: dict[str, Any]) -> tuple[str, str]:
         and not message.startswith("-")
         and "\0" not in message
     ):
-        _post_quietly(api, f"{base}/unroutable", {**attempt, "code": "agent_missing"})
-        return delivery_id, "unroutable"
+        return delivery_id, _not_sent(api, base, attempt, "route_refused")  # nobody asked herdr: it says nothing about the lane
     try:
         lock = acquire_recipient_lock(str(session), str(agent))
     except (LockUnsafe, OSError) as exc:  # no lock, no send: the server retries in 10 s, no attempt
@@ -3787,12 +3831,35 @@ def deliver_one(api: Api, got: dict[str, Any]) -> tuple[str, str]:
         _post_quietly(api, f"{base}/retry-later", {**attempt, "code": "recipient_busy"})
         return delivery_id, "lock-unsafe"  # loud: the command exits non-zero, the watcher logs it
     if lock is None:  # another process is typing to this recipient
-        _post_quietly(api, f"{base}/retry-later", {**attempt, "code": "recipient_busy"})
-        return delivery_id, "retry-later"
+        return delivery_id, _not_sent(api, base, attempt, "recipient_busy")
     try:
         return _deliver_locked(api, got, delivery_id, attempt, session, agent, message)
     finally:
         release_recipient_lock(lock)
+
+
+def _in_the_way(session: str, agent: str, reason: object, *, sure: bool = False) -> str | None:
+    """One look at the recipient, its status first and then its input box: the code of what keeps a line from being typed, None when nothing
+    does. It never appends to somebody's draft, never answers a question the tool asks (`dialog`: the folder-trust or login screen of a
+    starting Claude) and never guesses; a ghost or an empty box is no obstruction. `sure`: a status herdr does not know is in the way too."""
+    try:
+        status = herdr_agent_status(session, agent)
+    except HerdrDown:
+        return "session_down"
+    if status is None:
+        return "agent_missing"  # a lane that restarts is gone for a moment: the server decides when it is given up
+    if status == "blocked":  # never press through an approval dialog
+        return "agent_blocked"
+    if sure and status in ("", "unknown"):
+        return "input_obstructed"
+    if reason in ("lane", "scheduled") and status not in ("idle", "done"):
+        return "lead_busy"  # both wait for a lead at rest (herdr's `done` is as ready as `idle`): not a failed attempt
+    try:
+        box = read_box(session, agent)
+    except BoxUnreadable:
+        return "input_obstructed"  # a failed, timed-out or blank read is not an empty box
+    # box None: the parser module is missing, so nobody can tell what stands there
+    return "input_obstructed" if box is None or box.state in ("typed", "unknown", "dialog") else None
 
 
 def _deliver_locked(
@@ -3806,37 +3873,23 @@ def _deliver_locked(
 ) -> tuple[str, str]:
     """The send itself, with the recipient's lock held."""
     base = f"/api/deliveries/{delivery_id}"
-    lane = got["delivery"].get("reason") in ("lane", "scheduled")  # both wait for a lead at rest
-    try:
-        status = herdr_agent_status(session, agent)
-    except HerdrDown:
-        _post_quietly(api, f"{base}/retry-later", {**attempt, "code": "session_down"})
-        return delivery_id, "retry-later"
-    if status is None:
-        _post_quietly(api, f"{base}/unroutable", {**attempt, "code": "agent_missing"})
-        return delivery_id, "unroutable"
-    if status == "blocked":  # never press through an approval dialog
-        _post_quietly(api, f"{base}/retry-later", {**attempt, "code": "agent_blocked"})
-        return delivery_id, "retry-later"
-    if lane and status not in ("idle", "done"):
-        # a wake waits for a lead at rest (herdr's `done` is as ready as `idle`): not a failed attempt
-        _post_quietly(api, f"{base}/retry-later", {**attempt, "code": "lead_busy"})
-        return delivery_id, "retry-later"
-    try:
-        box = read_box(session, agent)  # None only without the parser module: as before
-    except BoxUnreadable:
-        box = "unreadable"  # a failed, timed-out or blank read is not an empty box
-    if (
-        (box is None and got["delivery"].get("reason") in ("dm", "lane"))
-        or box == "unreadable"
-        or (box is not None and box.state in ("typed", "unknown", "dialog"))
-    ):
-        # never append to somebody's draft, never answer a question the tool asks (`dialog`: the
-        # folder-trust or login screen of a starting Claude) and never on a guess (a ghost or an
-        # empty box is no obstruction); the third attempt ends `unroutable` and the coordinator is told, as
-        # for any retry
-        _post_quietly(api, f"{base}/retry-later", {**attempt, "code": "input_obstructed"})
-        return delivery_id, "retry-later"
+    reason = got["delivery"].get("reason")
+    why = _in_the_way(session, agent, reason)
+    if why == "input_obstructed" and _typed_just_now(session, agent):
+        # the line of ours before this one may still stand in the box: look again, for a few seconds at most. Each look is a whole one: the
+        # line leaves the box because the agent starts on it, and then it may ask for permission
+        end = _now() + OWN_LINE_WAIT_S  # also with a slow herdr: others wait behind this one
+        limit = _START_DEADLINE.set(end)  # each call to herdr gets only what is left of it
+        try:
+            while why == "input_obstructed" and end - _now() > 1:
+                _sleep(1.0)
+                found = _in_the_way(session, agent, reason, sure=True)
+                if _now() < end:  # else it was cut short and says nothing
+                    why = found
+        finally:
+            _START_DEADLINE.reset(limit)
+    if why is not None:  # it waits as long as it takes; the coordinator hears it after 30 minutes (CL-925)
+        return delivery_id, _not_sent(api, base, attempt, why)
     try:
         api.request("POST", f"{base}/started", attempt)  # persisted before the side effect
     except CliError as exc:
@@ -4040,7 +4093,7 @@ def drain_notifications(api: Api) -> int:
                                 moved_lock = None
                             if moved_lock is None or not _recipient_ready(*target):
                                 target = None
-                if planned:  # checked again at the claim: type what is still true, not what was listed
+                if planned or claimed.get("line"):  # checked again at the claim: type what is still true, not what was listed
                     line = _plain_line(claimed.get("line"))
             except CliError as exc:
                 if exc.code == EXIT_AUTH:
@@ -4426,7 +4479,7 @@ def cmd_deliveries_list(api: Api, args: argparse.Namespace) -> int:
     data = api.request("GET", "/api/deliveries?" + "&".join(query))
     lines = [
         f"{d['id']} {d['state']} {d['reason']} to {d['recipientId']} attempts={d['attempts']}"
-        + (f" ({d['lastError'].replace('settled_without_delivery', 'settled without delivery')})" if d.get("lastError") else "")
+        + (f" ({d['lastError'].replace('settled_without_delivery', 'settled without delivery').replace('read_by_recipient', 'declared as read')})" if d.get("lastError") else "")
         for d in data["deliveries"]
     ]
     emit(args, data, "\n".join(lines) if lines else "no deliveries")
@@ -4436,7 +4489,8 @@ def cmd_deliveries_list(api: Api, args: argparse.Namespace) -> int:
 SETTLE_LEFT = {  # what stays, in words
     "question_or_answer": "of a question card or an answer",
     "being_delivered": "being delivered now",
-    "newer": "newer than that time",
+    "newer": "newer than the moment or comment you named",
+    "edited": "edited after that comment was written (the comment itself, or the title or description of the ticket)",
     "automation": "made by an automation",
     "waits_on_agent": "on a ticket that waits on this agent",
     "after_question": "written after a question of this agent",
@@ -4474,6 +4528,24 @@ def cmd_deliveries_settle(api: Api, args: argparse.Namespace) -> int:
     kept = ", ".join(f"{n} {SETTLE_LEFT.get(kind, kind)}" for kind, n in sorted(got["left"].items())) or "none"
     said.append(f"ticket notices that stay in the queue: {kept} (chat messages and lane wakes are not counted)")
     said += [f"{n} more under the old name {name}: they reach {args.to} too, and were not touched" for name, n in sorted(got["oldNames"].items())]
+    emit(args, got, "\n".join(said))
+    return EXIT_OK
+
+
+def cmd_ticket_have_read(api: Api, args: argparse.Namespace) -> int:
+    """CL-925: count, or with `--confirm N --code CODE` end, this agent's own waiting notices on one ticket up to one comment."""
+    if (args.confirm is None) != (args.code is None) or (args.confirm is not None and args.confirm < 1):
+        raise CliError("--confirm and --code go together: run the same line without them first, it shows both")
+    body: dict[str, Any] = {"ticket": quote_ref(args.ref), "through": args.through}
+    if args.confirm is not None:
+        body["confirm"] = {"count": args.confirm, "code": args.code}
+    got = api.request("POST", "/api/deliveries/have-read", body)
+    kinds = ", ".join(f"{n} {kind}" for kind, n in sorted(got["kinds"].items())) or "none"
+    said = [f"{got['count']} of your notices on {args.ref} {'are declared as read' if got['settled'] else 'would end as read; nothing changed'}: {kinds}"]
+    if got["count"] and not got["settled"]:
+        said.append(f"Only if you have really read them. This cannot be undone:\n    crewhub ticket have-read {args.ref} --through {args.through} --confirm {got['count']} --code {got['code']}")
+    said += [f"{n} more wait under your old name {name}, on any ticket: they stay" for name, n in sorted(got["oldNames"].items())]
+    said.append("still waiting on this ticket: " + (", ".join(f"{n} {SETTLE_LEFT.get(kind, kind)}" for kind, n in sorted(got["left"].items())) or "none"))
     emit(args, got, "\n".join(said))
     return EXIT_OK
 
@@ -14711,9 +14783,9 @@ def build_parser() -> argparse.ArgumentParser:
     pme = sub.add_parser("me", parents=[common], help="who am I")
     pme.add_argument("--proof", metavar="NONCE", help="a start's proof (F3): print proof-<NONCE>-0-<NONCE> only when the server answered with this pane's own agent, else proof-<NONCE>-<a non-zero code>-<NONCE>")
     pme.set_defaults(run=cmd_me)
-    sub.add_parser("queue", parents=[common], help="my deliveries and tickets").set_defaults(
-        run=cmd_queue
-    )
+    queue = sub.add_parser("queue", parents=[common], help="my deliveries and tickets")
+    queue.add_argument("--line", type=int, metavar="N", help="only the comments that the line `[ev N]` counted, per ticket")
+    queue.set_defaults(run=cmd_queue)
     boundary = sub.add_parser("write-boundary", parents=[common], help="what the membership rule would have refused (recording only; operators)")
     boundary.add_argument("--days", type=int, default=7, help="how many days back (1 to 90, default 7)")
     boundary.set_defaults(run=cmd_write_boundary)
@@ -14941,6 +15013,13 @@ def build_parser() -> argparse.ArgumentParser:
     done.add_argument("ref")
     done.add_argument("--on", metavar="PRINCIPAL", help="who reviews (default: the ticket's creator)")
     done.set_defaults(run=cmd_ticket_done)
+
+    hread = ticket.add_parser("have-read", parents=[common], help="declare your own waiting notices on this ticket as read, up to one comment; counts first", description="Ends your own waiting notices on one ticket up to and including one comment. Only if you have really read them: the event says that you said so, and it cannot be undone. Without --confirm it only counts. A comment of your own counts too: naming it says that you read everything before it. On a ticket without any comment the notice stays.")
+    hread.add_argument("ref")
+    hread.add_argument("--through", required=True, metavar="COMMENT", help="the last comment you have read (cm_...)")
+    hread.add_argument("--confirm", type=int, metavar="N", help="end them: N is the count that the same command without --confirm showed")
+    hread.add_argument("--code", metavar="CODE", help="with --confirm: the code beside that count")
+    hread.set_defaults(run=cmd_ticket_have_read)
 
     label = ticket.add_parser("label", parents=[common], help="add or remove a label by name")
     label.add_argument("ref")
