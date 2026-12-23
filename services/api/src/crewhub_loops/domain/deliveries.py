@@ -1833,7 +1833,7 @@ def find_settlement(
 
     An answer is what the SERVER took as one: the comment cleared the wait, whatever kind of
     question had set it. It says so in the event right after the comment's own, in the same write
-    (`comments._in_progress_reply` and `_review_reply`). A question can also set no wait (the ticket
+    (`comments._wait_answered` and `_review_reply`). A question can also set no wait (the ticket
     waited on somebody else), and an answer can have a second part: so whatever a person writes on a
     ticket after this agent asked a question there stays too.
 

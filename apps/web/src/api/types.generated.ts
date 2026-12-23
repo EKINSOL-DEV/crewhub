@@ -271,6 +271,7 @@ export type ApiErrorCode =
   | 'request_outdated'
   | 'head_moved'
   | 'page_outdated'
+  | 'rules_unreadable'
   | 'sha_mismatch'
   | 'sha_unavailable'
   | 'slow_down'
@@ -1635,6 +1636,8 @@ export interface CommentsResponse {
 
 export interface CommentResponse {
   comment: CommentOut
+  /** this answer took the person's own wait away, and a rule of the project keeps the ticket in Review (a new comment only) */
+  staysInReview: boolean
 }
 
 export interface CreateCommentRequest {

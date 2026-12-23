@@ -197,6 +197,7 @@ STATUS_BY_CODE: dict[str, int] = {
     "request_outdated": 409,  # CL-947: the card of a request does not say what is there now
     "head_moved": 409,  # CL-947: the branch has another commit than the one the owner saw
     "page_outdated": 409,  # CL-947: the page is older than the server and does not say what it saw
+    "rules_unreadable": 503,  # CL-853: an answer that asks a rule of the project; nothing is saved
     "sha_mismatch": 409,
     "sha_unavailable": 503,
     "slow_down": 429,

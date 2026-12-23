@@ -1,6 +1,6 @@
 /* Comment composer (top level or inline reply). Ctrl+Enter sends; send is disabled while the editor reports an upload. */
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
-import type { CommentOut, Ticket } from "../../api/types";
+import type { CommentOut, CommentResponse, Ticket } from "../../api/types";
 import { useT } from "../../i18n";
 import { ComposerForm, useCommentSend } from "./CommentParts";
 import RichTextEditor, { type RichDoc, type RichTextEditorHandle } from "../richtext/RichTextEditor";
@@ -32,13 +32,14 @@ export function Composer({ ticketRef, ticket, replyTo = null, onDone, autoFocus,
   useEffect(() => {
     if (autoFocus) editor.current?.focus();
   }, [autoFocus]);
-  const send = useCommentSend({
+  const send = useCommentSend<CommentResponse>({
     doc, setDoc, pending: post.isPending,
     post: (body, handlers) => post.mutate({ body, parentId: replyTo?.id ?? null }, handlers),
-    posted: () => {
+    posted: ({ staysInReview }) => {
       /* postman only forwards to an agent assignee; otherwise there is nothing to promise. */
       const agent = ticket.assignee?.kind === "agent" ? ticket.assignee.displayName : null;
-      toast(t("ticket.composer.posted"), agent ? t("ticket.composer.postedText", { lead: agent }) : undefined);
+      const said = [staysInReview ? t("ticket.composer.staysInReview") : null, agent ? t("ticket.composer.postedText", { lead: agent }) : null].filter(Boolean);
+      toast(t("ticket.composer.posted"), said.join(" ") || undefined);
       onDone?.();
     },
     failed: toastError,

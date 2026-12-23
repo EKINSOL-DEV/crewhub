@@ -67,6 +67,7 @@ const enums = {
   "error.attachment_foreign": "That attachment belongs elsewhere.",
   "error.version_conflict": "Someone else changed this. Reload and try again.",
   "error.exists": "That already exists.",
+  "error.rules_unreadable": "Nothing was saved: the rules of this project cannot be read now. Your text is still in the field. Try again in a moment.",
   "error.starters_unreadable": "The starter templates could not be read, so none were added.",
   "error.template_assigned": "This template is still assigned to a project type. Remove it from the type first.",
   "error.conflict": "That conflicts with the current state. Reload and try again.",

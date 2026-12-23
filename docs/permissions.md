@@ -144,8 +144,16 @@ accepting a request into Planned ask the same as the move there from Backlog. A 
 be accepted into Backlog. The refusal says that it is a rule of this project.
 
 What crewhub does itself because of something else goes on: a finished deploy, a published release,
-a milestone that is handed off or taken back. An answer to a question that a ticket waits for brings
-it back to In progress. The comparison names what still happens despite the rule (`stillHappens`).
+a milestone that is handed off or taken back. An answer to a question that somebody else
+asked on a ticket in Review brings it back to In progress. The comparison names what still happens
+despite the rule (`stillHappens`).
+
+Whoever says that a ticket in Review waits for themselves, and then answers, moves it on their own:
+there the rule for Review to In progress is asked. When it says no, the answer is kept, the ticket
+no longer waits for them, and it stays in Review; the page says so. A question from one's own agent counts as a
+question of somebody else. A question that comes while the ticket already waits for them by their
+own hand does not change that wait: their answer to it asks the rule too. When the rules cannot be
+read, nothing of the comment is saved and the refusal says so (`rules_unreadable`).
 
 An action the owner confirmed keeps its own road, and roles do not decide about it. Two things can
 carry one: the installation lead's admin key (`domain/delegations.py`) and the owner's own terminal

@@ -4,8 +4,10 @@ Three doors: a move (`board.move_ticket`), and making a ticket in a status (`tic
 or accepting a request into one (`Intake.accept`): these two ask the same as the move there from
 Backlog. Not the moves that crewhub makes itself because
 somebody did something else they may do (a deploy, a release, a hand-off, an answer): the preview
-of a rule names those (`role_contents_changes.STILL_HAPPENS`). `test_status_rules.py` holds every
-place that writes a status, so a new road is not forgotten.
+of a rule names those (`role_contents_changes.STILL_HAPPENS`). An answer is one of them only when
+somebody else asked: on a wait that a person put on themselves the rule is asked
+(`answer_may_move`). `test_status_rules.py` holds every place that writes a status, so a new road
+is not forgotten.
 
 Only a rule of the project itself is asked, and only while the roles are in force. Every other
 refusal comes first. When the rules cannot be read the change is refused by that fault.
@@ -69,6 +71,19 @@ def _require_new(tx: Tx, actor_id: str, ticket: sqlite3.Row, how: str, instead: 
         said = f"{how} {_STATUS[status]}"
         change = f"move:backlog>{status}:{effect}"
         _require(tx, actor_id, str(ticket["project_id"]), change, said, instead)
+
+
+def answer_may_move(tx: Tx, actor_id: str, project_id: str) -> bool:
+    """An answer to a wait that somebody put on themselves is their own move out of Review, so the
+    rule of that move is asked. It says yes or no and does not refuse: their words are kept. Only
+    when the rules cannot be read it raises, and with it goes the whole transaction."""
+    try:
+        _require(tx, actor_id, project_id, f"move:review>in_progress:{OPEN}", "")
+    except ApiError as refused:
+        if (refused.detail or {}).get("reason") != "status_rule":
+            raise
+        return False
+    return True
 
 
 def _require(

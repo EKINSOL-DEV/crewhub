@@ -3,16 +3,21 @@
 import re
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 import crewhub_loops
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.api.routers import comments
+from crewhub_loops.auth.deps import Principal
+from crewhub_loops.contracts.comments import CreateCommentRequest
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import board
-from crewhub_loops.domain.comments import create_comment
-from crewhub_loops.domain.tickets import create_ticket
+from crewhub_loops.domain import board, role_contents
+from crewhub_loops.domain.comments import create_comment, create_comment_in_tx
+from crewhub_loops.domain.tickets import create_ticket, update_ticket
+from crewhub_loops.domain.tx import write_tx
 from repo_files import files_in
 from test_role_contents_changes import save, show
 from test_role_giving import db as db
@@ -32,7 +37,7 @@ ITSELF = {
     "domain/release_actions.py::_to_review",  # release_published
     "domain/milestone_handoff.py::_hand_off_ticket",  # milestone_handed_off
     "domain/milestone_handoff.py::_restore_ticket",  # handoff_withdrawn
-    "domain/comments.py::_review_reply",  # answer_on_review
+    "domain/comments.py::_review_reply",  # answer_on_review; on a wait of one's own it ASKS
     "domain/releases.py::create_release",  # release_ticket_made
     "domain/milestone_members.py::create_held_ticket",  # always in Backlog
     "domain/tutorial.py::start",  # the tutorial's own project
@@ -150,3 +155,89 @@ def test_another_action_is_asked_of_people_and_agents_and_what_crewhub_does_itse
     create_comment(db, None, str(asked["id"]), actor_id="sam", body={}, body_text="Yes")
     row = db.query_one("SELECT status FROM tickets WHERE id = ?", (asked["id"],))
     assert row is not None and row["status"] == "in_progress"
+
+
+def test_an_answer_to_a_wait_of_ones_own_asks_the_rule_and_is_kept(db: Database) -> None:
+    def answer(ticket: sqlite3.Row) -> tuple[Any, ...]:
+        create_comment(db, None, str(ticket["id"]), actor_id="sam", body={}, body_text="Yes")
+        row = db.query_one(
+            "SELECT status, waiting_on_id, (SELECT count(*) FROM comments c WHERE c.ticket_id = t.id"
+            " AND c.body_text = 'Yes') FROM tickets t WHERE id = ?",
+            (ticket["id"],),
+        )
+        assert row is not None
+        return tuple(row)
+
+    def waits_for_sam(who: str) -> sqlite3.Row:
+        ticket = _make(db, "leader", "review")
+        return update_ticket(
+            db, None, str(ticket["id"]), actor_id=who, version=ticket["version"],
+            changes={"waiting_on_id": "sam"},
+        )  # fmt: skip
+
+    moved, stayed = ("in_progress", None, 1), ("review", None, 1)
+    save(db, rules={"move:review>in_progress:open": "none"})
+    assert answer(waits_for_sam("sam")) == moved  # stored, not in force
+    _in_force(db)
+    assert answer(waits_for_sam("sam")) == stayed
+    assert answer(_make(db, "sam", "review", waiting_on_id="sam")) == stayed
+    assert answer(waits_for_sam("leader")) == moved  # a question of somebody else
+    save(db, rules={"move:review>in_progress:open": "ticket.close"})  # a right that sam has
+    assert answer(waits_for_sam("sam")) == moved
+
+
+def test_rules_that_cannot_be_read_save_nothing_and_say_so(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save(db, rules={"move:review>in_progress:open": "none"})
+    _in_force(db)
+    ticket = _make(db, "sam", "review", waiting_on_id="sam")
+    asked = _make(db, "leader", "review", waiting_on_id="sam")
+
+    def stands() -> tuple[Any, ...]:
+        row = db.query_one(
+            "SELECT status, waiting_on_id, version, updated_at, (SELECT count(*) FROM comments),"
+            " (SELECT max(seq) FROM events) FROM tickets WHERE id = ?",
+            (ticket["id"],),
+        )
+        assert row is not None
+        return tuple(row)
+
+    def answer(to: sqlite3.Row) -> None:
+        create_comment(db, None, str(to["id"]), actor_id="sam", body={}, body_text="Yes")
+
+    def broken(*_: Any) -> Any:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    before = stands()
+    with monkeypatch.context() as fault:
+        fault.setattr(role_contents, "status_rules", broken)
+        with pytest.raises(ApiError, match="nothing was saved") as refused:
+            answer(ticket)
+        assert (refused.value.code, refused.value.status) == ("rules_unreadable", 503)
+        assert stands() == before
+        with pytest.raises(sqlite3.OperationalError), write_tx(db, None) as tx:
+            create_comment_in_tx(  # a card keeps its general sentence: its answers stood before
+                tx, str(ticket["id"]), timestamp_action="card.answer", actor_id="sam", body={},
+                body_text="Yes",
+            )  # fmt: skip
+        assert stands() == before
+        answer(asked)  # a question of somebody else asks no rule
+    answer(ticket)
+    assert stands()[:2] == ("review", None)
+
+
+def test_the_answer_says_that_the_ticket_stays_in_review(db: Database) -> None:
+    save(db, rules={"move:review>in_progress:open": "none"})
+    _in_force(db)
+    state: Any = SimpleNamespace(db=db, bus=None)
+    sam = Principal("sam", "user", "Sam", "session", role="member")
+
+    def says(ticket: sqlite3.Row) -> bool:
+        words = CreateCommentRequest(body_markdown="Yes")
+        return comments.create_comment(state, str(ticket["id"]), words, sam).stays_in_review
+
+    assert says(_make(db, "sam", "review", waiting_on_id="sam"))
+    assert not says(_make(db, "leader", "review", waiting_on_id="sam"))  # it moves
+    assert not says(_make(db, "sam", "review"))  # it stays, and no answer to a wait
+    assert not says(_make(db, "sam", "in_progress", waiting_on_id="sam"))

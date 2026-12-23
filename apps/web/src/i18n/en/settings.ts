@@ -265,7 +265,7 @@ const settings: Record<string, string> = {
   "roleContents.still.release_ticket_made": "when somebody makes a release ticket",
   "roleContents.still.deploy_done": "when a deploy is done",
   "roleContents.still.release_published": "when somebody publishes a release",
-  "roleContents.still.answer_on_review": "when somebody answers on a ticket in Review",
+  "roleContents.still.answer_on_review": "when somebody answers a question of somebody else on a ticket in Review",
   "roleContents.reason": "Why do you change this?",
   "roleContents.reasonHint": "This stays in the history.",
   "roleContents.overtaken": "Somebody else changed this in the meantime, so nothing was saved. The page now shows how it is. Look at it and choose again.",

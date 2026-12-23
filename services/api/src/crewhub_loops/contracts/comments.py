@@ -49,6 +49,9 @@ class CommentsResponse(Page):
 
 class CommentResponse(Response):
     comment: CommentOut
+    # this answer took the person's own wait away, and a rule of the project keeps the ticket in
+    # Review (a new comment only)
+    stays_in_review: bool = False
 
 
 class CreateCommentRequest(BodyInput):

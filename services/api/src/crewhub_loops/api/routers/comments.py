@@ -108,6 +108,7 @@ def create_comment(
     def bind_attachments(tx: Tx, comment: sqlite3.Row) -> None:
         bind(tx, str(comment["ticket_id"]), str(comment["id"]), ids, principal)
 
+    stays: list[bool] = []
     row = comment_service.create_comment(
         state.db,
         state.bus,
@@ -120,8 +121,9 @@ def create_comment(
         check_typed=typed_text.check_typed(
             typed_text.rich("comment", sanitized.doc, sanitized.body_text)
         ),
+        when_it_stays=lambda: stays.append(True),
     )
-    return CommentResponse(comment=comments_out(state.db, [row])[0])
+    return CommentResponse(comment=comments_out(state.db, [row])[0], stays_in_review=bool(stays))
 
 
 @router.patch("/comments/{comment_id}")
