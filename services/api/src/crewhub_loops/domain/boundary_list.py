@@ -307,14 +307,33 @@ def refused(
     """The refusals since the boundary went on, per agent and project; None while it is not on.
 
     The record does not say in which mode a line was written, so it is read from the moment that the
-    setting was last saved: what stood in it before was not refused. It keeps 30 days."""
+    setting was last saved: what stood in it before was not refused. While the project roles hold it
+    on, from the moment that those went on, or the setting if that was earlier. It keeps 30 days."""
     from crewhub_loops.auth.write_boundary_record import RETENTION_DAYS, read_record
-    from crewhub_loops.domain.features import AGENT_WRITE_BOUNDARY, global_feature_mode
+    from crewhub_loops.domain.features import (
+        AGENT_WRITE_BOUNDARY,
+        global_feature_mode,
+        write_boundary_held,
+    )
+    from crewhub_loops.domain.project_access import ENFORCED_KEY
 
-    if global_feature_mode(db, AGENT_WRITE_BOUNDARY, owner_user_id=owner_user_id) != "on":
+    keys = [
+        key
+        for key, on in (
+            (
+                AGENT_WRITE_BOUNDARY,
+                global_feature_mode(db, AGENT_WRITE_BOUNDARY, owner_user_id=owner_user_id) == "on",
+            ),
+            (ENFORCED_KEY, write_boundary_held(db) == "roles"),
+        )
+        if on
+    ]
+    if not keys:
         return None
     saved = db.query_one(
-        "SELECT updated_at FROM global_features WHERE key = ?", (AGENT_WRITE_BOUNDARY,)
+        "SELECT min(updated_at) AS updated_at FROM global_features"
+        " WHERE key IN (SELECT value FROM json_each(?))",
+        (json.dumps(keys),),
     )
     since = max(iso_after(-RETENTION_DAYS * 86400), str(saved["updated_at"]) if saved else "")
     data = read_record(path, since)

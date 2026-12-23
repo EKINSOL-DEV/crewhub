@@ -297,7 +297,9 @@ def owner_snapshot(reader: Reader, caller: Principal, owner: str) -> Snapshot:
     # Use the same effective setting as the write boundary. A change back to the
     # original mode still advances the revision and invalidates earlier pages.
     key = features.AGENT_WRITE_BOUNDARY
-    mode = features.global_feature_mode(reader, key, owner_user_id=owner)
+    mode = "on"  # while the roles are on, whatever the setting says
+    if state != "active":
+        mode = features.global_feature_mode(reader, key, owner_user_id=owner)
     revision = features.get_global_feature(reader, key).revision
     if mode not in get_args(BoundaryMode) or revision < 0:
         raise ValueError("Invalid agent write boundary setting")

@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { scheduledKeys } from "../api/keys";
-import { EventsProvider, useLiveStatus, useRetryStream } from "./events";
+import { EventsProvider, invalidationsFor, useLiveStatus, useRetryStream } from "./events";
 import { createCoordinator } from "./notifier";
+import { featureKeys, scheduledKeys } from "../api/keys";
+import type { Envelope } from "../api/types";
 
 /* Tabs of one browser: what one posts, the others hear. */
 function tabs() {
@@ -281,4 +282,10 @@ it("a Scheduled page that stays open shows and drops that the scheduler is unava
   }
   view.unmount();
   client.clear();
+});
+
+it("reads the agent write boundary again when the project roles go on or off", () => {
+  const told = (key: string) => invalidationsFor({ type: "feature.updated", project: null, payload: { key } } as unknown as Envelope);
+  expect(told("roles_enforced")).toContainEqual(featureKeys.global("agent_write_boundary"));
+  expect(told("bubbles")).not.toContainEqual(featureKeys.global("agent_write_boundary"));
 });

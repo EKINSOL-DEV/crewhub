@@ -88,8 +88,9 @@ no key either: the card sends the owner to its page.
 
 ## What membership does and does not do
 
-Member projects decide **what is routed to the bot** and what it is shown as a member of. They are **not a write boundary**: an agent key
-can write tickets and comments in any project, as every agent can today (inherited; not changed by CL-314).
+Member projects decide **what is routed to the bot** and what it is shown as a member of. They are a write boundary
+only while the agent write boundary is on: the bot then writes only there, and where somebody let it in. Otherwise an agent key can write
+tickets and comments in any project.
 
 ## What is different from a lane agent
 

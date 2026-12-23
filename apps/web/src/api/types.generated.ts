@@ -674,6 +674,8 @@ export interface PutClaudeAccountRequest {
 
 export interface GlobalFeatureResponse {
   feature: FeatureOut
+  /** What is stored does not decide now: the project roles are on and do, or nobody can read whether they are. Of the agent write boundary, for an admin; else null */
+  held: 'roles' | 'unreadable' | null
 }
 
 /** Of the list of agents that the owner saw before turning the write boundary on. */

@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { addAgentToProjectWrite, useAgentWrite } from "../../api/agents";
 import { useBoundaryList } from "../../api/boundaryList";
 import { ApiError } from "../../api/client";
-import type { BoundaryListResponse, BoundaryListRow, PutGlobalFeatureRequest } from "../../api/types";
+import type { BoundaryListResponse, BoundaryListRow, GlobalFeatureResponse, PutGlobalFeatureRequest } from "../../api/types";
 import { useT } from "../../i18n";
 import { formatDay } from "../../lib/time";
 import { Button } from "../primitives";
@@ -16,10 +16,12 @@ type Shown = NonNullable<PutGlobalFeatureRequest["list"]>;
 type Who = Pick<BoundaryListRow, "agentId" | "agentName" | "projectSlug" | "projectName">;
 interface Props {
   busy: boolean;
+  held?: GlobalFeatureResponse["held"];
   turnOn?: (list: Shown, onError: (error: unknown) => void) => void;
   onClose: () => void;
 }
 // Literal keys (the i18n test reads them from the source).
+const HELD = { roles: "agents.features.boundary.held.roles", unreadable: "agents.features.boundary.held.unreadable" } as const;
 const WHY = { agent_off: "boundaryList.why.agentOff", agent_removed: "boundaryList.why.agentRemoved", project_archived: "boundaryList.why.projectArchived" } as const;
 
 function Line({ row, children }: { row: BoundaryListRow; children?: ReactNode }) {
@@ -38,7 +40,7 @@ function Line({ row, children }: { row: BoundaryListRow; children?: ReactNode })
   );
 }
 
-export function BoundaryOnDialog({ busy, turnOn, onClose }: Props) {
+export function BoundaryOnDialog({ busy, held = null, turnOn, onClose }: Props) {
   const { t, lang } = useT();
   const list = useBoundaryList();
   const member = useAgentWrite();
@@ -76,7 +78,7 @@ export function BoundaryOnDialog({ busy, turnOn, onClose }: Props) {
   return (
     <AgentDialog title={t(turnOn ? "agents.features.boundary.confirmOnTitle" : "boundaryList.refused.dialog")} onClose={onClose}>
       <div className="stack" data-testid="boundary-on-dialog">
-        {turnOn ? <p>{t("agents.features.boundary.confirmOn")}</p> : null}
+        {turnOn ? <p>{held ? t("agents.features.boundary.confirmHeld", { why: t(HELD[held]) }) : t("agents.features.boundary.confirmOn")}</p> : null}
         {said ? <p role="alert">{said}</p> : null}
         {list.isPending && !shown ? <p className="muted" role="status">{t("boundaryList.reading")}</p> : null}
         {shown ? (
@@ -85,7 +87,8 @@ export function BoundaryOnDialog({ busy, turnOn, onClose }: Props) {
               <section className="stack" data-testid="boundary-refused">
                 <h3 className="help-group-title">{t("boundaryList.refused.title", { from: formatDay(refused.since, { lang }) })}</h3>
                 {refused.complete ? null : <p role="alert">{t("boundaryList.refused.incomplete")}</p>}
-                {refused.rows.length === 0 ? <p>{t("boundaryList.refused.none")}</p> : (
+                {held === "unreadable" ? <p role="status">{t("boundaryList.refused.unwritten")}</p> : null}
+                {refused.rows.length === 0 ? (held === "unreadable" ? null : <p>{t("boundaryList.refused.none")}</p>) : (
                   <ul className="list">
                     {refused.rows.map((row) => (
                       <li key={`${row.agentId} ${row.projectSlug}`} className="row-split">
@@ -100,7 +103,7 @@ export function BoundaryOnDialog({ busy, turnOn, onClose }: Props) {
                 )}
                 {refused.more ? <p>{t("boundaryList.refused.more", { n: refused.more })}</p> : null}
                 <p>{t("boundaryList.refused.noRequest")}</p>
-                <p className="hint">{t("boundaryList.refused.know")}</p>
+                <p className="hint">{t(held === "roles" ? "boundaryList.refused.know.roles" : "boundaryList.refused.know")}</p>
               </section>
             ) : null}
             <section className="stack" data-testid="boundary-list">
@@ -134,7 +137,7 @@ export function BoundaryOnDialog({ busy, turnOn, onClose }: Props) {
                 <li>{t("boundaryList.know.allowed")}</li>
                 <li>{t("boundaryList.know.other")}</li>
                 <li>{t("boundaryList.know.not")}</li>
-                <li>{t("boundaryList.know.owner")}</li>
+                <li>{t(held ? "boundaryList.know.owner.roles" : "boundaryList.know.owner")}</li>
               </ul>
             </section>
           </div>

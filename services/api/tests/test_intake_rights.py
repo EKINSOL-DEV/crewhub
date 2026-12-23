@@ -14,10 +14,10 @@ from crewhub_loops.api.errors import ApiError, install_error_handlers
 from crewhub_loops.api.intake_application import application_routes
 from crewhub_loops.api.state import AppState
 from crewhub_loops.auth import permission_catalogue as cat
+from crewhub_loops.auth import write_boundary as boundary
 from crewhub_loops.auth.deps import Principal, current_principal, require_agent, require_human
-from crewhub_loops.auth.write_boundary import _mode, write_boundary
+from crewhub_loops.auth.write_boundary import write_boundary
 from crewhub_loops.domain import plugin_receipts
-from crewhub_loops.domain.features import AGENT_WRITE_BOUNDARY, set_global_feature
 from crewhub_loops.domain.intake_desk import LeadDesk
 from crewhub_loops.domain.intake_navigation import directory
 from crewhub_loops.domain.intake_service import Intake
@@ -286,9 +286,12 @@ def test_the_roads_of_the_lead_refuse_everybody_else(app: AppState, answer: str)
         assert len(Intake(tx, TRIAGER, PROJECT, host).triage("r1").classes) == 0
 
 
-def test_with_the_boundary_off_the_roads_of_the_lead_still_ask_for_the_lead(app: AppState) -> None:
+def test_with_the_boundary_off_the_roads_of_the_lead_still_ask_for_the_lead(
+    app: AppState, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The page of the write boundary says so. `helper` is an agent with the very role of the lead
-    here; only that it is not the project's lead refuses it."""
+    here; only that it is not the project's lead refuses it. Intake needs the roles on, and then the
+    boundary is on whatever its setting says: so it is taken away here."""
     host, _ = mount(app, intake_package.validate, ours=intake_package.MANIFEST)
     helper = replace(LEAD, id="helper")
     with write_tx(app.db, app.bus) as tx:
@@ -308,11 +311,8 @@ def test_with_the_boundary_off_the_roads_of_the_lead_still_ask_for_the_lead(app:
     install_error_handlers(web)
     web.include_router(application_routes(host, desk=LeadDesk(LeadRuns(host))))
     client = TestClient(web, raise_server_exceptions=False)
-    owner = app.settings.owner_user_id
-    set_global_feature(
-        app.db, None, AGENT_WRITE_BOUNDARY, "off", revision=0, actor_id=owner, owner_user_id=owner
-    )
-    assert _mode(app) == "off"
+    assert boundary._mode(app) == "on"
+    monkeypatch.setattr(boundary, "_mode", lambda _: "off")
 
     def post(actor: Principal, path: str) -> tuple[int, Any]:
         for who in (require_agent, current_principal):

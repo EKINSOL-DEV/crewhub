@@ -70,3 +70,21 @@ it("keeps the keyboard on the line that takes the place of the one that went", (
   fireEvent.click(button("Make helper (Helper) a member of One"));
   expect(button("Turn it on")).toHaveFocus();
 });
+
+it("promises nothing about the setting while the project roles are on", () => {
+  const refused = { since: "2026-12-19T10:00:00.000Z", rows: [], more: 0, complete: true };
+  read.mockImplementation((_, on) => on.onSuccess({ ...shown, refused }));
+  render(<BoundaryOnDialog busy={false} held="roles" turnOn={vi.fn()} onClose={vi.fn()} />);
+  const dialog = screen.getByTestId("boundary-on-dialog");
+  for (const text of ["This only saves the setting and changes nothing now. Because the project roles are on,", "It counts from the moment that the project roles or this setting turned it on", "this holds also when the owner's account is switched off"]) expect(dialog).toHaveTextContent(text);
+  for (const text of ["From now on an agent", "this setting works as Log"]) expect(dialog).not.toHaveTextContent(text);
+});
+
+it("does not say that nothing was refused while a refusal is not written down", () => {
+  const refused = { since: "2026-12-19T10:00:00.000Z", rows: [], more: 0, complete: true };
+  read.mockImplementation((_, on) => on.onSuccess({ ...shown, refused }));
+  render(<BoundaryOnDialog busy={false} held="unreadable" onClose={vi.fn()} />);
+  expect(screen.getByTestId("boundary-refused")).toHaveTextContent("What is refused now is not written down.");
+  const dialog = screen.getByTestId("boundary-on-dialog");
+  for (const text of ["Nothing was refused.", "this setting works as Log"]) expect(dialog).not.toHaveTextContent(text);
+});

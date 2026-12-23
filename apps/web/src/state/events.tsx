@@ -62,6 +62,8 @@ export function invalidationsFor(e: Envelope): QueryKey[] {
   if (e.type === "feature.updated" && e.project) out.push(featureKeys.project(e.project.slug), featureStateKeys.project(e.project.slug)); // the tabs and pages; the Limits card; the feature table (CL-849). The plugin, automations and scheduled-tasks switches send no event of their own.
   /* An installation flag was set (CL-724: `feature.updated` without a project, human admins only, the key and never the value): that flag's one entry refetches. */
   if (e.type === "feature.updated" && !e.project && typeof e.payload.key === "string") out.push(featureKeys.global(e.payload.key));
+  // The agent write boundary says why its setting does not count while the project roles are on.
+  if (e.type === "feature.updated" && !e.project && e.payload.key === "roles_enforced") out.push(featureKeys.global("agent_write_boundary"));
   /* The scheduled-tasks brake is a reason on every project's table row (CL-849): its change refreshes every project's catalogue; an archived or restored project changes its own. */
   if (e.type === "feature.updated" && !e.project && e.payload.key === "scheduled_tasks_paused") out.push(featureStateKeys.all);
   // Archiving or restoring the only project with a receipt changes the installation's review card.

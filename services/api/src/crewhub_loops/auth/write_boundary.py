@@ -11,7 +11,8 @@ default) goes on with the request; `on` (slice 2, the owner's setting `agent_wri
 REFUSES it with the very 404 the road gives for a missing ticket, comment, milestone, release or
 project (same status, code and sentence: nothing says the target exists), unless the agent can read
 that very thing with this key: then it is told why (`NOT_A_MEMBER`, `api/ordinary_read.py`). `off`
-records nothing and refuses nothing.
+records nothing and refuses nothing. While the project roles are on the mode is always `on`,
+whatever the setting says (`features.write_boundary_mode`).
 
 DEFAULT-DENY shape: the dependency `write_boundary` sits on the router families that carry ticket,
 comment, milestone-member and release writes (the pattern `COVERED`), and
@@ -466,13 +467,9 @@ def _judge_and_submit(
 
 
 def _mode(state: Any) -> str:
-    from crewhub_loops.domain.features import AGENT_WRITE_BOUNDARY, global_feature_mode
+    from crewhub_loops.domain.features import write_boundary_mode
 
-    return str(
-        global_feature_mode(
-            state.db, AGENT_WRITE_BOUNDARY, owner_user_id=state.settings.owner_user_id
-        )
-    )
+    return write_boundary_mode(state.db, owner_user_id=state.settings.owner_user_id)
 
 
 def _unavailable() -> ApiError:

@@ -45,6 +45,7 @@ from crewhub_loops.domain import account_checks, agent_validation
 from crewhub_loops.domain import agents as agent_service
 from crewhub_loops.domain import features as feature_service
 from crewhub_loops.domain.boundary_list import Shown
+from crewhub_loops.domain.common import Reader
 from crewhub_loops.timeutil import now_iso
 
 MOUNT_ORDER = 230  # CL-592.1: where create_app mounts this router (today's order)
@@ -153,6 +154,15 @@ def _feature_out(state: feature_service.FeatureState) -> FeatureOut:
         updated_at=state.updated_at,
         updated_by=state.updated_by,
     )
+
+
+def _global_feature(
+    state: feature_service.FeatureState, principal: Principal, reader: Reader
+) -> GlobalFeatureResponse:
+    held = None
+    if principal.is_admin and state.feature.key == feature_service.AGENT_WRITE_BOUNDARY:
+        held = feature_service.write_boundary_held(reader)
+    return GlobalFeatureResponse(feature=_feature_out(state), held=held)
 
 
 def _account_out(
@@ -299,12 +309,13 @@ async def put_account(
     return ClaudeAccountResponse(account=_account_out(row, admin=True))
 
 
-@router.get("/features/global/{key}", dependencies=[Depends(require_user)])
-def get_global_feature(key: str, state: StateDep) -> GlobalFeatureResponse:
+@router.get("/features/global/{key}")
+def get_global_feature(
+    key: str, principal: Annotated[Principal, Depends(require_user)], state: StateDep
+) -> GlobalFeatureResponse:
     """A flag of the installation, as it is stored."""
-    return GlobalFeatureResponse(
-        feature=_feature_out(feature_service.get_global_feature(state.db, key))
-    )
+    stored = feature_service.get_global_feature(state.db, key)
+    return _global_feature(stored, principal, state.db)
 
 
 @router.put("/features/global/{key}")
@@ -329,4 +340,4 @@ async def put_global_feature(
         owner_user_id=state.settings.owner_user_id,
         shown=None if body.list is None else Shown(body.list.since, body.list.mark),
     )
-    return GlobalFeatureResponse(feature=_feature_out(feature))
+    return _global_feature(feature, principal, state.db)

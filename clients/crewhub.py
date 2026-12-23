@@ -1483,13 +1483,17 @@ def cmd_write_boundary(api: Api, args: argparse.Namespace) -> int:
     """CL-315: what the membership rule refuses (mode on) or would have refused (mode log): an operator's read."""
     data = api.request("GET", f"/api/write-boundary/record?days={int(args.days)}")
     # an unknown mode says so: this line never promises that nothing is refused without knowing it
-    says = {"on": "these writes are refused", "log": "recording only; nothing is refused", "off": "nothing is checked or recorded"}.get(str(data.get("mode")), "what it does is not known here")
+    says = {"on": "such writes are refused now", "log": "recording only; nothing is refused", "off": "nothing is checked or recorded", "unreadable": "crewhub cannot read whether the project roles are on, so every write that this checks is refused"}.get(str(data.get("mode")), "what it does is not known here")
+    if data.get("held") == "roles":
+        says = "such writes are refused now, because the project roles are on; the setting itself does not count now"
     lines = [f"mode {data.get('mode')}  ({says})  cap {data.get('capPerActorHour')} rows per actor per hour, {data.get('cappedHits')} hits counted over the cap"]
     lines += [
         f"{r.get('hits'):>4}  {r.get('actor')}  {r.get('project')}  {r.get('method')} {r.get('road')}  {r.get('leg')}  {str(r.get('first'))[:16]} .. {str(r.get('last'))[:16]}"
         for r in data.get("rows", [])
     ]
-    if not data.get("rows"):
+    if data.get("mode") == "unreadable":
+        lines.append("What is refused now is not written down.")
+    elif not data.get("rows"):
         lines.append("nothing recorded in this period")
     emit(args, data, "\n".join(lines))
     return EXIT_OK

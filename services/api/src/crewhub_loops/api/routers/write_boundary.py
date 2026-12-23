@@ -20,7 +20,8 @@ from crewhub_loops.auth.write_boundary import recorder_of, report
 from crewhub_loops.auth.write_boundary_record import FILE_NAME
 from crewhub_loops.contracts.agents import BoundaryListResponse
 from crewhub_loops.domain import boundary_list
-from crewhub_loops.domain.features import AGENT_WRITE_BOUNDARY, global_feature_mode
+from crewhub_loops.domain.features import write_boundary_held, write_boundary_mode
+from crewhub_loops.domain.project_access import SwitchUnreadableError
 from crewhub_loops.timeutil import iso_after
 
 MOUNT_ORDER = 610  # CL-592.1: where create_app mounts this router (today's order)
@@ -33,12 +34,14 @@ def write_boundary_record(
     state: StateDep,
     days: Annotated[int, Query(ge=1, le=90)] = 7,
 ) -> dict[str, object]:
-    mode = global_feature_mode(
-        state.db, AGENT_WRITE_BOUNDARY, owner_user_id=state.settings.owner_user_id
-    )
-    return report(
+    try:
+        mode = write_boundary_mode(state.db, owner_user_id=state.settings.owner_user_id)
+    except SwitchUnreadableError:
+        mode = "unreadable"  # every judged write is refused then; the list itself stays readable
+    found = report(
         state.settings.state_dir / FILE_NAME, iso_after(-days * 86400), mode, recorder_of(state)
     )
+    return {**found, "held": write_boundary_held(state.db)}  # why, when it is not the setting
 
 
 @router.post("/write-boundary/before-on", dependencies=[Depends(require_admin)])

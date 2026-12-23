@@ -16,6 +16,7 @@ const permissionPreview: Record<string, string> = {
   "permissionPreview.mapping": "Comparing proposed roles.",
   "permissionPreview.stored": "Comparing saved roles.",
   "permissionPreview.boundary": "The agent write boundary is set to {mode} at revision {revision}.",
+  "permissionPreview.boundaryHeld": "The agent write boundary is on, because the project roles are on.",
   "permissionPreview.empty": "There are no projects to compare.",
   "permissionPreview.totals": "All projects",
   "permissionPreview.actions": "Actions",

@@ -243,6 +243,9 @@ class PutClaudeAccountRequest(Request):
 
 class GlobalFeatureResponse(Response):
     feature: FeatureOut
+    # What is stored does not decide now: the project roles are on and do, or nobody can read
+    # whether they are. Of the agent write boundary, for an admin; else null
+    held: Literal["roles", "unreadable"] | None = None
 
 
 class BoundaryListShown(Request):

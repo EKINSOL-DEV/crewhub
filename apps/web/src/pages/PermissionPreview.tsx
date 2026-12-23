@@ -101,7 +101,7 @@ function Comparison({ report }: { report: PermissionReport }) {
   return (
     <>
       <p className="subtle" role="status">{t(report.basis === "mapping" ? "permissionPreview.mapping" : "permissionPreview.stored")}{" "}
-        {t("permissionPreview.boundary", { mode: t(modes[report.agentWriteBoundary]), revision: report.agentWriteBoundaryRevision })}</p>
+        {report.state === "active" ? t("permissionPreview.boundaryHeld") : t("permissionPreview.boundary", { mode: t(modes[report.agentWriteBoundary]), revision: report.agentWriteBoundaryRevision })}</p>
       {items.length === 0 ? <p>{t("permissionPreview.empty")}</p> : (
         <>
           <div className="table-wrap">

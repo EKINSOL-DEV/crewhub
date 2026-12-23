@@ -611,6 +611,25 @@ def global_feature_mode(reader: Reader, key: str, *, owner_user_id: str) -> str:
     return str(state.value)
 
 
+def write_boundary_held(reader: Reader) -> Literal["roles", "unreadable"] | None:
+    """Why the setting of the agent write boundary does not decide now, for whoever shows it."""
+    from crewhub_loops.domain import project_access  # noqa: PLC0415 - import cycle
+
+    on = project_access.in_force(reader)
+    return "unreadable" if on is None else "roles" if on else None
+
+
+def write_boundary_mode(reader: Reader, *, owner_user_id: str) -> str:
+    """The mode the agent write boundary works in. While the project roles are on it is `on`: they
+    count on the rule per ticket, so neither the setting nor the state of the owner's account takes
+    it away. Raises `SwitchUnreadableError` when nobody can read whether the roles are on."""
+    from crewhub_loops.domain import project_access  # noqa: PLC0415 - import cycle
+
+    if project_access.position(reader) == "on":
+        return "on"
+    return global_feature_mode(reader, AGENT_WRITE_BOUNDARY, owner_user_id=owner_user_id)
+
+
 def require_global_feature(reader: Reader, key: str, *, owner_user_id: str) -> None:
     """409 `feature_off` while the flag is off."""
     if not global_feature_enabled(reader, key, owner_user_id=owner_user_id):
