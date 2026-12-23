@@ -1,10 +1,13 @@
 """CL-950: what the plugin guide promises of each name on `ctx` (docs/plugins.md, section 3), asked by a
-plugin of somebody else. PROMISED is the one list: a field that goes, or gives another answer, is red.
-`on_unload`, `every` and the limits have their tests in test_hooks_loading.py and test_plugin_unload_budget.py."""
+plugin of somebody else. PROMISED is the one list: a field that goes, or gives another answer, is red, and so is
+a guide that names other fields. `on_unload` has its tests in test_hooks_loading.py and test_plugin_unload_budget.py."""
 
 import json
+import re
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,6 +15,7 @@ from fastapi.testclient import TestClient
 from conftest import record_in_memory_for_module_app
 from crewhub_loops.auth.deps import current_principal
 from crewhub_loops.auth.hosts import HostKeys, host_key_digest
+from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.settings import Settings
 from owner_id import OWNER_ID
 from test_plugins import ADMIN, A, B, app_for, switch
@@ -29,7 +33,10 @@ PROMISED: dict[str, tuple[str, ...]] = {
     "host_task": ("id", "state", "answer"),
     "host_task_result": ("id", "state", "answer"),
 }
-MANIFEST = {
+READS = ("query", "query_one")
+LIMITS = {"commands": 8, "host tasks": 8, "features": 16, "characters": 60, "from": 60, "to": 86400}
+GUIDE = (Path(__file__).resolve().parents[3] / "docs/plugins.md").read_text(encoding="utf-8")
+MANIFEST: dict[str, Any] = {
     "id": "mine",
     "version": "1.2.3",
     "title": "Of somebody else",
@@ -48,6 +55,8 @@ from crewhub_loops.api.errors import ApiError
 
 
 def register(ctx):
+    ctx.every(60, lambda: None)
+    ctx.every(86400, lambda: None)
     person = Annotated[Any, Depends(ctx.person)]
 
     def fields(name, value):
@@ -194,3 +203,49 @@ def test_the_list_of_plugins_says_what_plugin_json_says(client: TestClient) -> N
     assert [mine[k] for k in named] == [MANIFEST[k] for k in named]
     for kind, names in MANIFEST["contributes"].items():  # another kind may come beside these
         assert mine["contributes"][kind] == names
+
+
+def _guide(before: str, after: str) -> tuple[str, ...]:
+    """The names in backticks between two pieces of the guide; each piece stands in it once."""
+    assert GUIDE.count(before) == 1, before
+    return tuple(re.findall(r"`(\w+)`", GUIDE.split(before)[1].split(after)[0]))
+
+
+def test_the_guide_promises_these_fields_and_no_others() -> None:
+    row, only = "Promised columns: ", "of which only "
+    [project] = [line for line in GUIDE.splitlines() if line.startswith("| `ctx.project(slug)` |")]
+    [ticket] = [line for line in GUIDE.splitlines() if line.startswith("| `ctx.ticket(ref)` |")]
+    [active] = [x for x in GUIDE.splitlines() if x.startswith("| `ctx.active_project(project_id)`")]
+    assert "the project row (the same promised columns)" in active
+    task = _guide("  - A host task: ", ". Not")
+    said = {
+        "project": tuple(re.findall(r"`(\w+)`", project.split(row)[1])),
+        "active_project": tuple(re.findall(r"`(\w+)`", project.split(row)[1])),
+        "ticket": tuple(re.findall(r"`(\w+)`", ticket.split(row)[1])),
+        "comment": _guide(only, " is promised"),
+        "person": _guide("Promised of that person: ", ". `is_admin` is about"),
+        "first_repo": _guide("  - `ctx.first_repo`: ", ". `ctx.enabled_projects`"),
+        "enabled_projects": _guide(". `ctx.enabled_projects`: ", ". `ctx.this_machine`"),
+        "this_machine": _guide(". `ctx.this_machine`: ", ".\n"),
+        "host_task": task,
+        "host_task_result": task,
+    }
+    assert said == PROMISED
+    assert _guide("  - `ctx.read`: ", ". Inside") == READS
+    assert _guide("Inside `ctx.write()`: ", ".\n") == ("execute", *READS)
+    # whatever is added to that list needs a test here too
+    listed = GUIDE.split("- **Promised of what a name gives.**")[1].split("\n- **")[0]
+    assert listed.count("\n  - ") == 5
+
+
+def test_the_limits_of_the_guide_are_accepted(client: TestClient) -> None:
+    """The two timers of `CODE` stand at both ends: a stricter limit stops the start of this file."""
+    line = GUIDE.split("- **The limits are promised too:** ")[1].split(". They do")[0]
+    assert [int(n.replace(",", "")) for n in re.findall(r"\d[\d,]*", line)] == list(LIMITS.values())
+    full = MANIFEST | {
+        "title": "t" * LIMITS["characters"],
+        "commands": ["comment.create"] * LIMITS["commands"],
+        "hostTasks": ["twg.bitbucket.prs"] * LIMITS["host tasks"],
+        "requires": {"features": {f"f{n}": ">=1.0.0 <2.0.0" for n in range(LIMITS["features"])}},
+    }
+    assert PluginManifest.model_validate(full).title == full["title"]

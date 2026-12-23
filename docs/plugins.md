@@ -139,7 +139,7 @@ The folder `plugins/intake` brings the tables of Intake and nothing else. Its sw
 
 - **Not promised, although `ctx` has them:** `enabled_by`, `http`, `id`, `manifest`, `secret`, `timers`, `twg_installed` and `user`.
 - **Not promised, although `plugin.json` may have it:** `access`.
-- **Promised of what a name gives.** A reviewer holds these, the check does not:
+- **Promised of what a name gives.** A test holds these, and what the table above calls promised (`services/api/tests/test_plugin_promise.py`):
   - `ctx.read`: `query` and `query_one`. Inside `ctx.write()`: `execute`, `query` and `query_one`.
   - `ctx.hooks.register`, and `from crewhub_loops.hooks import hookimpl`.
   - `ApiError(code, sentence)`, and `from crewhub_loops.api.errors import ApiError`.
