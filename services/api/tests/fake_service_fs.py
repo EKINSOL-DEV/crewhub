@@ -350,6 +350,21 @@ class FakeFs:
 
         return Held(-1, node.inode)
 
+    def lock_folder(self, path: Path, *, shared: bool = False) -> service_fs.HeldLock:
+        node = self._node(path)
+        if node is None:
+            raise FileNotFoundError(str(path))
+        if node.inode in self.locks:
+            raise service_fs.LockRefused("another process holds this folder")
+        self.locks.add(node.inode)
+        fs = self
+
+        class Held(service_fs.HeldLock):
+            def close(self) -> None:
+                fs.locks.discard(self.inode)
+
+        return Held(node.inode, node.inode)
+
     # ---- test helpers
     def tree_files(self, path: Path) -> dict[str, bytes]:
         out: dict[str, bytes] = {}

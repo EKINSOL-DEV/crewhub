@@ -20,11 +20,15 @@ Every step of the recovery is resumable (see `service_restore` for its intermedi
 terminal line (`done` / `rolled-back`), so the next `crewhub service update` (or `crewhub service start`) sees the unfinished journal and starts the units.
 After the flip there is no automatic rollback (users may have written): `service restore <the update's snapshot>` is the person's choice, and it then also switches the pointer
 back to the previous release (durably) before it restores, and starts THAT release.
+
+ONE AT A TIME (CL-927): an update (a tarball, `--latest`, or no argument) and a restore hold the `XD/releases` folder locked from before their first look at the install until their
+last line; a second one refuses at once. The order with the owner lock is always: this one first.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -685,7 +689,57 @@ def _check_plugins(cmd, deps, lay, release: Path) -> None:  # noqa: ANN001
         deps.out(line)
 
 
+@contextlib.contextmanager
+def _only_one(cmd, deps):  # noqa: ANN001, ANN202
+    """CL-927: the lock for the WHOLE of an update or a restore. Without it a second update took over the folder of one that stood still, and the first then cleaned up what had
+    become the active release. The owner lock cannot do this: the running server holds it while an update prepares.
+    A file system that cannot lock a folder does not close the road (somebody there updates today, and must be able to finish an interrupted update): it is said, and `_remove_release`
+    still looks at the pointer. Yields the descriptor for the children that must keep the lock, or None."""
+    held = None
+    try:
+        folder = cmd.layout(deps).xd / "releases"
+        try:
+            held = deps.fs.lock_folder(folder)
+        except service_fs.LockRefused:
+            deps.sleep(0.2)  # `status` holds it for an instant to look (`running`): one more try
+            held = deps.fs.lock_folder(folder)
+    except FileNotFoundError:
+        raise cmd.Refused("crewhub is not installed here (`crewhub service install`)") from None
+    except service_fs.LockRefused:
+        raise cmd.Refused(
+            "another update or restore of crewhub is running. Wait until it is done, then look with `crewhub service status`. If you stopped one with Ctrl-Z, go on with it (`fg`) or"
+            " end it. This command changed nothing."
+        ) from None
+    except service_fs.UnsafePath:
+        raise cmd.Refused("the `releases` folder of this install is a link or not a folder: put the real folder back in its place. Nothing was changed") from None
+    except OSError as exc:
+        if exc.errno not in service_fs.NO_FOLDER_LOCK:
+            raise cmd.Refused(f"the `releases` folder of this install could not be locked ({type(exc).__name__}). Nothing was changed") from None
+        deps.out("crewhub's `releases` folder cannot be locked (probably a network disk), so make sure that no other update or restore runs. Going on.")
+    try:
+        yield None if held is None else held.fd
+    finally:
+        if held is not None:
+            held.close()
+
+
+def running(deps, lay) -> bool:  # noqa: ANN001
+    """Does an update or a restore hold its lock right now? Asked with a shared lock, held for an instant."""
+    try:
+        deps.fs.lock_folder(lay.xd / "releases", shared=True).close()
+    except service_fs.LockRefused:
+        return True
+    except (OSError, service_fs.UnsafePath):
+        pass  # no folder, or one that cannot be locked: nothing is known
+    return False
+
+
 def cmd_update(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
+    with _only_one(cmd, deps) as held:
+        return _update(cmd, deps, args, held)
+
+
+def _update(cmd, deps, args: argparse.Namespace, held: int | None) -> int:  # noqa: ANN001
     if getattr(args, "latest", False):
         if args.tarball is not None:
             raise cmd.Refused("give either a tarball or --latest, not both")
@@ -700,7 +754,7 @@ def cmd_update(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
             return cmd.EXIT_OK
         tarball, folder = got
         try:
-            return cmd_update(cmd, deps, argparse.Namespace(tarball=str(tarball), latest=False))
+            return _update(cmd, deps, argparse.Namespace(tarball=str(tarball), latest=False), held)
         finally:
             _remove_assets(deps.fs, folder)  # the three downloaded files by their own names, then the folder
     lay = cmd.layout(deps)
@@ -747,7 +801,7 @@ def cmd_update(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
         made_new = True
         version, commit = service_extract.extract_release(fs, verified, new_rel, tag)
         _check_support(cmd, deps, lay, new_rel, manifest["port"])
-        deps.build(new_rel, uv)
+        deps.build(new_rel, uv, held)
         _check_plugins(cmd, deps, lay, new_rel)
         tree = deps.tree_hash(new_rel)
         service_fs.d_sync_tree(fs, new_rel)  # the built release (venv, .venv-ok, .tree-sha256 included) is durable BEFORE the journal moves on
@@ -822,7 +876,7 @@ def cmd_update(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
         token = {"v": 1, "journal_id": jid, "updater_pid": os.getpid(), "release_id": new_rid, "tree_sha256": tree, "proof": proof_name}
         service_fs.d_create(fs, _update_dir(lay) / "candidate-token", json.dumps(token).encode())
         step(deps, "token-written")
-        code = deps.run_candidate(lay.xd / "bin" / "crewhub-launch", new_rid, lock)
+        code = deps.run_candidate(lay.xd / "bin" / "crewhub-launch", new_rid, lock, held)
         step(deps, "candidate-done")
         dbfile = lay.xs / "state" / "crewhub.db"
         if code != 0 or not deps.db.integrity_ok(dbfile) or deps.db.schema(dbfile) != deps.db.known_schema(new_rel):
@@ -855,7 +909,7 @@ def _leftover_is_ours(deps, lay, tag: str) -> bool:  # noqa: ANN001
 
 def _remove_release(deps, lay, tag: str) -> bool:  # noqa: ANN001
     """Remove a release folder this program made, but never the ACTIVE one: a second update at the same time can have finished with it while this one stood still
-    (CL-915). The pointer is read right before the removal; only a lock for the whole update would close the last moment between the two."""
+    (CL-915). The pointer is read right before the removal. `_only_one` keeps a second update out; an updater from before that lock does not know it."""
     if _pointer_tag(deps, lay) == tag:
         deps.out(f"{tag} is the active release now, so another update finished it: its folder is kept.")
         return False
@@ -937,6 +991,11 @@ def _last_committed(deps, lay) -> tuple[dict, dict] | None:  # noqa: ANN001
 
 
 def cmd_restore(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
+    with _only_one(cmd, deps):
+        return _restore(cmd, deps, args)
+
+
+def _restore(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
     lay = cmd.layout(deps)
     manifest = _man(deps, lay)
     if not manifest.get("install_id") or not deps.fs.exists(lay.xd / "bin" / "crewhub-launch"):

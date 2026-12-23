@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import service_fs
 
 from test_service_commands import (  # noqa: F401  (fake_tools: the autouse fixture that finds no real tool)
     Recorder,
@@ -79,6 +80,10 @@ def test_the_status_of_a_healthy_install_is_main_s_text_plus_the_one_probe_line(
         f"team probe: ran well, last run at {WHEN}",
         f"install id: {manifest['install_id']}",
     ]
+    held = service_fs.RealFs(home).lock_folder(lay.xd / "releases")  # CL-927: an update runs
+    code, shown = run_status(home, run, manifest)
+    held.close()
+    assert code == 0 and any("an update or restore is running now" in line for line in shown)
 
 
 @pytest.mark.parametrize(
