@@ -1238,8 +1238,10 @@ export interface LateRecipient {
   since: string
   /** when a ticket notice last reached this agent; null: never */
   delivered: string | null
-  /** the watcher does not ask for work any more; or it asks, and yet they stay */
-  why: 'watcher_silent' | 'not_picked_up'
+  /** the last try found text in its input field, so nothing was typed */
+  fieldFull: boolean
+  /** the watcher does not ask for work any more; or it asks, and yet they stay: with a postman lane, or without one (the watcher delivers by itself) */
+  why: 'watcher_silent' | 'not_picked_up' | 'not_arriving'
 }
 
 /** What waits as long, and stands still on purpose. */

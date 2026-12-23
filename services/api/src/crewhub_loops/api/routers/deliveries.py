@@ -157,10 +157,13 @@ def dm_due(_: RouterDep, state: StateDep) -> DmDueResponse:
 
 
 @router.get("/deliveries/late")
-def late(_: OperatorDep, state: StateDep) -> LateResponse:
+def late(principal: OperatorDep, state: StateDep) -> LateResponse:
     """CL-928: who has waited longer than 30 minutes, for the notice above every page of an admin. A
-    read: it needs no watcher and no postman, and it types nothing."""
-    found = late_deliveries.page(state.db, utcnow(), state.watcher_asked_at)
+    read: it needs no watcher and no postman, and it types nothing. An operator agent gets no chat:
+    not in the count, and no name that has only chat waiting."""
+    found = late_deliveries.page(
+        state.db, utcnow(), state.watcher_asked_at, chat=principal.is_admin
+    )
     return LateResponse(
         late=[
             LateRecipient(**{k: v for k, v in one.items() if k != "chat"}) for one in found["late"]

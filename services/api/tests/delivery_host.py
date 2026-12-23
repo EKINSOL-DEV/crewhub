@@ -93,6 +93,10 @@ class World:
                 " attempt_started_at = NULL, created_at = '2026-12-01', updated_at = '2026-12-01'"
             )
             conn.execute("DELETE FROM notifications")
+            conn.execute(
+                "INSERT OR IGNORE INTO agent_lanes (id, agent_id, session, name, kind)"
+                " VALUES ('ln_postman', 'postman', 's', 'postman', 'claude')"
+            )
         self.boss = str(coordinator_id(self.db))
         for module in (timeutil, deliveries, router):
             monkeypatch.setattr(module, "utcnow", lambda: self.now)

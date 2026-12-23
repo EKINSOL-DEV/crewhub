@@ -10,7 +10,7 @@ import { Icon } from "./Icon";
 import { Card } from "./primitives";
 
 /* Literal keys (no template), so the i18n key check sees each one. */
-const WHY: Record<LateRecipient["why"], string> = { watcher_silent: "late.why.watcher", not_picked_up: "late.why.postman" };
+const WHY: Record<LateRecipient["why"], string> = { watcher_silent: "late.why.watcher", not_picked_up: "late.why.postman", not_arriving: "late.why.noPostman" };
 const APART: Record<ApartRecipient["why"], string> = { off: "late.apart.off", paused: "late.apart.paused" };
 const TOLD: Record<LateResponse["coordinator"], string> = { told: "late.told", not_told: "late.notTold", nobody: "late.nobody" };
 const SHOWN = 5;
@@ -34,7 +34,7 @@ export function LateNotice() {
             {late.slice(0, SHOWN).map((l) => (
               <span key={l.agent} className="notice-hint">
                 {t("late.agent", { agent: l.agent, n: l.count, since: formatAgo(t, l.since, { kind: "age" }) })}{" "}
-                {l.delivered ? t("late.delivered", { age: formatAgo(t, l.delivered, { kind: "age" }) }) : t("late.never")}
+                {l.delivered ? t("late.delivered", { age: formatAgo(t, l.delivered, { kind: "age" }) }) : t("late.never")}{l.fieldFull ? ` ${t("late.fieldFull")}` : null}
               </span>
             ))}
             {late.length > SHOWN ? <span className="notice-hint">{t("late.more", { n: late.length - SHOWN })}</span> : null}

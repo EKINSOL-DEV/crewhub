@@ -82,8 +82,10 @@ class LateRecipient(Response):
     count: int
     since: str  # since when the oldest of them waits
     delivered: str | None  # when a ticket notice last reached this agent; null: never
-    # the watcher does not ask for work any more; or it asks, and yet they stay
-    why: Literal["watcher_silent", "not_picked_up"]
+    field_full: bool  # the last try found text in its input field, so nothing was typed
+    # the watcher does not ask for work any more; or it asks, and yet they stay: with a postman
+    # lane, or without one (the watcher delivers by itself)
+    why: Literal["watcher_silent", "not_picked_up", "not_arriving"]
 
 
 class ApartRecipient(Response):

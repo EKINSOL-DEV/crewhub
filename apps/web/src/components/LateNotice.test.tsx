@@ -23,17 +23,17 @@ it("says how many, for whom, since when, why and whether the coordinator was tol
   expect(screen.getByRole("status")).toHaveTextContent("shop-lead: 4, not delivered because this agent is switched off.");
   state.data = {
     late: [
-      { agent: "press-lead", count: 12, since: ago(125), delivered: ago(180), why: "not_picked_up" },
-      { agent: "loop-lead", count: 1, since: ago(40), delivered: null, why: "not_picked_up" },
+      { agent: "press-lead", count: 12, since: ago(125), delivered: ago(180), fieldFull: true, why: "not_picked_up" },
+      { agent: "loop-lead", count: 1, since: ago(40), delivered: null, fieldFull: false, why: "not_picked_up" },
     ],
     apart: [off],
     coordinator: "not_told",
   };
   rerender(<LateNotice />);
   const notice = screen.getByRole("alert");
-  expect(notice).toHaveTextContent("13 messages for your agents have waited longer than 30 minutes");
-  expect(notice).toHaveTextContent("press-lead: 12, waiting for 2h. The last one reached it 3h ago.");
-  expect(notice).toHaveTextContent("loop-lead: 1, waiting for 40m. None ever reached it.");
+  expect(notice).toHaveTextContent("13 ticket notices or chat messages have not reached your agents for over 30 minutes");
+  expect(notice).toHaveTextContent("press-lead: 12, waiting for 2h. The last ticket notice reached it 3h ago. Its input field is full: send or clear the text that stands there.");
+  expect(notice).toHaveTextContent("loop-lead: 1, waiting for 40m. No ticket notice ever reached it.");
   expect(notice).toHaveTextContent("The coordinator has not been told");
   state.admin = false;
   rerender(<LateNotice />);

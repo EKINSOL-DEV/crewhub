@@ -533,7 +533,8 @@ your draft; after three tries the coordinator is told. A ghost suggestion or an 
 Everybody is served in turn: hundreds of waiting lines for one agent never keep the lines of another one waiting.
 While ticket notices or chat messages wait longer than 30 minutes, the coordinator gets one line about it, again every 30 minutes (`NOT DELIVERED`: how many, since when, for whom,
 and when each of them last got a ticket notice), and an admin sees it above every page of the web. The server knows that from what still waits, so it also shows when the
-postman was woken and did nothing, or when its watcher has stopped.
+postman was woken and did nothing, or when its watcher has stopped. An operator agent that asks the server
+for the same list gets it without the chat messages. A ticket notice that its recipient marked as seen cannot be sent again.
 
 - `crewhub lane event N` prints the alert behind a wake line `[lv N]` (`lane: [lv 7] dev-1 blocked …`): its kind and category, the lead, the ticket and how it was found (`validated`, or `none`; `inferred` only on alerts from before CL-173), the evidence (state, sequence number, job count, rule id, times) and the delivery. It never prints a line of the worker's screen. A lead sees its own alerts, an operator all.
 - `crewhub lane show-input NAME` is read-only: the state, the length, a keyed hash and the lane status. The text is printed only on a terminal.

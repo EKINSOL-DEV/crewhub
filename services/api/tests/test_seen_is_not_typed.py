@@ -2,6 +2,7 @@
 
 import pytest
 
+from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import current_principal
 from crewhub_loops.domain import deliveries
 from crewhub_loops.domain.tx import write_tx
@@ -79,3 +80,18 @@ def test_the_mark_closes_only_what_is_there_to_read(
         conn.execute("PRAGMA ignore_check_constraints = 0")
     with write_tx(world.db, None) as tx:
         assert deliveries.settle_seen(tx) == closes
+
+
+def test_sending_a_marked_notice_again_says_why_not(world: World) -> None:
+    world.comments(1, to=LEAD)
+    one = world.pending()[0]
+    with world.db.write() as conn:
+        conn.execute(
+            "UPDATE deliveries SET state = 'unroutable', seen_at = 'x' WHERE id = ?", (one,)
+        )
+    with pytest.raises(ApiError, match="marked this message as seen"):
+        deliveries.requeue(world.db, None, one, OWNER.id)
+    with world.db.write() as conn:
+        conn.execute("UPDATE deliveries SET seen_at = NULL WHERE id = ?", (one,))
+    deliveries.requeue(world.db, None, one, OWNER.id)
+    assert world.pending() == [one]

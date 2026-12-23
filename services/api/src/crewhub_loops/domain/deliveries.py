@@ -121,6 +121,8 @@ def list_deliveries(
     """Oldest first. `due` = claimable now (retry time passed, or a claim nobody started), and then
     in turn: the first of every recipient before the second of anybody, and among those who was
     tried longest ago (CL-925: hundreds for one never keep another one's waiting).
+    Such a list that is full ends with the newest of all: the watcher wakes the postman when it
+    sees one it did not see before, also when hundreds wait and the last wake-up was ignored.
     `reason` keeps only one kind (the postman's fast path asks for `dm`)."""
     clauses: list[str] = [] if transport else [dm.delivery_visibility_sql()]
     params: dict[str, object] = {
@@ -144,7 +146,7 @@ def list_deliveries(
         clauses.append(_due_sql())
     where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
     if due:
-        return reader.query(
+        rows = reader.query(
             "WITH due AS MATERIALIZED (SELECT rowid AS rid, recipient_id AS who,"  # noqa: S608
             f" row_number() OVER (PARTITION BY recipient_id ORDER BY rowid) AS nth"
             f" FROM deliveries{where}),"
@@ -158,6 +160,14 @@ def list_deliveries(
             " ORDER BY due.nth, tried.at, due.rid LIMIT :limit",
             params,
         )
+        if not transport and 1 < limit == len(rows):  # a claim takes in turn, and nothing else
+            newest = reader.query(
+                f"SELECT * FROM deliveries{where} ORDER BY rowid DESC LIMIT 1",  # noqa: S608
+                params,
+            )
+            if newest[0]["id"] not in {row["id"] for row in rows}:
+                rows[-1:] = newest
+        return rows
     return reader.query(
         f"SELECT * FROM deliveries{where} ORDER BY rowid LIMIT :limit",  # noqa: S608
         params,
@@ -1534,6 +1544,14 @@ def requeue(db: Database, bus: Bus | None, delivery_id: str, actor_id: str) -> N
         )
         if sched is not None:
             require_active_project(tx, str(sched["project_id"]))
+        if (
+            row["seen_at"] is not None
+            and row["reason"] in _CLOSED_BY_SEEN
+            and not _is_external(tx, str(row["recipient_id"]))
+        ):  # `settle_seen` would end it at once, without a word
+            raise ApiError(
+                "conflict", "The recipient marked this message as seen, so it is not sent again"
+            )
         tx.execute(
             "UPDATE deliveries SET state = 'pending', attempts = 0, attempt_id = NULL,"
             " attempt_started_at = NULL, lease_until = NULL, next_attempt_at = NULL,"

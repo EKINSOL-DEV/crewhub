@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import identity_migration, needs_login
+from crewhub_loops.domain import identity_migration, needs_login, postman_state
 from crewhub_loops.domain.common import Reader, clip
 from crewhub_loops.domain.coordinator import coordinator_id
 from crewhub_loops.domain.deliveries import NOT_EXTERNAL, notify_coordinator, one_line
@@ -36,28 +36,31 @@ _START = (
 )
 
 
-def _waiting(reader: Reader, now: datetime) -> list[sqlite3.Row]:
+def _waiting(reader: Reader, now: datetime, chat: bool) -> list[sqlite3.Row]:
     """Per agent what is late, the longest wait first.
 
     Not here: scheduled runs and lane wakes (they wait for a lead at rest and have their own end),
     external agents (they fetch their own) and an expired login (it has its own notice). And
-    nothing is late where no delivery was ever handed out: there is no watcher there."""
+    nothing is late where no delivery was ever handed out: there is no watcher there.
+    `chat` False: without the chat messages."""
     rows = reader.query(
         f"SELECT recipient_id, count(*) AS n, sum(reason = 'dm') AS chat, min({_START}) AS since"  # noqa: S608 - constants
         " FROM deliveries WHERE state IN ('pending', 'claimed') AND attempt_started_at IS NULL"
         f" AND reason NOT IN ('scheduled', 'lane') AND {NOT_EXTERNAL} AND {needs_login.HOLD_SQL}"
-        f" AND {_START} <= ? GROUP BY recipient_id ORDER BY since",
-        (to_iso(now - timedelta(seconds=LATE_S)),),
+        f" AND (? OR reason != 'dm') AND {_START} <= ? GROUP BY recipient_id ORDER BY since",
+        (chat, to_iso(now - timedelta(seconds=LATE_S))),
     )
     used = "SELECT 1 FROM deliveries WHERE attempted_session IS NOT NULL LIMIT 1"
     return rows if rows and reader.query_one(used) is not None else []
 
 
-def _split(reader: Reader, now: datetime) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _split(
+    reader: Reader, now: datetime, *, chat: bool = True
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """(what is late, what stands still on purpose), per agent. An old name of a renamed agent
     counts for the new one: the claim moves it there. On purpose: the agent is switched off, or all
     delivery is paused while an agent gets a new name."""
-    rows = _waiting(reader, now)
+    rows = _waiting(reader, now, chat)
     if not rows:
         return [], []
     off = {str(r[0]) for r in reader.query("SELECT principal_id FROM agents WHERE disabled = 1")}
@@ -75,16 +78,22 @@ def _split(reader: Reader, now: datetime) -> tuple[list[dict[str, Any]], list[di
         one["chat"] += int(row["chat"])
     for one in late.values():
         one["delivered"] = _delivered(reader, one["agent"])
+        one["field_full"] = _field_full(reader, one["agent"], False) or (
+            chat and _field_full(reader, one["agent"], True)
+        )
     return list(late.values()), list(apart.values())
 
 
-def page(reader: Reader, now: datetime, watcher_asked_at: datetime) -> dict[str, Any]:
-    """For an admin on the web: what is late and why, what stands still on purpose, and whether the
-    coordinator heard of it."""
-    late, apart = _split(reader, now)
+def page(
+    reader: Reader, now: datetime, watcher_asked_at: datetime, *, chat: bool
+) -> dict[str, Any]:
+    """For the web: what is late and why, what stands still on purpose, and whether the coordinator
+    heard of it. `chat` only for an admin: an agent does not hear for whom chat waits."""
+    late, apart = _split(reader, now, chat=chat)
     silent = (now - watcher_asked_at).total_seconds() > SILENT_S
+    running = "not_picked_up" if postman_state.has_lane(reader) else "not_arriving"
     for one in late:
-        one["why"] = "watcher_silent" if silent else "not_picked_up"
+        one["why"] = "watcher_silent" if silent else running
     last = _last(reader)
     if not late or coordinator_id(reader) is None:
         told = "nobody"
@@ -114,10 +123,25 @@ def _utc(value: str) -> str:
     return f"{parse_iso(value):%Y-%m-%d %H:%M}"
 
 
+def _field_full(reader: Reader, agent_id: str, chat: bool) -> bool:
+    """Did the last try find text in this agent's input field? Then nothing can be typed to it.
+    `chat` True: the last try of a chat message; False: of anything else, so it tells no chat."""
+    row = reader.query_one(
+        "SELECT state, last_error FROM deliveries WHERE recipient_id = ? AND (reason = 'dm') = ?"
+        " AND updated_at > created_at AND state != 'obsolete' ORDER BY updated_at DESC LIMIT 1",
+        (agent_id, chat),
+    )
+    return (
+        row is not None
+        and row["last_error"] == "input_obstructed"
+        and row["state"] in ("pending", "claimed", "unroutable")
+    )
+
+
 def _line(reader: Reader, now: datetime) -> str | None:
-    """The coordinator's line: how many, since when, for whom, and when each of them last got a
-    ticket notice. Chat is private: it is counted, without a name. At most 400 characters, or the
-    client does not type it."""
+    """The coordinator's line: how many, since when, for whom, when each of them last got a ticket
+    notice, and whether its input field is full. Chat is private: it is counted, without a name.
+    More than 400 characters is not typed by the client, so then it names fewer agents."""
     found, _ = _split(reader, now)
     if not found:
         return None
@@ -129,20 +153,28 @@ def _line(reader: Reader, now: datetime) -> str | None:
     for one in named[:NAMED]:
         last = one["delivered"]
         parts.append(
-            f"{one['count'] - one['chat']} for {clip(one_line(one['agent']), 30)}"
-            f" (last delivered {'never' if last is None else _utc(last)})"
+            f"{one['count'] - one['chat']} for {clip(one_line(one['agent']), 30)} ("
+            + ("input field full, " if _field_full(reader, one["agent"], False) else "")
+            + f"last delivered {'never' if last is None else _utc(last)})"
         )
-    if len(named) > NAMED:
-        parts.append(f"{sum(f['count'] - f['chat'] for f in named[NAMED:])} for others")
-    if chat:
-        parts.append(f"{chat} chat")
-    line = (
+    said = f"{chat} chat"
+    if any(f["chat"] and _field_full(reader, f["agent"], True) for f in found):
+        said += " (a receiver's input field is full)"
+    start = (
         f"postman: NOT DELIVERED: {total} {'waits' if total == 1 else 'wait'} longer than"
         f" {LATE_S // 60} minutes, the oldest since {_utc(found[0]['since'])} UTC: "
-        + ", ".join(parts)
-        + ". Look at the postman's terminal."
     )
-    return line[:400]
+    end = ". Look first at the receiver's input field" + (
+        ", then at the postman." if postman_state.has_lane(reader) else "."
+    )
+    line = ""
+    for shown in range(len(parts), -1, -1):
+        others = sum(f["count"] - f["chat"] for f in named[shown:])
+        rest = [f"{others} for {'others' if shown else 'agents'}"] if others else []
+        line = start + ", ".join(parts[:shown] + rest + ([said] if chat else [])) + end
+        if len(line) <= 400:
+            break
+    return line
 
 
 def check(db: Database, now: datetime) -> None:
