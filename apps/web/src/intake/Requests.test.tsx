@@ -1,14 +1,17 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { expect, test } from "vitest";
+import { ApiError } from "../api/client";
 import { intakeClient } from "../api/intake";
 import type { IntakeProjectOut, IntakeRequestOut, IntakeTriageOut } from "../api/types";
 import { IntakeAccess } from "./Directory";
 import { Intake, type Work } from "./Intake";
-import { Inbox, Requests } from "./Requests";
+import { ClosedRequest, Inbox, Requests } from "./Requests";
+import { Policies } from "./Settings";
 
 const project: IntakeProjectOut = {
-  projectId: "design", active: true, slug: "design", name: "Design", pages: ["requests"], reviewTargets: [],
+  projectId: "design", active: true, slug: "design", name: "Design", pages: ["requests"], reviewTargets: [], reviewKeys: {}, waiting: 0, classified: 0, held: 0, secondPersonMissing: false, classes: {},
   canSubmit: true, canReply: true, canClassify: false, canDecline: false, destinations: [],
 };
 
@@ -34,9 +37,9 @@ function transport() {
 
 function personal(rows: IntakeRequestOut[]) {
   const { calls, work } = transport();
-  const page = (data: IntakeRequestOut[]) => <IntakeAccess.Provider value={project}>
+  const page = (data: IntakeRequestOut[]) => <MemoryRouter><IntakeAccess.Provider value={project}>
     <Requests rows={data} work={work} />
-  </IntakeAccess.Provider>;
+  </IntakeAccess.Provider></MemoryRouter>;
   const view = render(page(rows));
   return { view, calls, refresh: (data: IntakeRequestOut[]) => view.rerender(page(data)) };
 }
@@ -47,7 +50,7 @@ test("a draft from triage needs review before becoming a moderated follow-up eve
   fireEvent.change(reply, { target: { value: "Totals" } });
   refresh([request("R1", 2, true)]);
   expect(reply).toHaveValue("Totals");
-  expect(view.getByText("A triager reviews replies before they appear on the ticket.")).toBeInTheDocument();
+  expect(view.getByText("A triager reads your reply before it is kept with the ticket.")).toBeInTheDocument();
   expect(view.getByText("Send reply")).toBeDisabled();
   fireEvent.submit(reply.closest("form")!);
   expect(calls).toEqual([]);
@@ -87,8 +90,8 @@ function requesterRefresh() {
 test("one form is open at a time, and what was typed is still there after closing it", () => {
   const { calls, work } = transport();
   const item: IntakeTriageOut = {
-    request: request("R1", 1), requester: "Morgan", leadState: "asked", notes: [], classes: [], refused: [], needsSensitive: [], needsOther: false, own: false, answer: null,
-    pending: null, evidence: [], waitingModeration: [],
+    request: request("R1", 1), requester: "Morgan", leadState: "asked", notes: [], classes: [], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null,
+    pending: null, proposal: null, answered: false, evidence: [], waitingModeration: [],
     scope: { projectId: project.projectId, requestId: "R1", revision: 1, promptRevision: 1, policyRevision: 1 },
   };
   const view = render(<IntakeAccess.Provider value={{ ...project, canClassify: true, canDecline: true }}><Inbox rows={[item]} work={work} /></IntakeAccess.Provider>);
@@ -112,15 +115,15 @@ test("one form is open at a time, and what was typed is still there after closin
 test("a class the project refuses: the page says so, and there is no Accept", () => {
   const { work } = transport();
   const item: IntakeTriageOut = {
-    request: request("R1", 1), requester: "Morgan", leadState: "review", notes: [], classes: ["copy", "database"], refused: ["database"], needsSensitive: [], needsOther: false, own: false, answer: null,
-    pending: null, evidence: [], waitingModeration: [],
+    request: request("R1", 1), requester: "Morgan", leadState: "review", notes: [], classes: ["copy", "database"], refused: ["database"], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null,
+    pending: null, proposal: null, answered: false, evidence: [], waitingModeration: [],
     scope: { projectId: project.projectId, requestId: "R1", revision: 1, promptRevision: 1, policyRevision: 1 },
   };
   const page = (refused: string[]) => <IntakeAccess.Provider value={{ ...project, canClassify: true, canDecline: true, destinations: ["planned"] }}>
     <Inbox rows={[{ ...item, refused }]} work={work} />
   </IntakeAccess.Provider>;
   const view = render(page(["database"]));
-  expect(view.getByText(/This project refuses database, so this request cannot be accepted/)).toBeInTheDocument();
+  expect(view.getByText(/database was refused at some time since this request got that class\..*There are two ways: change the classes, and a second person confirms it, or decline the request/)).toBeInTheDocument();
   expect(view.queryByText("Accept into Planned")).toBeNull();
   view.rerender(page([]));
   expect(view.getByText("Accept into Planned")).toBeInTheDocument();
@@ -129,27 +132,27 @@ test("a class the project refuses: the page says so, and there is no Accept", ()
 test("a class only a sensitive reviewer may accept: the page names the role, and there is no Accept", () => {
   const { work } = transport();
   const item: IntakeTriageOut = {
-    request: request("R1", 1), requester: "Morgan", leadState: "review", notes: [], classes: ["money"], refused: [], needsSensitive: ["money"], needsOther: false, own: false, answer: null,
-    pending: null, evidence: [], waitingModeration: [],
+    request: request("R1", 1), requester: "Morgan", leadState: "review", notes: [], classes: ["money"], refused: [], needsSensitive: ["money"], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null,
+    pending: null, proposal: null, answered: false, evidence: [], waitingModeration: [],
     scope: { projectId: project.projectId, requestId: "R1", revision: 1, promptRevision: 1, policyRevision: 1 },
   };
   const page = (needsOther: boolean) => <IntakeAccess.Provider value={{ ...project, canClassify: true, canDecline: true, destinations: ["planned"] }}>
     <Inbox rows={[{ ...item, needsOther }]} work={work} />
   </IntakeAccess.Provider>;
   const view = render(page(false));
-  expect(view.getByText(/Only somebody with the role Sensitive reviewer can accept a request about money/)).toBeInTheDocument();
+  expect(view.getByText(/about money\. Only a person with the roles Triager and Sensitive reviewer can accept it, who did not ask for it or name its classes/)).toBeInTheDocument();
   expect(view.queryByText("Accept into Planned")).toBeNull();
   expect(view.getByText("Decline")).toBeInTheDocument();
   view.rerender(page(true));
-  expect(view.getByText(/You asked for this yourself, and it is about money/)).toBeInTheDocument();
+  expect(view.getByText(/You named or proposed classes for this request, and it is about money/)).toBeInTheDocument();
   expect(view.queryByText("Accept into Planned")).toBeNull();
 });
 
 test("whoever asked for it does not name its classes: the page says who does, and the other forms stay", () => {
   const { work } = transport();
   const item: IntakeTriageOut = {
-    request: request("R1", 1), requester: "Morgan", leadState: "waiting", notes: [], classes: [], refused: [], needsSensitive: [], needsOther: false, own: true, answer: null,
-    pending: null, evidence: [], waitingModeration: [],
+    request: request("R1", 1), requester: "Morgan", leadState: "waiting", notes: [], classes: [], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: true, answer: null,
+    pending: null, proposal: null, answered: false, evidence: [], waitingModeration: [],
     scope: { projectId: project.projectId, requestId: "R1", revision: 1, promptRevision: 1, policyRevision: 1 },
   };
   const page = (own: boolean) => <IntakeAccess.Provider value={{ ...project, canClassify: true, canDecline: true, destinations: ["planned"] }}>
@@ -157,7 +160,7 @@ test("whoever asked for it does not name its classes: the page says who does, an
   </IntakeAccess.Provider>;
   const view = render(page(true));
   expect(view.queryByText("Enter classes")).toBeNull();
-  expect(view.getByText(/You asked for this yourself, so the lead or another triager names its classes\./)).toBeInTheDocument();
+  expect(view.getByText("You asked for this yourself, so the lead or another triager names its classes.")).toBeInTheDocument();
   for (const form of ["Ask a question", "Write a note", "Decline"]) expect(view.getByText(form)).toBeInTheDocument();
   view.rerender(page(false));
   expect(view.getByText("Enter classes")).toBeInTheDocument();
@@ -169,15 +172,149 @@ test("whoever asked for it does not decide on their own later reply: the page sa
   const row = request("R1", 2);
   row.messages = [{ revision: 2, author: "Morgan", body: "Also in green", files: [] }];
   const item: IntakeTriageOut = {
-    request: row, requester: "Morgan", leadState: "review", notes: [], classes: ["copy"], refused: [], needsSensitive: [], needsOther: false, own: true, answer: null,
-    pending: null, evidence: [], waitingModeration: [2],
+    request: row, requester: "Morgan", leadState: "review", notes: [], classes: ["copy"], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: true, answer: null,
+    pending: null, proposal: null, answered: false, evidence: [], waitingModeration: [2],
     scope: { projectId: project.projectId, requestId: "R1", revision: 2, promptRevision: 1, policyRevision: 1 },
   };
   const view = render(<Inbox rows={[item]} work={work} />);
-  expect(view.queryByText("Show this reply on the ticket")).toBeNull();
-  expect(view.getByText("You wrote this yourself, so another triager decides whether it is shown on the ticket.")).toBeInTheDocument();
+  expect(view.queryByText("Keep with the ticket")).toBeNull();
+  expect(view.getByText("You wrote this yourself, so another triager decides whether it is kept with the ticket.")).toBeInTheDocument();
   view.rerender(<Inbox rows={[{ ...item, own: false }]} work={work} />);
-  expect(view.getByText("Show this reply on the ticket")).toBeInTheDocument();
+  expect(view.getByText("Keep with the ticket")).toBeInTheDocument();
+});
+
+test("the classes of the project are ticks, and a name with a capital is said before anything is sent", () => {
+  const { calls, work } = transport();
+  const item: IntakeTriageOut = {
+    request: request("R1", 1), requester: "Morgan", leadState: "waiting", notes: [], classes: [], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null,
+    pending: null, proposal: null, answered: false, evidence: [], waitingModeration: [],
+    scope: { projectId: project.projectId, requestId: "R1", revision: 1, promptRevision: 1, policyRevision: 1 },
+  };
+  const view = render(<IntakeAccess.Provider value={{ ...project, canClassify: true, classes: { copy: "allow", payments: "needs_human" } }}><Inbox rows={[item]} work={work} /></IntakeAccess.Provider>);
+  fireEvent.click(view.getByText("Enter classes"));
+  fireEvent.click(view.getByRole("checkbox", { name: /copy/ }));
+  fireEvent.change(view.getByLabelText("Internal reason"), { target: { value: "Only words" } });
+  const others = view.getByLabelText("Other classes, one per line");
+  const form = others.closest("form")!;
+  fireEvent.change(others, { target: { value: "Payments" } });
+  fireEvent.submit(form);
+  expect(view.getByRole("alert")).toHaveTextContent("Write payments instead of Payments.");
+  expect(calls).toEqual([]);
+  fireEvent.change(others, { target: { value: "colours" } });
+  fireEvent.submit(form);
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toEqual(["POST", expect.any(String), expect.objectContaining({ classes: ["copy", "colours"], reason: "Only words" })]);
+});
+
+test("what the ticket copies from the request is read once, and an approved reply says that it is kept with the ticket", () => {
+  const row = request("R1", 3, true);
+  const reply = { revision: 3, author: "Morgan", body: "Also in green", files: [] };
+  row.messages = [reply];
+  row.ticket = { key: "DES-1", title: "Labels", body: "Which  label?", status: "planned", priority: "normal", labels: [], assignee: null, milestone: null, discussion: [], followups: [reply] };
+  const { view, refresh } = personal([row]);
+  expect(view.getByText("The ticket")).toBeInTheDocument();
+  expect(view.getAllByText(/Which\s+label\?/)).toHaveLength(1);
+  expect(view.getAllByText("Also in green")).toHaveLength(1);
+  expect(view.getByText("Kept with the ticket")).toBeInTheDocument();
+  expect(view.getByText("Priority: Normal")).toBeInTheDocument();
+  refresh([{ ...row, ticket: { ...row.ticket, title: "Green labels", body: "Make them green" } }]);
+  expect(view.getByText("Green labels")).toBeInTheDocument();
+  expect(view.getByText("Make them green")).toBeInTheDocument();
+});
+
+test("while a proposal waits a triager reads who proposed it and why, and is not told to check the classes", () => {
+  const { work } = transport();
+  const item: IntakeTriageOut = {
+    request: request("R1", 1), requester: "Morgan", leadState: "review", notes: [], classes: ["database"], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null,
+    pending: ["copy"], proposal: { classes: ["copy"], reason: "Only the heading changes", author: "Tess", mine: true }, answered: false, evidence: [], waitingModeration: [],
+    scope: { projectId: project.projectId, requestId: "R1", revision: 1, promptRevision: 1, policyRevision: 1 },
+  };
+  const view = render(<Inbox rows={[item]} work={work} />);
+  expect(view.getByText("Proposed by you")).toBeInTheDocument();
+  expect(view.getByText("Only the heading changes")).toBeInTheDocument();
+  expect(view.queryByText(/Check the classification/)).toBeNull();
+});
+
+test("a request that cannot be read has a line with its number, also when nothing else waits", () => {
+  const { work } = transport();
+  const view = render(<Inbox rows={[]} unreadable={["AL-7"]} work={work} />);
+  expect(view.getByText("AL-7 cannot be read. Tell an admin.")).toBeInTheDocument();
+  expect(view.queryByText("No requests need triage.")).toBeNull();
+});
+
+test("before publishing the page says how many open requests lose their classes, and nothing when there are none", () => {
+  const { work } = transport();
+  const page = (classified: number) => <IntakeAccess.Provider value={{ ...project, classified }}><Policies versions={[{ revision: 1, rules: { copy: "allow" }, author: "Mira", publishedAt: null }]} work={work} /></IntakeAccess.Provider>;
+  const view = render(page(4));
+  expect(view.getByText("When you publish, 4 open requests lose their classes. A triager enters them again.")).toBeInTheDocument();
+  view.rerender(page(1));
+  expect(view.getByText("When you publish, 1 open request loses its classes. A triager enters them again.")).toBeInTheDocument();
+  view.rerender(page(0));
+  expect(view.queryByText(/loses? (its|their) classes/)).toBeNull();
+});
+
+test("who sets a class to Refuse reads before publishing that open requests keep it", () => {
+  const { work } = transport();
+  const view = render(<Policies versions={[{ revision: 1, rules: { copy: "allow" }, author: "Mira", publishedAt: null }]} work={work} />);
+  expect(view.queryByText(/stay refused/)).toBeNull();
+  fireEvent.change(view.getByLabelText("copy"), { target: { value: "refuse" } });
+  expect(view.getByText(/open requests with the class copy are refused, and stay refused when you make this rule looser later, until a second person confirms other classes/)).toBeInTheDocument();
+});
+
+test("before a class is named: what this request keeps, and that nobody would be left; after accepting: that it was their own", () => {
+  const { work } = transport();
+  const item: IntakeTriageOut = {
+    request: request("R1", 1), requester: "Morgan", leadState: "waiting", notes: [], classes: [], refused: [], needsSensitive: [], needsOther: false, kept: { database: "refuse" }, nobody: false, nobodyAfter: true, accepted: null, own: false, answer: null,
+    pending: null, proposal: null, answered: false, evidence: [], waitingModeration: [],
+    scope: { projectId: project.projectId, requestId: "R1", revision: 1, promptRevision: 1, policyRevision: 1 },
+  };
+  const view = render(<IntakeAccess.Provider value={{ ...project, canClassify: true, classes: { copy: "allow", database: "allow" } }}><Inbox rows={[item]} work={work} /></IntakeAccess.Provider>);
+  expect(view.getByText("Refuse, for this request")).toBeInTheDocument();
+  expect(view.getAllByText("Allow")).toHaveLength(1);
+  expect(view.getByText(/also ordinary ones, nobody in this project is left who can accept this request/)).toBeInTheDocument();
+  view.rerender(<ClosedRequest item={{ ...item, accepted: { author: "Morgan", at: "2026-12-23T10:00:00.000Z", own: true } }} />);
+  expect(view.getAllByText("Accepted by Morgan, who also asked for it").length).toBeGreaterThan(0);
+});
+
+test("looser rules and a missing second person are said before publishing, with the number", () => {
+  const { work } = transport();
+  const view = render(<IntakeAccess.Provider value={{ ...project, held: 3, secondPersonMissing: true }}><Policies versions={[{ revision: 1, rules: { copy: "allow", money: "refuse" }, author: "Mira", publishedAt: null }]} work={work} /></IntakeAccess.Provider>);
+  expect(view.getByText(/Nobody in this project has the role Sensitive reviewer.*Open requests with such a class: 3\./)).toBeInTheDocument();
+  expect(view.queryByText(/less is asked/)).toBeNull();
+  fireEvent.click(view.getByText("Remove money"));
+  expect(view.getByText(/less is asked for money, but not for the open requests.*: 3\./)).toBeInTheDocument();
+});
+
+test("withdraw, and taking a proposal back, are asked once more before anything is sent", () => {
+  const { view, calls, refresh } = personal([request("R1", 1)]);
+  fireEvent.click(view.getByText("Withdraw"));
+  expect(view.getByText(/Nothing is deleted: the team can still read the text and the files\./)).toBeInTheDocument();
+  expect(calls).toEqual([]);
+  fireEvent.click(view.getByText("Confirm"));
+  expect(calls).toEqual([["POST", "/api/intake/design/requests/R1/withdraw", undefined]]);
+  refresh([request("R1", 2, true)]);
+  expect(view.queryByText("Withdraw")).toBeNull();
+  view.unmount();
+  const { calls: triage, work } = transport();
+  const scope = { projectId: project.projectId, requestId: "R1", revision: 1, promptRevision: 1, policyRevision: 1 };
+  const page = (mine: boolean) => <Inbox work={work} rows={[{
+    request: request("R1", 1), requester: "Morgan", leadState: "review", notes: [], classes: ["database"], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null,
+    pending: ["copy"], proposal: { classes: ["copy"], reason: "Only the heading changes", author: "Tess", mine }, answered: false, evidence: [], waitingModeration: [], scope,
+  }]} />;
+  const inbox = render(page(false));
+  expect(inbox.queryByText("Take back")).toBeNull();
+  inbox.rerender(page(true));
+  fireEvent.click(inbox.getByText("Take back"));
+  expect(inbox.getByText(/so you cannot be the second person for this request/)).toBeInTheDocument();
+  fireEvent.click(inbox.getByText("Confirm"));
+  expect(triage).toEqual([["POST", "/api/intake/design/retractions", scope]]);
+});
+
+test("a refused file is named, and the page says that it is not sent", async () => {
+  const work: Work = { busy: false, upload: () => Promise.reject(new ApiError(415, "unsupported_media_type", "no")), run() {} };
+  const view = render(<MemoryRouter><IntakeAccess.Provider value={project}><Requests rows={[]} work={work} /></IntakeAccess.Provider></MemoryRouter>);
+  fireEvent.change(view.getByTestId("intake-files"), { target: { files: [new File(["x"], "house.exe")] } });
+  expect(await view.findByRole("alert")).toHaveTextContent("house.exe is not attached and will not be sent. Attach a picture");
 });
 
 test("with Intake off a triager reads everything and finds no button or field", () => {
@@ -185,8 +322,8 @@ test("with Intake off a triager reads everything and finds no button or field", 
   const file = { id: "at_1", filename: "week.csv", mime: "text/csv", size: 3, url: "/api/intake/design/requests/R1/files/at_1" };
   const item: IntakeTriageOut = {
     request: { ...request("R1", 1), files: [file] }, requester: "Morgan", leadState: "waiting",
-    notes: [{ revision: 2, author: "Mira", body: "Ask finance", files: [] }], classes: ["copy"], refused: [], needsSensitive: [], needsOther: false, own: false, answer: null,
-    pending: null, evidence: [], waitingModeration: [],
+    notes: [{ revision: 2, author: "Mira", body: "Ask finance", files: [] }], classes: ["copy"], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null,
+    pending: null, proposal: null, answered: false, evidence: [], waitingModeration: [],
     scope: { projectId: project.projectId, requestId: "R1", revision: 1, promptRevision: 1, policyRevision: 1 },
   };
   const view = render(<IntakeAccess.Provider value={{ ...project, active: false, pages: ["inbox"], canSubmit: false, canReply: false }}>
@@ -201,8 +338,8 @@ test("with Intake off a triager reads everything and finds no button or field", 
 function triageRefresh() {
   const { calls, work } = transport();
   const item: IntakeTriageOut = {
-    request: request("R1", 1), requester: "Morgan", leadState: "waiting", notes: [], classes: [], refused: [], needsSensitive: [], needsOther: false, own: false, answer: null,
-    pending: null, evidence: [], waitingModeration: [],
+    request: request("R1", 1), requester: "Morgan", leadState: "waiting", notes: [], classes: [], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null,
+    pending: null, proposal: null, answered: false, evidence: [], waitingModeration: [],
     scope: { projectId: project.projectId, requestId: "R1", revision: 1, promptRevision: 1, policyRevision: 1 },
   };
   const page = (scope: IntakeTriageOut["scope"]) =>
@@ -259,7 +396,7 @@ test("switching project clears both drafts even for matching request IDs and rev
       </IntakeAccess.Provider>
     </QueryClientProvider>;
   };
-  const view = render(panel("design"));
+  const view = render(panel("design"), { wrapper: MemoryRouter });
   for (const label of ["Title", "What would you like to change?", "Reply to the team"]) {
     fireEvent.change(view.getByLabelText(label), { target: { value: "For Design" } });
   }

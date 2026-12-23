@@ -114,7 +114,28 @@ def test_pending_links_name_only_current_proposals_for_a_different_reviewer(app)
         assert not directory(tx, BOTH, host).projects[0].review_targets
         [project] = directory(tx, SECOND, host).projects
         assert project.pages == [] and project.review_targets == ["r1"]
+        assert project.review_keys == {"r1": "AL-1"} and project.classes == {}
+        assert project.waiting == 1
         assert "Internal" not in str(project.dump()) and "Title" not in str(project.dump())
         reviewer = Intake(tx, SECOND, PROJECT, host)
         reviewer.confirm_correction(reviewer.review_correction("r1").scope)
         assert not directory(tx, SECOND, host).projects
+
+
+@pytest.mark.parametrize("damage", ["no start", "no title", "unreadable guardrails"])
+def test_one_damaged_request_takes_no_tab_away_and_is_counted_as_waiting(app, damage):
+    host, _ = mount(app, additional=("sensitive_review", "reclassify"))
+    with write_tx(app.db) as tx:
+        for name in ("r1", "r2"):
+            Intake(tx, REQUESTER, PROJECT, host).submit(name, "Title", "Text")
+        insert = "INSERT INTO p_intake_history VALUES (?,?,?,?,?,?,?,'2026-12-23T10:00:00.000Z')"
+        if damage == "unreadable guardrails":
+            row = ("@policy", 1, "publish_policy", "ada", '{"rules":{"Not Lower":"allow"}}')
+        else:
+            tx.execute("INSERT INTO p_intake_requests VALUES (?,'r3',99)", (PROJECT,))
+            kind = "reply" if damage == "no start" else "submit"
+            row = ("r3", 1, kind, "kim", "{}")
+        tx.execute(insert, (PROJECT, "damaged", *row))
+        [project] = directory(tx, TRIAGER, host).projects
+        assert project.pages == ["inbox"]
+        assert project.waiting == (2 if damage == "unreadable guardrails" else 3)

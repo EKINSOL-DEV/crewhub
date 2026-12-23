@@ -11,6 +11,7 @@ import sqlite3
 from collections.abc import Collection
 from typing import Literal
 
+from crewhub_loops.api.errors import ApiError
 from crewhub_loops.domain import held_roles, intake_views, plugins, project_access
 from crewhub_loops.domain import intake_store as store
 from crewhub_loops.domain.common import Reader
@@ -27,26 +28,57 @@ What = Literal[
     "accepted",
     "declined",
     "reply",
+    "answered",
+    "followup",
+    "person_needed",
+    "correction_waiting",
+    "correction_retracted",
+    "withdrawn",
     "correction_confirmed",
     "correction_refused",
     "correction_lapsed",
     "policy_published",
     "prompt_published",
+    "rules_looser",
 ]
+# What reading ONE request raises when its history is damaged. A fault of the database is not here
+DAMAGED = (ApiError, store.UnavailableError, ValueError, LookupError, TypeError, AttributeError)
 EVENT = "intake.notice"
 SHOWN = 20  # of the last week, to a restricted person
 
 
-def _tell(tx: Tx, project: str, to: str, what: What, key: str | None, *, by: str) -> None:
-    payload = {"recipientId": to, "what": what, "key": key}
+def _tell(
+    tx: Tx, project: str, to: str, what: What, key: str | None, *, by: str, **more: object
+) -> None:
+    payload = {"recipientId": to, "what": what, "key": key, **more}
     tx.emit(EVENT, actor_id=by, project_id=project, payload=payload)
 
 
-def _holds(tx: Tx, who: str, project: str, role: str) -> bool:
-    return any(held.id == role for held in held_roles.held_roles(tx, who, project))
+def _holds(tx: Tx, who: str, project: str, *roles: str) -> bool:
+    return {held.id for held in held_roles.held_roles(tx, who, project)}.issuperset(roles)
 
 
-def _key(tx: Tx, project: str, request_id: str) -> str:
+def holders(tx: Tx, project: str, *roles: str) -> list[str]:
+    """Every person who holds all of `roles` here."""
+    away = project_access.restricted_ids(tx)
+    rows = tx.query("SELECT principal_id AS id FROM users WHERE disabled = 0 ORDER BY principal_id")
+    return [
+        str(r["id"]) for r in rows if r["id"] not in away and _holds(tx, r["id"], project, *roles)
+    ]
+
+
+def _tell_all(
+    tx: Tx, project: str, request_id: str, what: What, people: list[str], but: Collection[str]
+) -> None:
+    """The event names nobody else: a triager reads the requester's name in the inbox, never
+    their account."""
+    key = key_of(tx, project, request_id)
+    for person in people:
+        if person not in but:
+            _tell(tx, project, person, what, key, by="system")
+
+
+def key_of(tx: Tx, project: str, request_id: str) -> str:
     row = tx.query_one("SELECT key FROM projects WHERE id = ?", (project,))
     number = store.reserved_number(tx, project, request_id)
     if row is None or number is None:
@@ -61,22 +93,64 @@ def published(tx: Tx, project: str, owner: str, by: str, setting: str) -> None:
         _tell(tx, project, owner, what, None, by=by)
 
 
+def looser(tx: Tx, project: str, owner: str, by: str, classes: tuple[str, ...], held: int) -> None:
+    """New rules ask less for these classes. The owner and every sensitive reviewer hear which, and
+    how many open requests still have a class that asks for a person. Not who published them."""
+    for person in sorted({owner, *holders(tx, project, "sensitive_reviewer")} - {by}):
+        _tell(tx, project, person, "rules_looser", None, by=by, classes=list(classes), held=held)
+
+
 def submitted(tx: Tx, project: str, request_id: str, by: str) -> None:
-    """Every triager of the project. The event names nobody else: a triager reads the requester's
-    name in the inbox, never their account."""
-    key = _key(tx, project, request_id)
-    away = {by, *project_access.restricted_ids(tx)}
-    for row in tx.query(
-        "SELECT principal_id AS id FROM users WHERE disabled = 0 ORDER BY principal_id"
-    ):
-        if row["id"] not in away and _holds(tx, row["id"], project, "triager"):
-            _tell(tx, project, str(row["id"]), "request", key, by="system")
+    """Every triager of the project."""
+    _tell_all(tx, project, request_id, "request", holders(tx, project, "triager"), (by,))
+
+
+def wrote(tx: Tx, project: str, request_id: str, what: What, but: Collection[str]) -> None:
+    """The requester wrote again, before (`answered`) or after (`followup`) the acceptance: every
+    triager. `but`: the requester, and a proposer who hears already that their proposal lapsed."""
+    _tell_all(tx, project, request_id, what, holders(tx, project, "triager"), but)
+
+
+def decision_waits(
+    tx: Tx,
+    project: str,
+    request_id: str,
+    by: str,
+    asked: str,
+    never: Collection[str],
+    *,
+    proposal: bool,
+) -> None:
+    """Who can go on with a class that the project marks as sensitive: the second person of an open
+    proposal, or else a triager who is also a sensitive reviewer, because only they accept it. When
+    nobody is both who may decide, the triagers hear that. `by` just did it; `never` are who cannot
+    be the second person (`intake_rules.first_persons`)."""
+    what: What = "correction_waiting" if proposal else "person_needed"
+    people = holders(tx, project, "sensitive_reviewer", *(() if proposal else ("triager",)))
+    people = [p for p in people if p not in never]
+    if not proposal and not people:
+        people = holders(tx, project, "triager")
+    _tell_all(tx, project, request_id, what, people, (by, asked))
+
+
+def withdrawn(tx: Tx, project: str, request_id: str, by: str, *, proposal: bool) -> None:
+    """The requester took it back: every triager, and with an open proposal who had to decide it."""
+    people = holders(tx, project, "triager")
+    if proposal:
+        people += [p for p in holders(tx, project, "sensitive_reviewer") if p not in people]
+    _tell_all(tx, project, request_id, "withdrawn", people, (by,))
+
+
+def proposal_gone(tx: Tx, project: str, request_id: str, by: str, asked: str) -> None:
+    """The proposer took it back: who had to decide on it."""
+    people = holders(tx, project, "sensitive_reviewer")
+    _tell_all(tx, project, request_id, "correction_retracted", people, (by, asked))
 
 
 def proposal_ended(tx: Tx, project: str, request_id: str, proposer: str, what: What) -> None:
     """The triager who proposed a correction: the second person confirmed or refused it (the
     reason of a no stands in the inbox), or the requester replied, and then it has lapsed."""
-    _tell(tx, project, proposer, what, _key(tx, project, request_id), by="system")
+    _tell(tx, project, proposer, what, key_of(tx, project, request_id), by="system")
 
 
 def answered(tx: Tx, project: str, request_id: str, what: What, by: str) -> None:
@@ -88,7 +162,7 @@ def answered(tx: Tx, project: str, request_id: str, what: What, by: str) -> None
     )
     if row is None or row["actor_id"] == by or not _holds(tx, row["actor_id"], project, "intake"):
         return
-    _tell(tx, project, str(row["actor_id"]), what, _key(tx, project, request_id), by="system")
+    _tell(tx, project, str(row["actor_id"]), what, key_of(tx, project, request_id), by="system")
 
 
 def commented(tx: Tx, ticket: sqlite3.Row, comment_id: str, by: str) -> None:
@@ -127,9 +201,31 @@ def waiting(
         " AND json_extract(payload, '$.recipientId') = ? ORDER BY seq DESC LIMIT ?",
         (EVENT, iso_after(-7 * 86_400), person, SHOWN),
     )
-    found = ((row, json.loads(row["payload"])) for row in rows)
-    return [
-        (str(p["key"]), str(row["project_id"]), p["what"], str(row["ts"]))
-        for row, p in found
-        if row["project_id"] in projects
-    ]
+    found = []
+    asked: dict[str, int] = {}  # per request, how many questions they did not write after yet
+    for row in rows:
+        notice, project = json.loads(row["payload"]), str(row["project_id"])
+        key, what = str(notice["key"]), notice["what"]
+        if project not in projects:
+            continue
+        if what == "question":  # newest first, as the rows are
+            if key not in asked:
+                asked[key] = _open_questions(reader, project, key)
+            asked[key] -= 1
+            if asked[key] < 0:
+                continue
+        found.append((key, project, what, str(row["ts"])))
+    return found
+
+
+def _open_questions(reader: Reader, project: str, key: str) -> int:
+    row = reader.query_one(
+        "SELECT request_id FROM p_intake_requests WHERE project_id = ? AND number = ?",
+        (project, int(key.rpartition("-")[2])),
+    )
+    if row is None:
+        return 0
+    try:
+        return intake_views.open_questions(store.history(reader, project, str(row["request_id"])))
+    except DAMAGED:
+        return 0

@@ -42,14 +42,14 @@ def test_triage_endpoint_enforces_real_approval_and_only_the_reviewed_destinatio
     # Reading own requests needs a distinct permission even when submit was allowed.
     with pytest.raises(ApiError, match="not_found"):
         routes.own(submitter)
-    [item] = routes.inbox(worker)
+    [item] = routes.inbox(worker).requests
     run = Run(worker.target(item.scope), LEAD.id)
     scoped = replace(host, resolve_run=lambda *_: run)
     with write_tx(app.db) as tx:
         assert Lead(tx, LEAD, run, scoped).input().data.body == body.body
     with write_tx(app.db) as tx:
         assert Lead(tx, LEAD, run, scoped).record(COPY) == 2
-    [item] = routes.inbox(worker)
+    [item] = routes.inbox(worker).requests
     with pytest.raises(ApiError, match="forbidden"):
         routes.accept(dto.IntakeAcceptRequest(scope=item.scope, destination="backlog"), worker)
     assert not app.db.query("SELECT 1 FROM tickets")
@@ -134,7 +134,7 @@ def test_a_requester_sees_only_their_own_requests_and_public_answers(app: AppSta
     routes = SimpleNamespace(
         **{r.name: r.endpoint for r in human_routes(host).routes if isinstance(r, APIRoute)}
     )
-    [seen] = routes.own(mine)
+    [seen] = routes.own(mine).requests
     text = seen.model_dump_json()
     assert "Which page?" in text and "Mine" in text
     assert "Not for the requester" not in text and "Their" not in text

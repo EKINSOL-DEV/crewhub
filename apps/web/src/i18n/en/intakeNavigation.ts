@@ -5,6 +5,6 @@ const intakeNavigation: Record<string, string> = {
   "intake.followupsUnavailable": "Could not load reviewed Intake follow-ups.",
   "intake.project": "Project",
   "intake.chooseProject": "Choose a project",
-  "intake.reviewNumber": "Review correction {n}",
+  "intake.reviewNumber": "Review {key}",
 };
 export default intakeNavigation;

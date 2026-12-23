@@ -38,6 +38,10 @@ class Host(Protocol):
         """
         ...
 
+    def lead_takes_part(self, tx: Tx, project: str) -> bool:
+        """Whether requests go to the project's lead at all."""
+        ...
+
     def owner(self, tx: Tx) -> str: ...
 
     def notify(

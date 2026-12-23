@@ -39,6 +39,7 @@ TRIAGE = ("triager",)
 ROADS = {
     ("POST", "/requests"): ({"title": "T", "body": "B"}, ("intake",)),
     ("POST", "/requests/{request_id}/reply"): ({"revision": 1, "body": "B"}, ("intake",)),
+    ("POST", "/requests/{request_id}/withdraw"): (None, ("intake",)),
     ("POST", "/questions"): ({"scope": SCOPE, "body": "B"}, TRIAGE),
     ("POST", "/notes"): ({"scope": SCOPE, "body": "B"}, TRIAGE),
     ("POST", "/followups"): ({"scope": SCOPE, "replyRevision": 1}, TRIAGE),
@@ -46,6 +47,7 @@ ROADS = {
     ("POST", "/corrections"): (CLASSES, TRIAGE),
     ("POST", "/confirmations"): (SCOPE, ("sensitive_reviewer",)),
     ("POST", "/refusals"): ({"scope": SCOPE, "reason": "No"}, ("sensitive_reviewer",)),
+    ("POST", "/retractions"): (SCOPE, TRIAGE),
     ("POST", "/acceptances"): ({"scope": SCOPE, "destination": "planned"}, TRIAGE),
     ("POST", "/declines"): ({"scope": SCOPE, "reason": "No"}, TRIAGE),
     ("PUT", "/visibility"): ({"revision": 0, "visibility": "outcome"}, PROJECT_ADMIN),
@@ -94,7 +96,7 @@ def test_a_road_refuses_everybody_without_its_role(app: AppState, road: tuple[st
     assert app.db.query_one("SELECT count(*) AS n FROM p_intake_history") == before
     # Past the door for who has it. Of a reply: somebody else's request, so there is none for them
     # Of a yes or a no: there is no open proposal, so there is none for them either
-    own = road[1].endswith(("/reply", "/confirmations", "/refusals"))
+    own = road[1].endswith(("/reply", "/withdraw", "/confirmations", "/refusals"))
     assert status(TRIAGER if needs else ADMIN, *needs) in ((404,) if own else (200, 409))
 
 
@@ -111,7 +113,7 @@ def test_switched_off_a_triager_still_reads_the_requests_and_nobody_changes_one(
     web.include_router(application_routes(host))
     client = TestClient(web, raise_server_exceptions=False)
     web.dependency_overrides[require_human] = lambda: TRIAGER
-    [kept] = client.get("/api/intake/pr_1/inbox").json()
+    [kept] = client.get("/api/intake/pr_1/inbox").json()["requests"]
     assert kept["request"]["view"]["title"] == "Kept"
     [project] = client.get("/api/intake").json()["projects"]
     assert not project["active"] and project["pages"] == ["inbox"]
@@ -127,7 +129,7 @@ def test_switched_off_a_triager_still_reads_the_requests_and_nobody_changes_one(
         assert client.request(method, where, json=body).status_code == 404, path
     assert app.db.query_one("SELECT count(*) AS n FROM p_intake_history") == before
     web.dependency_overrides[require_human] = lambda: SECOND
-    assert client.get("/api/intake/pr_1/inbox").json() == [kept]
+    assert client.get("/api/intake/pr_1/inbox").json()["requests"] == [kept]
     for other in (REQUESTER, replace(TRIAGER, restricted=True), OTHER, ADMIN):
         web.dependency_overrides[require_human] = lambda who=other: who
         assert client.get("/api/intake/pr_1/inbox").status_code == 404

@@ -1,7 +1,7 @@
 """Explicit projections of Intake facts. The service checks ownership before projecting."""
 
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, Literal
 
 from crewhub_loops.contracts.intake import Accepted, Declined, IntakeViewV1, Waiting, Withdrawn
 from crewhub_loops.domain import comments, intake_advice
@@ -45,6 +45,29 @@ class Request:
 
 
 @dataclass(frozen=True)
+class Own:
+    requests: tuple[Request, ...]
+    unreadable: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Page:
+    requests: tuple["Triage", ...]
+    unreadable: tuple[str, ...]  # the numbers, and nothing else, of what could not be read
+    next: str | None  # of the closed ones: the request to go on before
+
+
+@dataclass(frozen=True)
+class Proposal:
+    """A change of the classes that waits for a second person, as every triager reads it."""
+
+    classes: frozenset[str]
+    reason: str
+    author: str
+    mine: bool  # the reader proposed it, so somebody else decides
+
+
+@dataclass(frozen=True)
 class PendingCorrection:
     """One request, for the second person: what its requester reads too, and the proposal."""
 
@@ -72,6 +95,13 @@ class Answer:
 
 
 @dataclass(frozen=True)
+class Acceptance:
+    author: str
+    at: str
+    own: bool  # by the account that sent the request
+
+
+@dataclass(frozen=True)
 class Triage:
     request: Request
     scope: Scope
@@ -80,12 +110,19 @@ class Triage:
     refused: tuple[str, ...]  # of those classes: what this project refuses, so nobody can accept
     needs_sensitive: tuple[str, ...]  # of those: what this reader may not accept themselves
     own: bool  # this reader asked for it: they do not name or change its classes
-    needs_other: bool  # and why: this reader asked for it, so somebody else accepts it
+    needs_other: bool  # and why: this reader sent it, or named or proposed its classes once
+    kept: dict[str, Rule]  # classes named here whose check is stricter than today's rule
+    nobody: bool  # what it waits for now, nobody here can do
+    nobody_after: bool  # nor accept it with a sensitive class, once this reader names classes
+    accepted: Acceptance | None
     pending: frozenset[str] | None
+    proposal: Proposal | None
     answer: Answer | None
     notes: tuple[Message, ...]
     waiting_moderation: tuple[int, ...]
-    lead_state: intake_advice.State
+    # `no_lead`: what is `unanswered` where no lead was ever asked
+    lead_state: intake_advice.State | Literal["no_lead"]
+    answered: bool  # the requester wrote again, and nobody did anything with it yet
     evidence: tuple[intake_advice.Evidence, ...]
 
 
@@ -153,6 +190,30 @@ CLOSED: Final[dict[str, type[Declined | Withdrawn]]] = {"decline": Declined, "wi
 
 def decision(history: tuple[StoredEvent, ...]) -> StoredEvent | None:
     return next((e for e in history if e.kind in ENDINGS), None)
+
+
+def open_questions(history: tuple[StoredEvent, ...]) -> int:
+    """How many questions the requester did not write after yet; none once they withdrew it."""
+    count = 0
+    for event in reversed(history):
+        if event.kind in ("reply", "withdraw"):
+            break
+        count += event.kind == "ask" and event.payload.get("audience") == "requester"
+    return count
+
+
+def answered(history: tuple[StoredEvent, ...]) -> bool:
+    """The requester wrote, and no person did anything since. An internal note changes nothing for
+    them, and what the lead made of it is no person's look."""
+    last = next(
+        (
+            e
+            for e in reversed(history)
+            if e.kind not in ("assess", "escalate") and e.payload.get("audience") != "internal"
+        ),
+        None,
+    )
+    return last is not None and last.kind == "reply"
 
 
 def followups(

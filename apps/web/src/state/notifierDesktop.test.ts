@@ -95,7 +95,7 @@ it("an admin's notice that a plugin was left out names the plugin and opens the 
 
 test("an Intake notice shows the number and what happened, and opens its page", () => {
   const shown: string[][] = [];
-  const opened: string[][] = [];
+  const opened: (string | null)[][] = [];
   const notifier = createNotifier({
     enabled: () => true, background: () => true, shouldShow: () => true, setUnread: () => undefined, label: () => "", open: () => undefined,
     show: ({ title, body, onClick }) => {

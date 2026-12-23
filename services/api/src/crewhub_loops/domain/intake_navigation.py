@@ -22,6 +22,7 @@ from crewhub_loops.contracts.intake_navigation import (
 )
 from crewhub_loops.db.reading import ReadTx
 from crewhub_loops.domain import intake_notices
+from crewhub_loops.domain.intake_history import InvalidDecisionError, Rule
 from crewhub_loops.domain.intake_service import Intake
 from crewhub_loops.domain.intake_store import UnavailableError
 from crewhub_loops.domain.plugin_intake_host import IntakeHost
@@ -96,6 +97,13 @@ def _visible(service: Intake, action: str) -> bool:
     return True
 
 
+def _kinds(service: Intake) -> dict[str, Rule]:
+    try:
+        return service.class_rules()
+    except InvalidDecisionError:  # damaged guardrails: the project stays in the list
+        return {}
+
+
 def _links(
     tx: Tx, actor: Principal, host: IntakeHost, project: str, slug: str, name: str
 ) -> IntakeProjectOut | None:
@@ -114,6 +122,12 @@ def _links(
             pages=["inbox"],
             active=False,
             review_targets=[],
+            review_keys={},
+            waiting=0,
+            classified=0,
+            held=0,
+            second_person_missing=False,
+            classes={},
             can_submit=False,
             can_reply=False,
             can_classify=False,
@@ -153,6 +167,7 @@ def _links(
     if "policies" in pages and declared("intake.classify"):
         if _visible(service, "intake.policy_edit"):
             pages.insert(pages.index("policies") + 1, "prompts")
+    can_classify = "inbox" in pages and declared("intake.reclassify")
     statuses: tuple[Destination, ...] = ("backlog", "planned")
     return IntakeProjectOut(
         project_id=project,
@@ -161,6 +176,13 @@ def _links(
         pages=pages,
         active=True,
         review_targets=targets,
+        review_keys={request: intake_notices.key_of(tx, project, request) for request in targets},
+        waiting=0 if actor.restricted else service.waiting_for_me(),
+        classified=service.classified() if "policies" in pages else 0,
+        held=service.held() if "policies" in pages else 0,
+        second_person_missing=("policies" in pages or "inbox" in pages)
+        and not intake_notices.holders(tx, project, "sensitive_reviewer"),
+        classes=_kinds(service) if can_classify else {},
         can_submit="requests" in pages and declared("intake.submit"),
         can_reply="requests" in pages
         and declared("intake.reply")
@@ -168,7 +190,7 @@ def _links(
             permission_catalogue.ceiling("intake.reply", kind) != "-"
             for kind in permission_check.caller_kinds(actor)
         ),
-        can_classify="inbox" in pages and declared("intake.reclassify"),
+        can_classify=can_classify,
         can_decline="inbox" in pages and declared("intake.decline"),
         destinations=[
             status for status in statuses if "inbox" in pages and declared("intake.admit", status)

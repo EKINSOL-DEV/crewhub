@@ -15,6 +15,7 @@ from unittest.mock import Mock
 import pytest
 
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.api.routers import attachments
 from crewhub_loops.api.state import AppState
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import intake_files
@@ -330,11 +331,15 @@ def test_uploading_over_http(real_door: Any, monkeypatch: pytest.MonkeyPatch) ->
     file = send(kim).json()["id"]
     form = {"title": "Totals", "body": "Show them", "attachmentIds": [file]}
     assert kim.post("/api/intake/pr_1/requests", json=form, headers=origin).status_code == 200
-    [own] = kim.get("/api/intake/pr_1/requests").json()
+    [own] = kim.get("/api/intake/pr_1/requests").json()["requests"]
     got = kim.get(own["files"][0]["url"])
     assert got.content == b"a,b"
     assert got.headers["content-disposition"].startswith("attachment")
     assert sam.get(own["files"][0]["url"]).status_code in (403, 404)
+    with monkeypatch.context() as picture:  # what opens in the browser elsewhere is a download too
+        picture.setattr(attachments, "IMAGE_MIMES", {"text/csv"})
+        shown = kim.get(own["files"][0]["url"])
+    assert shown.headers["content-disposition"].startswith("attachment")
     with monkeypatch.context() as small:
         small.setattr(limits, "INTAKE_BYTES_PER_PERSON", 5)
         full = send(kim)

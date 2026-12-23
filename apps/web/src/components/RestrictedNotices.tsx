@@ -6,7 +6,7 @@ import { useT } from "../i18n";
 import { useDirectory, type IntakeNotice } from "../intake/Directory";
 import { intakePath } from "../intake/navigation";
 import { browserEnv, devicePermission, enableDevice, type NotifierEnv } from "../state/notifier";
-import { Button, Card } from "./primitives";
+import { Button, Card, Chip } from "./primitives";
 
 const SEEN = "chl.intake.seen.";
 const stored = (person: string) => {
@@ -39,7 +39,7 @@ function Notices({ person, notices, navigate, env }: { person: string; notices: 
     for (const notice of notices.filter((row) => row.at > before)) {
       browser.show({
         title: notice.key, body: t(`notify.intake.${notice.what}`), tag: `intake-${notice.key}-${notice.at}`,
-        onClick: () => navigate(intakePath(notice.project, { name: "requests" })),
+        onClick: () => navigate(`${intakePath(notice.project, { name: "requests" })}#${notice.key}`),
       });
     }
   }, [newest, notices, env, navigate, t]);
@@ -57,7 +57,7 @@ function Notices({ person, notices, navigate, env }: { person: string; notices: 
       <Card.Header title={t("notify.intake.news")} titleId="intake-news" />
       <Card.Body className="stack">
         <ul role="status">
-          {fresh.map((notice) => <li key={notice.key + notice.at + notice.what}>{notice.key}: {t(`notify.intake.${notice.what}`)}</li>)}
+          {fresh.map((notice) => <li key={notice.key + notice.at + notice.what}><Chip.Link type="ticket" to={`${intakePath(notice.project, { name: "requests" })}#${notice.key}`} linkKey={notice.key} /> {t(`notify.intake.${notice.what}`)}</li>)}
         </ul>
         <div className="cluster">
           <Button size="sm" onClick={done}>{t("notify.intake.seen")}</Button>

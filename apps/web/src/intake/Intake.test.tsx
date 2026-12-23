@@ -87,3 +87,22 @@ test("reloading a prompt drops advice from the previous lead or rules but preser
   await click("Preview draft");
   expect(view.getByText("Suggested classes")).toBeInTheDocument();
 });
+
+test("a refusal that says what a person can do is read in the server's words, any other is not", async () => {
+  const said = "In this project you cannot make a ticket directly in Planned. That needs the right to plan.";
+  const page = { name: "review", requestId: "R1" } as const;
+  const proposal = {
+    scope: { projectId: "design", requestId: "R1", policyRevision: 1, promptRevision: 1, revision: 2 }, key: "DE-6", title: "Labels",
+    body: "Text", files: [], messages: [], hasNotes: false, author: "Reviewer", before: ["sensitive"], after: ["copy"], reason: "Only a word",
+  };
+  let detail: unknown = { reason: "status_rule", change: "move:backlog>planned:open", needs: "ticket.move_plan" };
+  const { view, click } = openView(page, { name: page.name, proposal }, () => proposal, () => { throw new ApiError(403, "forbidden", said, detail); });
+  await click("Confirm correction");
+  expect(view.getByRole("alert")).toHaveTextContent(said);
+  detail = { reason: "kind_name" }; // that reason belongs to another refusal
+  await click("Confirm correction");
+  expect(view.getByRole("alert")).toHaveTextContent("Could not save this change");
+  detail = { reason: "else" };
+  await click("Confirm correction");
+  expect(view.getByRole("alert")).toHaveTextContent("Could not save this change");
+});

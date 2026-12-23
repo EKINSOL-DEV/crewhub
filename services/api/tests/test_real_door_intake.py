@@ -106,6 +106,8 @@ def test_a_route_gives_a_restricted_person_one_answer_to_every_refusal(
 ) -> None:
     method, path = road
     body = {"title": "T", "body": "B"} if path == OWN else {"revision": 1, "body": "B"}
+    if path.endswith("/withdraw"):
+        body = None
 
     def answer(project: str = PROJECT, request: str = "r-none") -> tuple[int, str]:
         url = path.replace("{project_id}", project).replace("{request_id}", request)
@@ -118,7 +120,7 @@ def test_a_route_gives_a_restricted_person_one_answer_to_every_refusal(
         assert never[1] == person.get("/api/intake/pr_none/requests").text
     seen = {"unknown": answer("pr_none")}
     _on(real_door)
-    if path.endswith("/reply"):
+    if path.endswith(("/reply", "/withdraw")):
         with write_tx(real_door.db, real_door.state.bus) as tx:
             other = replace(OTHER, id="rosa")
             Intake(tx, other, PROJECT, current_host(real_door.state)).submit("r1", "T", "B")
@@ -140,7 +142,7 @@ def test_with_intake_on_the_person_sends_a_request_and_sees_it(real_door: Any, p
     root = f"/api/intake/{PROJECT}/requests"
     sent = person.post(root, json={"title": "T", "body": "B"})
     assert sent.status_code in (200, 201), sent.text
-    assert len(person.get(root).json()) == 1
+    assert len(person.get(root).json()["requests"]) == 1
 
 
 def _ok(client: Any, method: str, path: str, **sent: Any) -> Any:
@@ -184,7 +186,7 @@ def test_the_real_approval_opens_intake_for_a_person_from_outside(real_door: Any
         _ok(owner, "PUT", f"{SWITCH}/access/{review['channel']}", json=chosen)
     _ok(owner, "PUT", SWITCH, json=switch_on)
     _send(rina)
-    [mine] = _ok(rina, "GET", f"{ROOT}/requests")
+    [mine] = _ok(rina, "GET", f"{ROOT}/requests")["requests"]
     assert (mine["view"]["title"], len(mine["files"])) == ("Totals", 1)
 
 
@@ -203,11 +205,11 @@ def test_a_request_is_asked_about_answered_and_accepted_and_outlives_the_switch(
     _send(person)
 
     def seen() -> Any:
-        [item] = _ok(tess, "GET", f"{ROOT}/inbox")
+        [item] = _ok(tess, "GET", f"{ROOT}/inbox")["requests"]
         return item
 
     _ok(tess, "POST", f"{ROOT}/questions", json={"scope": seen()["scope"], "body": "Which week?"})
-    [mine] = _ok(person, "GET", f"{ROOT}/requests")
+    [mine] = _ok(person, "GET", f"{ROOT}/requests")["requests"]
     assert [m["body"] for m in mine["messages"]] == ["Which week?"]
     reply = {"revision": mine["view"]["revision"], "body": "This one"}
     _ok(person, "POST", f"{ROOT}/requests/{mine['requestId']}/reply", json=reply)
@@ -218,10 +220,12 @@ def test_a_request_is_asked_about_answered_and_accepted_and_outlives_the_switch(
     accept = {"scope": item["scope"] | {"revision": revision}, "destination": "backlog"}
     key = _ok(tess, "POST", f"{ROOT}/acceptances", json=accept)
     assert key == mine["view"]["key"]
-    [mine] = _ok(person, "GET", f"{ROOT}/requests")
+    [mine] = _ok(person, "GET", f"{ROOT}/requests")["requests"]
     assert mine["view"]["outcome"]["status"] == "accepted"
     told = _ok(person, "GET", "/api/intake")["notices"]
-    assert [(n["key"], n["what"]) for n in told] == [(key, "accepted"), (key, "question")]
+    assert [(n["key"], n["what"]) for n in told] == [
+        (key, "accepted")
+    ]  # they answered the question
 
     _switch(real_door.state, "plugins", False, 1, OWNER, plugin="intake")
     ticket = _ok(tess, "GET", f"/api/tickets/{key}")["ticket"]
@@ -230,6 +234,43 @@ def test_a_request_is_asked_about_answered_and_accepted_and_outlives_the_switch(
     [file] = mine["files"]
     assert tess.get(file["url"]).content == b"mon 3"
     assert person.get(file["url"]).status_code == 404
+
+
+def test_to_propose_and_take_back_makes_nothing_looser(
+    real_door: Any, person: Any, tess: Any
+) -> None:
+    """Over the real routes, also for a kind that stood in the proposal alone."""
+    sam = _signed_in(real_door, "sam", "member")
+    _roles(real_door, 5, "rina", tess="triager", sam="sensitive_reviewer")
+    _send(person)
+
+    def seen() -> Any:
+        [item] = _ok(tess, "GET", f"{ROOT}/inbox")["requests"]
+        return item
+
+    def judge(road: str, *classes: str) -> None:
+        body = {"scope": seen()["scope"], "classes": classes, "reason": "Read"}
+        _ok(tess, "POST", f"{ROOT}/{road}", json=body)
+
+    judge("clarifications", "billing", "copy")
+    judge("corrections", "copy", "ledger")
+    proposed = seen()["scope"]
+    assert sam.post(f"{ROOT}/retractions", json=proposed).status_code == 403
+    _ok(tess, "POST", f"{ROOT}/retractions", json=proposed)
+    assert sam.post(f"{ROOT}/confirmations", json=proposed).status_code == 404
+    item = seen()
+    assert (item["proposal"], item["classes"]) == (None, ["billing", "copy"])
+    accept = {"scope": item["scope"], "destination": "backlog"}
+    assert tess.post(f"{ROOT}/acceptances", json=accept).status_code == 403
+    # Naming the kinds afresh does not drop one alone either: both wait for the second person
+    [mine] = _ok(person, "GET", f"{ROOT}/requests")["requests"]
+    reply = {"revision": mine["view"]["revision"], "body": "It is only a label"}
+    _ok(person, "POST", f"{ROOT}/requests/{mine['requestId']}/reply", json=reply)
+    judge("clarifications", "copy")
+    review = _ok(sam, "GET", f"{ROOT}/corrections/{mine['requestId']}")
+    assert (review["before"], review["after"]) == (["billing", "ledger"], ["copy"])
+    accept["scope"] = seen()["scope"]
+    assert tess.post(f"{ROOT}/acceptances", json=accept).status_code == 409
 
 
 def test_the_owner_hears_who_published_and_the_history_says_when(real_door: Any) -> None:
@@ -249,6 +290,7 @@ def test_the_owner_hears_who_published_and_the_history_says_when(real_door: Any)
 
     assert heard(owner) == [
         ("adam", "policy_published", "intake"),
+        ("adam", "rules_looser", "intake"),  # the first rules leave the database out
         ("adam", "prompt_published", "intake"),
     ]
     assert heard(adam) == []
@@ -263,7 +305,7 @@ def test_the_owner_hears_who_published_and_the_history_says_when(real_door: Any)
 def accepted(real_door: Any, person: Any, tess: Any) -> list[str]:
     """Every read of an accepted ticket that gives what `rina` wrote or sent."""
     _send(person)
-    [item] = _ok(tess, "GET", f"{ROOT}/inbox")
+    [item] = _ok(tess, "GET", f"{ROOT}/inbox")["requests"]
     judged = {"scope": item["scope"], "classes": ["copy"], "reason": "Small"}
     revision = _ok(tess, "POST", f"{ROOT}/clarifications", json=judged)
     accept = {"scope": item["scope"] | {"revision": revision}, "destination": "backlog"}

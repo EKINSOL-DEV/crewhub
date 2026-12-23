@@ -15,12 +15,12 @@ const LANE_CATEGORIES: readonly string[] = ["approval dialog", "question form", 
 export const DEVICE_KEY = "chl.notify.device";
 export const DEVICE_EVENT = "chl:notify-device";
 
-/** CL-856: what an Intake notice says, and the page its click opens. */
+/** CL-856: what an Intake notice says, and the page its click opens. Null: the first page this person has, for the second person their request. */
 export const INTAKE_PAGES = {
-  request: "inbox", question: "requests", accepted: "requests", declined: "requests", reply: "requests", correction_confirmed: "inbox", correction_refused: "inbox", correction_lapsed: "inbox", policy_published: "policies", prompt_published: "prompts",
+  request: "inbox", answered: "inbox", followup: "inbox", person_needed: "inbox", correction_waiting: null, correction_retracted: null, withdrawn: null, question: "requests", accepted: "requests", declined: "requests", reply: "requests", correction_confirmed: "inbox", correction_refused: "inbox", correction_lapsed: "inbox", policy_published: "policies", prompt_published: "prompts", rules_looser: null,
 } as const;
 type IntakePageName = (typeof INTAKE_PAGES)[keyof typeof INTAKE_PAGES];
-const goToIntake = (slug: string, name: IntakePageName) => window.location.assign(intakePath(slug, { name }));
+const goToIntake = (slug: string, name: IntakePageName) => window.location.assign(intakePath(slug, name ? { name } : undefined));
 
 export interface ShowArgs {
   /** The server's kind of event (the desktop app picks its own text from it). */
@@ -128,7 +128,7 @@ export function createNotifier(env: NotifierEnv): Notifier {
       /* CL-856: something happened to an Intake request, or its rules were published. No ticket: only the number (or the project) and what
          happened go into the notification, never a word of the request. */
       if (e.type === "intake.notice" && e.notify === "intake") {
-        const { what, key } = e.payload;
+        const { what, key, classes, held } = e.payload;
         if (typeof what !== "string" || !Object.hasOwn(INTAKE_PAGES, what) || !e.project || !AGENT_NAME.test(e.actor.id) || e.seq <= last) return;
         last = e.seq;
         if (!env.enabled() || !env.background()) return;
@@ -136,7 +136,7 @@ export function createNotifier(env: NotifierEnv): Notifier {
         const tag = `intake-${e.seq}`;
         unread.add(tag);
         env.setUnread(unread.size);
-        const body = translate("en", `notify.intake.${what}`, { who: e.actor.id });
+        const body = translate("en", `notify.intake.${what}`, { who: e.actor.id, classes: Array.isArray(classes) ? classes.join(", ") : "", held: Number(held ?? 0) });
         if (env.shouldShow()) env.show({ kind: e.notify, title: typeof key === "string" ? key : projectKey, body, tag, onClick: () => env.openIntake?.(slug, INTAKE_PAGES[what as keyof typeof INTAKE_PAGES]) });
         return;
       }

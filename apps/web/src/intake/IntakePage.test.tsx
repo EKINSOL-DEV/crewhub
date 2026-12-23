@@ -2,12 +2,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { keys } from "../api/keys";
 import { SessionProvider } from "../state/session";
 import { ApiError } from "../api/client";
 import { DirectoryProvider, useDirectory } from "./Directory";
 import { IntakePage, RestrictedRequests } from "./IntakePage";
+
+vi.mock("../components/board/ProjectHeader", () => ({ ProjectTabs: () => null }));
 
 test("a direct link without an Intake host keeps the ordinary and restricted fallback pages", () => {
   const direct = (view: React.ReactNode) => renderToStaticMarkup(
@@ -95,4 +97,26 @@ test.each([["a server that answers too late", 503, "DESIGN"], ["a refusal", 403,
   await act(async () => { await client.refetchQueries({ queryKey: ["intake-navigation"] }); await new Promise((done) => setTimeout(done)); });
   expect(client.getQueryCache().find({ queryKey: ["intake-navigation"], exact: false })?.state.status).toBe("error");
   expect(view.container.textContent).toBe(shown);
+});
+
+test("after their own yes the second person sees at once that it arrived: the proposal and its number are gone, the words stay", async () => {
+  const client = new QueryClient();
+  const principal = { kind: "user", id: "sam", restricted: false, role: "member", isOwner: false };
+  client.setQueryData(keys.me, { principal });
+  const scope = { projectId: "p1", requestId: "R1", revision: 2, promptRevision: 1, policyRevision: 1 };
+  let open = true;
+  const send = vi.fn((method: string, url: string) => {
+    if (method === "POST") { open = false; return Promise.resolve(3); }
+    if (url.endsWith("/api/intake")) return Promise.resolve({ personId: "sam", restricted: false, notices: [], projects: open ? [{
+      projectId: "p1", active: true, slug: "design", name: "Design", pages: [], reviewTargets: ["R1"], reviewKeys: { R1: "DE-6" }, waiting: 1, classes: {},
+      canSubmit: false, canReply: false, canClassify: false, canDecline: false, destinations: [] }] : [] });
+    return Promise.resolve({ scope, key: "DE-6", title: "Labels", body: "Text", files: [], messages: [], hasNotes: false, author: "Mira", before: ["money"], after: ["copy"], reason: "Only words" });
+  });
+  const view = render(<QueryClientProvider client={client}><SessionProvider><DirectoryProvider send={send as never}>
+    <MemoryRouter initialEntries={["/p/design/intake/review/R1"]}><IntakePage /></MemoryRouter>
+  </DirectoryProvider></SessionProvider></QueryClientProvider>);
+  fireEvent.click(await view.findByText("Confirm correction"));
+  await vi.waitFor(() => expect(view.queryByText("Review DE-6")).toBeNull());
+  expect(view.getByText("Correction confirmed")).toBeInTheDocument();
+  expect(view.queryByText(/There is no proposal/)).toBeNull();
 });

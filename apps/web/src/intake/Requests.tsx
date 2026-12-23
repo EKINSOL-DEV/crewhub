@@ -1,6 +1,8 @@
-import { useContext, useState, type ReactNode } from "react";
-import type { IntakeMessageOut, IntakeRequestOut, IntakeReviewOut, IntakeTriageOut } from "../api/types";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { useLocation } from "react-router-dom";
+import type { IntakeMessageOut, IntakePolicyOut, IntakeRequestOut, IntakeReviewOut, IntakeTriageOut } from "../api/types";
 import { Button, Card, Chip, Field } from "../components/primitives";
+import { ConfirmRow, useConfirm } from "../components/settings/confirm";
 import { Time } from "../components/Time";
 import { useT } from "../i18n";
 import { IntakeAccess } from "./Directory";
@@ -20,6 +22,10 @@ export function Messages({ rows }: { rows: IntakeMessageOut[] }) {
 function Conversation({ row, triage }: { row: IntakeRequestOut; triage?: { item: IntakeTriageOut; work: Work } }) {
   const { t } = useT();
   const ticket = row.ticket;
+  /* The ticket starts as a copy of the request: only what became different is worth reading again. */
+  const flat = (text: string) => text.replace(/\s+/g, " ").trim();
+  const onTicket = new Set(ticket?.followups.map((message) => message.revision));
+  const followups = ticket?.followups.filter((message) => !row.messages.some((said) => said.revision === message.revision)) ?? [];
   return (
     <>
       <p className="intake-message"><Text>{row.body}</Text></p>
@@ -29,6 +35,7 @@ function Conversation({ row, triage }: { row: IntakeRequestOut; triage?: { item:
         <h3>{t("intake.conversation")}</h3>
         {row.messages.map((message) => <div key={message.revision} className="stack">
           <Messages rows={[message]} />
+          {onTicket.has(message.revision) && <div className="cluster"><Chip>{t("intake.onTicket")}</Chip></div>}
           {triage?.item.waitingModeration.includes(message.revision) && (triage.item.own ? <p className="muted">{t("intake.ownReply")}</p> :
             <div className="cluster">
               <Button disabled={triage.work.busy} wrap onClick={() => triage.work.run((api) =>
@@ -40,27 +47,27 @@ function Conversation({ row, triage }: { row: IntakeRequestOut; triage?: { item:
         </div>)}
       </div>}
       {ticket && <div className="intake-section">
-        <div className="cluster"><h3><Text>{ticket.title}</Text></h3><Chip>{t("status." + ticket.status)}</Chip></div>
+        <div className="cluster"><h3>{flat(ticket.title) === flat(row.view.title) ? t("intake.theTicket") : <Text>{ticket.title}</Text>}</h3><Chip>{t("status." + ticket.status)}</Chip></div>
         <div className="cluster">
-          <Chip>{t("priority." + ticket.priority)}</Chip>
+          <Chip>{t("intake.priority", { name: t("priority." + ticket.priority) })}</Chip>
           {ticket.labels.map((label) => <Chip key={label}>{label}</Chip>)}
         </div>
         {ticket.assignee && <p className="muted">{t("intake.assignee", { name: ticket.assignee })}</p>}
         {ticket.milestone && <p className="muted">{t("intake.milestone", { name: ticket.milestone })}</p>}
-        <p className="intake-message"><Text>{ticket.body}</Text></p>
+        {flat(ticket.body) !== flat(row.body) && <p className="intake-message"><Text>{ticket.body}</Text></p>}
         {ticket.discussion.length > 0 && <><h3>{t("intake.ticket")}</h3><Messages rows={ticket.discussion} /></>}
-        {ticket.followups.length > 0 && <><h3>{t("intake.moderated")}</h3><Messages rows={ticket.followups} /></>}
+        {followups.length > 0 && <><h3>{t("intake.moderated")}</h3><Messages rows={followups} /></>}
       </div>}
     </>
   );
 }
 
-function Status({ row }: { row: IntakeRequestOut }) {
+function Status({ row, own = false }: { row: IntakeRequestOut; own?: boolean }) {
   const { t } = useT();
   const { outcome } = row.view;
   return <Chip className="intake-status">{outcome.status === "accepted"
     ? t("intake.accepted", { column: t("status." + outcome.destination) })
-    : t("intake." + outcome.status)}</Chip>;
+    : t(own && outcome.status === "intake" ? "intake.withTeam" : "intake." + outcome.status)}</Chip>;
 }
 
 type MessageTarget =
@@ -106,10 +113,38 @@ function MessageForm({ target, work, onSent }: { target: MessageTarget; work: Wo
   </form>;
 }
 
-export function Requests({ rows, work }: { rows: IntakeRequestOut[]; work: Work }) {
+/** An end that somebody makes themselves: asked once more first. */
+function Ask({ label, question, busy, onYes }: { label: string; question: string; busy: boolean; onYes: () => void }) {
+  const { t } = useT();
+  const confirm = useConfirm();
+  return confirm.open ? <ConfirmRow confirm={confirm} question={t(question)} onConfirm={onYes} disabled={busy} />
+    : <Button size="sm" ref={confirm.trigger} disabled={busy} onClick={confirm.ask}>{t(label)}</Button>;
+}
+
+/** The field opens on a button: with many requests the page stays short. Hidden, not removed, so what was typed stays. */
+function Reply({ row, work }: { row: IntakeRequestOut; work: Work }) {
+  const { t } = useT();
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  /* The button that was pressed goes away with the field: the focus goes back to the one that opened it. */
+  const sent = () => { setOpen(false); box.current?.querySelector("button")?.focus(); };
+  return <div ref={box} className="stack">
+    <div className="cluster"><Button size="sm" expanded={open} onClick={() => setOpen(!open)}>{t("intake.open.reply")}</Button>
+      {row.view.outcome.status === "intake" && <Ask label="intake.withdraw" question="intake.withdraw.ask" busy={work.busy}
+        onYes={() => work.run((api) => api.withdraw(row.requestId), undefined, "intake.withdraw.done")} />}
+    </div>
+    <div hidden={!open}><MessageForm target={{ kind: "reply", row }} work={work} onSent={sent} /></div>
+  </div>;
+}
+
+export function Requests({ rows, unreadable = [], work }: { rows: IntakeRequestOut[]; unreadable?: string[]; work: Work }) {
   const { t } = useT();
   const access = useContext(IntakeAccess);
   const attach = useAttach(work.upload, work.busy);
+  /* A line of news names one request (#KEY): the page goes there, also when the person was here already. */
+  const { hash } = useLocation();
+  const asked = hash.slice(1), there = rows.some((row) => row.view.key === asked);
+  useEffect(() => { if (there) document.getElementById(asked)?.scrollIntoView?.({ block: "start" }); }, [asked, there]);
   return <>
     {access?.canSubmit && <Card>
       <Card.Header title={t("intake.new")} />
@@ -129,12 +164,13 @@ export function Requests({ rows, work }: { rows: IntakeRequestOut[]; work: Work 
         </form>
       </Card.Body>
     </Card>}
-    {!rows.length && <p className="muted">{t("intake.empty")}</p>}
-    {rows.map((row) => <Card key={row.requestId}>
-      <Card.Header title={<span>{row.view.key} · <Text>{row.view.title}</Text></span>} action={<Status row={row} />} />
+    <Unreadable keys={unreadable} own />
+    {!rows.length && !unreadable.length && <p className="muted">{t("intake.empty")}</p>}
+    {rows.map((row) => <Card key={row.requestId} id={row.view.key}>
+      <Card.Header title={<span>{row.view.key} · <Text>{row.view.title}</Text></span>} action={<Status row={row} own />} />
       <Card.Body className="stack">
         <Conversation row={row} />
-        {access?.canReply && (row.view.outcome.status === "intake" || row.view.outcome.status === "accepted") && <MessageForm target={{ kind: "reply", row }} work={work} />}
+        {access?.canReply && (row.view.outcome.status === "intake" || row.view.outcome.status === "accepted") && <Reply row={row} work={work} />}
       </Card.Body>
     </Card>)}
   </>;
@@ -144,6 +180,7 @@ export function Requests({ rows, work }: { rows: IntakeRequestOut[]; work: Work 
 function waitsFor(item: IntakeTriageOut): string {
   if (item.request.view.outcome.status !== "intake") return "intake.waits.moderation";
   if (item.pending) return "intake.waits.second";
+  if (item.answered) return "intake.waits.look";
   if (item.leadState === "asked") return "intake.waits.answer";
   if (item.leadState !== "review") return "intake.waits.classes";
   if (item.refused.length > 0) return "intake.waits.refused";
@@ -151,6 +188,41 @@ function waitsFor(item: IntakeTriageOut): string {
 }
 
 type FormName = "ask" | "note" | "classes" | "decline";
+
+/** Accepting a sensitive request asks for both roles; saying yes to other classes only for the second. */
+const rolesFor = (t: ReturnType<typeof useT>["t"], accept: boolean) =>
+  t(accept ? "intake.roles.both" : "intake.roles.one", { triager: t("accessRole.triager"), role: t("accessRole.sensitive_reviewer") });
+
+/** The classes of this project as ticks, each with what it leads to, and a field for a name that has no rule here. A name that cannot be a class is said before it is sent. */
+function ClassesForm({ item, known, clarify, work, onDone }: { item: IntakeTriageOut; known: IntakePolicyOut["rules"]; clarify: boolean; work: Work; onDone: () => void }) {
+  const { t } = useT();
+  const [wrong, setWrong] = useState("");
+  // What this request keeps goes before the rule of today
+  const names = Object.keys({ ...known, ...item.kept });
+  return <form className="stack" onReset={() => { setWrong(""); onDone(); }} onSubmit={(event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    const others = String(fields.get("others")).split("\n").map((name) => name.trim()).filter(Boolean);
+    const classes = [...new Set([...fields.getAll("class").map(String), ...others])];
+    const capital = others.find((name) => name !== name.toLowerCase());
+    const none = others.find((name) => name === "unknown" || name === "unclassified");
+    const problem = capital ? t("intake.classes.capital", { name: capital, small: capital.toLowerCase() })
+      : none ? t("intake.classes.none", { name: none }) : classes.length === 0 ? t("intake.classes.pick") : "";
+    setWrong(problem);
+    if (!problem) work.run((api) => api[clarify ? "clarify" : "correct"]({ scope: item.scope, classes, reason: String(fields.get("reason")) }), form);
+  }}>
+    <p>{t(item.nobodyAfter ? "intake.secondNobody" : "intake.second", { roles: rolesFor(t, true) })}</p>
+    {names.length > 0 && <Field control="custom" group label={t("intake.classes.here")} labelId={`classes-${item.request.requestId}`}>
+      {names.map((name) => <Field key={name} control="checkbox" name="class" value={name} defaultChecked={item.classes.includes(name)} disabled={work.busy}
+        label={<>{name} <Chip>{item.kept[name] ? t("intake.kept", { rule: t("intake." + item.kept[name]) }) : t("intake." + known[name])}</Chip></>} />)}
+    </Field>}
+    <Field control="textarea" name="others" rows={2} label={t(names.length > 0 ? "intake.classes.others" : "intake.replacement")} hint={t("intake.classesHint")} error={wrong || undefined}
+      disabled={work.busy} defaultValue={item.classes.filter((name) => !names.includes(name)).join("\n")} onChange={() => setWrong("")} />
+    <Field name="reason" label={t("intake.reason")} required maxLength={4000} disabled={work.busy} />
+    <div className="cluster"><Button type="submit" disabled={work.busy}>{t(clarify ? "intake.clarify" : "intake.correct")}</Button></div>
+  </form>;
+}
 
 /** What a triager can do: the decision, and one form at a time. A closed form is hidden, not removed, so what was typed stays. */
 function Triage({ item, work }: { item: IntakeTriageOut; work: Work }) {
@@ -162,27 +234,16 @@ function Triage({ item, work }: { item: IntakeTriageOut; work: Work }) {
   const version = JSON.stringify(scope);
   // Until there is a valid assessment, a triager names the classes. The server decides whether a second person must confirm them.
   const clarify = item.leadState !== "review";
-  const done = () => setOpen(null);
+  /* The form that was sent goes away: the focus goes to the line of this request, which stays. */
+  const box = useRef<HTMLDivElement>(null);
+  const done = () => { setOpen(null); box.current?.closest("details")?.querySelector("summary")?.focus(); };
   const forms: { name: FormName; label: string; body: ReactNode }[] = [
     { name: "ask", label: "intake.open.ask", body: <MessageForm target={{ kind: "ask", scope }} work={work} onSent={done} /> },
     { name: "note", label: "intake.open.note", body: <MessageForm target={{ kind: "note", scope }} work={work} onSent={done} /> },
   ];
   if (access.canClassify && !item.pending && !item.own) forms.push({
     name: "classes", label: clarify ? "intake.open.classes" : "intake.change",
-    body: <form key={version} className="stack" onReset={done} onSubmit={(event) => {
-      event.preventDefault();
-      const form = event.currentTarget;
-      const fields = new FormData(form);
-      const classes = String(fields.get("classes")).split("\n").map((name) => name.trim()).filter(Boolean);
-      const reason = String(fields.get("reason"));
-      work.run((api) => api[clarify ? "clarify" : "correct"]({ scope, classes, reason }), form);
-    }}>
-      {clarify && <p className="muted">{t("intake.second")}</p>}
-      <Field control="textarea" name="classes" label={t("intake.replacement")} hint={t("intake.classesHint")} required
-        disabled={work.busy} defaultValue={item.classes.join("\n")} />
-      <Field name="reason" label={t("intake.reason")} required maxLength={4000} disabled={work.busy} />
-      <div className="cluster"><Button type="submit" disabled={work.busy}>{t(clarify ? "intake.clarify" : "intake.correct")}</Button></div>
-    </form>,
+    body: <ClassesForm key={version} item={item} known={access.classes} clarify={clarify} work={work} onDone={done} />,
   });
   if (access.canDecline) forms.push({
     name: "decline", label: "intake.open.decline",
@@ -197,7 +258,7 @@ function Triage({ item, work }: { item: IntakeTriageOut; work: Work }) {
     </form>,
   });
   const decide = !clarify && !item.pending && item.refused.length === 0 && item.needsSensitive.length === 0;
-  return <div className="intake-section">
+  return <div ref={box} className="intake-section">
     {access.canClassify && item.own && <p>{t("intake.own")}</p>}
     {decide && access.destinations.length > 0 && <div className="cluster">
       {access.destinations.map((destination) => (
@@ -216,11 +277,11 @@ function Triage({ item, work }: { item: IntakeTriageOut; work: Work }) {
 }
 
 /** The assessment in words: where it stands, the classes, and what is in the way of accepting. */
-function Assessment({ item }: { item: IntakeTriageOut }) {
+function Assessment({ item, work }: { item: IntakeTriageOut; work?: Work }) {
   const { t } = useT();
   return <div className="intake-section">
     <h3>{t("intake.advice")}</h3>
-    <p role="status">{t("intake.lead." + item.leadState)}</p>
+    {!item.pending && <p role="status">{t("intake.lead." + item.leadState)}</p>}
     {item.evidence.map(({ name, quote }) => <div key={name} className="cluster">
       <Chip>{name}</Chip><q><Text>{quote}</Text></q>
     </div>)}
@@ -235,19 +296,38 @@ function Assessment({ item }: { item: IntakeTriageOut }) {
     {item.pending ? <>
       <p role="status">{t("intake.pending")}</p>
       <div className="cluster"><strong>{t("intake.after")}</strong>{item.pending.map((name) => <Chip key={name}>{name}</Chip>)}</div>
+      {item.proposal && <div className="intake-line">
+        <strong>{item.proposal.mine ? t("intake.proposedByYou") : t("intake.proposed", { name: item.proposal.author })}</strong>
+        <p className="intake-message"><Text>{item.proposal.reason}</Text></p>
+        {work && item.proposal.mine && <div className="cluster"><Ask label="intake.retract" question="intake.retract.ask" busy={work.busy}
+          onYes={() => work.run((api) => api.retract(item.scope), undefined, "intake.retract.done")} /></div>}
+      </div>}
     </> : item.refused.length > 0 ? <p role="status">{t("intake.refused", { names: item.refused.join(", ") })}</p>
-      : item.needsSensitive.length > 0 && <p role="status">{t(item.needsOther ? "intake.sensitiveOwn" : "intake.sensitive", { names: item.needsSensitive.join(", "), role: t("accessRole.sensitive_reviewer") })}</p>}
+      : item.needsSensitive.length > 0 && <p role="status">{t(!item.needsOther ? "intake.sensitive" : item.own ? "intake.sensitiveOwn" : "intake.sensitiveNamed", { names: item.needsSensitive.join(", "), roles: rolesFor(t, true) })}</p>}
+    {item.nobody && <p role="status">{item.pending || item.refused.length > 0 ? t("intake.nobodyConfirms", { roles: rolesFor(t, false) }) : t("intake.nobody", { roles: rolesFor(t, true) })}</p>}
   </div>;
 }
 
-export function Inbox({ rows, work }: { rows: IntakeTriageOut[]; work: Work }) {
+/** Who accepted it, for a triager; also that it was the person who asked for it. */
+function Accepted({ item }: { item: IntakeTriageOut }) {
+  const { t } = useT();
+  return item.accepted && <p><strong>{t(item.accepted.own ? "intake.acceptedOwn" : "intake.acceptedBy", { name: item.accepted.author })}</strong> · <Time iso={item.accepted.at} /></p>;
+}
+
+/** Requests that the server could not read: only their numbers are known. */
+export function Unreadable({ keys, own = false }: { keys: string[]; own?: boolean }) {
+  const { t } = useT();
+  return keys.map((key) => <p key={key}><Chip tone="warn" className="chip-wrap">{t(own ? "intake.unreadable.own" : "intake.unreadable", { key })}</Chip></p>);
+}
+
+export function Inbox({ rows, unreadable = [], work }: { rows: IntakeTriageOut[]; unreadable?: string[]; work: Work }) {
   const { t } = useT();
   const access = useContext(IntakeAccess);
-  if (!rows.length) return <p className="muted">{t("intake.clear")}</p>;
+  if (!rows.length) return unreadable.length ? <Unreadable keys={unreadable} /> : <p className="muted">{t("intake.clear")}</p>;
   // Switched off here: everything stays readable, and nothing can be done with it.
   const off = access?.active === false;
   // One name for all of them: the browser closes the open request when another one opens.
-  return <WholeText.Provider value>{off && <p role="status">{t("intake.off")}</p>}{rows.map((item) => <Card key={item.request.requestId} as="details" variant="accordion" name="intake-inbox">
+  return <WholeText.Provider value>{off && <p role="status">{t("intake.off")}</p>}<Unreadable keys={unreadable} />{rows.map((item) => <Card key={item.request.requestId} as="details" variant="accordion" name="intake-inbox">
     <Card.Summary className="intake-row">
       <Card.Title><span>{item.request.view.key} · <Text>{item.request.view.title}</Text></span></Card.Title>
       <span className="intake-meta">
@@ -258,15 +338,32 @@ export function Inbox({ rows, work }: { rows: IntakeTriageOut[]; work: Work }) {
     </Card.Summary>
     <Card.Body className="stack">
       <p className="muted">{t("intake.requester", { name: item.requester })}</p>
+      <Accepted item={item} />
       <Unseen row={item.request} />
       <Conversation row={item.request} triage={off ? undefined : { item, work }} />
       {item.request.view.outcome.status === "intake" && <>
         {item.notes.length > 0 && <div className="intake-section"><h3>{t("intake.notes")}</h3><Messages rows={item.notes} /></div>}
-        <Assessment item={item} />
+        <Assessment item={item} work={off ? undefined : work} />
         {!off && <Triage item={item} work={work} />}
       </>}
     </Card.Body>
   </Card>)}</WholeText.Provider>;
+}
+
+/** One request that ended, as a triager reads it back: nothing can be done with it here. */
+export function ClosedRequest({ item }: { item: IntakeTriageOut }) {
+  const { t } = useT();
+  return <WholeText.Provider value><Card as="details" variant="accordion" name="intake-closed">
+    <Card.Summary className="intake-row">
+      <Card.Title><span>{item.request.view.key} · <Text>{item.request.view.title}</Text></span></Card.Title>
+      <span className="intake-meta"><span className="muted">{item.accepted?.own ? t("intake.acceptedOwn", { name: item.accepted.author }) : item.requester}</span><Status row={item.request} /></span>
+    </Card.Summary>
+    <Card.Body className="stack">
+      <Accepted item={item} />
+      <Conversation row={item.request} />
+      {item.notes.length > 0 && <div className="intake-section"><h3>{t("intake.notes")}</h3><Messages rows={item.notes} /></div>}
+    </Card.Body>
+  </Card></WholeText.Provider>;
 }
 
 /** One request, for the person who decides on a proposed change of its classes. A yes and a no look the same, and both are bound to the text on this page. */

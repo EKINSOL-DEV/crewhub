@@ -29,11 +29,15 @@ class Host:
         self.ready = True
         self.fail_notice = False
         self.destinations = ("backlog", "planned")
+        self.lead = True
 
     def permits(self, tx, actor, project, action, *, destination=None):
         if not self.ready or project != PROJECT:
             return False
         return destination in self.destinations if action == "intake.admit" else destination is None
+
+    def lead_takes_part(self, tx, project):
+        return self.lead
 
     def owner(self, tx):
         return "ada"

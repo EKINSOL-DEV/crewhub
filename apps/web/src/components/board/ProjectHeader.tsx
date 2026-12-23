@@ -32,7 +32,9 @@ export function ProjectTabs({ slug, search, current, archived: archivedProject =
   const releases = useReleasesFeature(slug);
   const milestones = useMilestonesFeature(slug);
   const plugins = useEnabledPlugins(slug);
-  const intake = Boolean(useIntakeProject(slug));
+  const intakeProject = useIntakeProject(slug);
+  const intake = Boolean(intakeProject);
+  const intakeWaiting = intakeProject?.waiting ?? 0;
   const q = search ? `?${search}` : "";
   /* The tabs scroll sideways in a narrow window: the open one is brought into view when the page opens, and a soft fade (`data-more`) marks the side(s) with more to scroll. */
   const list = useRef<HTMLUListElement>(null);
@@ -142,6 +144,7 @@ export function ProjectTabs({ slug, search, current, archived: archivedProject =
         <li><Link className="menu-tab" to={intakePath(slug)} aria-current={current === "intake" ? "page" : undefined}>
           <Icon name="inbox" size="sm" />
           {t("board.tab.intake")}
+          {intakeWaiting > 0 && <span className="badge badge-accent" aria-label={t(intakeWaiting === 1 ? "intake.tab.waiting.one" : "intake.tab.waiting.other", { n: intakeWaiting })}>{intakeWaiting}</span>}
         </Link></li>
       )}
       {/* CL-259: a tab per project tab of every plugin that is ON for this project (its label is the plugin's own word). */}

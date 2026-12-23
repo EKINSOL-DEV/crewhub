@@ -4604,6 +4604,7 @@ RESTRICTED_ALLOWED = frozenset(
         ("GET", "/api/intake/{project_id}/requests"),
         ("POST", "/api/intake/{project_id}/requests"),
         ("POST", "/api/intake/{project_id}/requests/{request_id}/reply"),
+        ("POST", "/api/intake/{project_id}/requests/{request_id}/withdraw"),
     }
 )
 
@@ -4855,6 +4856,7 @@ def test_the_door_refuses_every_route_of_every_action_through_current_principal(
         ("POST", "/api/intake/{project_id}/files"),
         ("POST", "/api/intake/{project_id}/requests"),
         ("POST", "/api/intake/{project_id}/requests/{request_id}/reply"),
+        ("POST", "/api/intake/{project_id}/requests/{request_id}/withdraw"),
     }
 
 

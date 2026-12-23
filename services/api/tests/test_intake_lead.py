@@ -231,7 +231,14 @@ def test_failed_lead_hands_off_immediately_or_on_the_exact_deadline(
     else:
         job.record(advice.Escalation())
     (item,) = worker.inbox()
-    assert item.lead_state == ("escalated" if reason == "escalation" else "lead_failed")
+    assert (
+        item.lead_state
+        == {
+            "timeout": "unanswered",
+            "failure": "lead_failed",
+            "escalation": "escalated",
+        }[reason]
+    )
     with pytest.raises(InvalidDecisionError):
         worker.accept(item.scope, "backlog")
     assert (
@@ -310,3 +317,52 @@ def test_lost_reviewer_grant_demands_new_clarification_and_confirmation(world, j
         worker.accept(pending.scope, "backlog")
     use(world, SECOND).confirm_correction(pending.scope)
     assert worker.accept(worker.triage("r1").scope, "backlog") == "AL-1"
+
+
+def test_with_a_lead_at_work_nobody_hears_the_same_news_twice(world, job):
+    def told():
+        rows = job.tx.query(
+            "SELECT json_extract(payload,'$.recipientId') AS who,"
+            " json_extract(payload,'$.what') AS what FROM events"
+            " WHERE type='intake.notice' ORDER BY seq"
+        )
+        news = [(r["who"], r["what"]) for r in rows]
+        job.tx.execute("DELETE FROM events WHERE type='intake.notice'")
+        return news
+
+    use(world, ADMIN).publish_policy({"copy": "allow", "billing": "needs_human"}, 0)
+    billing = advice.Findings((advice.Evidence("billing", "heading"),))
+    lead = replace_lead(job, use(world).triage("r1").scope)
+    told()
+    lead.record(billing)
+    assert told() == [(BOTH.id, "person_needed")]
+    for n in range(3):
+        use(world, REQUESTER).reply(use(world).triage("r1").scope, "More")
+        # The lead read it, and no person did: it stays marked, and is told once
+        lead = replace_lead(job, use(world).triage("r1").scope)
+        lead.record(billing if n else COPY)
+        assert use(world).triage("r1").answered
+        assert told() == ([] if n else [(BOTH.id, "answered"), (TRIAGER.id, "answered")])
+    second = use(world, SECOND)
+    use(world).correct(use(world).triage("r1").scope, frozenset({"copy"}), "Only a label")
+    assert not use(world).triage("r1").answered
+    second.confirm_correction(second.review_correction("r1").scope)
+    use(world, REQUESTER).reply(use(world).triage("r1").scope, "It is about money after all")
+    told()
+    replace_lead(job, use(world).triage("r1").scope).record(billing)
+    assert told() == [(BOTH.id, "person_needed")]  # it was gone, so this is news
+
+
+def test_a_class_that_became_sensitive_is_news_when_the_lead_names_it_again(world, job):
+    replace_lead(job, use(world).triage("r1").scope).record(COPY)
+    use(world, ADMIN).publish_policy({"copy": "needs_human"}, 0)
+    for heard in (["person_needed"], []):
+        job.tx.execute("DELETE FROM events WHERE type='intake.notice'")
+        replace_lead(job, use(world).triage("r1").scope).record(COPY)
+        rows = job.tx.query(
+            "SELECT json_extract(payload,'$.what') AS what FROM events"
+            " WHERE type='intake.notice' AND json_extract(payload,'$.recipientId')=?",
+            (BOTH.id,),
+        )
+        assert [r["what"] for r in rows if r["what"] == "person_needed"] == heard
+        use(world, REQUESTER).reply(use(world).triage("r1").scope, "More")

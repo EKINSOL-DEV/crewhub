@@ -120,7 +120,7 @@ def test_bounded_invitations_expire_at_the_request_deadline(
     with pytest.raises(store.ConflictError):
         runs.record(LEAD, ticket, COPY)
     with write_tx(app.db) as tx:
-        assert Intake(tx, TRIAGER, PROJECT, host).triage("r1").lead_state == "lead_failed"
+        assert Intake(tx, TRIAGER, PROJECT, host).triage("r1").lead_state == "unanswered"
 
 
 def test_replacement_and_close_discard_pending_work(app: AppState) -> None:

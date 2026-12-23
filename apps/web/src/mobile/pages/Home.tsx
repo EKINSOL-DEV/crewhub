@@ -1,6 +1,7 @@
 /* Home on a phone (CL-474 slice 2): what waits on me first, a one-line ask that opens the Inbox chat, then what needs attention and the recent activity.
    The same hooks as the dashboard (waiting, watchdog, activity, the Inbox lead); search and the bell are in the app bar (MobileAppBar). */
 import { useNavigate } from "react-router-dom";
+import { IntakeWaiting, useIntakeWaiting } from "../../intake/Waiting";
 import { useT } from "../../i18n";
 import { useSession } from "../../state/session";
 import { LoadError } from "../../components/LoadError";
@@ -30,6 +31,7 @@ export default function HomePhone() {
   const { principal, isAdmin } = useSession();
   const waiting = useWaiting();
   const notRunning = useNotRunningLeads();
+  const intake = useIntakeWaiting();
   const projects = useProjectsAuthed().data?.projects ?? [];
   const feature = useBubblesFeature(isAdmin);
   const { agents } = useBubblesData();
@@ -40,7 +42,7 @@ export default function HomePhone() {
   const name = principal?.displayName ?? "";
   const hour = new Date().getHours();
   const greeting = hour < 12 ? t("dashboard.greeting.morning", { name }) : hour < 18 ? t("dashboard.greeting.afternoon", { name }) : t("dashboard.greeting.evening", { name });
-  const summary = waiting.data === undefined ? "" : all.length === 0 ? t("dashboard.waiting.none") : t(all.length === 1 ? "dashboard.waiting.one" : "dashboard.waiting.other", { n: all.length });
+  const summary = waiting.data === undefined ? "" : all.length === 0 ? (intake.length ? "" : t("dashboard.waiting.none")) : t(all.length === 1 ? "dashboard.waiting.one" : "dashboard.waiting.other", { n: all.length });
   /* The ask opens the Inbox lead's chat (slice 4 makes that a full screen). Where the chat is not available to this person it opens the new-ticket page instead. */
   const inboxLead = projects.find((p) => p.key === INBOX_KEY)?.lead.id;
   const chatOn = !!inboxLead && chatCanOpen(isAdmin, feature.data, liveLeadOf(agents.data?.agents, inboxLead));
@@ -51,7 +53,8 @@ export default function HomePhone() {
         <header>
           <p className="eyebrow">{formatDayLong()}</p>
           <h1 className="page-title dash-title">{greeting}</h1>
-          <p className="page-sub">{summary}</p>
+          {summary && <p className="page-sub">{summary}</p>}
+          <IntakeWaiting />
         </header>
         <OnboardingNotice admin={isAdmin} />
         <GettingStartedCard layout="card" />

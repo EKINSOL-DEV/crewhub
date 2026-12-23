@@ -382,10 +382,21 @@ class IntakeNoticePayload(Response):
         "accepted",
         "declined",
         "reply",
+        "answered",
+        "followup",
+        "person_needed",
+        "correction_waiting",
+        "correction_retracted",
+        "withdrawn",
         "correction_confirmed",
         "correction_refused",
         "correction_lapsed",
         "policy_published",
         "prompt_published",
+        "rules_looser",
     ]
     key: str | None
+    # of `rules_looser`: the classes that ask less now, and how many open requests still have a
+    # class that asks for a person
+    classes: list[str] = []
+    held: int | None = None

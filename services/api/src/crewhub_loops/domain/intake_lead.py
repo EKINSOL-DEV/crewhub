@@ -239,7 +239,24 @@ class Lead:
         evidence = advice.classify(result, brief)
         if evidence is None:
             return self._save("escalate", reason="invalid_classes")
-        return self._save("assess", classes=list(evidence), evidence=evidence)
+        project, request = self.run.scope.project_id, self.run.scope.request_id
+        events = store.history(self.tx, project, request)
+        revision = self._save("assess", classes=list(evidence), evidence=evidence)
+        named = store.history(self.tx, project, request)
+        rules = intake_rules.for_request(self.tx, project, named)
+        # Not again for a class that waited for them already
+        new = set(evidence) - intake_rules.waited(self.tx, project, events)
+        if any(rules.rule(name) == "needs_human" for name in new):
+            intake_notices.decision_waits(
+                self.tx,
+                project,
+                request,
+                self.actor.id,
+                events[0].actor_id,
+                intake_rules.first_persons(events),
+                proposal=False,
+            )
+        return revision
 
     def failed(self) -> int:
         return self._save("escalate", reason="failure")

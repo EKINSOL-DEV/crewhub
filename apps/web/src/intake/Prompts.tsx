@@ -4,6 +4,7 @@ import { Button, Card, Chip, Field } from "../components/primitives";
 import { useT } from "../i18n";
 import type { Work } from "./Intake";
 import { Published } from "./Published";
+import { Ends } from "./Settings";
 
 const examples = ["copy", "database", "unclear"] as const;
 
@@ -50,6 +51,7 @@ export function Prompts({ settings, work, reload }: { settings: IntakePromptsOut
             {result.evidence.map(({ name, quote }) => <div key={name} className="cluster"><Chip>{name}</Chip><q>{quote}</q></div>)}
           </div>}
         </div>
+        <Ends />
         <div className="cluster">
           <Button variant="primary" disabled={unavailable || text.trim() === published}
             onClick={() => work.run((api) => api.publishPrompt({ revision, text }))}>
@@ -61,6 +63,7 @@ export function Prompts({ settings, work, reload }: { settings: IntakePromptsOut
     {settings.versions.length > 1 && <Card>
       <Card.Header title={t("intake.history")} />
       <Card.Body className="stack">
+        <Ends />
         {settings.versions.slice(0, -1).reverse().map((entry) => <div key={entry.revision} className="stack">
           <div className="cluster">
             <h3>{t("intake.version", { version: entry.revision })}</h3>

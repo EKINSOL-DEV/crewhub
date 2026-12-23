@@ -6,7 +6,7 @@ import { Button, Chip } from "../components/primitives";
 import { useT } from "../i18n";
 import { Text, WholeText } from "./Whole";
 
-const NEW_TAB = { target: "_blank", rel: "noopener" }; // a picture opens beside the page, all else is a download
+const NEW_TAB = { target: "_blank", rel: "noopener" }; // each is a download, also a picture; a refusal opens beside the page
 const MAX_FILES = 10; // the server's limits: for one message, and for one file
 const MAX_BYTES = 10 * 1024 * 1024;
 const KINDS = "image/png,image/jpeg,image/gif,image/webp,.pdf,.txt,.md,.csv,.json,.log";
@@ -36,27 +36,30 @@ export function useAttach(upload: IntakeClient["upload"], disabled: boolean): { 
   const [files, setFiles] = useState<{ id: string; filename: string }[]>([]);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
+  const [refused, setRefused] = useState<{ name: string; why: string }[]>([]);
   const add = async (picked: File[]) => {
     setError(files.length + picked.length > MAX_FILES ? "intake.files.tooMany" : "");
     setUploading(true);
+    const left: typeof refused = [];
     for (const file of picked.slice(0, MAX_FILES - files.length)) {
       if (file.size > MAX_BYTES) {
-        setError("intake.files.tooLarge");
+        left.push({ name: file.name, why: "intake.files.tooLarge" });
         continue;
       }
       try {
         const sent = await upload(file);
         setFiles((held) => [...held, sent]);
       } catch (problem) {
-        setError((problem instanceof ApiError && PROBLEMS[problem.code]) || "intake.files.failed");
+        left.push({ name: file.name, why: (problem instanceof ApiError && PROBLEMS[problem.code]) || "intake.files.failed" });
       }
     }
+    setRefused(left);
     setUploading(false);
   };
   return {
     ids: files.map((file) => file.id),
     uploading,
-    clear: () => { setFiles([]); setError(""); },
+    clear: () => { setFiles([]); setError(""); setRefused([]); },
     control: <>
       {files.length > 0 && <div className="cluster">
         {files.map((file) => <Button key={file.id} size="sm" wrap disabled={disabled}
@@ -64,7 +67,10 @@ export function useAttach(upload: IntakeClient["upload"], disabled: boolean): { 
           {t("intake.remove", { name: file.filename })}
         </Button>)}
       </div>}
-      {error && <p role="alert">{t(error)}</p>}
+      {(error || refused.length > 0) && <div role="alert" className="stack">
+        {error && <Chip tone="warn" className="chip-wrap">{t(error)}</Chip>}
+        {refused.map(({ name, why }, i) => <div key={i}><Chip tone="warn" className="chip-wrap">{t("intake.files.left", { name })}</Chip> {t(why)}</div>)}
+      </div>}
       <input ref={picker} type="file" multiple hidden accept={KINDS} aria-hidden="true" tabIndex={-1} data-testid="intake-files" onChange={(event) => {
         const picked = Array.from(event.target.files ?? []);
         event.target.value = "";

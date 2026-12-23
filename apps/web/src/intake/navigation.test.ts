@@ -5,7 +5,7 @@ import { intakePath, targetFor, visibleProjects } from "./navigation";
 const viewer = { kind: "user", id: "reader", role: "member", restricted: false } as const;
 const project: IntakeProjectOut = {
   projectId: "P", active: true, slug: "design", name: "Design", pages: ["requests", "inbox", "visibility", "policies", "prompts", "notices"],
-  reviewTargets: ["second"], canSubmit: true, canReply: true, canClassify: true, canDecline: true, destinations: ["planned"],
+  reviewTargets: ["second"], reviewKeys: { second: "DE-2" }, waiting: 1, classified: 0, held: 0, secondPersonMissing: false, classes: { copy: "allow" }, canSubmit: true, canReply: true, canClassify: true, canDecline: true, destinations: ["planned"],
 };
 const data = { personId: viewer.id, restricted: false, projects: [project], notices: [] };
 
@@ -20,7 +20,7 @@ test("restricted requesters have only their own project requests and no review l
   const personal = visibleProjects({ ...viewer, restricted: true }, {
     ...data, restricted: true, projects: [project, { ...project, pages: ["inbox"] }],
   });
-  expect(personal).toEqual([{ ...project, pages: ["requests"], reviewTargets: [], destinations: [], canClassify: false, canDecline: false }]);
+  expect(personal).toEqual([{ ...project, pages: ["requests"], reviewTargets: [], reviewKeys: {}, waiting: 0, classified: 0, held: 0, secondPersonMissing: false, classes: {}, destinations: [], canClassify: false, canDecline: false }]);
   expect(targetFor(personal[0], "review", "second")).toBeNull();
   expect(targetFor(personal[0], "inbox")).toBeNull();
 });

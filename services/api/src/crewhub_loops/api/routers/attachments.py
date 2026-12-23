@@ -113,11 +113,13 @@ async def read_attachment(
     return response
 
 
-def file_response(service: UploadService, row: AttachmentRow) -> StreamingResponse:
+def file_response(
+    service: UploadService, row: AttachmentRow, *, download: bool = False
+) -> StreamingResponse:
     """The bytes of a file the caller may read: the route decided that before. Only a picture
-    opens in the browser, everything else is a download."""
+    opens in the browser, everything else is a download; with `download` a picture too."""
     service.ensure_readable(row)
-    inline = row.mime in IMAGE_MIMES
+    inline = row.mime in IMAGE_MIMES and not download
     return StreamingResponse(
         service.read_chunks(row),
         media_type=row.mime,

@@ -4,6 +4,7 @@
     GET  /api/intake/{project_id}/requests                 S  the caller's own requests
     POST /api/intake/{project_id}/requests                 S  a new request
     POST /api/intake/{project_id}/requests/{id}/reply      S  a reply or a follow-up
+    POST /api/intake/{project_id}/requests/{id}/withdraw   S  the caller takes it back
     POST /api/intake/{project_id}/files                    S  a file for a message being written
     GET  /api/intake/{project_id}/requests/{id}/files/{id} S  a file of a message they are shown
     the rest of /api/intake/{project_id}                   S  triage and settings
@@ -23,6 +24,7 @@ ACCESS = {
         ("GET", "/api/intake/{project_id}/requests"),
         ("POST", "/api/intake/{project_id}/requests"),
         ("POST", "/api/intake/{project_id}/requests/{request_id}/reply"),
+        ("POST", "/api/intake/{project_id}/requests/{request_id}/withdraw"),
         ("POST", "/api/intake/{project_id}/files"),
         ("GET", "/api/intake/{project_id}/requests/{request_id}/files/{attachment_id}"),
     ],

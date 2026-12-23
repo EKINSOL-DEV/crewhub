@@ -54,8 +54,8 @@ def assess(api, request_id, name):
 
 def test_human_requests_have_separate_messages_and_notes_in_the_same_project(api, routes):
     assert routes.submit(FORM, api) == 1
-    [own] = routes.own(api)
-    assert routes.own(replace(api, actor=OTHER)) == []
+    [own] = routes.own(api).requests
+    assert routes.own(replace(api, actor=OTHER)).requests == []
     with pytest.raises(ApiError) as wrong:
         routes.reply(
             own.request_id,
@@ -64,14 +64,14 @@ def test_human_requests_have_separate_messages_and_notes_in_the_same_project(api
         )
     assert wrong.value.code == "not_found"
     triager = replace(api, actor=TRIAGER)
-    [item] = routes.inbox(triager)
+    [item] = routes.inbox(triager).requests
     assert routes.note(dto.IntakeMessageRequest(scope=item.scope, body="Internal"), triager) == 2
-    [updated] = routes.inbox(triager)
+    [updated] = routes.inbox(triager).requests
     assert updated.notes[0].body == "Internal"
     assert (
         routes.ask(dto.IntakeMessageRequest(scope=updated.scope, body="Which page?"), triager) == 3
     )
-    [own] = routes.own(api)
+    [own] = routes.own(api).requests
     assert list(m.body for m in own.messages) == ["Which page?"]
     assert set(own.dump()) == {
         "requestId",
@@ -95,17 +95,17 @@ def test_human_requests_have_separate_messages_and_notes_in_the_same_project(api
 
 def test_decision_is_bound_to_the_actual_status_and_second_reviewer(api, routes):
     routes.submit(FORM, api)
-    [own] = routes.own(api)
+    [own] = routes.own(api).requests
     assess(api, own.request_id, "database")
     triager, second = replace(api, actor=TRIAGER), replace(api, actor=SECOND)
-    [item] = routes.inbox(triager)
+    [item] = routes.inbox(triager).requests
     routes.correct(
         dto.IntakeClassesRequest(scope=item.scope, classes=["copy"], reason="Only wording"), triager
     )
     change = routes.review(own.request_id, second)
     assert change.before == ["database"] and change.after == ["copy"]
     assert routes.confirm(change.scope, second) == 4
-    [item] = routes.inbox(triager)
+    [item] = routes.inbox(triager).requests
     api.host.destinations = ("backlog",)
     api.host.ready = False
     with pytest.raises(ApiError) as inactive:
@@ -127,30 +127,30 @@ def test_decision_is_bound_to_the_actual_status_and_second_reviewer(api, routes)
         routes.accept(dto.IntakeAcceptRequest(scope=item.scope, destination="backlog"), triager)
         == "AL-1"
     )
-    assert routes.inbox(triager) == []
-    [accepted] = routes.own(api)
+    assert routes.inbox(triager).requests == []
+    [accepted] = routes.own(api).requests
     assert accepted.ticket.key == "AL-1"
     routes.reply(own.request_id, dto.IntakeReplyRequest(revision=5, body="Follow-up"), api)
-    [waiting] = routes.inbox(triager)
-    assert waiting.waiting_moderation == [6] and not routes.own(api)[0].ticket.followups
+    [waiting] = routes.inbox(triager).requests
+    assert waiting.waiting_moderation == [6] and not routes.own(api).requests[0].ticket.followups
     routes.moderate(dto.IntakeModerateRequest(scope=waiting.scope, reply_revision=6), triager)
-    assert routes.own(api)[0].ticket.followups[0].body == "Follow-up"
+    assert routes.own(api).requests[0].ticket.followups[0].body == "Follow-up"
 
 
 def test_only_inbox_readers_get_approved_messages_on_the_original_ticket(api, routes):
     routes.submit(FORM, api)
-    [own] = routes.own(api)
+    [own] = routes.own(api).requests
     assess(api, own.request_id, "copy")
     triager = replace(api, actor=TRIAGER)
-    [item] = routes.inbox(triager)
+    [item] = routes.inbox(triager).requests
     routes.note(dto.IntakeMessageRequest(scope=item.scope, body="Internal"), triager)
-    [item] = routes.inbox(triager)
+    [item] = routes.inbox(triager).requests
     routes.accept(dto.IntakeAcceptRequest(scope=item.scope, destination="planned"), triager)
     ticket = api.app.db.query_one("SELECT id FROM tickets WHERE project_id=?", (PROJECT,))["id"]
     routes.reply(own.request_id, dto.IntakeReplyRequest(revision=4, body="First"), api)
     routes.reply(own.request_id, dto.IntakeReplyRequest(revision=5, body="Still private"), api)
     assert routes.ticket_followups(ticket, triager) == []
-    [item] = routes.inbox(triager)
+    [item] = routes.inbox(triager).requests
     routes.moderate(dto.IntakeModerateRequest(scope=item.scope, reply_revision=5), triager)
     [visible] = routes.ticket_followups(ticket, triager)
     assert visible.body == "First" and visible.revision == 1
@@ -212,13 +212,13 @@ def test_prompt_revisions_rollback_and_failure_handoff_are_separate_from_request
     with pytest.raises(ApiError):
         routes.prompts(api)
     routes.submit(FORM, api)
-    [own] = routes.own(api)
+    [own] = routes.own(api).requests
     with write_tx(api.app.db) as tx:
         intake_store.append(
             tx, PROJECT, own.request_id, 1, "escalate", "leader", {"reason": "failure"}
         )
     worker = replace(api, actor=TRIAGER)
-    [item] = routes.inbox(worker)
+    [item] = routes.inbox(worker).requests
     assert item.lead_state == "lead_failed"
     assert (
         routes.clarify(
@@ -229,7 +229,7 @@ def test_prompt_revisions_rollback_and_failure_handoff_are_separate_from_request
     )
     pending = routes.review(own.request_id, replace(api, actor=SECOND))
     assert pending.after == ["copy"]
-    assert "leadState" not in routes.own(api)[0].dump()
+    assert "leadState" not in routes.own(api).requests[0].dump()
 
 
 def test_preview_rechecks_authority_and_versions_after_the_adapter_returns(api, routes):
@@ -265,7 +265,7 @@ def test_preview_rechecks_authority_and_versions_after_the_adapter_returns(api, 
     with pytest.raises(ApiError) as changed:
         call(body, admin)
     assert changed.value.code == "version_conflict"
-    assert routes.prompts(admin).versions == [] and routes.own(api) == []
+    assert routes.prompts(admin).versions == [] and routes.own(api).requests == []
 
 
 def test_preview_never_forwards_unvalidated_remarks_or_a_real_question(api, routes):
@@ -284,4 +284,4 @@ def test_preview_never_forwards_unvalidated_remarks_or_a_real_question(api, rout
     )
     body = dto.IntakePreviewRequest(revision=0, text="Draft", example="unclear")
     assert call(body, admin).dump() == {"result": "invalid", "evidence": []}
-    assert routes.prompts(admin).versions == [] and routes.own(api) == []
+    assert routes.prompts(admin).versions == [] and routes.own(api).requests == []

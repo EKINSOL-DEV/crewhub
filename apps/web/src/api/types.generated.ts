@@ -2187,6 +2187,28 @@ interface IntakeAnswerOut {
   at: string
 }
 
+/** A change of the classes that waits for a second person. `mine`: the reader proposed it. */
+interface IntakeProposalOut {
+  classes: string[]
+  reason: string
+  author: string
+  mine: boolean
+}
+
+/** `own`: by the account that sent the request. */
+interface IntakeAcceptedOut {
+  author: string
+  at: string
+  own: boolean
+}
+
+/** `unreadable`: the numbers of the caller's own requests that cannot be shown now. */
+export interface IntakeOwnOut {
+  requests: IntakeRequestOut[]
+  unreadable: string[]
+}
+
+/** `needs_other`: this reader sent the request, or named or proposed its classes once, so somebody else accepts it. `kept`: classes named here whose check is stricter than today's rule. `nobody`: what the request waits for, nobody here can do. `nobody_after`: once this reader names classes, nobody is left who could accept it with a sensitive one. */
 export interface IntakeTriageOut {
   request: IntakeRequestOut
   scope: IntakeScopeRequest
@@ -2196,12 +2218,25 @@ export interface IntakeTriageOut {
   needsSensitive: string[]
   own: boolean
   needsOther: boolean
+  kept: Record<string, IntakeRule>
+  nobody: boolean
+  nobodyAfter: boolean
+  accepted: IntakeAcceptedOut | null
   pending: string[] | null
+  proposal: IntakeProposalOut | null
   answer: IntakeAnswerOut | null
   notes: IntakeMessageOut[]
   waitingModeration: number[]
-  leadState: 'waiting' | 'lead_failed' | 'clarify' | 'escalated' | 'asked' | 'review' | 'closed'
+  leadState: 'waiting' | 'no_lead' | 'unanswered' | 'lead_failed' | 'clarify' | 'escalated' | 'asked' | 'review' | 'closed'
+  answered: boolean
   evidence: IntakeEvidenceOut[]
+}
+
+/** `unreadable`: the numbers (AL-7) of requests that are here and cannot be read. `next`: of the closed ones, the value of `before` for the page after this one. */
+export interface IntakeInboxOut {
+  requests: IntakeTriageOut[]
+  unreadable: string[]
+  next: string | null
 }
 
 /** `scope` is the version that a yes or a no is bound to. */
@@ -2267,6 +2302,18 @@ export interface IntakeProjectOut {
   /** False: switched off here. Triagers and project admins still read the requests, and nobody can do anything with them */
   active: boolean
   reviewTargets: string[]
+  /** the number of each of them, such as AL-1 */
+  reviewKeys: Record<string, string>
+  /** requests the caller can do something with now; never their own */
+  waiting: number
+  /** Open requests that lose their classes, or an open change of them, when guardrails or instructions are published. For who may publish; else 0 */
+  classified: number
+  /** Open requests with a class that asks for a person: it keeps that whatever is published. For who may publish; else 0 */
+  held: number
+  /** Nobody here may handle a sensitive request. For who publishes or reads the inbox; else false */
+  secondPersonMissing: boolean
+  /** Each kind the project knows and its rule, for whoever may name them; else empty */
+  classes: Record<string, IntakeRule>
   canSubmit: boolean
   canReply: boolean
   canClassify: boolean

@@ -25,6 +25,15 @@ export function nameKeyLikeRefusal(error: unknown): string | null {
   return error instanceof ApiError && error.code === "validation_error" && (error.detail as { reason?: unknown } | null)?.reason === "name_key_like" ? error.message : null;
 }
 
+/** CL-856: the server's own sentence for two refusals that say what a person can do: a project's rule for a status change
+    (`forbidden`, reason `status_rule`: another column may still be open) and a kind that is written wrong
+    (`validation_error`, reason `kind_name`). Else `null`. */
+export function intakeRefusal(error: unknown): string | null {
+  if (!(error instanceof ApiError)) return null;
+  const reason = (error.detail as { reason?: unknown } | null)?.reason;
+  return (error.code === "forbidden" && reason === "status_rule") || (error.code === "validation_error" && reason === "kind_name") ? error.message : null;
+}
+
 /** CL-731: the server's own sentence when a lead start was refused because no computer can ever claim it (`conflict`, reason
     `no_claiming_host` only: every other 409 keeps its toast; the sentence names the project and what to change), else `null`. */
 export function noClaimingHostRefusal(error: unknown): string | null {

@@ -16,7 +16,11 @@ SAFETY: Final = (
 )
 DEFAULT_PROMPT: Final = "Classify the change using the project's published classes."
 TIMEOUT: Final = timedelta(minutes=30)
-type State = Literal["waiting", "lead_failed", "clarify", "escalated", "asked", "review", "closed"]
+# `unanswered`: no answer came in time, so perhaps no lead looks along in this project;
+# `lead_failed`: a lead took the request and said that it failed.
+type State = Literal[
+    "waiting", "unanswered", "lead_failed", "clarify", "escalated", "asked", "review", "closed"
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,7 +147,7 @@ def state(events: tuple[StoredEvent, ...], now: datetime, scope: Scope) -> State
             return "clarify"
     for event in reversed(events):
         if event.kind in ("submit", "reply"):
-            return "lead_failed" if now >= parse_iso(event.created_at) + TIMEOUT else "waiting"
+            return "unanswered" if now >= parse_iso(event.created_at) + TIMEOUT else "waiting"
         if event.kind == "escalate":
             if event.payload.get("reason") == "failure":
                 return "lead_failed"
@@ -156,5 +160,5 @@ def state(events: tuple[StoredEvent, ...], now: datetime, scope: Scope) -> State
             # A publication invalidated the previous assessment. Reopen for a
             # fresh run only within the original requester's response window.
             sent = next(e for e in reversed(events) if e.kind in ("submit", "reply"))
-            return "lead_failed" if now >= parse_iso(sent.created_at) + TIMEOUT else "waiting"
+            return "unanswered" if now >= parse_iso(sent.created_at) + TIMEOUT else "waiting"
     return "lead_failed"

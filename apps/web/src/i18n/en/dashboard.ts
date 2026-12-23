@@ -32,7 +32,7 @@ const dashboard: Record<string, string> = {
 
   "waiting.title": "Waiting on you",
   "waiting.viewAll": "View all",
-  "waiting.empty": "Nothing is waiting on you.",
+  "waiting.empty": "No ticket is waiting on you.",
   "waiting.loadError": "Your waiting list could not be loaded.",
 
   "activity.title": "Recent activity",

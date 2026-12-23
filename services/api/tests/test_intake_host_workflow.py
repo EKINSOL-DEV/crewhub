@@ -41,9 +41,9 @@ def test_failed_lead_needs_both_people_before_the_reviewed_board_destination(
     triage = replace(requester, actor=TRIAGER)
     reviewer = replace(requester, actor=SECOND)
     assert routes.submit(dto.IntakeSubmitRequest(title="Heading", body="New text"), requester) == 1
-    [own] = routes.own(requester)
+    [own] = routes.own(requester).requests
     assert runs.failed(LEAD, runs.offer(LEAD, PROJECT, own.request_id)) == 2
-    [item] = routes.inbox(triage)
+    [item] = routes.inbox(triage).requests
     assert item.lead_state == "lead_failed"
     assert (
         routes.clarify(
@@ -59,14 +59,14 @@ def test_failed_lead_needs_both_people_before_the_reviewed_board_destination(
         routes.accept(dto.IntakeAcceptRequest(scope=original.scope, destination="planned"), triage)
     assert not app.db.query("SELECT 1 FROM tickets")
     assert routes.confirm(original.scope, reviewer) == 4
-    [item] = routes.inbox(triage)
+    [item] = routes.inbox(triage).requests
     [board] = routes.navigation(app, TRIAGER).projects
     assert board.destinations == ["planned"]
     accepted = routes.accept(
         dto.IntakeAcceptRequest(scope=item.scope, destination=board.destinations[0]), triage
     )
     assert accepted == own.view.key == "AL-1"
-    [personal_view] = routes.own(requester)
+    [personal_view] = routes.own(requester).requests
     assert personal_view.view.outcome.status == "accepted"
     assert "Wording only" not in str(personal_view.dump())
 
@@ -81,7 +81,7 @@ def test_withdrawal_invalidates_inflight_lead_and_previously_visible_pages(
     assert personal.pages == ["requests"] and personal.can_submit
     routes.publish_prompt(dto.IntakePromptRequest(revision=0, text="Concise rules"), owner)
     routes.submit(dto.IntakeSubmitRequest(title="Heading", body="Fix a heading"), requester)
-    [own] = routes.own(requester)
+    [own] = routes.own(requester).requests
     ticket = runs.offer(LEAD, PROJECT, own.request_id)
     assert ticket.brief.prompt == "Concise rules"
     [settings] = routes.navigation(app, ADMIN).projects

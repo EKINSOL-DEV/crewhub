@@ -20,7 +20,7 @@ const waiting: Record<string, string> = {
   "waitingPage.filter.priority": "Priority",
   "waitingPage.count.one": "{n} ticket",
   "waitingPage.count.other": "{n} tickets",
-  "waitingPage.empty": "Nothing is waiting on you.",
+  "waitingPage.empty": "No ticket is waiting on you.",
   "waitingPage.emptyFiltered": "No waiting ticket matches the filter.",
   "waitingPage.loading": "Loading…",
   "waitingPage.loadError": "Your waiting list could not be loaded.",

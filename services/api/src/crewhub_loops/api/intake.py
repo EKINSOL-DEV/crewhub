@@ -11,7 +11,7 @@ from typing import Annotated
 from uuid import uuid4
 
 from anyio import to_thread
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import StreamingResponse
 
 from crewhub_loops.api.errors import ApiError
@@ -155,11 +155,9 @@ def human_routes(host: Host | HostOf | None = None, *, preview: Preview | None =
         return Endpoint(state, actor, project_id, host_for(host, state))
 
     @router.get("/requests")
-    def own(api: Annotated[Endpoint, Depends(endpoint)]) -> list[dto.IntakeRequestOut]:
+    def own(api: Annotated[Endpoint, Depends(endpoint)]) -> dto.IntakeOwnOut:
         return api.run(
-            lambda s: [
-                dto.IntakeRequestOut.model_validate(r, from_attributes=True) for r in s.own()
-            ]
+            lambda s: dto.IntakeOwnOut.model_validate(s.own_page(), from_attributes=True)
         )
 
     @router.post("/requests")
@@ -177,6 +175,11 @@ def human_routes(host: Host | HostOf | None = None, *, preview: Preview | None =
             lambda s: s.reply_to(request_id, body.revision, body.body, body.attachment_ids),
             plain("answer", body.body),
         )
+
+    @router.post("/requests/{request_id}/withdraw")
+    def withdraw(request_id: str, api: Annotated[Endpoint, Depends(endpoint)]) -> int:
+        """The caller's own request, while it is open. Anybody else's is `not_found`."""
+        return api.run(lambda s: s.withdraw(request_id))
 
     @router.post("/files", status_code=201)
     async def upload(
@@ -207,20 +210,27 @@ def human_routes(host: Host | HostOf | None = None, *, preview: Preview | None =
         row = api.run(lambda s: s.file(request_id, attachment_id)) or service.get(attachment_id)
         if row is None:
             raise absent()
-        return file_response(service, row)
+        return file_response(service, row, download=True)
 
     @router.get("/inbox")
-    def inbox(api: Annotated[Endpoint, Depends(endpoint)]) -> list[dto.IntakeTriageOut]:
-        rows = api.run(
-            lambda s: [
-                dto.IntakeTriageOut.model_validate(r, from_attributes=True) for r in s.inbox()
-            ]
+    def inbox(
+        api: Annotated[Endpoint, Depends(endpoint)],
+        closed: bool = False,
+        before: Annotated[str | None, Query(max_length=64)] = None,
+    ) -> dto.IntakeInboxOut:
+        """What is open. `closed`: a page of what ended, newest first, `before` that request."""
+        page = api.run(
+            lambda s: dto.IntakeInboxOut.model_validate(
+                s.page(closed=closed, before=before), from_attributes=True
+            )
         )
-        for row in rows:
+        for row in page.requests:
             row.classes.sort()
             if row.pending:
                 row.pending.sort()
-        return rows
+            if row.proposal:
+                row.proposal.classes.sort()
+        return page
 
     @router.get("/tickets/{ticket_id}/follow-ups")
     def ticket_followups(
@@ -276,6 +286,11 @@ def human_routes(host: Host | HostOf | None = None, *, preview: Preview | None =
             lambda s: s.refuse_correction(api.target(body.scope), body.reason),
             plain("comment", body.reason),
         )
+
+    @router.post("/retractions")
+    def retract(body: dto.IntakeScopeRequest, api: Annotated[Endpoint, Depends(endpoint)]) -> int:
+        """The caller's own open proposal, before the second person answers it."""
+        return api.run(lambda s: s.retract_correction(api.target(body)))
 
     @router.post("/acceptances")
     def accept(body: dto.IntakeAcceptRequest, api: Annotated[Endpoint, Depends(endpoint)]) -> str:

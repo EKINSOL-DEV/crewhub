@@ -1001,6 +1001,7 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     # Intake: only people, from their session
     ("POST", f"{_I}/requests"): ("intake.submit",),
     ("POST", f"{_I}/requests/{{request_id}}/reply"): ("intake.reply",),
+    ("POST", f"{_I}/requests/{{request_id}}/withdraw"): ("intake.reply",),
     ("POST", f"{_I}/files"): ("intake.submit", "intake.reply", "intake.note"),
     ("POST", f"{_I}/questions"): ("intake.note",),
     ("POST", f"{_I}/notes"): ("intake.note",),
@@ -1009,6 +1010,7 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", f"{_I}/corrections"): ("intake.reclassify",),
     ("POST", f"{_I}/confirmations"): ("intake.sensitive_review",),
     ("POST", f"{_I}/refusals"): ("intake.sensitive_review",),
+    ("POST", f"{_I}/retractions"): ("intake.reclassify",),
     ("POST", f"{_I}/acceptances"): ("intake.admit", "intake.sensitive_review"),
     ("POST", f"{_I}/declines"): ("intake.decline",),
     ("POST", f"{_I}/policies"): ("intake.policy_publish",),

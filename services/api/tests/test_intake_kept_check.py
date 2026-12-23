@@ -1,6 +1,7 @@
 """A class keeps the check it had when it was named: new rules that allow it change nothing for a
 request that is open. Over the real routes; only what the lead says is written directly."""
 
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -53,7 +54,7 @@ class Desk:
         self.ok(who, "POST", "/requests", {"title": "Heading", "body": "Text"})
 
     def item(self, who: Principal = TRIAGER) -> Any:
-        [item] = self.ok(who, "GET", "/inbox")
+        [item] = self.ok(who, "GET", "/inbox")["requests"]
         return item
 
     def lead(self, *classes: str, **binding: object) -> None:
@@ -68,6 +69,15 @@ class Desk:
     def name(self, road: str, *classes: str, who: Principal = TRIAGER) -> Any:
         body = {"scope": self.item()["scope"], "classes": classes, "reason": "Read"}
         return self.call(who, "POST", road, body)
+
+    def take_back(self, *proposed: str) -> None:
+        assert self.name("/corrections", *proposed, who=ADMIN).status_code == 200
+        scope = self.item()["scope"]
+        assert self.call(BOTH, "POST", "/retractions", scope).status_code == 409  # not theirs
+        self.ok(ADMIN, "POST", "/retractions", scope)
+        assert not self.confirm()  # the version the second person read is gone
+        item = self.item()
+        assert (item["classes"], item["proposal"]) == (["billing"], None)
 
     def accept(self, who: Principal = TRIAGER) -> bool:
         body = {"scope": self.item()["scope"], "destination": "backlog"}
@@ -144,6 +154,7 @@ DETOURS: dict[str, Any] = {
     "a person names again": lambda d: d.name("/clarifications", "copy", who=ADMIN),
     "a proposal": lambda d: (d.lead("billing"), d.name("/corrections", "copy", who=ADMIN)),
     "the requester answers": lambda d: (_answers(d), d.lead("copy")),
+    "proposed and taken back": lambda d: (d.lead("billing"), d.take_back("copy", "ledger")),
     "published twice": lambda d: (d.publish(STRICT), d.publish(LOOSE), d.lead("copy")),
 }
 
@@ -160,6 +171,20 @@ def test_no_detour_makes_an_open_request_looser(desk: Desk, detour: str) -> None
         assert desk.name("/corrections", "copy", who=ADMIN).status_code == 200
     assert not desk.accept(ADMIN) and not desk.confirm(ADMIN)
     assert desk.confirm() and desk.accept(ADMIN)  # two people did it
+
+
+def test_a_class_that_stood_only_in_a_proposal_taken_back_stays_held(desk: Desk) -> None:
+    """One triager proposes `ledger` and takes it back; no one of them drops it alone later."""
+    desk.roles(ADMIN, "triager")
+    desk.submit()
+    desk.lead("billing")
+    desk.take_back("copy", "ledger")
+    _answers(desk)
+    assert desk.name("/clarifications", "copy").status_code == 200
+    review = desk.ok(SECOND, "GET", f"/corrections/{desk.item()['request']['requestId']}")
+    assert (review["before"], review["after"]) == (["billing", "ledger"], ["copy"])
+    assert not desk.accept() and not desk.confirm(ADMIN)
+    assert desk.confirm() and desk.accept()
 
 
 def test_only_a_new_request_starts_with_the_looser_rules(desk: Desk) -> None:
@@ -268,3 +293,77 @@ def test_to_name_a_second_person_helps_a_request_that_waited_for_one(desk: Desk)
     assert not desk.accept()
     desk.roles(SECOND, "triager", "sensitive_reviewer")
     assert desk.accept(SECOND)
+
+
+def _told(desk: Desk) -> list[tuple[str, dict[str, Any]]]:
+    rows = desk.app.db.query(
+        "SELECT payload FROM events WHERE type='intake.notice'"
+        " AND json_extract(payload,'$.what')='rules_looser' ORDER BY seq"
+    )
+    found = [json.loads(r["payload"]) for r in rows]
+    return [(p["recipientId"], {k: p[k] for k in ("classes", "held")}) for p in found]
+
+
+def test_who_decides_on_sensitive_classes_hears_which_rules_became_looser(desk: Desk) -> None:
+    desk.submit()
+    desk.lead("billing")
+    desk.submit()  # without classes: nothing of it is held
+    before = len(_told(desk))
+    desk.publish(STRICT | {"extra": "refuse"})
+    assert len(_told(desk)) == before  # stricter
+    desk.publish(LOOSE | {"extra": "refuse"})
+    news = {"classes": ["billing"], "held": 1}
+    assert _told(desk)[before:] == [(BOTH.id, news), (SECOND.id, news)]  # the owner did it
+
+
+def test_before_publishing_the_page_knows_what_stays_held_and_that_nobody_decides(
+    desk: Desk,
+) -> None:
+    def project() -> Any:
+        answer = desk.client.get("/api/intake").json()["projects"]
+        return next(p for p in answer if p["projectId"] == PROJECT)
+
+    desk.submit()
+    desk.lead("billing")
+    desk.web.dependency_overrides[require_human] = lambda: ADMIN
+    assert (project()["held"], project()["secondPersonMissing"]) == (1, False)
+    desk.roles(BOTH)
+    desk.roles(SECOND)
+    assert project()["secondPersonMissing"]
+    desk.publish(LOOSE)
+    assert project()["held"] == 1
+    desk.web.dependency_overrides[require_human] = lambda: TRIAGER
+    assert (project()["held"], project()["secondPersonMissing"]) == (0, True)
+    desk.web.dependency_overrides[require_human] = lambda: REQUESTER
+    assert (project()["held"], project()["secondPersonMissing"]) == (0, False)
+
+
+def test_a_triager_reads_what_stays_held_and_whether_anybody_is_left(desk: Desk) -> None:
+    desk.submit()
+    seen = desk.item(BOTH)
+    assert (seen["nobody"], seen["nobodyAfter"]) == (False, True)  # nobody else has both roles
+    assert not desk.item()["nobodyAfter"]
+    assert desk.name("/clarifications", "billing", who=BOTH).status_code == 200
+    seen = desk.item(BOTH)
+    assert (seen["nobody"], seen["needsOther"], seen["kept"]) == (True, True, {})
+    desk.publish(LOOSE)
+    assert desk.item()["kept"] == {"billing": "needs_human"}
+    desk.roles(SECOND, "triager", "sensitive_reviewer")
+    assert desk.name("/clarifications", "billing").status_code == 200
+    assert not desk.item()["nobody"] and desk.accept(SECOND)
+
+
+@pytest.mark.parametrize("who", [REQUESTER, ADMIN])
+def test_the_triagers_read_who_accepted_and_that_it_was_their_own(
+    desk: Desk, who: Principal
+) -> None:
+    if who is ADMIN:
+        desk.roles(ADMIN, "intake", "triager")
+    desk.submit(who)
+    desk.lead("copy")
+    assert desk.item()["accepted"] is None and desk.accept(ADMIN if who is ADMIN else TRIAGER)
+    [closed] = desk.ok(TRIAGER, "GET", "/inbox?closed=true")["requests"]
+    name, own = ("ada", True) if who is ADMIN else ("Jo", False)
+    assert (closed["accepted"]["author"], closed["accepted"]["own"]) == (name, own)
+    assert closed["accepted"]["at"]
+    assert "accepted" not in desk.ok(who, "GET", "/requests")["requests"][0]

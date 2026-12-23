@@ -9,7 +9,7 @@ import { visibleProjects } from "./navigation";
 
 export type IntakeTransport = Parameters<typeof intakeClient>[1];
 export type IntakeNotice = IntakeDirectoryOut["notices"][number];
-type Directory = { personId: string; projects: IntakeProjectOut[]; send: IntakeTransport; loading: boolean; notices: IntakeNotice[] };
+type Directory = { personId: string; projects: IntakeProjectOut[]; send: IntakeTransport; loading: boolean; loaded: boolean; notices: IntakeNotice[] };
 const Context = createContext<Directory | null>(null);
 export const IntakeAccess = createContext<IntakeProjectOut | null>(null);
 
@@ -36,6 +36,6 @@ export function DirectoryProvider({ children, send }: { children: ReactNode; sen
   // A refresh that failed or came late says nothing about the projects: their tabs stay. A refusal does
   const refused = query.error instanceof ApiError && (query.error.status === 401 || query.error.status === 403);
   const projects = viewer && query.data && !refused ? visibleProjects(viewer, query.data) : [];
-  const value = viewer ? { personId: viewer.id, projects, send, loading: query.isPending, notices: projects.length ? query.data?.notices ?? [] : [] } : null;
+  const value = viewer ? { personId: viewer.id, projects, send, loading: query.isPending, loaded: query.isSuccess, notices: projects.length ? query.data?.notices ?? [] : [] } : null;
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }

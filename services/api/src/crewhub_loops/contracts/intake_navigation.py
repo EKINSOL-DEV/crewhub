@@ -17,6 +17,18 @@ class IntakeProjectOut(Response):
     # can do anything with them
     active: bool
     review_targets: list[str]
+    review_keys: dict[str, str]  # the number of each of them, such as AL-1
+    waiting: int  # requests the caller can do something with now; never their own
+    # Open requests that lose their classes, or an open change of them, when guardrails or
+    # instructions are published. For who may publish; else 0
+    classified: int
+    # Open requests with a class that asks for a person: it keeps that whatever is published.
+    # For who may publish; else 0
+    held: int
+    # Nobody here may handle a sensitive request. For who publishes or reads the inbox; else false
+    second_person_missing: bool
+    # Each kind the project knows and its rule, for whoever may name them; else empty
+    classes: dict[str, Literal["allow", "needs_human", "refuse"]]
     can_submit: bool
     can_reply: bool
     can_classify: bool

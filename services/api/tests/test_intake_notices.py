@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import pytest
 
+from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.stream import EventFilter, fetch_events
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import comments, intake_notices
@@ -44,6 +45,7 @@ def told(db: Database) -> list[tuple[str, str]]:
         rows = conn.execute("SELECT * FROM events WHERE type = 'intake.notice' ORDER BY seq")
         found = [(json.loads(r["payload"]), r["ticket_id"], r["actor_id"]) for r in rows]
         conn.execute("DELETE FROM events WHERE type = 'intake.notice'")
+    found = [f for f in found if f[0]["what"] != "rules_looser"]  # `test_intake_kept_check.py`
     for payload, ticket, actor in found:
         assert set(payload) == {"recipientId", "what", "key"}
         assert payload["key"].startswith("AL-") and ticket is None and actor == "system"
@@ -113,7 +115,7 @@ def test_who_proposed_a_correction_hears_how_it_ended(db: Database) -> None:
         use(tx, REQUESTER).reply(jo.triage("r1").scope, SECRET)
         use(tx, REQUESTER).reply(jo.triage("r1").scope, SECRET)  # nothing was open any more
         assert second.review_targets() == []
-    assert told(db)[2:] == [
+    assert [news for news in told(db) if news[0] == JO][1:] == [
         (JO, "correction_refused"),
         (JO, "correction_confirmed"),
         (JO, "correction_lapsed"),
@@ -170,3 +172,91 @@ def test_a_fault_in_intake_never_stops_a_comment(
         comment(tx, key, JO)
     assert db.query_one("SELECT count(*) AS n FROM comments")["n"] == 1  # type: ignore[index]
     assert told(db) == []
+
+
+def test_who_must_look_next_is_told(db: Database) -> None:
+    """The second person of an open correction, who may accept a class that needs a person, and the
+    triagers when the requester writes again."""
+    with write_tx(db) as tx:
+        use(tx, ADMIN).publish_policy({"copy": "allow", "billing": "needs_human"}, 0)
+        use(tx, REQUESTER).submit("r1", SECRET, SECRET)
+        jo = use(tx, TRIAGER)
+        jo.ask(jo.triage("r1").scope, SECRET)
+        assert not jo.triage("r1").answered
+    told(db)
+    with write_tx(db) as tx:
+        use(tx, REQUESTER).reply_to("r1", 2, SECRET)
+        use(tx, REQUESTER).reply_to("r1", 3, SECRET)  # the same news
+        jo = use(tx, TRIAGER)
+        assert jo.triage("r1").answered
+    assert told(db) == [(ELI, "answered"), (JO, "answered")]
+    with write_tx(db) as tx:
+        jo = use(tx, TRIAGER)
+        jo.clarify(jo.triage("r1").scope, frozenset({"billing"}), SECRET)
+        assert not jo.triage("r1").answered
+    assert told(db) == [(ELI, "person_needed")]  # triager and sensitive reviewer
+    with write_tx(db) as tx:
+        jo = use(tx, TRIAGER)
+        jo.correct(jo.triage("r1").scope, frozenset({"copy"}), SECRET)
+    assert told(db) == [(ELI, "correction_waiting"), (SECOND.id, "correction_waiting")]
+    with write_tx(db) as tx:
+        use(tx, REQUESTER).reply_to("r1", 6, SECRET)
+    assert sorted(told(db)) == [(ELI, "answered"), (JO, "correction_lapsed")]
+    with write_tx(db) as tx:
+        jo = use(tx, TRIAGER)
+        jo.clarify(jo.triage("r1").scope, frozenset({"billing", "copy"}), SECRET)
+        eli = use(tx, BOTH)
+        eli.accept(eli.triage("r1").scope, "backlog")
+    told(db)
+    with write_tx(db) as tx:
+        eli = use(tx, BOTH)
+        use(tx, REQUESTER).reply_to("r1", eli.triage("r1").scope.revision, SECRET)
+    assert told(db) == [(ELI, "followup"), (JO, "followup")]
+
+
+def test_a_question_goes_from_the_list_once_its_answer_is_written(db: Database) -> None:
+    with write_tx(db) as tx:
+
+        def listed() -> list[str]:
+            return [what for _, _, what, _ in intake_notices.waiting(tx, KIM, {PROJECT})]
+
+        use(tx, REQUESTER).submit("r1", SECRET, SECRET)
+        jo = use(tx, TRIAGER)
+        jo.ask(jo.triage("r1").scope, SECRET)
+        jo.ask(jo.triage("r1").scope, SECRET)
+        assert listed() == ["question", "question"]
+        use(tx, REQUESTER).reply(jo.triage("r1").scope, SECRET)
+        assert listed() == []
+        jo.ask(jo.triage("r1").scope, SECRET)
+        assert listed() == ["question"]
+        jo.decline(jo.triage("r1").scope, SECRET)
+        assert listed() == ["declined", "question"]
+
+
+def test_a_triager_reads_what_was_proposed_and_by_whom(db: Database) -> None:
+    with write_tx(db) as tx:
+        use(tx, ADMIN).publish_policy({"copy": "allow", "billing": "needs_human"}, 0)
+        use(tx, REQUESTER).submit("r1", SECRET, SECRET)
+        jo = use(tx, TRIAGER)
+        jo.clarify(jo.triage("r1").scope, frozenset({"billing"}), SECRET)
+        assert jo.triage("r1").proposal is None
+        jo.correct(jo.triage("r1").scope, frozenset({"copy"}), "Only a label")
+        mine, theirs = jo.triage("r1").proposal, use(tx, BOTH).triage("r1").proposal
+        assert mine and theirs and (mine.mine, theirs.mine) == (True, False)
+        assert (theirs.classes, theirs.reason, theirs.author) == ({"copy"}, "Only a label", "Jo")
+        assert jo.class_rules() == {"billing": "needs_human", "copy": "allow"}
+        with pytest.raises(ApiError):
+            use(tx, SECOND).class_rules()
+
+
+def test_without_anybody_who_may_accept_it_the_triagers_hear_that(db: Database) -> None:
+    with write_tx(db) as tx:
+        use(tx, REQUESTER).submit("r1", SECRET, SECRET)
+    told(db)
+    with write_tx(db) as tx:  # who could accept it named its classes just now, so cannot any more
+        intake_notices.decision_waits(tx, PROJECT, "r1", ELI, KIM, (KIM, ELI), proposal=False)
+    assert told(db) == [(JO, "person_needed")]
+    with write_tx(db) as tx:
+        tx.execute("UPDATE users SET disabled = 1 WHERE principal_id = ?", (ELI,))
+        intake_notices.decision_waits(tx, PROJECT, "r1", "leader", KIM, (KIM,), proposal=False)
+    assert told(db) == [(JO, "person_needed")]

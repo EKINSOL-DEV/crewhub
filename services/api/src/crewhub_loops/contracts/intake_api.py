@@ -147,7 +147,36 @@ class IntakeAnswerOut(Response):
     at: str
 
 
+class IntakeProposalOut(Response):
+    """A change of the classes that waits for a second person. `mine`: the reader proposed it."""
+
+    classes: list[str]
+    reason: str
+    author: str
+    mine: bool
+
+
+class IntakeAcceptedOut(Response):
+    """`own`: by the account that sent the request."""
+
+    author: str
+    at: str
+    own: bool
+
+
+class IntakeOwnOut(Response):
+    """`unreadable`: the numbers of the caller's own requests that cannot be shown now."""
+
+    requests: list[IntakeRequestOut]
+    unreadable: list[str]
+
+
 class IntakeTriageOut(Response):
+    """`needs_other`: this reader sent the request, or named or proposed its classes once, so
+    somebody else accepts it. `kept`: classes named here whose check is stricter than today's rule.
+    `nobody`: what the request waits for, nobody here can do. `nobody_after`: once this reader names
+    classes, nobody is left who could accept it with a sensitive one."""
+
     request: IntakeRequestOut
     scope: IntakeScopeRequest
     requester: str
@@ -156,14 +185,37 @@ class IntakeTriageOut(Response):
     needs_sensitive: list[str]
     own: bool
     needs_other: bool
+    kept: dict[str, Literal["allow", "needs_human", "refuse"]]
+    nobody: bool
+    nobody_after: bool
+    accepted: IntakeAcceptedOut | None
     pending: list[str] | None
+    proposal: IntakeProposalOut | None
     answer: IntakeAnswerOut | None
     notes: list[IntakeMessageOut]
     waiting_moderation: list[int]
     lead_state: Literal[
-        "waiting", "lead_failed", "clarify", "escalated", "asked", "review", "closed"
+        "waiting",
+        "no_lead",
+        "unanswered",
+        "lead_failed",
+        "clarify",
+        "escalated",
+        "asked",
+        "review",
+        "closed",
     ]
+    answered: bool
     evidence: list[IntakeEvidenceOut]
+
+
+class IntakeInboxOut(Response):
+    """`unreadable`: the numbers (AL-7) of requests that are here and cannot be read. `next`: of the
+    closed ones, the value of `before` for the page after this one."""
+
+    requests: list[IntakeTriageOut]
+    unreadable: list[str]
+    next: str | None
 
 
 class IntakeReviewOut(Response):

@@ -13,7 +13,13 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.intake import Destination
-from crewhub_loops.domain import agent_access, intake_notices, plugin_permissions, project_access
+from crewhub_loops.domain import (
+    agent_access,
+    intake_lead,
+    intake_notices,
+    plugin_permissions,
+    project_access,
+)
 from crewhub_loops.domain.intake_lead import Run
 from crewhub_loops.domain.intake_store import UnavailableError
 from crewhub_loops.domain.plugin_permissions import (
@@ -110,6 +116,17 @@ class IntakeHost:
             raise ApiError("conflict", "Plugin intake needs a required check for this change")
         change = Change(intake_guard.ID, request.plugin.channel, project, action, destination)
         self._run(item, policy, rule, change)
+        return True
+
+    def lead_takes_part(self, tx: Tx, project: str) -> bool:
+        active = self._active(tx, project)
+        rule = active[2].permission("intake.classify", None) if active else None
+        if rule is None or not rule.required:
+            return False
+        try:
+            intake_lead._lead(tx, project)
+        except ApiError:
+            return False
         return True
 
     def _run(

@@ -1,9 +1,9 @@
 /** Everything the Intake screens ask the server. Each call names its project. */
 import type {
-  IntakeAcceptRequest, IntakeClassesRequest, IntakeDeclineRequest, IntakeMessageOut, IntakeMessageRequest,
-  IntakeModerateRequest, IntakeOwnerNoticesOut, IntakePolicyOut, IntakePolicyRequest, IntakeReplyRequest, IntakeRequestOut,
+  IntakeAcceptRequest, IntakeClassesRequest, IntakeDeclineRequest, IntakeInboxOut, IntakeMessageOut, IntakeMessageRequest,
+  IntakeModerateRequest, IntakeOwnerNoticesOut, IntakeOwnOut, IntakePolicyOut, IntakePolicyRequest, IntakeReplyRequest,
   IntakePreviewOut, IntakePreviewRequest, IntakePromptRequest, IntakePromptsOut, IntakeRestoreRequest,
-  IntakeRefuseRequest, IntakeReviewOut, IntakeScopeRequest, IntakeSubmitRequest, IntakeTriageOut, IntakeUploadOut, IntakeVisibilityRequest,
+  IntakeRefuseRequest, IntakeReviewOut, IntakeScopeRequest, IntakeSubmitRequest, IntakeUploadOut, IntakeVisibilityRequest,
 } from "./types";
 
 type Transport = <T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown) => Promise<T>;
@@ -23,12 +23,16 @@ export function intakeClient(projectId: string, send: Transport) {
       form.append("file", file, file.name || "file");
       return send<IntakeUploadOut>("POST", root + "/files", form);
     },
-    own: () => send<IntakeRequestOut[]>("GET", root + "/requests"),
+    own: () => send<IntakeOwnOut>("GET", root + "/requests"),
     submit: (body: IntakeSubmitRequest) => post("/requests", body),
     reply: (id: string, body: IntakeReplyRequest) => post("/requests/" + encodeURIComponent(id) + "/reply", body),
+    withdraw: (id: string) => post("/requests/" + encodeURIComponent(id) + "/withdraw", undefined),
     ticketFollowups: (ticketId: string) =>
       send<IntakeMessageOut[]>("GET", root + "/tickets/" + encodeURIComponent(ticketId) + "/follow-ups"),
-    inbox: () => send<IntakeTriageOut[]>("GET", root + "/inbox"),
+    inbox: () => send<IntakeInboxOut>("GET", root + "/inbox"),
+    /** A page of the requests that ended, newest first; `before`: the ones older than this request. */
+    closed: (before?: string) =>
+      send<IntakeInboxOut>("GET", root + "/inbox?closed=true" + (before === undefined ? "" : "&before=" + encodeURIComponent(before))),
     ask: (body: IntakeMessageRequest) => post("/questions", body),
     note: (body: IntakeMessageRequest) => post("/notes", body),
     clarify: (body: IntakeClassesRequest) => post("/clarifications", body),
@@ -40,6 +44,8 @@ export function intakeClient(projectId: string, send: Transport) {
     review: (id: string) => send<IntakeReviewOut>("GET", root + "/corrections/" + encodeURIComponent(id)),
     confirm: (body: IntakeScopeRequest) => post("/confirmations", body),
     refuse: (body: IntakeRefuseRequest) => post("/refusals", body),
+    /** The caller's own open proposal, before the second person answers it. */
+    retract: (body: IntakeScopeRequest) => post("/retractions", body),
     accept: (body: IntakeAcceptRequest) => send<string>("POST", root + "/acceptances", body),
     decline: (body: IntakeDeclineRequest) => post("/declines", body),
     moderate: (body: IntakeModerateRequest) => post("/followups", body),

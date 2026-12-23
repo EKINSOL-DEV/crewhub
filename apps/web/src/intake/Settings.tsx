@@ -1,12 +1,13 @@
-import { useState } from "react";
+import { useContext, useState } from "react";
 import type { IntakePolicyOut, IntakePolicyRequest, IntakeVisibilityRequest } from "../api/types";
-import { Button, Card, Field } from "../components/primitives";
+import { Button, Card, Chip, Field } from "../components/primitives";
 import { useT } from "../i18n";
+import { IntakeAccess } from "./Directory";
 import type { Work } from "./Intake";
 import { Published } from "./Published";
 
 type Rules = IntakePolicyRequest["rules"];
-const actions = ["allow", "needs_human", "refuse"] as const;
+const actions = ["allow", "needs_human", "refuse"] as const; // from loose to strict
 
 export function Policies({ versions, work }: { versions: IntakePolicyOut[]; work: Work }) {
   const { t } = useT();
@@ -15,6 +16,13 @@ export function Policies({ versions, work }: { versions: IntakePolicyOut[]; work
   const [name, setName] = useState("");
   const normalized = name.trim().toLowerCase();
   const names = Object.keys(rules);
+  // Said before it is published: a refusal stays with the requests that are open then.
+  const refusing = names.filter((key) => rules[key] === "refuse" && current.rules[key] !== "refuse");
+  // A class without a rule asks for a person
+  const strict = (from: Rules, key: string) => actions.indexOf(from[key] ?? "needs_human");
+  const looser = [...new Set([...names, ...Object.keys(current.rules)])].filter((key) => strict(rules, key) < strict(current.rules, key));
+  const access = useContext(IntakeAccess);
+  const n = access?.held ?? 0;
   const version = (n: number) => n ? t("intake.version", { version: n }) : t("intake.defaults");
   return <>
     <Card>
@@ -48,6 +56,10 @@ export function Policies({ versions, work }: { versions: IntakePolicyOut[]; work
             {t("intake.addRule")}
           </Button>
         </form>
+        {looser.length > 0 && <p role="status"><Chip tone="warn" className="chip-wrap">{t("intake.looser", { names: looser.join(", "), n })}</Chip></p>}
+        {access?.secondPersonMissing && <p role="status"><Chip tone="warn" className="chip-wrap">{t("intake.missing", { role: t("accessRole.sensitive_reviewer"), n })}</Chip></p>}
+        {refusing.length > 0 && <p role="status"><Chip tone="warn" className="chip-wrap">{t("intake.refuseKept", { names: refusing.join(", ") })}</Chip></p>}
+        <Ends />
         <div className="cluster">
           <Button disabled={work.busy || !names.length || !!normalized || JSON.stringify(rules) === JSON.stringify(current.rules)}
             variant="primary" onClick={() => work.run((api) => api.publish({ revision: current.revision, rules }))}>
@@ -67,6 +79,13 @@ export function Policies({ versions, work }: { versions: IntakePolicyOut[]; work
       </Card.Body>
     </Card>}
   </>;
+}
+
+/** What every publication ends, said beside each button that publishes. */
+export function Ends() {
+  const { t } = useT();
+  const n = useContext(IntakeAccess)?.classified ?? 0;
+  return n > 0 ? <p><Chip tone="warn" className="chip-wrap">{t(n === 1 ? "intake.ends.one" : "intake.ends.other", { n })}</Chip></p> : null;
 }
 
 export function Visibility({ current, work }: { current: IntakeVisibilityRequest; work: Work }) {

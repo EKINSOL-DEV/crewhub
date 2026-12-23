@@ -1,7 +1,9 @@
 """Human Intake operations inside a host-owned transaction. No route activates them."""
 
-from collections.abc import Sequence
+import logging
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
+from functools import cached_property
 from typing import Literal
 
 from crewhub_loops.api.errors import ApiError
@@ -37,6 +39,9 @@ from crewhub_loops.uploads.service import AttachmentRow
 # What one person may send to one project within 24 hours
 REQUESTS_A_DAY = 20
 REPLIES_A_DAY = 100
+CLOSED = 20  # closed requests per page: each has a whole discussion
+
+log = logging.getLogger(__name__)
 
 type Events = tuple[store.StoredEvent, ...]
 type Visibility = Literal["ticket", "outcome"]
@@ -46,6 +51,16 @@ def _text(value: str, limit: int = 4000) -> str:
     if not isinstance(value, str) or not value.strip() or len(value) > limit:
         raise ValueError("Invalid Intake text")
     return value.strip()
+
+
+def _kinds(names: Iterable[str]) -> None:
+    """What a person typed. Said in its own words: the names are theirs to repair."""
+    if any(name != name.strip().lower() for name in names):
+        raise ApiError(
+            "validation_error",
+            "Write each kind in lower case, without spaces around it",
+            {"reason": "kind_name"},
+        )
 
 
 def _binding(scope: Scope) -> dict[str, object]:
@@ -92,6 +107,12 @@ class Intake(Session):
         terminal = views.decision(events)
         if terminal and not (accepted and terminal.kind == "accept"):
             raise store.ConflictError("This request already has a decision")
+        try:  # what the list cannot show, nobody decides on
+            self._render(scope.request_id, events) if own else self._triage(scope.request_id)
+        except ApiError:
+            raise
+        except intake_notices.DAMAGED:
+            raise InvalidDecisionError("This request cannot be read") from None
         return events
 
     def _policy(self, events: Events) -> Guardrails:
@@ -284,15 +305,41 @@ class Intake(Session):
 
     def reply(self, scope: Scope, body: str, files: Sequence[str] = ()) -> int:
         self.require("intake.reply")
-        review = self._handoff(scope, self._current(scope, own=True, accepted=True))[1]
+        events = self._current(scope, own=True, accepted=True)
+        review = self._handoff(scope, events)[1]
         self._limit("reply", REPLIES_A_DAY)
         revision = self._append(scope, "reply", body=_text(body))
+        told = {self.actor.id}
         if review and review.pending:  # nobody can answer a proposal about the text before this
             proposer = review.pending.author.person_id
             intake_notices.proposal_ended(
                 self.tx, self.project_id, scope.request_id, proposer, "correction_lapsed"
             )
+            told.add(proposer)
+        if not views.answered(events):  # a second message before anybody looked is the same news
+            what: intake_notices.What = "followup" if views.decision(events) else "answered"
+            intake_notices.wrote(self.tx, self.project_id, scope.request_id, what, told)
         return self._attach(scope.request_id, revision, files, "intake.reply")
+
+    def withdraw(self, request_id: str) -> int:
+        """Whoever asked takes their request back, while nobody accepted or declined it. Not bound
+        to the version they last saw: a question that came in between does not stop them. Closed
+        like a decline: nothing is deleted, and an open proposal ends with it."""
+        self.require("intake.reply")
+        events = self._request(request_id, own=True)
+        if views.decision(events):
+            raise store.ConflictError("This request already has a decision")
+        scope = self._scope(request_id, events)
+        review = self._handoff(scope, events)[1]
+        revision = self._append(scope, "withdraw")
+        intake_notices.withdrawn(
+            self.tx,
+            self.project_id,
+            request_id,
+            self.actor.id,
+            proposal=bool(review and review.pending),
+        )
+        return revision
 
     def ask(
         self, scope: Scope, body: str, files: Sequence[str] = (), *, internal: bool = False
@@ -329,11 +376,36 @@ class Intake(Session):
         events = self._current(scope)
         if self._handoff(scope, events)[0] == "review":
             raise InvalidDecisionError("Correct the current classes instead")
+        _kinds(classes)
         Assessment(scope, classes).current(scope)
         self._not_their_own(events)
-        return self._append(
+        revision = self._append(
             scope, "correct", clarification=True, classes=sorted(classes), reason=_text(reason)
         )
+        self._tell_who_decides(scope)
+        return revision
+
+    def _tell_who_decides(self, scope: Scope, before: Assessment | None = None) -> None:
+        """After classes were named (or changed, from `before`): does somebody else have to look?"""
+        events = self._request(scope.request_id)
+        review = self._review(self._scope(scope.request_id, events), events)
+        policy = self._policy(events)
+
+        def needs(assessment: Assessment | None) -> set[str]:
+            names = assessment.classes if assessment else frozenset()
+            return {c for c in names if policy.rule(c) == "needs_human"}
+
+        # Not again for a class that waited for them already
+        if review.pending or needs(review.assessment) - needs(before):
+            intake_notices.decision_waits(
+                self.tx,
+                self.project_id,
+                scope.request_id,
+                self.actor.id,
+                events[0].actor_id,
+                intake_rules.first_persons(events),
+                proposal=review.pending is not None,
+            )
 
     def correct(self, scope: Scope, classes: frozenset[str], reason: str) -> int:
         self.require("intake.reclassify")
@@ -341,6 +413,7 @@ class Intake(Session):
         review = self._review(scope, events)
         if review.pending:
             raise InvalidDecisionError("A second reviewer is required")
+        _kinds(classes)
         correction = Correction(
             review.assessment,
             classes,
@@ -349,7 +422,9 @@ class Intake(Session):
         )
         correction.removed(scope, self._policy(events))
         self._not_their_own(events)
-        return self._append(scope, "correct", classes=sorted(classes), reason=correction.reason)
+        revision = self._append(scope, "correct", classes=sorted(classes), reason=correction.reason)
+        self._tell_who_decides(scope, review.assessment)
+        return revision
 
     def review_correction(self, request_id: str) -> views.PendingCorrection:
         """The second person reads the one request they decide on, while the proposal is open.
@@ -387,6 +462,11 @@ class Intake(Session):
             raise store.ConflictError("Stale Intake proposal")
         return events, change
 
+    def class_rules(self) -> dict[str, Rule]:
+        """The kinds this project knows, for who names them. Any other kind needs a person."""
+        self.require("intake.reclassify")
+        return dict(self._policy(()).rules)
+
     def review_targets(self) -> list[str]:
         """Only current proposals addressed to a different sensitive reviewer."""
         self.require("intake.sensitive_review")
@@ -401,7 +481,9 @@ class Intake(Session):
         ):
             try:
                 self._pending_for_me(row[0])
-            except InvalidDecisionError:
+            except (
+                intake_notices.DAMAGED
+            ):  # no proposal for this person, or one that cannot be read
                 continue
             result.append(str(row[0]))
         return result
@@ -443,6 +525,22 @@ class Intake(Session):
             self.tx, self.project_id, scope.request_id, proposer, "correction_refused"
         )
         return revision
+
+    def retract_correction(self, scope: Scope) -> int:
+        """The proposer takes their own open proposal back. The classes are what they were before
+        it, and `_held` keeps holding what it held, the proposal's own classes included."""
+        self.require("intake.reclassify")
+        change = self._review(scope, self._current(scope)).pending
+        if change is None or change.author.person_id != self.actor.id:
+            raise InvalidDecisionError("No open proposal of this person")
+        revision = self._append(scope, "retract")
+        intake_notices.proposal_gone(
+            self.tx, self.project_id, scope.request_id, self.actor.id, self._asked_by(scope)
+        )
+        return revision
+
+    def _asked_by(self, scope: Scope) -> str:
+        return self._request(scope.request_id)[0].actor_id
 
     def _decide(self, scope: Scope, events: Events) -> Assessment:
         review = self._review(scope, events)
@@ -545,7 +643,12 @@ class Intake(Session):
             raise store.UnavailableError("No policy notification service")
         owner = self.host.owner(self.tx)
         agent_access.require_owner(self.tx, owner, owner)
+        _kinds(rules)
         policy = _rules(self.project_id, expected_revision + 1, rules)
+        try:
+            looser = intake_rules.looser(self._policy(()), policy)
+        except InvalidDecisionError:  # what these rules replace cannot be read
+            looser = ()
         with self.tx.savepoint():
             revision = store.append(
                 self.tx,
@@ -557,6 +660,10 @@ class Intake(Session):
                 {"rules": dict(policy.rules), "owner_id": owner},
             )
             self.host.notify(self.tx, owner, self.project_id, revision)
+            if looser:
+                intake_notices.looser(
+                    self.tx, self.project_id, owner, self.actor.id, looser, self._count_held()
+                )
         return revision
 
     def policy_history(self) -> tuple[views.Policy, ...]:
@@ -611,16 +718,24 @@ class Intake(Session):
         self.require("intake.read_own")
         return self._render(request_id, self._request(request_id, own=True))
 
-    def own(self) -> tuple[views.Request, ...]:
+    def own_page(self) -> views.Own:
+        """The caller's own requests, and the numbers of those that cannot be shown now."""
         self.require("intake.read_own")
-        return tuple(
-            self._render(row[0], self._request(row[0], own=True))
-            for row in self.tx.query(
-                "SELECT stream_id FROM p_intake_history WHERE project_id=? AND kind='submit'"
-                " AND actor_id=? ORDER BY created_at DESC,stream_id",
-                (self.project_id, self.actor.id),
-            )
-        )
+        found, unreadable = [], []
+        for row in self.tx.query(
+            "SELECT stream_id FROM p_intake_history WHERE project_id=? AND kind='submit'"
+            " AND actor_id=? ORDER BY created_at DESC,stream_id",
+            (self.project_id, self.actor.id),
+        ):
+            try:
+                found.append(self._render(row[0], self._request(row[0], own=True)))
+            except intake_notices.DAMAGED:
+                log.warning("intake: a request cannot be read, project=%s", self.project_id)
+                unreadable.append(intake_notices.key_of(self.tx, self.project_id, row[0]))
+        return views.Own(tuple(found), tuple(unreadable))
+
+    def own(self) -> tuple[views.Request, ...]:
+        return self.own_page().requests
 
     def file(self, request_id: str, file_id: str) -> AttachmentRow | None:
         """Where a file is, for a person who may read it: it stands in what the request shows
@@ -683,8 +798,8 @@ class Intake(Session):
         classes: frozenset[str] = frozenset()
         refused: tuple[str, ...] = ()
         needs_sensitive: tuple[str, ...] = ()
-        needs_other = False
-        pending = None
+        needs_other = nobody = False
+        pending = proposal = None
         waiting: tuple[int, ...] = ()
         state, review = self._handoff(scope, events)
         if terminal is not None:
@@ -706,7 +821,16 @@ class Intake(Session):
             needs_other = bool(person) and self.actor.id in intake_rules.first_persons(events)
             if needs_other or not reviewer(self.tx, self.project_id, self.actor.id).sensitive:
                 needs_sensitive = person
-            pending = review.pending.after if review.pending else None
+            to_drop = bool(review.pending or refused)
+            nobody = (to_drop or bool(person)) and not self._left(events, to_accept=not to_drop)
+            if change := review.pending:
+                pending = change.after
+                proposal = views.Proposal(
+                    change.after,
+                    change.reason,
+                    views.person(self.tx, change.author.person_id),
+                    change.author.person_id == self.actor.id,
+                )
         return views.Triage(
             self._render(request_id, events),
             scope,
@@ -716,34 +840,147 @@ class Intake(Session):
             needs_sensitive,
             self.actor.id == events[0].actor_id,
             needs_other,
+            intake_rules.kept(self.tx, self.project_id, events) if terminal is None else {},
+            nobody,
+            terminal is None and not self._left(events, to_accept=True, but=self.actor.id),
+            views.Acceptance(
+                views.person(self.tx, terminal.actor_id),
+                terminal.created_at,
+                terminal.actor_id == events[0].actor_id,
+            )
+            if terminal is not None and terminal.kind == "accept"
+            else None,
             pending,
+            proposal,
             views.answer(self.tx, events),
             notes,
             waiting,
-            state,
+            "no_lead" if state == "unanswered" and not self._lead_takes_part() else state,
+            views.answered(events),
             intake_advice.evidence(events, scope),
         )
 
+    def waiting_for_me(self) -> int:
+        """How many requests this person can do something with now. Not those that wait for
+        the requester's answer or for somebody else's yes, nor their own."""
+        found: set[str] = set()
+        try:
+            found.update(self.review_targets())
+        except ApiError as exc:
+            if exc.code not in {"forbidden", "conflict"}:
+                raise
+        try:
+            requests = [] if self.require_inbox() else self._open()
+        except ApiError as exc:
+            if exc.code not in {"forbidden", "conflict"}:
+                raise
+            requests = []
+        found.update(request for request in requests if self._waits(request))
+        return len(found)
+
+    @cached_property
+    def _reviewers(self) -> tuple[frozenset[str], frozenset[str]]:
+        """Every sensitive reviewer here, and those who are a triager too. Once for a whole list."""
+        reviewers = intake_notices.holders(self.tx, self.project_id, "sensitive_reviewer")
+        triagers = intake_notices.holders(self.tx, self.project_id, "triager") if reviewers else ()
+        return frozenset(reviewers), frozenset(reviewers) & frozenset(triagers)
+
+    def _left(self, events: Events, *, to_accept: bool, but: str = "") -> bool:
+        """Somebody here may still be the second person of this request."""
+        here = self._reviewers[1 if to_accept else 0]
+        return bool(here - intake_rules.first_persons(events) - {but})
+
+    def held(self) -> int:
+        """How many open requests have a class that asks for a person, whatever is published now."""
+        self.require("intake.policy_publish")
+        return self._count_held()
+
+    def _count_held(self) -> int:
+        found = 0
+        for request in self._open():
+            try:
+                events = self._request(request)
+                if views.decision(events) is None:
+                    found += bool(self._held(events, self._policy(events)))
+            except intake_notices.DAMAGED:
+                continue
+        return found
+
+    def classified(self) -> int:
+        """How many open requests lose something when guardrails or instructions are published:
+        their classes, or a change that waits for a second person. Only the number."""
+        self.require("intake.policy_publish")
+        found = 0
+        for request in self._open():
+            try:
+                item = self._triage(request)
+            except intake_notices.DAMAGED:
+                continue  # nothing of it stands
+            found += item.lead_state == "review" and bool(item.classes)
+        return found
+
+    def _lead_takes_part(self) -> bool:
+        return self.host is not None and self.host.lead_takes_part(self.tx, self.project_id)
+
+    def _waits(self, request_id: str) -> bool:
+        """One that cannot be read waits for a person: it is never counted as nothing, and it takes
+        neither the other requests nor the project from the list."""
+        try:
+            item = self._triage(request_id)
+        except intake_notices.DAMAGED:
+            log.warning("intake: a request cannot be read, project=%s", self.project_id)
+            return True
+        if item.own or item.pending is not None:
+            return False
+        return bool(item.waiting_moderation) or item.lead_state not in ("asked", "closed")
+
+    def page(self, *, closed: bool = False, before: str | None = None) -> views.Page:
+        """What a triager reads: the open requests, or a page of those that ended, newest first,
+        `before` that one. One that cannot be read is named by its number, and hides no other."""
+        self.require_inbox()
+        requests = self._closed(before) if closed else self._open()
+        items, unreadable = [], []
+        for request in requests:
+            try:
+                items.append(self._triage(request))
+            except intake_notices.DAMAGED:
+                log.warning("intake: a request cannot be read, project=%s", self.project_id)
+                unreadable.append(intake_notices.key_of(self.tx, self.project_id, request))
+        more = requests[-1] if closed and len(requests) == CLOSED else None
+        return views.Page(tuple(items), tuple(unreadable), more)
+
     def inbox(self) -> tuple[views.Triage, ...]:
+        return self.page().requests
+
+    def _closed(self, before: str | None) -> list[str]:
+        rows = self.tx.query(
+            "SELECT r.request_id FROM p_intake_requests r WHERE r.project_id=?"  # noqa: S608
+            " AND EXISTS (SELECT 1 FROM p_intake_history h WHERE h.project_id=r.project_id"
+            f" AND h.stream_id=r.request_id AND h.kind IN {store.ENDINGS_SQL})"
+            " AND (? IS NULL OR r.number < (SELECT o.number FROM p_intake_requests o"
+            " WHERE o.project_id=r.project_id AND o.request_id=?))"
+            " ORDER BY r.number DESC LIMIT ?",
+            (self.project_id, before, before, CLOSED),
+        )
+        return [str(row[0]) for row in rows]
+
+    def _open(self) -> list[str]:
         """The open requests, and the closed ones with a reply that nobody looked at yet. The
         others are left out by the query: they keep growing, and each has a whole discussion."""
-        self.require_inbox()
-        return tuple(
-            self._triage(row[0])
-            for row in self.tx.query(
-                "SELECT r.request_id FROM p_intake_requests r"  # noqa: S608
-                " LEFT JOIN (SELECT stream_id, min(revision) AS revision FROM p_intake_history"
-                f"  WHERE project_id=? AND kind IN {store.ENDINGS_SQL} GROUP BY stream_id) closed"
-                "  ON closed.stream_id=r.request_id"
-                " WHERE r.project_id=? AND (closed.revision IS NULL OR EXISTS ("
-                "  SELECT 1 FROM p_intake_history reply WHERE reply.project_id=r.project_id"
-                "  AND reply.stream_id=r.request_id AND reply.revision>closed.revision"
-                "  AND reply.kind='reply' AND NOT EXISTS ("
-                "   SELECT 1 FROM p_intake_history seen WHERE seen.project_id=reply.project_id"
-                "   AND seen.stream_id=reply.stream_id AND seen.kind='ask'"
-                "   AND json_extract(seen.payload,'$.audience')='ticket'"
-                "   AND json_extract(seen.payload,'$.reply_revision')=reply.revision)))"
-                " ORDER BY r.number",
-                (self.project_id, self.project_id),
-            )
+        rows = self.tx.query(
+            "SELECT r.request_id FROM p_intake_requests r"  # noqa: S608
+            " LEFT JOIN (SELECT stream_id, min(revision) AS revision FROM p_intake_history"
+            f"  WHERE project_id=? AND kind IN {store.ENDINGS_SQL} GROUP BY stream_id) closed"
+            "  ON closed.stream_id=r.request_id"
+            " WHERE r.project_id=? AND (closed.revision IS NULL OR EXISTS ("
+            "  SELECT 1 FROM p_intake_history reply WHERE reply.project_id=r.project_id"
+            "  AND reply.stream_id=r.request_id AND reply.revision>closed.revision"
+            "  AND reply.kind='reply' AND NOT EXISTS ("
+            "   SELECT 1 FROM p_intake_history seen WHERE seen.project_id=reply.project_id"
+            "   AND seen.stream_id=reply.stream_id AND seen.kind='ask'"
+            "   AND json_extract(seen.payload,'$.audience')='ticket'"
+            "   AND json_extract(seen.payload,'$.reply_revision')=reply.revision)))"
+            " ORDER BY r.number",
+            (self.project_id, self.project_id),
         )
+        return [str(row[0]) for row in rows]

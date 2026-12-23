@@ -80,6 +80,42 @@ def for_request(reader: Reader, project: str, events: Events) -> Guardrails:
     return Guardrails(project, today.revision, tuple(sorted(rules.items())))
 
 
+def kept(reader: Reader, project: str, events: Events) -> dict[str, Rule]:
+    """The classes of this request whose check is stricter than today's rule."""
+    _, today = _versions(reader, project)
+    here = for_request(reader, project, events)
+    named = _named_since(events, today.revision)
+    return {n: here.rule(n) for n in sorted(named) if here.rule(n) != today.rule(n)}
+
+
+def looser(before: Guardrails, after: Guardrails) -> tuple[str, ...]:
+    """The classes that ask less than before."""
+    known = {*dict(before.rules), *dict(after.rules)}
+    return tuple(
+        sorted(n for n in known if STRICTER.index(after.rule(n)) < STRICTER.index(before.rule(n)))
+    )
+
+
+def waited(reader: Reader, project: str, events: Events) -> frozenset[str]:
+    """Every class of this request that asked for a person already when it was given or proposed,
+    without what two people agreed to drop."""
+    versions, today = _versions(reader, project)
+    found: set[str] = set()
+    for i, event in enumerate(events):
+        if event.kind == "confirm_correction":
+            found -= names(event.payload.get("gone"))
+        elif event.kind in ("assess", "correct"):
+            then = event.payload.get("policy_revision")
+            last = then if type(then) is int and 0 <= then <= today.revision else today.revision
+            since = _named_since(events[: i + 1], today.revision)
+            found |= {
+                name
+                for name in names(event.payload.get("classes"))
+                if _strictest(name, versions, since[name], last) == "needs_human"
+            }
+    return frozenset(found)
+
+
 def first_persons(events: Events) -> frozenset[str]:
     """Who can never be the second person of this request: the one who sent it, and everybody who
     ever named or proposed its classes, also when the lead named them again later."""
