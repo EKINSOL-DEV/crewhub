@@ -1,0 +1,51 @@
+{
+  "commands": [
+    "comment.create",
+    "host_task.ask"
+  ],
+  "ctx": [
+    "active_project",
+    "comment",
+    "enabled_projects",
+    "every",
+    "first_repo",
+    "hooks",
+    "host_task",
+    "host_task_result",
+    "now",
+    "person",
+    "project",
+    "read",
+    "router",
+    "this_machine",
+    "ticket",
+    "write"
+  ],
+  "events": [],
+  "job_limits": {
+    "core_min": 20,
+    "max": 86400,
+    "min": 60
+  },
+  "not_hooks": [
+    {
+      "name": "route",
+      "why": "a route is a FastAPI route of the plugin's guarded router, called by the web framework, never by the dispatcher; an installation lists the routes its plugins mount in its own report"
+    }
+  ],
+  "specs": [
+    {
+      "args": [],
+      "doc": "The server is stopping: release what the feature holds.",
+      "firstresult": false,
+      "kind": "collect",
+      "name": "on_unload",
+      "result": null,
+      "reverse": true,
+      "scope": "installation",
+      "status": "called"
+    }
+  ],
+  "version": "2.6.0",
+  "views": {}
+}
