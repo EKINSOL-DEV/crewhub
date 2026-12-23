@@ -22,6 +22,8 @@ from collections.abc import Iterator, Mapping
 from datetime import date, datetime
 from pathlib import Path
 
+from crewhub_loops.fault_record import outside
+
 STORAGE_KEY_RE = re.compile(r"\d{4}/\d{2}/at_[0-9A-Z]{12}")
 INTAKE_MARK = ".crewhub-files"
 _DIR_MODE = 0o700
@@ -54,6 +56,7 @@ def mark_intake(root: Path) -> str | None:
     sees it: they look at storage keys. The caller knows that this is the real folder:
     `is_intake_root` says so, or no file was ever stored."""
     if _size(root / INTAKE_MARK) is None:
+        outside()
         try:
             fd = os.open(root / INTAKE_MARK, os.O_WRONLY | os.O_CREAT | _OPEN_FLAGS, _FILE_MODE)
         except OSError as exc:
@@ -92,6 +95,7 @@ def _ensure_dir(path: Path) -> None:
     try:
         info = path.lstat()
     except FileNotFoundError:
+        outside()
         path.mkdir(mode=_DIR_MODE)
         return
     if not stat.S_ISDIR(info.st_mode):
@@ -99,6 +103,7 @@ def _ensure_dir(path: Path) -> None:
 
 
 def ensure_root(root: Path) -> None:
+    outside()
     root.mkdir(mode=_DIR_MODE, parents=True, exist_ok=True)
     _ensure_dir(tmp_dir(root))
 
@@ -117,6 +122,7 @@ def storage_key(at_id: str, when: datetime) -> str:
 
 def open_tmp(root: Path) -> tuple[int, Path]:
     """A new exclusive temp file (never an existing path, never through a symlink)."""
+    outside()
     ensure_root(root)
     path = tmp_dir(root) / f"{secrets.token_hex(16)}.part"
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _OPEN_FLAGS, _FILE_MODE)
@@ -125,6 +131,7 @@ def open_tmp(root: Path) -> tuple[int, Path]:
 
 
 def discard(path: Path) -> None:
+    outside()
     try:
         path.unlink()
     except FileNotFoundError:
@@ -136,6 +143,7 @@ def commit(root: Path, tmp: Path, key: str) -> Path:
     if not STORAGE_KEY_RE.fullmatch(key):
         raise ValueError("bad storage key")
     year, month, _ = key.split("/")
+    outside()
     _ensure_dir(root / year)
     _ensure_dir(root / year / month)
     final = root / key
@@ -179,6 +187,7 @@ def sweep_tmp(root: Path, *, older_than: float | None) -> int:
             if stat.S_ISDIR(info.st_mode):
                 continue
             if older_than is None or now - info.st_mtime > older_than:
+                outside()
                 os.unlink(entry.path)
                 removed += 1
         except FileNotFoundError:
@@ -208,6 +217,7 @@ def _move(root: Path, source: Path, parts: tuple[str, ...]) -> None:
     """Rename `source` to `root/<parts>`, or raise `OSError` and leave it where it is. Never a copy
     and never over an existing file (`rename` would replace it). Only the janitor moves files here
     and keys are random, so nothing can appear between the look and the rename."""
+    outside()
     source.lstat()  # a file that is gone leaves no empty folders behind
     target = root
     for part in parts[:-1]:
@@ -262,6 +272,7 @@ def prune_aside(root: Path) -> None:
     """Remove the empty folders under `.aside`; `rmdir` refuses one that still holds a file."""
     for day in aside_dir(root).glob("????-??-??"):
         for folder in (*day.glob("*/*"), *day.glob("*"), day):
+            outside()
             try:
                 folder.rmdir()
             except OSError:

@@ -14,6 +14,7 @@ from crewhub_loops.auth.permission_roles import Role
 from crewhub_loops.domain import held_roles, project_access, role_asks, ties
 from crewhub_loops.domain.labels import AWAITING_DEPLOY_ID
 from crewhub_loops.domain.tx import Tx
+from crewhub_loops.fault_record import MAYBE_SAVED, NOTHING_SAVED
 from test_permission_parity import (
     META,
     MODE_WHO,
@@ -429,7 +430,8 @@ def test_a_disk_error_is_only_about_the_roles_when_they_were_being_read(
     if about_roles:
         assert said == (503, "roles_unreadable", UNREADABLE)
     else:
-        assert said == (500, "internal_error", "Internal server error")
+        # a transaction that ended by itself: nobody can say for certain what stayed
+        assert said == (500, *(MAYBE_SAVED if ended else NOTHING_SAVED))
     assert everything(w) == before
 
 

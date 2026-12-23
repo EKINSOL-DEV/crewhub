@@ -114,8 +114,8 @@ export default function SetupPage() {
           <Card variant="notice" state="attention" role="alert" tabIndex={-1} ref={alertRef} data-testid="setup-error">
             <Card.Body>
               <p className="notice-text">
-                <span className="notice-title"><Icon name="alert" size="sm" />{t("setup.error.title")}</span>
-                <span className="notice-hint">{failure === "owner" ? t("setup.error.owner", { id: expected ?? "" }) : t(`setup.error.${failure}`)}</span>
+                <span className="notice-title"><Icon name="alert" size="sm" />{t(failure === "fault_maybe_saved" || failure === "network" ? "common.error" : "setup.error.title")}</span>
+                <span className="notice-hint">{failure === "owner" ? t("setup.error.owner", { id: expected ?? "" }) : t(failure === "fault_nothing_saved" || failure === "fault_maybe_saved" ? `error.${failure}` : `setup.error.${failure}`)}</span>
               </p>
               {failure === "setup_done" ? <div className="notice-actions"><Button size="sm" to="/login">{t("setup.done.signin")}</Button></div> : null}
             </Card.Body>

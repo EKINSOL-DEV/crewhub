@@ -8,6 +8,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from crewhub_loops import fault_record
+
 logger = logging.getLogger(__name__)
 
 # code -> HTTP status. Codes from the §2 headline list first, then those named in the tables.
@@ -124,6 +126,9 @@ STATUS_BY_CODE: dict[str, int] = {
     "too_many_requests": 429,
     "operation_unsupported": 400,
     "internal_error": 500,
+    # a fault nobody caught, on a request that can change something (`fault_record.py`)
+    "fault_nothing_saved": 500,
+    "fault_maybe_saved": 500,
     # CL-592.8: every code the domain raises with an explicit `status=` at ALL its sites, listed so
     # that this table holds every code on the wire. The status is the sites' own: nothing changes at
     # run time (an explicit status still wins). A new code in the source missing here fails
@@ -323,6 +328,7 @@ def install_error_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(Exception)
-    async def _unhandled(_: Request, exc: Exception) -> JSONResponse:
+    async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
         logger.error("unhandled error", exc_info=exc)
-        return JSONResponse(error_body("internal_error", "Internal server error"), status_code=500)
+        code, message = fault_record.answer(request.method, request.scope.get("state") or {})
+        return JSONResponse(error_body(code, message), status_code=500)

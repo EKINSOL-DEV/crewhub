@@ -51,6 +51,7 @@ from crewhub_loops.domain import audit
 from crewhub_loops.domain import models as model_list
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.tx import write_tx
+from crewhub_loops.fault_record import outside
 from crewhub_loops.settings import LEAD_NAME_PATTERN, LEAD_SESSION_PATTERN, Settings
 
 # Windows only (CL-457): Windows has no fcntl (no flock). This module is imported by the API's
@@ -105,6 +106,7 @@ def _open_lock(settings: Settings, create: bool = False) -> int:
     path = data_dir(settings) / "runtime" / LOCK_NAME
     flags = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC
     if create:
+        outside()
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         flags |= os.O_CREAT
     return os.open(path, flags, 0o600)
@@ -263,6 +265,7 @@ def write_state(
         },
         separators=(",", ":"),
     ).encode()
+    outside()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
@@ -600,6 +603,7 @@ def _run(
     lock_fd: int,
     env: dict[str, str],
 ) -> None:
+    outside()
     try:
         # a fixed argument list, no shell, the app's own program, a fixed environment; the lock
         # descriptor is handed to the child, which then holds the lock for its whole run

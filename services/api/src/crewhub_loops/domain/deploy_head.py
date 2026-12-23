@@ -21,6 +21,7 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
 from crewhub_loops.domain.common import clip, strip_control
 from crewhub_loops.domain.repos import NAME_RE, OWNER_RE
+from crewhub_loops.fault_record import outside
 
 SHA_RE = re.compile(r"[0-9a-f]{40}")
 TIME_RE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", re.ASCII)
@@ -89,6 +90,7 @@ def github_head(secrets_dir: Path, transport: httpx.BaseTransport | None = None)
             f"/commits?sha={quote(branch, safe='')}&per_page=1"
         )
         raw = b""
+        outside()
         try:
             with (
                 httpx.Client(

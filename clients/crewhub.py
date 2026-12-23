@@ -750,6 +750,8 @@ class Api:
         wait = detail.get("retryAfterSeconds") if status == 429 and isinstance(detail, dict) else None
         if type(wait) is int and wait > 0:  # CL-232: the chat limit says how long until a send fits again, in minutes for a person
             message += f"; the next one is possible in {-(-wait // 60)} minutes"
+        if code == "fault_maybe_saved":  # nothing here sends it again by itself
+            message += " This command was not sent again: first read back what it changes."
         return CliError(f"{code}: {message}", EXIT_AUTH if auth else EXIT_ERROR, detail, status)
 
     def request(

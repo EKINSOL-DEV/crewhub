@@ -13,6 +13,8 @@ from weakref import WeakSet
 
 import anyio
 
+from crewhub_loops import fault_record
+
 # What the stop keeps for its last write (`reader_log`): two tries 100 ms apart, and the write.
 LAST_WRITE_S = 0.45
 # The workers stop a little earlier, so that the database lock can be waited for as well.
@@ -167,7 +169,7 @@ class DatabaseWorkers:
             return claim.result()
 
         try:
-            job = pool.submit(guarded)
+            job = pool.submit(fault_record.carried(guarded))
         except BaseException:
             # A thread pool can enqueue the work before starting another thread fails.
             # Disarm it, or let the caller follow a job an existing worker already took.

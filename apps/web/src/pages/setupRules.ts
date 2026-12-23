@@ -1,7 +1,7 @@
 /* The /setup form's rules and the page's reading of a refusal (CL-43 O2b), pure. The server checks everything again; these only
    say the same thing next to the field, and name one static message per kind of refusal: no message ever carries a server text
    or an input. */
-import { ApiError } from "../api/client";
+import { ApiError, faultOf } from "../api/client";
 import { AGENT_NAME } from "../api/types";
 
 export const TOKEN_RE = /^chs_[A-Za-z0-9_-]{43}$/;
@@ -31,7 +31,7 @@ export function setupProblems(v: SetupValues): Partial<Record<Field, true>> {
 }
 
 export type SetupFailure =
-  | "owner" | "owner_unset" | "setup_token_invalid" | "setup_token_expired" | "setup_done" | "validation" | "payload_too_large" | "too_many_attempts" | "network" | "other";
+  | "owner" | "owner_unset" | "setup_token_invalid" | "setup_token_expired" | "setup_done" | "validation" | "payload_too_large" | "too_many_attempts" | "network" | "fault_nothing_saved" | "fault_maybe_saved" | "other";
 
 /** CL-327: the refusal "this installation expects one particular id": the id is read from the error's DETAILS (`expected`), never parsed out of
     the message, and only a well-formed id is taken. null for every other refusal. */
@@ -43,7 +43,7 @@ export function expectedOwnerOf(error: unknown): string | null {
 }
 
 export function setupFailure(error: unknown): SetupFailure {
-  if (!(error instanceof ApiError)) return "other";
+  if (!(error instanceof ApiError)) return "fault_maybe_saved";
   switch (error.code) {
     case "setup_token_invalid":
     case "setup_token_expired":
@@ -58,6 +58,6 @@ export function setupFailure(error: unknown): SetupFailure {
       return d?.reason === "owner_unset" ? "owner_unset" : "validation";
     }
     default:
-      return error.status === 413 ? "payload_too_large" : error.status === 429 ? "too_many_attempts" : "other";
+      return error.status === 413 ? "payload_too_large" : error.status === 429 ? "too_many_attempts" : faultOf(error) ?? "other";
   }
 }

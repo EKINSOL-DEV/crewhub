@@ -12,6 +12,7 @@ from python_multipart.exceptions import MultipartParseError
 from python_multipart.multipart import MultipartParser, parse_options_header
 
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.fault_record import outside
 from crewhub_loops.uploads import limits, store
 from crewhub_loops.uploads.gate import BodyOverLimitError
 
@@ -106,6 +107,7 @@ class _Sink:
                     else "The image is over 1 MB",
                 )
             self.digest.update(chunk)
+            outside()
             view = memoryview(chunk)
             while view:
                 view = view[os.write(self.fd, view) :]

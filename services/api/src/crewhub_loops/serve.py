@@ -36,6 +36,7 @@ from crewhub_loops.db.migrate import (
     newer_allowed,
 )
 from crewhub_loops.domain import journal_days, schedule
+from crewhub_loops.fault_record import outside
 from crewhub_loops.settings import Settings
 from crewhub_loops.shutdown import STOP_S, ShutdownClock, close_process_pools
 
@@ -182,6 +183,7 @@ def bind_unix(path: Path) -> UnixListener:
 
 
 def bind_tcp(host: str, port: int) -> socket.socket:
+    outside()  # also the sharing port, which a request opens
     family = socket.AF_INET6 if ":" in host else socket.AF_INET
     sock = socket.socket(family, socket.SOCK_STREAM)
     try:

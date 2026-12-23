@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from crewhub_loops.db.connection import Database, delegated_in_flight
+from crewhub_loops.fault_record import outside
 from crewhub_loops.timeutil import now_iso
 
 if TYPE_CHECKING:  # a runtime import of either would be a cycle
@@ -92,6 +93,7 @@ def closing(tx: "Tx") -> None:
             raise  # SQLite ended it: nothing of the closing is saved
         tx.renew_mark = False
         log.error("Intake: its closing could not be noted (%s)", type(exc).__name__)
+        outside()  # when the closing itself fails after this, the file does not come back
         try:
             path.unlink(missing_ok=True)
         except OSError as left:
@@ -107,6 +109,7 @@ def renew(db: Database) -> bool:
     try:
         with db.write() as conn:
             conn.execute("DELETE FROM meta WHERE key = ?", (KEY,))
+            outside()
             path.unlink(missing_ok=True)
             flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW
             os.close(os.open(path, flags, 0o600))

@@ -1,7 +1,7 @@
 /* CL-859: the built-in plugins an admin can remove from this installation, and restore (Settings → Features). A removal says who, when and why. What the feature sends and writes stops at once; the plugin itself
    goes or comes back at the next start of the server, and the row says so. A project's own switch is not touched. Made of primitives only. */
 import { useState } from "react";
-import { ApiError } from "../../api/client";
+import { ApiError, faultOf } from "../../api/client";
 import { usePlugins, useSetBuiltinRemoved } from "../../api/plugins";
 import { usePrincipals } from "../../api/principals";
 import type { PluginsResponse } from "../../api/types";
@@ -23,7 +23,7 @@ function Row({ plugin }: { plugin: Builtin }) {
   const removed = plugin.state === "removed";
   const who = people.find((p) => p.id === plugin.removedBy)?.displayName ?? plugin.removedBy;
   const error = !change.error ? undefined : change.error instanceof ApiError ? change.error.message : t("common.error");
-  const send = (body: { removed: boolean; reason: string; revision: number }) => change.mutate({ id: plugin.id, ...body }, { onSettled: () => setAsking(null) });
+  const send = (body: { removed: boolean; reason: string; revision: number }) => change.mutate({ id: plugin.id, ...body }, { onSuccess: () => setAsking(null), onError: (e) => { if (!faultOf(e)) setAsking(null); } }); // after a fault the dialog stays, with the reason
   return (
     <div className="stack" data-testid={`builtin-${plugin.id}`}>
       <div className="cluster">
@@ -38,11 +38,12 @@ function Row({ plugin }: { plugin: Builtin }) {
       {removed && plugin.removedAt ? <p className="hint">{t("settings.builtin.removedBy", { who, date: formatDay(plugin.removedAt), reason: plugin.reason })}</p> : null}
       {plugin.waits ? <Card variant="notice" state="attention" role="alert"><Card.Body><p className="notice-text">{t(`settings.builtin.waits.${plugin.id}`)}</p></Card.Body></Card> : null}
       {plugin.pending ? <p className="hint">{t(`settings.builtin.pending.${plugin.pending}`)}</p> : null}
-      {error ? <p role="alert">{error}</p> : null}
+      {error && !asking ? <p role="alert">{error}</p> : null}
       {asking ? (
         <AgentDialog title={t("settings.builtin.confirmTitle", { name })} onClose={() => setAsking(null)}>
           <p>{t(`settings.builtin.confirm.${plugin.id}`)}</p>
           <Field label={t("settings.builtin.reason")} value={reason} maxLength={300} onChange={(e) => setReason(e.target.value)} />
+          {error ? <p role="alert">{error}</p> : null}
           <div className="notice-actions">
             <Button variant="danger" disabled={!reason.trim() || change.isPending} onClick={() => send({ removed: true, reason: reason.trim(), revision: asking.revision })}>{t("settings.builtin.remove")}</Button>
             <Button onClick={() => setAsking(null)}>{t("common.cancel")}</Button>

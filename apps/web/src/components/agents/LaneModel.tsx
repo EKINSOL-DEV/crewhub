@@ -4,6 +4,7 @@
    ModelChangeForm, shared with the roles of Settings > Agents (CL-605). */
 import { useState } from "react";
 import { setLaneModelWrite, useAgentWrite } from "../../api/agents";
+import { failureKey } from "../../api/client";
 import { useModels } from "../../api/models";
 import type { AgentDetailOut, LaneOut } from "../../api/types";
 import { useT } from "../../i18n";
@@ -43,7 +44,7 @@ export function LaneModel({ lane, agent }: { lane: LaneOut; agent: AgentDetailOu
           onConfirm={() => { control.mutate(setLaneModelWrite(agent.id, { model: modelId, effort: wanted }), { onSuccess: close }); }} onCancel={close} />
       ) : null}
       <span className="hint" data-testid="model-used">{t("agents.model.used")}</span>
-      {control.error ? <span role="alert" className="hint" data-testid="model-error">{refusalSentence ?? t("agents.model.error")}</span> : null}
+      {control.error ? <span role="alert" className="hint" data-testid="model-error">{refusalSentence ?? t(failureKey(control.error, "agents.model.error"))}</span> : null}
     </>
   );
 }

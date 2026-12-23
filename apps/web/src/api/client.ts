@@ -50,6 +50,19 @@ export function typedTextRefusal(error: unknown): string | null {
   return error instanceof ApiError && error.code === "text_key_like" ? error.message : null;
 }
 
+/** What is known after a write that got no refusal: the server's own word that nothing was saved, or doubt (another fault, a lost connection, an error of the page itself). `null` for a refusal:
+    then nothing was saved. */
+export function faultOf(error: unknown): "fault_nothing_saved" | "fault_maybe_saved" | null {
+  if (error instanceof ApiError && error.status > 0 && error.status < 500) return null;
+  return error instanceof ApiError && error.code === "fault_nothing_saved" ? "fault_nothing_saved" : "fault_maybe_saved";
+}
+
+/** The message key after a write that failed: `refused` when the server refused it, else what is known after the fault. */
+export function failureKey(error: unknown, refused: string): string {
+  const fault = faultOf(error);
+  return fault ? `error.${fault}` : refused;
+}
+
 /** Builds the ApiError for a non-ok response (reads the body once; a body that is not the envelope is tolerated). */
 export async function toApiError(res: Response): Promise<ApiError> {
   let data: unknown = null;

@@ -2,7 +2,7 @@
    the card (CL-398/399 routes, through the hooks of `api/desktopAssistant.ts`); the one human step, answering Claude's own trust question, stays the person's (CL-400: Terminal is
    opened, nothing is typed or pressed for them). What comes back is fixed words, one sentence each. The commands a person could type are under a fold. Primitives only. */
 import { usePageLayout } from "../../mobile/layout";
-import { hasTrustRoute, needsTrust, useDesktopAssistant, useOpenTrustTerminal, useTrustCard, type AnswerWord, type AssistantOut, type AssistantRun, type StartRefusal, type StepWord } from "../../api/desktopAssistant";
+import { hasTrustRoute, needsTrust, refusalText, useDesktopAssistant, useOpenTrustTerminal, useTrustCard, type AnswerWord, type AssistantOut, type AssistantRun, type StartRefusal, type StepWord } from "../../api/desktopAssistant";
 import { useTools } from "../../api/tools";
 import { useModels } from "../../api/models";
 import { useT } from "../../i18n";
@@ -83,7 +83,7 @@ export function StartCard({ data, choice, onStart, busy, refused }: { data: Assi
               <MissingHint checks={assistantChecks(choice.kind, choice.modelId, choice.modelBad)} />
               <span className="hint">{t("guided.assistant.takes")}</span>
             </div></ComputerOnly>
-            {refused ? <p className="hint" role="alert" data-testid="guided-refused">{"sentence" in refused ? refused.sentence : t(`guided.assistant.refused.${refused.word}`)}</p> : null}
+            {refused ? <p className="hint" role="alert" data-testid="guided-refused">{refusalText(refused, "guided.assistant.refused", t)}</p> : null}
           </>
         ) : null}
         <TerminalFold />

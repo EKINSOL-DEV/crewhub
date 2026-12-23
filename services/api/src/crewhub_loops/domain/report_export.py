@@ -37,6 +37,7 @@ from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.projects import get_project
+from crewhub_loops.fault_record import outside
 from crewhub_loops.timeutil import now_iso, to_iso, utcnow
 from crewhub_loops.uploads import store
 
@@ -272,6 +273,7 @@ class _ExportsDir:
         return os.lstat(self.path / name)
 
     def unlink(self, name: str) -> None:
+        outside()
         if self.fd is not None:
             os.unlink(name, dir_fd=self.fd)
         else:
@@ -279,6 +281,7 @@ class _ExportsDir:
 
     def create(self, name: str) -> int:
         """A NEW file (`O_EXCL`, 0600, never through a link)."""
+        outside()
         flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | _FILE_FLAGS
         if self.fd is not None:
             return os.open(name, flags, 0o600, dir_fd=self.fd)
@@ -303,6 +306,7 @@ def _open_exports_dir(root: Path, *, create: bool) -> _ExportsDir | None:
         except FileNotFoundError:
             if not create:
                 return None
+            outside()
             store.ensure_root(root)
             os.mkdir(path, 0o700)
             info = os.lstat(path)
@@ -347,6 +351,7 @@ def sweep_stale(db: Database, root: Path, *, older_than: float = 3600.0) -> int:
                 if not stat.S_ISREG(info.st_mode):
                     continue  # a folder, a link or anything else is never touched
                 if time.time() - info.st_mtime > older_than:
+                    outside()
                     folder.unlink(name)
                     removed += 1
             except FileNotFoundError:
@@ -418,6 +423,7 @@ def build_to_file(
                         check()
                         name = f"images/{a['id']}.{_EXT.get(str(a['mime']), 'bin')}"
                         if name not in written:
+                            outside()
                             with os.fdopen(fd2, "rb", closefd=False) as source:
                                 with zf.open(name, "w", force_zip64=True) as target:
                                     shutil.copyfileobj(source, target, 65536)

@@ -9,7 +9,7 @@
                              ever reported (a Mac) a small "Start the lead again" beside it; one line that the postman runs in the same space, when it does
    The frame owns Back, Skip and Continue. */
 import { useState } from "react";
-import { ApiError, nameKeyLikeRefusal } from "../../api/client";
+import { ApiError, failureKey, nameKeyLikeRefusal } from "../../api/client";
 import { useSetupLead, useSetupStatus } from "../../api/setup";
 import { useOnboarding, useOpenDispatch } from "../../api/onboarding";
 import { useT } from "../../i18n";
@@ -156,7 +156,7 @@ function NameLead({ sessions }: { sessions: string[] | null }) {
       <p className="notice-text"><span className="notice-title"><Icon name="bot" size="sm" />{t("onboarding.lead.name.title")}</span><span className="notice-hint">{t("onboarding.lead.name.text")}</span></p>
       <Field id="lead-name-input" label={t("onboarding.lead.name.label")} value={name} maxLength={32} autoComplete="off" autoCapitalize="none" spellCheck={false} onChange={(e) => setName(e.target.value.toLowerCase())} hint={t("onboarding.lead.name.hint")} error={nameError} />
       <SessionPicker id="lead-name-session" label={t("onboarding.lead.name.session")} hint={t("onboarding.lead.name.sessionHint")} value={picked} onChange={setPicked} sessions={sessions} withDefault />
-      {refused && field !== "name" ? <p className="hint" role="alert">{t(refused.code === "conflict" ? "onboarding.lead.name.done" : "onboarding.lead.name.failed")}</p> : null}
+      {save.error && field !== "name" ? <p className="hint" role="alert">{t(refused?.code === "conflict" ? "onboarding.lead.name.done" : failureKey(save.error, "onboarding.lead.name.failed"))}</p> : null}
       <div className="notice-actions"><Button variant="primary" aria-disabled={!ready || save.isPending || undefined} onClick={go}>{t("onboarding.lead.name.save")}</Button></div>
     </div>
   );

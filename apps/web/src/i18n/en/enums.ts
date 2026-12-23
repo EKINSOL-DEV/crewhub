@@ -131,5 +131,7 @@ const enums = {
   "error.convert_first": "This person is restricted: convert them back before making them an admin.",
   "error.authority_files": "The files are the source of this setting for now: change it there.",
   "error.internal_error": "crewhub hit an unexpected error. Try again in a moment.",
+  "error.fault_nothing_saved": "Something went wrong in crewhub, so nothing was saved. Try again in a moment. If it stays, tell an admin of crewhub.",
+  "error.fault_maybe_saved": "Something went wrong in crewhub. Look whether your change was saved before you try again.",
 } satisfies Record<string, string>; // literal keys stay: errorSentences.ts reads them
 export default enums;

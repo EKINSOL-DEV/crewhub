@@ -202,6 +202,8 @@ export type ApiErrorCode =
   | 'too_many_requests'
   | 'operation_unsupported'
   | 'internal_error'
+  | 'fault_nothing_saved'
+  | 'fault_maybe_saved'
   | 'action_in_flight'
   | 'admin_scope_required'
   | 'agent_limit'

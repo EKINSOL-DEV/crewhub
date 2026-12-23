@@ -11,6 +11,8 @@ from concurrent.futures import Future
 from threading import BoundedSemaphore, Thread
 from time import monotonic
 
+from crewhub_loops import fault_record
+
 _MAX_SECONDS = 0.1
 _slots = BoundedSemaphore(4)
 
@@ -42,7 +44,7 @@ def bounded(check: Callable[[], bool], until: float) -> bool:
             result.set_result(answer)
 
     try:
-        Thread(target=execute, daemon=True).start()
+        Thread(target=fault_record.carried(execute), daemon=True).start()
     except Exception as error:
         slots.release()
         raise TimeoutError from error

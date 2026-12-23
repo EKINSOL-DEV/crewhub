@@ -34,7 +34,7 @@ const onboarding: Record<string, string> = {
   "setup.error.validation": "Some details were not accepted. The user name may already be in use. Check the fields and try again.",
   "setup.error.payload_too_large": "What was sent is too large. Check the fields; nothing was saved.",
   "setup.error.too_many_attempts": "Too many attempts. Wait a few minutes, then try again.",
-  "setup.error.network": "Could not reach crewhub. Nothing was saved. Try again.",
+  "setup.error.network": "Could not reach crewhub. Try again.",
   "setup.error.other": "That did not work and nothing was saved. Try again.",
 
   "dashboard.setup.title": "Finish setting up crewhub",

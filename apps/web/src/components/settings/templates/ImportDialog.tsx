@@ -2,7 +2,7 @@
    the person chooses for EVERY clash (nothing preselected; "Keep mine for every clash" is a shortcut), then Import does it in one step and says what happened.
    The file's own text (labels) is plain text; every sentence about a problem is the server's. Primitives only: the card-dialog, Card, Field, Button. */
 import { useId, useState } from "react";
-import { ApiError } from "../../../api/client";
+import { ApiError, failureKey } from "../../../api/client";
 import type { ImportChoice, ImportItemOut, ImportPlanOut, ImportResultOut } from "../../../api/types";
 import { useT } from "../../../i18n";
 import { Button, Card, Field, useCardDialog } from "../../primitives";
@@ -38,7 +38,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const dialog = useCardDialog({ onClose });
   const codeOf = (e: unknown) => (e instanceof ApiError ? e.code : "");
-  const fail = (e: unknown) => setError(ERR[codeOf(e)] ?? "types.import.err.other");
+  const fail = (e: unknown) => setError(ERR[codeOf(e)] ?? failureKey(e, "types.import.err.other"));
 
   const pick = async (picked: File | undefined) => {
     setError(null);

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from crewhub_loops import fault_record
 from crewhub_loops.auth.service import HOST, AuthService
 from crewhub_loops.domain import intake_mark, project_access, roles_switch
 from crewhub_loops.domain.tx import write_tx
@@ -116,3 +117,20 @@ def test_a_transaction_that_ended_saves_nothing_of_off(place: Place) -> None:
             told.append("at once")  # before a later write could save on its own
             raise
     assert told == ["at once"]
+
+
+def test_a_fault_after_the_file_went_does_not_say_that_nothing_was_saved(place: Place) -> None:
+    with place.db.exclusive("a test breaks the note") as conn:
+        conn.execute(
+            "CREATE TRIGGER no_note BEFORE DELETE ON meta BEGIN SELECT RAISE(ABORT, 'planted'); END"
+        )
+    record = fault_record.Record()
+    token = fault_record._current.set(record)
+    try:
+        with pytest.raises(RuntimeError), write_tx(place.db) as tx:
+            assert record.certain()
+            intake_mark.closing(tx)
+            raise RuntimeError("the closing fails after that")
+    finally:
+        fault_record._current.reset(token)
+    assert not place.file.exists() and not record.certain()

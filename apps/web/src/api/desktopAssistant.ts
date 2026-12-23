@@ -1,7 +1,7 @@
 /* CL-350 S2 (CL-399): 'Start my assistant' in the desktop app. The routes of services/api/.../desktop_assistant.py (CL-398) and the trust-terminal route (CL-400), hand-mirrored (JSON
    camelCase). The server answers FIXED WORDS only: a step is one of five words, an answer one of twenty; the page has one sentence per word. Owner only; a server answers 404 `not_desktop`. */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiError, api, nameKeyLikeRefusal, shouldRetry } from "./client";
+import { ApiError, api, faultOf, nameKeyLikeRefusal, shouldRetry } from "./client";
 import { claudeKeys } from "./keys";
 import type { DesktopAssistantOut as AssistantOut } from "./types";
 
@@ -27,7 +27,12 @@ export function startRefusal(e: unknown): StartRefusal {
   if (e instanceof ApiError && e.code === "effort_not_offered" && e.message) return { sentence: e.message };
   const named = nameKeyLikeRefusal(e); // CL-681: the desktop lead's name looks like a key: the server's sentence
   if (named) return { sentence: named };
-  return { word: e instanceof ApiError && ["stale", "running", "no_lead"].includes(e.code) ? e.code : "failed" };
+  return { word: e instanceof ApiError && ["stale", "running", "no_lead"].includes(e.code) ? e.code : faultOf(e) ?? "failed" };
+}
+/** What the card says: the server's sentence, what is known after a fault, or the card's own words for this refusal. */
+export function refusalText(refused: StartRefusal, words: string, t: (key: string) => string): string {
+  if ("sentence" in refused) return refused.sentence;
+  return t(refused.word.startsWith("fault_") ? `error.${refused.word}` : `${words}.${refused.word}`);
 }
 
 export const assistantKey = ["desktop-assistant"] as const;

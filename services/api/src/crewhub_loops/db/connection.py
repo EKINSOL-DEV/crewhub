@@ -15,6 +15,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
+from crewhub_loops import fault_record
 from crewhub_loops.db.migrate import check_opened
 from crewhub_loops.db.reading import ReadTx
 from crewhub_loops.shutdown import DatabaseWorkers
@@ -296,6 +297,7 @@ class Database:
         manages its own). `reason` says why this use may not go through `query` or `write`."""
         if not reason.strip():
             raise ValueError("exclusive() needs a reason")
+        fault_record.unsure()  # no transaction of ours: nobody knows here what stays
         with self.lock:
             yield self._shared_conn
 
@@ -376,6 +378,7 @@ class Database:
                         pending.finish(
                             self._shared_conn, state
                         )  # CL-643: raises: the transaction rolls back
+                    fault_record.unsure()  # from here it may be saved, also when COMMIT fails
                     guard = commit_guard.get()
                     if guard is not None:
                         guard(self._shared_conn)  # raises: the whole transaction rolls back below
@@ -387,9 +390,13 @@ class Database:
                     if outcome is not None:
                         outcome["dropped"] = True
                 except BaseException as exc:
+                    taken_back = False
                     if self._shared_conn.in_transaction:
                         with suppress(sqlite3.Error):  # never mask the original error
                             self._shared_conn.execute("ROLLBACK")
+                            taken_back = True
+                    if not taken_back:  # also when SQLite had ended the transaction by itself
+                        fault_record.unsure()
                     if isinstance(exc, sqlite3.IntegrityError) and str(exc) == "agent_renamed":
                         from crewhub_loops.api.errors import ApiError
 
