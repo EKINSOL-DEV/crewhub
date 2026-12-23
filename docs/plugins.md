@@ -140,6 +140,7 @@ An update of crewhub does not stop the server over a plugin of your own that was
   - A host task: `id`, `state` and `answer`. Not which word the answer is, and not `result`.
 - **No event is promised.** No plugin receives one yet.
 - **The limits are promised too:** at most 8 commands, 8 host tasks and 16 features, a title of up to 60 characters, and timers from 60 to 86,400 seconds. They do not get stricter. `core_min` in `hook-api.json` is for crewhub's own timers and is no promise to a plugin.
+- **Tabs and cards:** a plugin may have as many as it lists. How they are shown is not promised: crewhub chooses that itself, for example in a menu when there are many.
 
 Core tables are never written by SQL: the core's own domain functions are the only writers, and `ctx` offers the ones a plugin may use (`comment`). If you need another, ask the lead: it is a change to the core, not to your plugin.
 
