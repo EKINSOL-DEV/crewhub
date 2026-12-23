@@ -9,6 +9,8 @@ THE RULES (the three outside review verdicts on #1057 are the reason for each):
 2. NO PATTERNS, NO PARENT OWNERSHIP. Only entries the inventory names are deleted: files by path and sha256 (units, launcher files, the wrapper, the key), the
    release the install staged (the release's own folder is walked; it is accepted only when its tree hash AND its environment hash are the ones the inventory
    recorded, and then every file, link and folder of it is an entry of the plan), the few data files the install named (the database), the manifest and the inventory.
+   One addition, by fixed name: where the install recorded that it made the state folder and named the database, a purge also takes the other files of DATABASES and INTAKE_MARK in it
+   (an older inventory does not name them).
    A folder goes only when it is EMPTY after its listed contents went (rmdir, never a tree). Uploads, backups, logs and everything else in the data folder are not
    in the inventory: they are left and named.
 3. THE SHUTDOWN PROOF CANNOT BE FAKED BY A LINK. The units this install wrote (marked) are disabled and stopped, that must succeed, and then the owner lock is TAKEN
@@ -37,6 +39,8 @@ TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,127}")
 MAX_ENTRIES = 400_000
 MAX_DEPTH = 64
 SHOWN = 12
+DATABASES = ("crewhub.db", "write-boundary.db", "permission-observer.db")  # every database file the server makes in `XS/state` (a test holds it to that)
+INTAKE_MARK = "intake-closed"  # the empty file the server keeps beside its database (`domain/intake_mark.py`)
 NOT_GONE = "your data is NOT gone:"  # the exact heading (the coordinator 26/10): what a purge leaves in the data folder is listed under it, one path per line
 
 
@@ -340,7 +344,11 @@ def build_plan(cmd, deps, lay, manifest: dict, inv: dict, purge: bool) -> Plan: 
     lock_st = stat_of(plan.lock)
     plan.lock_stat = lock_st  # the plan records the lock file in EVERY mode: the lock taken must be this one
     if purge:
-        for rel in inv.get("data", []):
+        names = list(inv.get("data", []))
+        if str(state) in inv["dirs"] and f"state/{DATABASES[0]}" in names:  # only in a state folder THIS install made; never a pattern
+            more = [f"state/{base}{tail}" for base in DATABASES[1:] for tail in ("-wal", "-shm", "")] + [f"state/{INTAKE_MARK}"]
+            names += [name for name in more if name not in names]
+        for rel in names:
             path = _under(
                 str(lay.xs / rel) if not rel.startswith("/") else rel, [state], "a data file"
             )
@@ -352,7 +360,7 @@ def build_plan(cmd, deps, lay, manifest: dict, inv: dict, purge: bool) -> Plan: 
                 continue
             plan.items.append(Item("file", path, st, digest=fs.digest(path), label="data"))
             plan.summary.append(
-                f"data {path} (the database: its sha256 is taken again once the service is stopped, and checked right before it is deleted)"
+                f"data {path} (the running service writes it: its sha256 is taken again once the service is stopped, and checked right before it is deleted)"
             )
         marker = inv.get("marker")
         if marker:

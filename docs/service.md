@@ -364,12 +364,12 @@ with the output redirected to read the plan without any risk.
 
 **It deletes exactly the plan.** Right before each entry goes, the entry is looked at again in the same open folder (its type, its inode and, for a file, its sha256; for a link its
 target); a file that appeared or changed since the plan, or that has a second hard link, is **left in place and named** (the database is hashed again once the service is stopped and the lock is held, and checked again right before it goes), and a folder is removed only when it is empty (never a tree). Nothing is matched by a
-pattern and no folder is "owned" because the install made its parent: only what the install's inventory names is deleted.
+pattern and no folder is "owned" because the install made its parent: only what the install's inventory names is deleted, and with `--purge-data` the two small records and the empty file `intake-closed` beside the database, by their fixed names.
 
 - `uninstall`: the units this install wrote (only those are stopped and disabled), the launcher files, the `crewhub` wrapper, the release pointer and every release the install staged
   (accepted only when its files and its environment are still exactly what was staged), and the folders that are then empty. The **data stays**: the database, uploads, backups, the
   key, the manifest and the inventory (a later `install` brings the same install back with its data).
-- `uninstall --purge-data` also deletes the database files the install named (`crewhub.db`, `-wal`, `-shm`, in a state folder the install made), the owner-lock marker, the key the install
+- `uninstall --purge-data` also deletes the database files in a state folder the install made (`crewhub.db`, and the two small records `write-boundary.db` and `permission-observer.db`, each with its `-wal` and `-shm`; and the empty file `intake-closed` beside them), the owner-lock marker, the key the install
   made, the manifest and the inventory. **`--purge-data` never touches your uploads, your backups or `adopt.log`** (nor `run/`, `update/` or anything else the install did not record):
   they are not in the inventory, so they stay. After the plan and again after the delete, the output lists them under the heading **`your data is NOT gone:`**, one path per line.
   The same goes for `host.toml`, `lane.toml`, `claude/permissions.json` and any key the install did not make (those are named as left in place). Remove those by hand when you are sure.
@@ -408,7 +408,7 @@ and only that: the install itself stays, stopped, so you can start again with an
 - **uploads**: every file under `~/.local/state/crewhub-loops/uploads`;
 - **backups**: every file under `~/.local/state/crewhub-loops/backup` (the daily snapshots, the snapshots an update took, what a restore moved aside, the uploads archives and their check files);
 - **adopt.log**: `~/.local/state/crewhub-loops/adopt.log`;
-- **database**: `crewhub.db` and the write-boundary record `write-boundary.db` in `~/.local/state/crewhub-loops/state`, each with its `-wal` and `-shm`.
+- **database**: `crewhub.db`, the write-boundary record `write-boundary.db` and the permission observer's record `permission-observer.db` in `~/.local/state/crewhub-loops/state`, each with its `-wal` and `-shm`; and the empty file `intake-closed` beside them.
 
 Each group shows its first files and counts the rest (`--all` prints every one); the totals always count every file. Only a plain file that is yours, with one hard link, is
 listed. Anything else is **left and named** with the reason (`stays:`): a symbolic link (never followed, never deleted), a socket or other special file, a file with a second hard
@@ -437,7 +437,7 @@ and its marker, and everything left above). It never prints the content of a fil
    seconds, and one line before a file over 256 MB). A file that changed after the list, even one written again with the same size, is **left and named**. The database's
    files are the one exception to size and time (the service writes them until it is stopped, and you confirmed the database by name): they must still be the same files. Every other file is looked at again right after its hash and right before it is deleted: one touched or written again meanwhile stays and is named;
 7. it **deletes**, one file at a time, each only if it is still that file with that hash (checked right before it goes), in this order: the database (its `-wal` and `-shm`
-   first, then the write-boundary record), the service's keys, `adopt.log`, the uploads, the backups. The database goes first, so a run that is cut short leaves a service that
+   first, then the write-boundary record and the permission observer's record), the service's keys, `adopt.log`, the uploads, the backups. The database goes first, so a run that is cut short leaves a service that
    starts empty, never a database that names uploads that are gone; run it again to remove the rest. Then the folders under `uploads` and `backup` go, deepest first, each
    only when empty; `uploads`, `backup` and `state` themselves stay;
 8. it reports what was removed per group, what was left and why (`left in place:`), and anything of the list still there under `your data is NOT gone:`. A run that left

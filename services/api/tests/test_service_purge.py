@@ -13,6 +13,7 @@ import pytest
 import service_fs  # noqa: E402  (loaded by test_service_commands' sys.path)
 import service_purge  # noqa: E402
 
+from crewhub_loops.domain import intake_mark
 from fake_service_fs import Node
 from test_service_commands import Recorder, fake_tools  # noqa: F401  (an autouse fixture)
 from test_service_remove import HOME, IID, UNITS, XC, XS, World, service_cmd
@@ -93,6 +94,23 @@ def data_world() -> World:
     w.put(XS / "state/crewhub.db-wal", "wal")
     w.put(XC / "secrets/host-x.key", "never printed")
     return w
+
+
+def test_every_database_file_the_server_makes_is_known_to_the_removal() -> None:
+    """The list of the other database files is complete by its own check, so a new file there is red here."""
+    root = Path(service_purge.__file__).resolve().parents[1]
+    listed = (root / "scripts/write-other-databases.txt").read_text(encoding="utf-8").splitlines()
+    others = {line.split("|")[-1].strip() for line in listed if "|" in line}
+    assert others and others | {"crewhub.db"} == set(service_purge.DATABASES)
+    for name in service_purge.DATABASES:  # each one is really deleted, its log and index first
+        w = World()
+        for tail in ("", "-wal", "-shm"):
+            w.put(XS / "state" / f"{name}{tail}", "x")
+        w.put(XS / "state" / intake_mark.NAME, "")  # the empty file beside them goes too
+        assert delete(w)[0] == 0, w.text()
+        assert not w.left(XS / "state" / intake_mark.NAME)
+        mine = [Path(p).name for p in w.fs.removed if Path(p).name.startswith(name)]
+        assert mine == [f"{name}-wal", f"{name}-shm", name]
 
 
 def test_the_list_names_the_four_groups_with_sizes_and_deletes_nothing() -> None:

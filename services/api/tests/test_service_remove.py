@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 import service_remove  # noqa: E402  (loaded by test_service_commands' sys.path)
 
+from crewhub_loops.domain import intake_mark
 from fake_service_fs import FakeFs
 from test_service_commands import (  # noqa: F401  (fake_tools is an autouse fixture)
     Recorder,
@@ -245,6 +246,33 @@ def test_purge_deletes_only_what_the_inventory_names_and_names_what_it_leaves() 
     assert (
         w.left(XS) and w.left(XC) and w.left(XS / "uploads")
     )  # a folder with something unlisted in it is never removed
+
+
+def test_purge_takes_every_database_file_only_from_a_state_folder_the_install_made() -> None:
+    """The inventory of `World` names crewhub.db alone, as every install before this does."""
+    small = [
+        XS / "state" / f"{name}{tail}"
+        for name in service_remove.DATABASES[1:]
+        for tail in ("", "-wal", "-shm")
+    ] + [XS / "state" / intake_mark.NAME]
+    strange = XS / "state/write-boundary.db.mine"  # not one of the names: never taken
+
+    def world() -> World:
+        w = World()
+        for path in (*small, strange):
+            w.put(path, "x")
+        return w
+
+    w = world()
+    assert w.uninstall("--purge-data") == 0
+    assert not any(w.left(p) for p in small) and w.left(strange) and str(strange) in w.text()
+    kept = world()  # without --purge-data the data stays
+    assert kept.uninstall() == 0 and all(kept.left(p) for p in small)
+    for key, value in (("dirs", str(XS / "state")), ("data", "state/crewhub.db")):
+        w = world()  # a folder it did not make, or a database it did not name
+        w.inv[key].remove(value)
+        w.write_identity()
+        assert w.uninstall("--purge-data") == 0 and all(w.left(p) for p in small), key
 
 
 def test_a_file_that_appears_or_changes_after_the_plan_is_left_and_named_never_deleted() -> None:
