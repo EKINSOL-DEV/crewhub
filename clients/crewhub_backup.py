@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The daily backup of the crewhub SERVICE (CL-536 slice 4). Installed as `XD/bin/crewhub-backup`; run by crewhub-backup.service (timer, 02:30).
 
-No argument from the timer; `crewhub service backup` gives `--by-hand`: somebody who asks for a backup and gets none must hear it. It reads the manifest `XC/service.json` (the uploads flag), makes ONE daily snapshot folder (`service_backup.make_daily`: the online
+No argument from the timer; `crewhub service backup` gives `--by-hand`: somebody who asks for a backup and gets none must hear it. `--uploads-once` (CL-946): this run copies the uploads too, the flag stays as it is. It reads the manifest `XC/service.json` (the uploads flag), makes ONE daily snapshot folder (`service_backup.make_daily`: the online
 SQLite backup, integrity-checked, a SHA256SUMS, the uploads archive only when the flag is on), prunes to the newest 7 `-daily` folders of this database (and 2 of each other one), and records
 the outcome in `XS/backup/last-daily.json` for `crewhub service status`. The SQLite online backup reads a running database.
 
@@ -95,7 +95,7 @@ def unless_busy(releases: Path, remove: Callable[[], Any]) -> Any:
             os.close(fd)
 
 
-def run(home: str | None = None, *, free_bytes: int | None = None, sleep: Callable[[float], None] = time.sleep, by_hand: bool = False) -> int:
+def run(home: str | None = None, *, free_bytes: int | None = None, sleep: Callable[[float], None] = time.sleep, by_hand: bool = False, uploads_once: bool = False) -> int:
     home = home or os.environ.get("HOME", "")
     if not home.startswith("/"):
         print("crewhub-backup: HOME is not an absolute folder", file=sys.stderr)
@@ -121,13 +121,13 @@ def run(home: str | None = None, *, free_bytes: int | None = None, sleep: Callab
     except OSError:
         pass
     try:
-        return _run(xc, xs, releases, late, free_bytes)
+        return _run(xc, xs, releases, late, free_bytes, uploads_once)
     finally:
         if alone is not None:
             os.close(alone)
 
 
-def _run(xc: Path, xs: Path, releases: Path, late: Exception | None, free_bytes: int | None) -> int:
+def _run(xc: Path, xs: Path, releases: Path, late: Exception | None, free_bytes: int | None, uploads_once: bool = False) -> int:
     backup, sock = xs / "backup", xs / "run" / "api.sock"
     at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     before = {"others": (service_backup.read_last(backup) or {}).get("others")}  # a night that fails still says how much room those take: the disk can be full of them
@@ -139,7 +139,7 @@ def _run(xc: Path, xs: Path, releases: Path, late: Exception | None, free_bytes:
     try:
         if late is not None:
             raise late
-        uploads = json.loads((xc / "service.json").read_text()).get("uploads_backup") is True
+        uploads = uploads_once or json.loads((xc / "service.json").read_text()).get("uploads_backup") is True
         folder, schema = service_backup.make_daily(xs)
         new = folder
         same = unless_busy(releases, lambda: service_backup.drop_if_same(new))
@@ -154,7 +154,7 @@ def _run(xc: Path, xs: Path, releases: Path, late: Exception | None, free_bytes:
         later = service_backup.later_daily(backup, new.name)
         others = service_backup.others(backup, name)
         kept = len(service_backup.old_daily(backup, name)) + (len(service_backup.old_uploads(backup)) if uploads else 0)
-        note = "uploads off" if not uploads else (f"uploads {archive.name}" if archive else "uploads unchanged since the last copy")
+        note = "uploads off" if not uploads else (f"uploads {archive.name}" if archive else f"uploads unchanged since the last copy, {json.loads((backup / service_backup.LAST_UPLOADS).read_text())['name']}")
         service_backup.write_last(backup, {"ok": True, "at": at, "name": folder.name, "schema": schema, "uploads": uploads, "pruned": len(removed), "unchanged": same is not None, "kept": kept, "later": later, "others": others})
         print(f"crewhub-backup: ok ({folder.name}{', the database has not changed since' if same else ''}, schema {schema}, {note}, {len(removed)} old removed)")
         if others:
@@ -174,4 +174,4 @@ def _run(xc: Path, xs: Path, releases: Path, late: Exception | None, free_bytes:
 
 
 if __name__ == "__main__":
-    sys.exit(run(by_hand="--by-hand" in sys.argv[1:]))
+    sys.exit(run(by_hand="--by-hand" in sys.argv[1:], uploads_once="--uploads-once" in sys.argv[1:]))

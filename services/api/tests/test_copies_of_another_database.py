@@ -241,6 +241,28 @@ def test_an_archive_gets_its_database_once(tmp_path: Path) -> None:
     assert dict(sb._uploads_births(folder))["uploads-20270101-000000.tar"] is None
 
 
+def test_the_last_copy_of_the_uploads_is_one_of_this_database(tmp_path: Path) -> None:
+    folder = archives(tmp_path, ANEW, [9, 9])  # made before ANEW: of an older one
+    assert sb.uploads_copy(folder) is False
+    late = f"uploads-{START + timedelta(days=20):%Y%m%d-%H%M%S}.tar"
+    (folder / late).write_bytes(b"x")
+    assert (sb.uploads_copy(folder) or ("",))[0] == late
+    (tmp_path / "state/crewhub.db").unlink()
+    assert sb.uploads_copy(folder) is None  # it cannot be known
+
+
+def test_the_same_files_beside_another_database_are_copied_again(tmp_path: Path) -> None:
+    folder = archives(tmp_path, WORK, [])
+    (tmp_path / "uploads").mkdir(exist_ok=True)
+    (tmp_path / "uploads/a.txt").write_text("hello")
+    first = sb.make_uploads(tmp_path, now=START.timestamp() + 5 * 86400)
+    assert first and sb.make_uploads(tmp_path, now=START.timestamp() + 6 * 86400) is None
+    database(tmp_path / "state/crewhub.db", ANEW)  # somebody began anew, with the same files
+    second = sb.make_uploads(tmp_path, now=START.timestamp() + 20 * 86400)
+    assert second and dict(sb._uploads_births(folder)) == {first.name: WORK, second.name: ANEW}
+    assert sb.make_uploads(tmp_path, now=START.timestamp() + 21 * 86400) is None
+
+
 def test_a_night_that_fails_still_says_that_they_take_room(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

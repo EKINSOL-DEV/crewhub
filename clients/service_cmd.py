@@ -1,7 +1,7 @@
 """`crewhub service ...` and `crewhub migrate --adopt` (CL-536 slice 4): the commands of the crewhub SERVICE on Linux (and WSL with systemd) and, from CL-536 slice 7, on macOS under launchd (`Names`, `_launchctl`, the plists of `infra/service/launchd/`; the other commands use the same code through `systemctl()`, which speaks launchctl on Darwin).
 
     crewhub service install [--release-dir DIR] [--port N] [--uploads-backup on|off]
-    crewhub service start | stop | restart | status | logs [-f] | backup [--uploads-backup on|off]
+    crewhub service start | stop | restart | status | logs [-f] | backup [--uploads-backup on|off|once]
     crewhub service update [crewhub-loops-<tag>.tar.gz | --latest]    (a signed tarball with SHA256SUMS and SHA256SUMS.minisig beside it; --latest: fetch the newest release first; no argument: finish an interrupted update)
     crewhub service restore <snapshot folder | crewhub-backup-*.tar | uploads-*.tar>
     crewhub migrate --adopt
@@ -1990,7 +1990,12 @@ def cmd_status(deps: Deps, _args: argparse.Namespace) -> int:
         out.append(f"other backups: {service_backup.others_line(last)}")  # said, never red: somebody can have begun anew
     if last is not None and last.get("ok") is True and last.get("later"):
         out.append(f"backup dates: {last['later']} daily backup(s) have a later date than the last one made, {last.get('name')}: did the clock of this computer go back?")
-    out.append("uploads: daily copy" if manifest.get("uploads_backup") else "uploads: no daily copy")
+    if manifest.get("uploads_backup"):
+        out.append("uploads: daily copy")
+    else:  # CL-946: said, never red: it is a choice
+        copied = service_backup.uploads_copy(backup)
+        copy = f"the last copy of them is {copied[0]}, {_age(copied[1])} old." if isinstance(copied, tuple) else "there is no copy of them." if copied is False else "it is not known whether there is a copy of them."
+        out.append("uploads: no daily copy. The uploaded files are not in the daily backup; " + copy + ADD_UPLOADS)
     for unit in n.jobs:
         if unit in n.jobs[2:] and not _unit_is_ours(lay, unit):  # CL-776: an install made before the lane watch has no such unit: said, not red
             out.append(f"{n.short(unit)}: not installed (an install from before CL-776; the next `crewhub service update` adds it)")
@@ -2034,6 +2039,11 @@ def cmd_status(deps: Deps, _args: argparse.Namespace) -> int:
     return EXIT_RED if red else EXIT_OK
 
 
+ADD_UPLOADS = (
+    " Copy them once, or every day:\n    crewhub service backup --uploads-backup once\n    crewhub service backup --uploads-backup on"
+)
+
+
 def cmd_backup(deps: Deps, args: argparse.Namespace) -> int:
     lay, manifest = _installed(deps)
     if args.list_names:  # CL-662: the names the backup refuses (service_backup.member_name_ok), on the owner's own terminal only: never in a log, a status file or a ticket
@@ -2050,12 +2060,15 @@ def cmd_backup(deps: Deps, args: argparse.Namespace) -> int:
 
     if service_update.running(deps, lay):  # CL-951: the nightly job waits for it; a person gets the answer at once
         raise Refused("an update or restore of crewhub is running: wait until it is done, then make the backup. Nothing was changed")
-    if args.uploads_backup:
+    once = args.uploads_backup == "once"  # CL-946: this backup only; the daily choice stays as it is
+    if args.uploads_backup and not once:
         manifest["uploads_backup"] = args.uploads_backup == "on"
         _write_manifest(lay, manifest)
         deps.out(f"uploads daily copy: {args.uploads_backup}")
-    done = deps.run([str(lay.xd / "bin" / "crewhub-backup"), "--by-hand"], capture_output=True, text=True, timeout=7200, check=False)
+    done = deps.run([str(lay.xd / "bin" / "crewhub-backup"), "--by-hand", *(["--uploads-once"] if once else [])], capture_output=True, text=True, timeout=7200, check=False)
     deps.out((done.stdout or done.stderr).strip())
+    if done.returncode == 0 and not once and not manifest.get("uploads_backup"):
+        deps.out("The uploaded files are NOT in this backup." + ADD_UPLOADS)
     return EXIT_OK if done.returncode == 0 else EXIT_RED
 
 
@@ -2294,8 +2307,8 @@ def build_parser() -> argparse.ArgumentParser:
     service.add_parser("setup-code", help="show a new one-time setup code for the browser's first-run page (on a terminal only)")
     logs = service.add_parser("logs", help="the service's log")
     logs.add_argument("-f", "--follow", action="store_true")
-    back = service.add_parser("backup", help="make the daily backup now; --uploads-backup sets the uploads flag; --list-names lists the uploads file names a backup refuses (terminal only)")
-    back.add_argument("--uploads-backup", choices=("on", "off"))
+    back = service.add_parser("backup", help="make the daily backup now; --uploads-backup on|off says whether the uploaded files are copied every day too, once copies them now only; --list-names lists the uploads file names a backup refuses (terminal only)")
+    back.add_argument("--uploads-backup", choices=("on", "off", "once"))
     back.add_argument("--list-names", action="store_true", help="print the uploads file names that a restore could not put back, escaped, one per line (nothing is backed up)")
     who = service.add_parser("owner", help="name the first owner of an install that has none (an enabled admin, with their password; the service stopped)")
     who.add_argument("id")

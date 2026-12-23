@@ -10,6 +10,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import socket
 import sqlite3
@@ -251,13 +252,9 @@ def test_install_lifecycle_and_status(tmp_path: Path) -> None:
     # status: red for a stopped unit, a foreign server, another release, a failed backup, a failed job
     shown: list[str] = []
     run.when("is-active", service_cmd.SERVER, out="active\n")
-    assert (
-        service_cmd.main(
-            ["service", "status"], deps_for(home, run, health=lambda _p: good, out=shown.append)
-        )
-        == 0
-        and "uploads: no daily copy" in shown
-    )
+    assert service_cmd.main(
+        ["service", "status"], deps_for(home, run, health=lambda _p: good, out=shown.append)
+    ) == 0 and any(line.startswith("uploads: no daily copy") for line in shown)
     for body, text in (
         ({**good, "installId": "x"}, "another server answers"),
         ({**good, "releaseId": "old"}, "answering release"),
@@ -1462,6 +1459,58 @@ def test_daily_backup_in_prods_manual_shape_and_the_uploads_copy(tmp_path: Path)
     (xs / "uploads" / "c.txt").write_text("y")
     with pytest.raises(service_backup.BackupFailed, match="twice"):
         service_backup.make_uploads(xs, now=1_700_999_999, free_bytes=1)
+
+
+@pytest.mark.parametrize(("choice", "daily"), [("once", False), ("on", True), (None, False)])
+def test_a_backup_by_hand_says_when_the_uploads_are_not_in_it(
+    tmp_path: Path, choice: str | None, daily: bool
+) -> None:
+    home, run, _deps, lay, _manifest = install(tmp_path)
+    shown: list[str] = []
+    given = ["--uploads-backup", choice] if choice else []
+    deps = deps_for(home, run, out=shown.append)
+    assert service_cmd.main(["service", "backup", *given], deps) == 0
+    called = [c for c in run.calls if "crewhub-backup" in c[0]][-1][1:]
+    assert called == ["--by-hand", *(["--uploads-once"] if choice == "once" else [])]
+    assert json.loads((lay.xc / "service.json").read_text())["uploads_backup"] is daily
+    said = [line for line in shown if "NOT in this backup" in line]
+    assert len(said) == (choice is None)
+    assert not said or "--uploads-backup once" in said[0]
+
+
+def test_status_says_how_old_the_last_copy_of_the_uploads_is(tmp_path: Path) -> None:
+    home, run, _deps, lay, _manifest = install(tmp_path)
+    make_db(lay.xs / "state" / "crewhub.db")  # of the last day of 2019
+    (lay.xs / "backup" / "uploads-20191201-023000.tar").write_text("")  # of another database
+
+    def said() -> str:
+        shown: list[str] = []
+        service_cmd.main(["service", "status"], deps_for(home, run, out=shown.append))
+        return next(line for line in shown if line.startswith("uploads:"))
+
+    assert "there is no copy of them." in said()
+    (lay.xs / "backup" / "uploads-20200101-023000.tar").write_text("")
+    assert "the last copy of them is uploads-20200101-023000.tar, " in said() and " d old" in said()
+    (lay.xs / "state" / "crewhub.db").write_bytes(b"not a database")
+    assert "it is not known whether there is a copy of them." in said()
+
+
+def test_the_uploads_are_copied_once_without_the_daily_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    daily, xs, names = nightly(tmp_path, monkeypatch, count=0)
+    manifest = tmp_path / ".config" / "crewhub-loops" / "service.json"
+    manifest.write_text('{"uploads_backup": false}')
+    (xs / "uploads").mkdir()
+    (xs / "uploads" / "a.txt").write_text("hello")
+    assert daily.run(str(tmp_path)) == 0 and names()[1] == 0
+    assert daily.run(str(tmp_path), uploads_once=True) == 0 and names()[1] == 1
+    capsys.readouterr()
+    assert daily.run(str(tmp_path), uploads_once=True) == 0 and names()[1] == 1
+    kept = next(n for n in os.listdir(xs / "backup") if re.fullmatch(r"uploads-.*\.tar", n))
+    assert f"unchanged since the last copy, {kept}" in capsys.readouterr().out
+    assert daily.run(str(tmp_path)) == 0 and names()[1] == 1
+    assert manifest.read_text() == '{"uploads_backup": false}'
 
 
 def test_the_daily_script_records_every_failure(tmp_path: Path) -> None:

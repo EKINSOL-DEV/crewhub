@@ -468,7 +468,9 @@ def make_uploads(xs: Path, *, now: float | None = None, free_bytes: int | None =
     last = _read_json_file(backup / LAST_UPLOADS)
     if ours and last is not None and _written_births(backup) is None:
         _write_last_uploads(backup, {**last, "born": births})
-    if last is not None and last.get("listing") == listing and (backup / str(last.get("name", ""))).is_file():
+    copied = str((last or {}).get("name", ""))
+    of_another = ours and births.get(copied, ours) != ours  # the same files, but `copied` goes with its own database and can be cleaned up with it
+    if last is not None and last.get("listing") == listing and (backup / copied).is_file() and not of_another:
         return None
     free = shutil.disk_usage(backup).free if free_bytes is None else free_bytes
     if free < 2 * total + (1 << 20):
@@ -724,3 +726,15 @@ def latest_daily(backup: Path) -> tuple[str, float] | None:
     assert m is not None
     made = calendar.timegm(time.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M%S"))  # the stamp is UTC
     return names[-1], max(0.0, time.time() - made)
+
+
+def uploads_copy(backup: Path) -> tuple[str, float] | bool | None:
+    """For the status: (name, seconds since it was made) of the newest uploads archive of the database of NOW; False: there is none; None: that cannot be known. One of another database holds the
+    files of that one, so it is never named here."""
+    ours, copies = _born_now(backup), _uploads_births(backup)
+    names = [name for name, birth in copies if ours and birth == ours]
+    try:
+        made = calendar.timegm(time.strptime(names[-1][8:23], "%Y%m%d-%H%M%S"))
+        return names[-1], max(0.0, time.time() - made)
+    except (IndexError, ValueError):
+        return False if not copies or (ours and all(birth for _, birth in copies)) else None

@@ -16,7 +16,7 @@ This guide does not cover how releases are made. To run a checkout locally, see 
 crewhub service install [--release-dir DIR] [--port N] [--uploads-backup on|off]   # from the verified, extracted signed archive
 crewhub service start | stop | restart | status | logs [-f]
 crewhub service setup-code                              # a new one-time setup code for the browser's first-run page (on a terminal only)
-crewhub service backup [--uploads-backup on|off]                                    # make the daily backup now / set the uploads flag
+crewhub service backup [--uploads-backup on|off|once]                               # make the daily backup now; the uploaded files too: every day (on), or only now (once)
 crewhub service backup --list-names                                              # list the uploads file names a backup refuses (own terminal only, escaped)
 crewhub service update crewhub-loops-<tag>.tar.gz      # to a newer release, from a SIGNED tarball (SHA256SUMS and SHA256SUMS.minisig beside it)
 crewhub service update crewhub-loops-<tag>.tar.gz --leave-out PLUGIN   # go on without a plugin that is not in the new release
@@ -35,7 +35,7 @@ A failed start leaves the installation in place. Check `~/.local/bin/crewhub ser
 `~/.local/bin/crewhub service logs` before retrying.
 
 `status` shows what runs, the release and install id, the ports (main 8420, sharing 8421), the data folder, who owns the database, the last backup and its age,
-and `uploads: no daily copy` when the uploads copy is off. It exits 1 and prints `RED:` lines when something is wrong.
+and `uploads: no daily copy` when the uploads copy is off, with the newest copy of the uploaded files and the commands that make one. It exits 1 and prints `RED:` lines when something is wrong.
 It also has one `team probe:` line (CL-736) after the two watch jobs. The line never guesses: `ran well, last run at <time>` needs a successful run with a real time (a Mac has no run time and says the last exit and the number of runs),
 `never ran yet` needs the manager to report no run (an empty or `n/a` time on Linux; a loaded agent with 0 runs on a Mac), `FAILED at <time>, exit 1 (it could not read herdr or the API refused: run crewhub service logs)` needs a failed run
 that the manager reported with its exit status (exit 2: its configuration is bad), and `running now` a run in progress. Anything else is `unknown (<a short reason>)`: the manager did not answer or raised an error, a field was missing or not
@@ -73,7 +73,7 @@ tool `crewhub-users` sets roles without a password.
 
 The daily backup (02:30, `crewhub-backup.timer`) writes `~/.local/state/crewhub-loops/backup/state-<date>-<time>-daily/` with `crewhub.db` and a `SHA256SUMS`,
 the same shape as the manual snapshots of the production machine, and keeps the newest 7 of this database. With `--uploads-backup on` it also writes
-`uploads-<date>-<time>.tar` (not when the uploads folder is unchanged; never below twice the space; the newest 3 of this database kept).
+`uploads-<date>-<time>.tar` (`--uploads-backup once`: only this time; not when the uploads folder is unchanged; never below twice the space; the newest 3 of this database kept).
 **Copies of another database stay.** Every copy says when its database was made. When crewhub runs with a database that was made anew, the newest two backups of each other database stay (older ones go one by one, as new backups come), and the
 newest two uploads files that were made beside it. `status` and the log say from the first night how many there are and how much room they take. Is your work gone? Then put the backup that is named there back.
 Did you begin anew yourself? Then remove them when you no longer need them: crewhub does not do that. A backup that cannot be read is never removed. When your uploads folder is suddenly less than half as big,
@@ -288,7 +288,9 @@ The archive of an update has the name of the version you updated **to**, and hol
 
 ### Putting the daily backup back
 
-The daily backup is a folder with the database and, with `--uploads-backup on`, a file with the uploads.
+The daily backup is a folder with the database. **The uploaded files are not in it.** They are in a file of their own, `uploads-DATE-TIME.tar`,
+and only when you asked for it: every day with `crewhub service backup --uploads-backup on`, or now only with `crewhub service backup --uploads-backup once`.
+Take the file with the date and about the time of your database backup. With a daily copy, no new file is made when nothing in the uploads changed: then take the newest one before it.
 
 Fill in the times of the backup you want. While crewhub is stopped, no backup is removed.
 
