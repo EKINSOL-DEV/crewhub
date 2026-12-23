@@ -1,13 +1,14 @@
-/* Live updates (PLAN §9): follows /api/events/stream and invalidates the queries an event touches. While the
-   stream is not live (T7 not deployed, 404/401, network down) it polls every 30 s instead, without any toast. */
-import { useQueryClient, type InvalidateQueryFilters, type QueryClient, type QueryKey } from "@tanstack/react-query";
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+/* Live updates (PLAN §9). Network failures fall back to polling. A stream limit
+   pauses broad refreshes until one successful connection catches the page up. */
+import { useQueryClient, type InvalidateQueryFilters, type QueryKey } from "@tanstack/react-query";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { followStream, STREAM_URL, type StreamControl, type StreamStatus } from "../api/stream";
 import { onboardingKey, tutorialKey, deployKeys, activityKeys, archiveKeys, boardKeys, dmKeys, featureKeys, featureStateKeys, healthKeys, keys, labelKeys, milestoneKeys, miscKeys, agentKeys, projectExtraKeys, projectKeys, releaseKeys, repoKeys, reportKeys, ticketKeys, ticketListKeys, waitingKeys } from "../api/keys";
 import { ticketKeyQuery } from "../api/ticketKeys";
 import type { Envelope } from "../api/types";
 import { goTo } from "./nav";
-import { inApp } from "./appBridge";
+import { inApp, subscribeApp } from "./appBridge";
+import { manageQueryFocus } from "./queryFocus";
 import { browserEnv, chooseEnv, createCoordinator, createNotifier, desktopEnv, tabInBackground } from "./notifier";
 import { useSession } from "./session";
 
@@ -111,25 +112,36 @@ const POLLED: QueryKey[] = [featureStateKeys.all, dmKeys.messagesAll, dmKeys.thr
 export const WATCHDOG_POLL_MS = 60_000;
 
 const LiveContext = createContext<StreamStatus>("polling");
+const RetryContext = createContext<() => void>(() => {});
 
-/* "live" while the stream delivers, "polling" otherwise. */
 export const useLiveStatus = () => useContext(LiveContext);
+export const useRetryStream = () => useContext(RetryContext);
 
 export function EventsProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
   const { status, principal } = useSession();
   const [live, setLive] = useState<StreamStatus>("polling");
+  const control = useRef<StreamControl | undefined>(undefined);
+  const retry = useCallback(() => control.current?.retry(), []);
   /* CL-853 S3: a restricted person reaches no stream (the server refuses it): none is opened, and nothing polls. */
   const authed = status === "authed" && !principal?.restricted;
 
   useEffect(() => {
     if (!authed) return;
     const ctl = new AbortController();
+    const restoreFocus = manageQueryFocus();
     let current: StreamStatus = "polling";
+    let parked = false;
+    let catchUp = false;
+    let stream: StreamControl | undefined;
     const pending = new Map<string, QueryKey>();
     let flushTimer: ReturnType<typeof setTimeout> | undefined;
     const flush = () => {
       flushTimer = undefined;
+      if (document.hidden || current === "limited") {
+        catchUp = true;
+        return;
+      }
       for (const queryKey of pending.values()) void qc.invalidateQueries(filterFor(queryKey));
       pending.clear();
     };
@@ -139,34 +151,53 @@ export function EventsProvider({ children }: { children: ReactNode }) {
       flushTimer ??= setTimeout(flush, DEBOUNCE_MS);
     };
     /* Only people have notifications (`notify=1`); the server marks the events, the notifier decides to show one. */
-    const coordinator = createCoordinator({ focused: () => !tabInBackground() });
+    const coordinator = createCoordinator({
+      focused: () => !tabInBackground(),
+      visible: () => inApp() || !document.hidden,
+      onStream(active) {
+        parked = !active;
+        if (parked) catchUp = true;
+        stream?.setPaused(parked);
+      },
+    });
+    const unsubscribe = subscribeApp(coordinator.announceFocus);
     const openTicket = (key: string) => goTo(`/t/${encodeURIComponent(key)}`);
     /* In the desktop app (it announces itself) the app posts them; in a browser the browser does. */
     const notifier = createNotifier(chooseEnv(browserEnv(openTicket, coordinator), desktopEnv(openTicket), inApp));
-    const poll = setInterval(() => current !== "live" && !document.hidden && invalidateAll(qc), POLL_MS);
-    const watchdogPoll = setInterval(() => !document.hidden && void qc.invalidateQueries({ queryKey: healthKeys.watchdog }), WATCHDOG_POLL_MS);
+    const refresh = () => {
+      catchUp = document.hidden || current === "limited";
+      if (!catchUp) queue(POLLED);
+    };
+    const foreground = () => !document.hidden && (document.hasFocus() || inApp());
+    const poll = setInterval(() => current === "polling" && foreground() && refresh(), POLL_MS);
+    const watchdogPoll = setInterval(() => current !== "limited" && foreground() && void qc.invalidateQueries({ queryKey: healthKeys.watchdog }), WATCHDOG_POLL_MS);
     /* Back from a background tab: catch up, but only after a real absence. Tab visibility also flickers for a
        moment at start-up and under load, and a refetch then can land on top of a fresh mutation result. */
-    let hiddenAt = 0;
-    let stream: StreamControl | undefined;
+    let hiddenAt = document.hidden ? Date.now() : null;
     /* CL-488: iOS freezes a home-screen web app in the background. The stream is dead but the idle timer was frozen too, so the
        status says "live" for up to 45 s after the return. Whatever the status says, a real absence (or a last byte older than
        the idle limit by the wall clock) drops the stream, reconnects from the last seq and refetches what is on the screen. */
     const resume = (persisted: boolean) => {
-      const away = hiddenAt && Date.now() - hiddenAt >= RETURN_REFETCH_MS;
+      const away = hiddenAt !== null && Date.now() - hiddenAt >= RETURN_REFETCH_MS;
+      coordinator.announceFocus();
+      if (current === "limited" || parked) return;
       const stale = stream?.reconnectIfStale() ?? false;
-      if (!away && !persisted) return; // a flicker: a stale stream was reconnected above and replays what it missed, nothing is refetched
+      if (!away && !persisted) {
+        if (catchUp && current === "live" && !stale) refresh();
+        return;
+      }
+      catchUp = true;
       if (!stale) stream?.reconnect();
-      invalidateAll(qc);
     };
     const onVisible = () => {
       if (document.hidden) {
         hiddenAt = Date.now();
+        coordinator.announceFocus();
         return;
       }
       notifier.clear();
       resume(false);
-      hiddenAt = 0;
+      hiddenAt = null;
     };
     document.addEventListener("visibilitychange", onVisible);
     const onPageShow = (e: PageTransitionEvent) => {
@@ -178,6 +209,7 @@ export function EventsProvider({ children }: { children: ReactNode }) {
       coordinator.announceFocus();
     };
     window.addEventListener("focus", onFocus);
+    window.addEventListener("blur", coordinator.announceFocus);
     void followStream({
       signal: ctl.signal,
       url: `${STREAM_URL}?notify=1`,
@@ -188,28 +220,39 @@ export function EventsProvider({ children }: { children: ReactNode }) {
       onStatus: (s) => {
         current = s;
         setLive(s);
+        coordinator.setLive(s === "live");
+        if (s === "limited") catchUp = true;
+        if (s === "live" && catchUp) refresh();
       },
-      onResync: () => invalidateAll(qc),
+      onResync: refresh,
       /* CL-853 S3: a 403 on the stream is a person marked restricted since: reload /me, and the shell shows the restricted page */
       onForbidden: () => void qc.invalidateQueries({ queryKey: keys.me }),
-      onControl: (c) => (stream = c),
+      onControl: (c) => {
+        stream = control.current = c;
+        stream.setPaused(parked);
+      },
     });
     return () => {
       ctl.abort();
+      setLive("polling");
+      control.current = undefined;
+      restoreFocus();
+      unsubscribe();
       clearInterval(poll);
       clearInterval(watchdogPoll);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("pageshow", onPageShow);
       window.removeEventListener("focus", onFocus);
+      window.removeEventListener("blur", coordinator.announceFocus);
       coordinator.close();
       notifier.clear();
       clearTimeout(flushTimer);
     };
-  }, [authed, qc]);
+  }, [authed, principal?.id, qc]);
 
-  return <LiveContext.Provider value={authed ? live : "polling"}>{children}</LiveContext.Provider>;
-}
-
-function invalidateAll(qc: QueryClient) {
-  for (const queryKey of POLLED) void qc.invalidateQueries({ queryKey });
+  return (
+    <LiveContext.Provider value={authed ? live : "polling"}>
+      <RetryContext.Provider value={retry}>{children}</RetryContext.Provider>
+    </LiveContext.Provider>
+  );
 }

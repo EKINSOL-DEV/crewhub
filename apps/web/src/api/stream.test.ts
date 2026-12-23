@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { followStream, reconnectDelay, RECONNECT_MIN_MS, type StreamControl } from "./stream";
 
 const line = (seq: number) => `${JSON.stringify({ v: 1, type: "heartbeat", seq })}\n`;
@@ -71,9 +71,33 @@ describe("the sealed cursor (CL-406)", () => {
     expect(urls[2]).toBe(`/api/events/stream?cursor=${TOKEN}`);
     expect(urls.slice(3)).toEqual(["RESYNC", "/api/events/stream"]); // cursor_expired: resync, then live without a cursor
   });
+
+  it("waits progressively for a slot, keeps the cursor and resets only after receiving data", async () => {
+    const ctl = new AbortController();
+    const urls: string[] = [];
+    const waits: number[] = [];
+    const states: string[] = [];
+    const refused = () => new Response(null, { status: 429, headers: { "Retry-After": "5" } });
+    const responses = [
+      body(beat(3, TOKEN)), refused(), refused(), body(""), refused(), refused(), refused(),
+      body(event(5)), refused(), new Response(null, { status: 410 }), new Response(null, { status: 403 }),
+    ];
+    await followStream({
+      signal: ctl.signal, onEvent: () => {}, random: () => 0,
+      onStatus: (s) => states.push(s), onResync: () => states.push("resync"), onForbidden: () => states.push("forbidden"),
+      fetchFn: async (url) => { urls.push(String(url)); return responses.shift()!; },
+      sleep: async (ms) => { waits.push(ms); if (!responses.length) ctl.abort(); },
+    });
+    expect(waits).toEqual([1_500, 15_000, 30_000, 60_000, 120_000, 180_000, 180_000, 1_500, 15_000, 120_000]);
+    expect(states).toEqual(["live", "limited", "live", "limited", "polling", "resync", "forbidden", "polling"]);
+    expect(urls.slice(1, 8)).toEqual(Array(7).fill(`/api/events/stream?cursor=${TOKEN}`));
+    expect(urls.slice(-3)).toEqual(["/api/events/stream?after=5", "/api/events/stream?after=5", "/api/events/stream"]);
+  });
 });
 
 describe("coming back from the background (CL-488)", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
   const beat = (seq: number) => `${JSON.stringify({ v: 1, type: "heartbeat", seq, ts: "t" })}\n`;
 
   /* A fake server: each connect gets one heartbeat, then the stream stays open (a frozen app never sees it die). */
@@ -100,7 +124,7 @@ describe("coming back from the background (CL-488)", () => {
       sleep: async () => { throw new Error("a kicked stream must not back off"); }, random: () => 0,
       onControl: (c) => (control = c),
     });
-    const settle = () => new Promise((r) => setTimeout(r, 0));
+    const settle = () => vi.advanceTimersByTimeAsync(0);
     return { urls, statuses, done, settle, tick: (ms: number) => (clock += ms), get control() { return control; }, ctl };
   }
 
@@ -112,6 +136,12 @@ describe("coming back from the background (CL-488)", () => {
     await h.settle();
     expect(h.urls[1]).toBe("/api/events/stream?after=1");
     expect(h.statuses).toEqual(["live", "polling", "live"]); // not "live" while the replacement connects
+    h.control.setPaused(true);
+    await h.settle();
+    expect(h.urls).toHaveLength(2);
+    h.control.setPaused(false);
+    await h.settle();
+    expect(h.urls[2]).toBe("/api/events/stream?after=2");
     h.ctl.abort();
     await h.done;
   });
