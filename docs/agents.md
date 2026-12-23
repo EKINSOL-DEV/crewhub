@@ -396,7 +396,8 @@ crewhub ticket label AP-3 remove awaiting-deploy
 
 - **Stalled.** An In progress ticket is marked stalled when nobody attends it and nothing has happened on it
   (status, comments, progress, links, attachments) for a while. That is the cue to continue, or to say who must act
-  (`ticket wait`), or to mark it awaiting deploy. Progress lines and comments end the stall.
+  (`ticket wait`), or, in a project with Deploy on, to mark it awaiting deploy (without Deploy the label does not
+  silence the watchdog). Progress lines and comments end the stall.
 
 ### Blocked tickets
 

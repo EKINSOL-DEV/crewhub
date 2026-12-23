@@ -28,7 +28,7 @@ from crewhub_loops.domain import delivery_wait, nudge_policy, nudge_switch, plug
 from crewhub_loops.domain.common import NOT_DELIVERED, Reader, create_deliveries, load_party
 from crewhub_loops.domain.coordinator import coordinator_id
 from crewhub_loops.domain.deliveries import notify, notify_coordinator
-from crewhub_loops.domain.features import WATCHDOG_NUDGE
+from crewhub_loops.domain.features import DEPLOY, REGISTRY, WATCHDOG_NUDGE, feature_enabled
 from crewhub_loops.domain.progress import (
     key_pattern,
     snapshot_is_fresh,
@@ -306,6 +306,9 @@ _HELD_FAMILY = (
     "t.parent_id IS NOT NULL AND EXISTS (SELECT 1 FROM tickets pr WHERE pr.id = t.parent_id"
     " AND pr.held_at IS NOT NULL)"
 )
+# The label says "waiting for the deploy" only where the project has Deploy on; elsewhere nobody
+# rolls the ticket out from here, so it stays watched.
+_DEPLOY_ON = "t.project_id IN (SELECT value FROM json_each(:deploying))"
 _EXCLUSION_CASE = """CASE
     WHEN t.status != 'in_progress' THEN 'not_in_progress'
     WHEN t.archived_at IS NOT NULL THEN 'archived'
@@ -321,7 +324,8 @@ _EXCLUSION_CASE = """CASE
     WHEN {BLOCKED_ENDORSED} AND t.id NOT IN (SELECT value FROM json_each(:unhealthy))
         THEN 'blocked_by'
     WHEN EXISTS (SELECT 1 FROM ticket_labels tl JOIN labels l ON l.id = tl.label_id
-                 WHERE tl.ticket_id = t.id AND l.id = 'lb_awaiting_deploy') THEN 'awaiting_deploy'
+                 WHERE tl.ticket_id = t.id AND l.id = 'lb_awaiting_deploy')
+        AND {DEPLOY_ON} THEN 'awaiting_deploy'
     WHEN {SMOKE_LABELLED} THEN 'smoke'
     WHEN t.parent_id IS NOT NULL AND {ROOT_SMOKE} THEN 'smoke'
     WHEN {HELD_FAMILY} THEN 'held'
@@ -332,7 +336,60 @@ _EXCLUSION_CASE = (
     .replace("{SMOKE_LABELLED}", _SMOKE_LABELLED)
     .replace("{ROOT_SMOKE}", _ROOT_SMOKE)
     .replace("{HELD_FAMILY}", _HELD_FAMILY)
+    .replace("{DEPLOY_ON}", _DEPLOY_ON)
 )
+
+# in `meta`: the first tick with that rule, and the last one while Deploy was on by default
+LABEL_WATCHED_SINCE = "watchdog_label_watched_since"
+DEPLOY_DEFAULT_ON = "watchdog_deploy_default_on"
+
+
+def _deploying(reader: Reader) -> str:
+    """The projects with Deploy on, asked as the button asks it (the default included), as JSON.
+    Only those with a labelled ticket In progress: for no other project does it matter."""
+    found = reader.query(
+        "SELECT DISTINCT t.project_id FROM tickets t JOIN ticket_labels tl ON tl.ticket_id = t.id"
+        " WHERE t.status = 'in_progress' AND tl.label_id = 'lb_awaiting_deploy'"
+    )
+    ids = [str(r["project_id"]) for r in found]
+    return json.dumps([i for i in ids if feature_enabled(reader, i, DEPLOY)])
+
+
+def _watched_again(tx: Tx, ids: Iterable[str], now: datetime) -> dict[str, datetime]:
+    """The tickets of `ids` with the label in a project without Deploy, and since when they are
+    watched: the first tick that watched them at all, or the moment Deploy was switched off. What
+    was quiet before that was never watched, so it does not count and nothing is told at once."""
+    tx.execute(
+        "INSERT OR IGNORE INTO meta (key, value, updated_at) VALUES (?, ?, ?)",
+        (LABEL_WATCHED_SINCE, to_iso(now), to_iso(now)),
+    )
+    if REGISTRY[DEPLOY].default:
+        tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value, updated_at) VALUES (?, ?, ?)",
+            (DEPLOY_DEFAULT_ON, to_iso(now), to_iso(now)),
+        )
+    moments = {
+        str(r["key"]): parse_iso(str(r["value"]))
+        for r in tx.query(
+            "SELECT key, value FROM meta WHERE key IN (?, ?)",
+            (LABEL_WATCHED_SINCE, DEPLOY_DEFAULT_ON),
+        )
+    }
+    first = moments[LABEL_WATCHED_SINCE]
+    no_row = max(moments.values())  # no switch of its own: off since the default is off
+    out: dict[str, datetime] = {}
+    for chunk in _chunks(ids):
+        for r in tx.query(
+            "SELECT t.id, (SELECT f.updated_at FROM project_features f"  # noqa: S608
+            " WHERE f.project_id = t.project_id AND f.key = :deploy) AS off_since"
+            " FROM tickets t JOIN ticket_labels tl ON tl.ticket_id = t.id"
+            " WHERE t.id IN (SELECT value FROM json_each(:ids))"
+            f" AND tl.label_id = 'lb_awaiting_deploy' AND NOT {_DEPLOY_ON}",
+            {"deploy": DEPLOY, "ids": chunk, "deploying": _deploying(tx)},
+        ):
+            off = _opt(r["off_since"])
+            out[str(r["id"])] = no_row if off is None else max(first, off)
+    return out
 
 
 MAX_CHAIN = 12  # hops down a chain of blockers the health check looks (never the whole graph)
@@ -428,14 +485,19 @@ def exclusions(
         if unhealthy is not None
         else unhealthy_blocked(reader, at, cfg or WatchdogConfig(), wanted)
     )
-    marked = json.dumps(sorted(health))
+    marked, deploying = json.dumps(sorted(health)), _deploying(reader)
     out: dict[str, str | None] = {}
     for chunk in _chunks(wanted):
         for r in reader.query(
             f"SELECT t.id, {_EXCLUSION_CASE} AS reason FROM tickets t"  # noqa: S608
             " JOIN projects p ON p.id = t.project_id"
             " WHERE t.id IN (SELECT value FROM json_each(:ids))",
-            {"ids": chunk, "park_now": to_iso(at), "unhealthy": marked},
+            {
+                "ids": chunk,
+                "park_now": to_iso(at),
+                "unhealthy": marked,
+                "deploying": deploying,
+            },
         ):
             out[str(r["id"])] = None if r["reason"] is None else str(r["reason"])
     return out
@@ -466,7 +528,12 @@ def candidates(
         f" WHERE t.status = 'in_progress' AND {_EXCLUSION_CASE} IS NULL"
         " ORDER BY w.observed_at IS NOT NULL, w.observed_at, t.status_changed_at, t.id"
         " LIMIT :limit",
-        {"limit": limit, "park_now": to_iso(at), "unhealthy": json.dumps(sorted(health))},
+        {
+            "limit": limit,
+            "park_now": to_iso(at),
+            "unhealthy": json.dumps(sorted(health)),
+            "deploying": _deploying(reader),
+        },
     )
 
 
@@ -1274,6 +1341,7 @@ def _tick(
     watch = _rows_by_id(tx, "ticket_watch", "ticket_id", ids)
     excluded = exclusions(tx, ids, now=now, cfg=cfg, unhealthy=health)
     activity = last_activity_many(tx, ids)
+    again = _watched_again(tx, ids, now)
     leads = {str(t["assignee_id"]) for t in tickets.values() if t["assignee_id"] is not None}
     # CL-111 S3: a parent is attended while the lane of a lead that holds one of its In-progress
     # subtasks attends that subtask; their leads are observed too.
@@ -1344,8 +1412,16 @@ def _tick(
             )
         if group is not None and v.kind == "attended" and _keyless_only(group, str(t["key"])):
             result.suppressed_keyless += 1
+        before = _opt(None if w is None else w["unattended_since"])
+        start = again.get(ticket_id)
+        if start is not None:
+            activity[ticket_id] = max(activity[ticket_id], start)
+            before = None if before is not None and before < start else before
+            fresh = now - start < timedelta(minutes=cfg.quiet_min)
+            if fresh and v.kind == "attention" and (w is None or w["state"] is None):
+                v = Verdict("attended")  # its lane may have waited long before: not on sight
         since = next_unattended_since(
-            _opt(None if w is None else w["unattended_since"]),
+            before,
             prev_session=None if w is None else w["observed_session"],
             prev_pane=None if w is None else w["observed_pane"],
             prev_assignee=None if w is None else w["observed_assignee"],
