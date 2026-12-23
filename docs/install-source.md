@@ -298,7 +298,8 @@ aside=set-aside-$(date +%Y%m%d-%H%M%S)
 Your database of today is not removed: it moves to `data/state/set-aside-<time>/`. The newer version
 needs it when you come back to it. If that folder cannot be made, nothing is moved. **If this stops
 halfway, do not start CrewHub and do not give these commands again: move the files in
-`set-aside-<time>` back first.**
+`set-aside-<time>` back first.** Keys, accounts and roles that you ended after the copy was made work
+again too: see [putting a backup back](#putting-a-backup-back).
 
 The message also lists the copies with their times, and gives this command. Take the **oldest copy
 that was made after you last used the version you go back to**. After a good start the copies are
@@ -404,7 +405,9 @@ replace `COMMIT` and `COPY.db` by your own. Do the steps in this order:
 
    The database of today moves to `data/state/set-aside-<time>/` and is not removed. If that folder
    cannot be made, nothing is moved. **If this stops halfway, do not start CrewHub and do not
-   give these commands again: move the files in `set-aside-<time>` back first.**
+   give these commands again: move the files in `set-aside-<time>` back first.** Keys, accounts and
+   roles that you ended after the copy was made work again too: see
+   [putting a backup back](#putting-a-backup-back).
 
 6. Start CrewHub: `~/.local/share/crewhub-source/crewhub start`, in a terminal that stays
    open, or with the service `~/.local/share/crewhub-source/crewhub service start`.
@@ -445,6 +448,10 @@ Copying only `crewhub.db` while the server is running is not a safe backup.
 
 Stop the server first. Move the current `data/` folder aside instead of deleting it, and put the whole
 `data/` folder of the backup in its place. Use the source version that belongs to it.
+
+A backup knows nothing of what happened after it was made. Keys, accounts and roles that you ended since then work again after a restore: end them again before you let anybody back in. Only the database you have now knows which ones, so keep it, even when it looks broken. If crewhub still starts, first write down which ones you ended: Settings shows ended keys and switched-off accounts. For roles and agents, write down who and what there is now. After the restore, whatever is there but not on your list was ended or removed later: end it again. A key or an account made after the backup is gone, so make it again.
+
+After you put a backup back, the database you had is `state/crewhub.db` in the `data` folder you moved aside: keep that whole folder.
 
 **Do you use Intake? After putting a backup back, do these steps in this order:**
 
