@@ -2711,7 +2711,7 @@ export interface IntakeOwnOut {
   unreadable: string[]
 }
 
-/** `needs_other`: this reader sent the request, or named or proposed its classes once, so somebody else accepts it. `kept`: classes named here whose check is stricter than today's rule. `nobody`: what the request waits for, nobody here can do. `nobody_after`: once this reader names classes, nobody is left who could accept it with a sensitive one. */
+/** `needs_other`: this reader sent the request, or named or proposed its classes once, so somebody else accepts it. `kept`: classes named here whose check is stricter than today's rule. `nobody`: what the request waits for, nobody here can do. `nobody_after`: once this reader names classes, nobody is left who could accept it with a sensitive one. `erase_only`: the reader is a project admin and no triager; everything about the judging of it is empty. */
 export interface IntakeTriageOut {
   request: IntakeRequestOut
   scope: IntakeScopeRequest
@@ -2730,10 +2730,11 @@ export interface IntakeTriageOut {
   answer: IntakeAnswerOut | null
   notes: IntakeMessageOut[]
   waitingModeration: number[]
-  leadState: 'waiting' | 'no_lead' | 'unanswered' | 'lead_failed' | 'clarify' | 'escalated' | 'asked' | 'review' | 'closed'
+  leadState: 'waiting' | 'no_lead' | 'unanswered' | 'lead_failed' | 'clarify' | 'escalated' | 'asked' | 'review' | 'closed' | null
   answered: boolean
   evidence: IntakeEvidenceOut[]
   erase: IntakeEraseAtOut | null
+  eraseOnly: boolean
 }
 
 /** A request that cannot be read, for somebody who may erase it. `erase`: null when nothing is left to erase. `ticket`: it became a ticket, which has a copy of its own. */

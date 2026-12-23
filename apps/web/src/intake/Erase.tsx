@@ -50,14 +50,14 @@ function problem(error: unknown): string {
   return error.status === 503 ? "intake.erase.waits" : error.status >= 500 ? "intake.erase.unsure" : "intake.erase.failed";
 }
 
-type Props = { at: IntakeTriageOut["erase"]; files: IntakeFileOut[]; ticket: string | null; erased: boolean; link?: boolean };
+type Props = { at: IntakeTriageOut["erase"]; files: IntakeFileOut[]; ticket: string | null; erased: boolean; link?: boolean; narrow?: boolean };
 
-/** `ticket`: the key of the ticket it became, which has a copy that stays. `erased`: every word that was read here is gone already. */
+/** `ticket`: the key of the ticket it became, which has a copy that stays. `erased`: every word that was read here is gone already. `narrow`: this reader does not see everything that goes. */
 export function Erase({ at, ...rest }: Props) {
   return at && !(rest.erased && !at.files) ? <EraseForm at={at} {...rest} /> : null;
 }
 
-function EraseForm({ at, files, ticket, erased, link = true }: Props & { at: NonNullable<Props["at"]> }) {
+function EraseForm({ at, files, ticket, erased, link = true, narrow = false }: Props & { at: NonNullable<Props["at"]> }) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
   const [also, setAlso] = useState(false);
@@ -82,6 +82,7 @@ function EraseForm({ at, files, ticket, erased, link = true }: Props & { at: Non
       </div>}
       <h3>{t("intake.erase.text")}</h3>
       <p>{t("intake.erase.goes")}</p>
+      {narrow && <p>{t("intake.erase.unseen")}</p>}
       <p>{t("intake.erase.stays")}</p>
       {ticket && <p><strong>{t("intake.erase.ticket", { key: ticket })}</strong>{link && <> <a href={`/t/${ticket}`}>{t("intake.erase.look", { key: ticket })}</a></>}</p>}
       <p>{t("intake.erase.copies")}</p>

@@ -786,7 +786,7 @@ class Intake(Session):
         for own in (True, False):
             try:
                 # Switched off here, a triager still reads: then the first road is closed
-                self.require("intake.read_own") if own else self.require_inbox()
+                self.require("intake.read_own") if own else self.require_page()
             except (ApiError, store.UnavailableError) as exc:
                 if isinstance(exc, ApiError) and exc.code != "forbidden":
                     raise
@@ -980,14 +980,16 @@ class Intake(Session):
         return bool(item.waiting_moderation) or item.lead_state not in ("asked", "closed")
 
     def page(self, *, closed: bool = False, before: str | None = None) -> views.Page:
-        """What a triager reads: the open requests, or a page of those that ended, newest first,
-        `before` that one. One that cannot be read is named by its number, and hides no other."""
-        self.require_inbox()
+        """What a triager reads, and a project admin to erase: the open requests, or a page of those
+        that ended, newest first, `before` that one. One that cannot be read is named by its
+        number, and hides no other."""
+        only_erase = self.require_page()
         requests = self._closed(before) if closed else self._open()
         items, unreadable, damaged = [], [], []
         for request in requests:
             try:
-                items.append(self._triage(request))
+                item = self._triage(request)
+                items.append(views.to_erase(item) if only_erase else item)
             except intake_notices.DAMAGED:
                 log.warning("intake: a request cannot be read, project=%s", self.project_id)
                 key = intake_notices.key_of(self.tx, self.project_id, request)

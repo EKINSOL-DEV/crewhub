@@ -174,6 +174,26 @@ class Session:
             raise UnavailableError("Intake is not active in this project")
         return True
 
+    def require_page(self) -> bool:
+        """For reading the Intake page. True: only to remove a file or to erase, by somebody who
+        is a project admin here and no triager. They decide nothing and are counted nowhere: the
+        acts and the numbers never ask this. A triager hears it when they are refused, so that
+        they never read a page without its proposal and take it for all there is."""
+        try:
+            self.require_inbox()  # switched off here it lets a project admin in as well
+            return not self._holds("triager")
+        except (ApiError, UnavailableError) as refused:
+            if self.actor.restricted or self._holds("triager") or not self._holds("project_admin"):
+                raise
+            try:
+                self.require("intake.erase")
+            except (ApiError, UnavailableError):
+                raise refused from None
+        return True
+
+    def _holds(self, role: str) -> bool:
+        return role in _grants(self.tx, self.project_id, self.actor.id)
+
     def _itself(self) -> None:
         """The session of a person whose account still is what the session says."""
         tx, actor = self.tx, self.actor

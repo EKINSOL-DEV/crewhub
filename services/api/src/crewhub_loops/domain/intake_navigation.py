@@ -65,6 +65,16 @@ def _visible(service: Intake, action: str) -> bool:
     return True
 
 
+def _erases(service: Intake) -> bool:
+    """A project admin who is no triager reads the page too, only to remove or erase."""
+    try:
+        return service.require_page()
+    except ApiError as exc:
+        if exc.code not in REFUSED:
+            raise
+        return False
+
+
 def _kinds(service: Intake) -> dict[str, Rule]:
     try:
         return service.class_rules()
@@ -161,6 +171,9 @@ def _links(
             pages.append("policies")
             if actor.id == host.app.settings.owner_user_id and actor.id == host.owner(tx):
                 pages.append("notices")
+    triager = "inbox" in pages
+    if not triager and _erases(service):
+        pages.insert(1 if "requests" in pages else 0, "inbox")
     if not pages and not targets:
         return None
     active = host._active(tx, project)
@@ -176,7 +189,7 @@ def _links(
     if "policies" in pages and declared("intake.classify"):
         if _visible(service, "intake.policy_edit"):
             pages.insert(pages.index("policies") + 1, "prompts")
-    can_classify = "inbox" in pages and declared("intake.reclassify")
+    can_classify = triager and declared("intake.reclassify")
     statuses: tuple[Destination, ...] = ("backlog", "planned")
     return IntakeProjectOut(
         project_id=project,
@@ -189,11 +202,10 @@ def _links(
         waiting=0 if actor.restricted else service.waiting_for_me(),
         classified=service.classified() if "policies" in pages else 0,
         held=service.held() if "policies" in pages else 0,
-        second_person_missing=("policies" in pages or "inbox" in pages)
+        second_person_missing=("policies" in pages or triager)
         and not intake_notices.holders(tx, project, "sensitive_reviewer"),
         classes=_kinds(service) if can_classify else {},
-        choose=("visibility" in pages or "inbox" in pages)
-        and intake_reopened.to_choose(tx, project),
+        choose=("visibility" in pages or triager) and intake_reopened.to_choose(tx, project),
         can_submit="requests" in pages and declared("intake.submit"),
         can_reply="requests" in pages
         and declared("intake.reply")
@@ -202,9 +214,9 @@ def _links(
             for kind in permission_check.caller_kinds(actor)
         ),
         can_classify=can_classify,
-        can_decline="inbox" in pages and declared("intake.decline"),
+        can_decline=triager and declared("intake.decline"),
         destinations=[
-            status for status in statuses if "inbox" in pages and declared("intake.admit", status)
+            status for status in statuses if triager and declared("intake.admit", status)
         ],
     )
 

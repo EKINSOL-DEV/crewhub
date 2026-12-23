@@ -1,7 +1,7 @@
 """Explicit projections of Intake facts. The service checks ownership before projecting."""
 
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final, Literal
 
 from crewhub_loops.contracts.intake import Accepted, Declined, IntakeViewV1, Waiting, Withdrawn
@@ -141,10 +141,41 @@ class Triage:
     notes: tuple[Message, ...]
     waiting_moderation: tuple[int, ...]
     # `no_lead`: what is `unanswered` where no lead was ever asked
-    lead_state: intake_advice.State | Literal["no_lead"]
+    lead_state: intake_advice.State | Literal["no_lead"] | None
     answered: bool  # the requester wrote again, and nobody did anything with it yet
     evidence: tuple[intake_advice.Evidence, ...]
     erase: EraseAt | None
+    erase_only: bool = False
+
+
+def to_erase(item: Triage) -> Triage:
+    """What a project admin who is no triager needs to choose what goes: the words, the notes and
+    the files. Nothing of how it is judged, and each field is named, so a new one is a decision."""
+    scope = item.scope
+    return Triage(
+        request=replace(item.request, reason=None),
+        scope=Scope(scope.project_id, scope.request_id, scope.revision, 0, 0),
+        requester=item.requester,
+        classes=frozenset(),
+        refused=(),
+        needs_sensitive=(),
+        own=False,
+        needs_other=False,
+        kept={},
+        nobody=False,
+        nobody_after=False,
+        accepted=None,
+        pending=None,
+        proposal=None,
+        answer=None,
+        notes=item.notes,
+        waiting_moderation=(),
+        lead_state=None,
+        answered=False,
+        evidence=(),
+        erase=item.erase,
+        erase_only=True,
+    )
 
 
 @dataclass(frozen=True)

@@ -147,7 +147,8 @@ def test_switched_off_a_triager_still_reads_the_requests_and_nobody_changes_one(
     web.dependency_overrides[require_human] = lambda: SECOND
     [read] = client.get("/api/intake/pr_1/inbox").json()["requests"]
     assert kept.pop("erase") is None and read.pop("erase")["revision"] == 1
-    assert read == kept
+    # The project admin reads the words, and no more than while Intake is on
+    assert read == kept | {"eraseOnly": True, "leadState": None}
     gone = client.post("/api/intake/pr_1/requests/r1/erase", json={"revision": 1})
     assert gone.status_code == 204, gone.text
     for other in (REQUESTER, replace(TRIAGER, restricted=True), OTHER, ADMIN):

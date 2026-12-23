@@ -26,6 +26,7 @@ const intakeNavigation: Record<string, string> = {
   "intake.erase.fileAsk": "Remove this file for good? This cannot be undone. A line stays that says who removed a file, and when.",
   "intake.erase.text": "Erase the text",
   "intake.erase.goes": "Erased for good: the title, the text, all messages and internal notes, the reasons, and what the lead quoted.",
+  "intake.erase.unseen": "The reasons and what the lead quoted go too. You do not see those here.",
   "intake.erase.stays": "Not erased: who did what and when, the classes, how long each text was, and a line that says who erased it. Look first whether a class says too much.",
   "intake.erase.ticket": "Ticket {key} has its own copy of the title and the text, and that copy stays. You can change them on the ticket, but the old ones stay in its history and nobody can take them out. Releases, reports and comments that repeat them stay too, and so do backups.",
   "intake.erase.look": "Open {key}",

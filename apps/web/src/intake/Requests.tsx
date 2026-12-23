@@ -76,7 +76,7 @@ function EraseItem({ item }: { item: IntakeTriageOut }) {
   const said = [request, ...request.messages, ...(request.ticket?.followups ?? []), ...notes];
   const files = said.flatMap((one) => one.files);
   return <Erase key={item.scope.revision} at={item.erase} files={files.filter((file, i) => files.findIndex((one) => one.id === file.id) === i)}
-    ticket={request.view.outcome.status === "accepted" ? request.view.key : null} erased={said.every((one) => !one.body)} />;
+    ticket={request.view.outcome.status === "accepted" ? request.view.key : null} erased={said.every((one) => !one.body)} narrow={item.eraseOnly} />;
 }
 
 function Status({ row, own = false }: { row: IntakeRequestOut; own?: boolean }) {
@@ -364,18 +364,18 @@ export function Inbox({ rows, unreadable = [], damaged, work }: { rows: IntakeTr
       <span className="intake-meta">
         <span className="muted">{item.requester}</span>
         <Status row={item.request} />
-        <span className="muted">{t(waitsFor(item))}</span>
+        {!item.eraseOnly && <span className="muted">{t(waitsFor(item))}</span>}
       </span>
     </Card.Summary>
     <Card.Body className="stack">
       <p className="muted">{t("intake.requester", { name: item.requester })}</p>
       <Accepted item={item} />
       <Unseen row={item.request} />
-      <Conversation row={item.request} triage={off ? undefined : { item, work }} />
+      <Conversation row={item.request} triage={off || item.eraseOnly ? undefined : { item, work }} />
       {item.request.view.outcome.status === "intake" && <>
         {item.notes.length > 0 && <div className="intake-section"><h3>{t("intake.notes")}</h3><Messages rows={item.notes} /></div>}
-        {item.request.view.title && <Assessment item={item} work={off ? undefined : work} />}
-        {!off && <Triage item={item} work={work} />}
+        {!item.eraseOnly && item.request.view.title && <Assessment item={item} work={off ? undefined : work} />}
+        {!off && !item.eraseOnly && <Triage item={item} work={work} />}
       </>}
       <EraseItem item={item} />
     </Card.Body>

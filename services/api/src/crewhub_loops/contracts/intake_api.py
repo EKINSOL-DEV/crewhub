@@ -266,7 +266,8 @@ class IntakeTriageOut(Response):
     """`needs_other`: this reader sent the request, or named or proposed its classes once, so
     somebody else accepts it. `kept`: classes named here whose check is stricter than today's rule.
     `nobody`: what the request waits for, nobody here can do. `nobody_after`: once this reader names
-    classes, nobody is left who could accept it with a sensitive one."""
+    classes, nobody is left who could accept it with a sensitive one. `erase_only`: the reader is a
+    project admin and no triager; everything about the judging of it is empty."""
 
     request: IntakeRequestOut
     scope: IntakeScopeRequest
@@ -285,20 +286,24 @@ class IntakeTriageOut(Response):
     answer: IntakeAnswerOut | None
     notes: list[IntakeMessageOut]
     waiting_moderation: list[int]
-    lead_state: Literal[
-        "waiting",
-        "no_lead",
-        "unanswered",
-        "lead_failed",
-        "clarify",
-        "escalated",
-        "asked",
-        "review",
-        "closed",
-    ]
+    lead_state: (
+        Literal[
+            "waiting",
+            "no_lead",
+            "unanswered",
+            "lead_failed",
+            "clarify",
+            "escalated",
+            "asked",
+            "review",
+            "closed",
+        ]
+        | None
+    )
     answered: bool
     evidence: list[IntakeEvidenceOut]
     erase: IntakeEraseAtOut | None
+    erase_only: bool
 
 
 class IntakeDamagedOut(Response):
