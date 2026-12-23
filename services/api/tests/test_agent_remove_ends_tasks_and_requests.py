@@ -94,7 +94,9 @@ def test_removing_an_agent_also_ends_its_scheduled_tasks_and_open_requests() -> 
         for card in cards:
             delegations.confirm(tx, card["id"], OWNER_P, OWNER_ID)
 
+    assert len(delegations.confirmed_for_owner(db, OWNER_ID)) == 2
     done = agents.remove_agent(db, None, actor=OWNER_P, name="temp")
+    assert delegations.confirmed_for_owner(db, OWNER_ID) == []  # at once, not when it is made again
     assert done["pausedTasks"] == ["Morning round (alpha)"]
     assert done["offTasks"] == ["Idea (alpha)", "Night round (alpha)"]
     make()

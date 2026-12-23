@@ -13,6 +13,7 @@ from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import (
     delegations,
+    deploy_changes,
     features,
     project_starts,
     projects,
@@ -22,6 +23,7 @@ from crewhub_loops.domain import (
 )
 from crewhub_loops.domain.repos import release_target_of
 from crewhub_loops.domain.tx import write_tx
+from crewhub_loops.timeutil import now_iso
 from test_request_words import _call, _card, _click, _id, _whole, _world
 
 HELPER = Principal(
@@ -151,6 +153,23 @@ def test_the_card_names_the_branch_before_and_after() -> None:
             'Change the branch of a repository, in the project "alpha".'
             " Deploy does not use this repository."
         )
+
+
+def test_the_deploy_window_says_who_changed_the_branch_and_for_whom() -> None:
+    db, app, _ = _two()
+    with closing(db):
+        before = {"repo": "acme/app", "branch": "main", "requested_at": now_iso()}
+        ask = _patch(app, default_branch="release")
+        _card(db, "repos.patch", **ask)
+        _click(db, "repos.patch", **ask)
+        now = release_target_of(db, _id(db, "alpha"))
+        assert now is not None
+        change = deploy_changes.change_since(db, before, now)  # type: ignore[arg-type]
+        assert change is not None
+        [step] = change.steps
+        assert (step.before, step.after) == ("main", "release")
+        assert step.by is not None and step.on_behalf_of is not None
+        assert step.by.kind == "agent" and step.on_behalf_of.id == asked.OWNER
 
 
 def test_the_card_names_the_repository_before_and_after() -> None:

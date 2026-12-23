@@ -18,8 +18,9 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "clients"))
 
+import source_remove
 import source_versions
-from source_errors import half_updated
+from source_errors import Refused, half_updated
 
 URL = "https://github.com/EKINSOL-DEV/crewhub.git"
 QUIET = {
@@ -368,6 +369,20 @@ class UpdateTests(unittest.TestCase):
         done = self.remove(two)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.versions(), [".DS_Store", three])
+
+    def test_a_version_is_looked_at_again_after_the_question(self):
+        """The question can stand on the screen for an hour, and somebody works on."""
+        one, _, _ = self.three_versions()
+        file = self.root / "versions" / one / "plugins/mine-too/plugin.py"
+
+        def answer(*_):
+            file.parent.mkdir()
+            file.write_text("work")
+            return True
+
+        with patch.object(source_remove, "agreed", answer), self.assertRaisesRegex(Refused, "mine-too"):
+            source_remove.main(self.root, [one])
+        self.assertEqual(file.read_text(), "work")
 
     def test_a_version_with_work_of_a_person_is_named_and_stays(self):
         one, two, _ = self.three_versions()

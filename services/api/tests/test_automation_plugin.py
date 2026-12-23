@@ -12,6 +12,7 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.domain import (
     automation_decider,
+    automation_quiet,
     automation_recovery,
     automation_run,
     automations,
@@ -118,6 +119,62 @@ def test_an_event_waits_while_the_plugin_is_gone_and_runs_once_when_it_is_back(p
     assert effects(project_db)[1] == 1 and len(effects(project_db)[0]) == 1
     found = recovery(project_db)
     assert not found["paused"] and found["waiting"] == 0 and not found["missed"]
+
+
+def test_a_damaged_rule_beside_it_never_costs_a_waiting_event_its_good_rule(project_db, plugin):
+    """An event is one unit: the failed run of the damaged rule waits along with it. Kept alone, it
+    would say that the event ran already."""
+    stored_event(project_db)
+    raw = {
+        "name": "Damaged",
+        "state": "on",
+        "when": {"type": "created"},
+        "actions": [{"type": "add_label", "label": "triage"}],
+    }
+    automations.create_automation(
+        project_db, None, principal=ADMIN, slug="alpha", raw=raw, skills_dir=ROOT
+    )
+    with project_db.write() as conn:
+        conn.execute("UPDATE automations SET filters_json = '{' WHERE name = 'Damaged'")
+    plugin.mode("on")
+    plugin.gone()
+    change(project_db)
+    assert effects(project_db)[:2] == ([], 0) and recovery(project_db)["waiting"] == 1
+    plugin.back()
+    automation_recovery.tick(project_db, None)
+    runs, labels, _ = effects(project_db)
+    assert labels == 1 and sorted(r[0] for r in runs) == ["failed", "ok"]
+
+
+def test_an_event_of_an_archived_project_waits_until_the_project_is_back(project_db, plugin):
+    stored_event(project_db)
+    plugin.mode("on")
+    plugin.gone()
+    change(project_db)
+    plugin.back()
+    for archived_at, labels in (("2026-01-02T00:00:00.000Z", 0), (None, 1)):
+        with project_db.write() as conn:
+            conn.execute("UPDATE projects SET archived_at = ?", (archived_at,))
+        automation_recovery.tick(project_db, None)
+        assert effects(project_db)[1] == labels
+        assert recovery(project_db)["waiting"] == 1 - labels and not recovery(project_db)["missed"]
+
+
+@pytest.mark.parametrize("mode", ["off", "compare", "on"])
+def test_every_mode_gives_the_same_result_for_a_quiet_ticket(project_db, plugin, mode):
+    """Core notices it. Without an answer nothing is kept: the next check finds it again."""
+    stored_event(project_db, moment="quiet")
+    plugin.mode(mode)
+    later = utcnow() + timedelta(hours=1)
+    automation_quiet.reset()
+    if mode == "on":
+        plugin.gone()
+        automation_quiet.tick(project_db, None, now=later)
+        assert effects(project_db)[:2] == ([], 0) and recovery(project_db)["waiting"] == 0
+        plugin.back()
+    for _ in range(2):  # a stretch counts once
+        automation_quiet.tick(project_db, None, now=later)
+        assert effects(project_db)[1] == 1 and [r[0] for r in effects(project_db)[0]] == ["ok"]
 
 
 def test_an_event_of_a_changed_ticket_is_missed_and_only_an_admin_takes_it_off(project_db, plugin):

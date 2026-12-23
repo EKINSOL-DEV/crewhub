@@ -152,6 +152,17 @@ def test_a_request_goes_through_after_a_save_whose_rows_could_not_be_named(proje
         submit((tx, Host()))
 
 
+@pytest.mark.parametrize("destination", ["in_progress", "done"])
+def test_an_accepted_request_goes_to_no_other_column(world, destination):
+    """Also when the host would let it through."""
+    tx, host = world
+    host.destinations = (destination,)
+    scope = assess(world, submit(world), "copy")
+    with pytest.raises(InvalidDecisionError, match="Backlog or Planned"):
+        use(world).accept(scope, destination)
+    assert not tx.query("SELECT id FROM tickets")
+
+
 @pytest.mark.parametrize("destination", ["backlog", "planned"])
 def test_accept_once_preserves_the_public_key_and_the_normal_writer(world, destination):
     tx, _ = world

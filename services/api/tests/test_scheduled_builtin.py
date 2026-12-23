@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.routers.scheduled_tasks import list_tasks
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.domain import scheduled_tasks as tasks
@@ -158,6 +159,32 @@ def test_a_due_slot_runs_once_through_the_plugin(world):
     later = world.due + timedelta(hours=1)
     assert tasks.tick(world.db, None, now=later, decider=judge) == 1
     assert world.runs()[0]["reason"] == "previous_run_open"
+
+
+def test_a_run_of_the_plugin_makes_no_more_than_the_limit(world):
+    assert tasks.tick(world.db, None, now=world.due, decider=decider(world)) == 1
+    with world.db.write() as conn:
+        conn.execute("UPDATE scheduled_task_runs SET state = 'running'")
+    run = world.db.query_one(
+        "SELECT r.id, r.project_id, d.recipient_id FROM scheduled_task_runs r"
+        " JOIN deliveries d ON d.id = r.delivery_id"
+    )
+    lead = Principal(id=run["recipient_id"], kind="agent", display_name="L", via="key")
+
+    def make(kind, ref, project=run["project_id"]):
+        with write_tx(world.db) as tx:
+            tasks.account_output(tx, lead, run["id"], kind, project, ref)
+
+    for n in range(tasks.RUN_TICKETS_MAX):
+        make("ticket", f"tk_{n}")
+    for refused, more in (("too_many_requests", ()), ("forbidden", ("pr_other",))):
+        with pytest.raises(ApiError) as error:
+            make("ticket", "tk_more", *more)
+        assert error.value.code == refused
+    with pytest.raises(ApiError, match="may not make a report"):  # the task does not list it
+        make("report", "rp_1")
+    made = world.db.query("SELECT kind FROM scheduled_run_outputs WHERE run_id = ?", (run["id"],))
+    assert [r["kind"] for r in made] == ["ticket"] * tasks.RUN_TICKETS_MAX
 
 
 @pytest.mark.parametrize("answer", [None, "hourly_cap"])

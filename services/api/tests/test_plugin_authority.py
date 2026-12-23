@@ -199,6 +199,14 @@ def test_stalled_work_releases_the_writer_and_never_queues_more(app: AppState, m
     assert not app.db.query("SELECT * FROM p_demo_log")
 
 
+def test_all_checks_of_one_change_together_get_a_tenth_of_a_second(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The one writer of the database waits for them, and so does everybody else who writes."""
+    monkeypatch.setattr(plugin_checks, "monotonic", lambda: 10.0)
+    assert plugin_checks.deadline() == 10.1
+
+
 def test_a_late_crash_is_not_a_timely_switch_decision(app: AppState, monkeypatch) -> None:
     now = [1000.0]
     monkeypatch.setattr(plugin_checks, "monotonic", lambda: now[0])

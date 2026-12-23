@@ -6,6 +6,7 @@ import re
 import threading
 from collections.abc import Iterator
 from contextlib import closing
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -215,6 +216,26 @@ def test_when_the_package_is_back_a_ticket_gets_one_nudge_and_never_a_wave(
         ]
         assert made == [0, 0, 0, 0, 0]
         assert rows(db, states) == [("claimed",)]
+
+
+def test_a_new_stall_without_an_answer_is_seen_and_nobody_is_told(
+    nudges: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = watchdog.WatchdogConfig(mode="nudge")
+    wired(SimpleNamespace(), builtin_nudges_decide="on")
+    monkeypatch.setattr(watchdog, "snapshot_problem", lambda *a: None)  # the team can be seen
+    seen = []
+    for silent in (False, True):
+        nudges["silent"] = silent
+        with closing(stalled_world(monkeypatch)) as db:
+            with write_tx(db) as tx:
+                tx.execute("DELETE FROM ticket_watch")
+            for left in range(cfg.unattended_min, 0, -1):  # a round a minute: a gap starts it anew
+                watchdog.tick(db, None, now=NOW - timedelta(minutes=left), cfg=cfg)
+            assert rows(db, "SELECT state FROM ticket_watch") == [(None,)]  # only watched so far
+            result = watchdog.tick(db, None, now=NOW, cfg=cfg)
+            seen.append((result.opened, result.nudged, rows(db, "SELECT state FROM ticket_watch")))
+    assert seen == [(1, 1, [("stalled",)]), (1, 0, [("stalled",)])]
 
 
 def test_the_planned_notices_are_the_plugins_choice(nudges: dict[str, Any]) -> None:

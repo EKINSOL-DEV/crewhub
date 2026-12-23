@@ -477,6 +477,22 @@ def test_a_press_that_saw_another_branch_or_nothing_is_refused(real_door) -> Non
     assert _refused(owner, origin, slug, {**seen, "tickets": None}) == "page_outdated"
 
 
+def test_a_branch_that_changes_while_its_commit_is_read_is_not_put_live(real_door) -> None:  # type: ignore[no-untyped-def]
+    """The commit that was read is the old branch's: nothing is recorded, also when that commit is the one that was shown."""
+    owner, origin, _ = half_door(real_door, "owner")
+    slug, seen, repo = _ready(real_door, owner, origin, 0)
+
+    def read(*_: str) -> Head:
+        with real_door.db.write() as conn:
+            conn.execute(
+                "UPDATE project_repos SET default_branch = 'release' WHERE id = ?", (repo["id"],)
+            )
+        return Head(SHA, "x", None)
+
+    real_door.services["deploy_head"] = read
+    assert _refused(owner, origin, slug, seen) == "target_changed"
+
+
 def test_the_settings_choose_the_branch_that_was_shown_or_nothing(real_door) -> None:  # type: ignore[no-untyped-def]
     """The branch of the other repository changes while the page is open: choosing it is refused, and the list shows the new one. A page that says nothing must reload."""
     owner, o, _ = half_door(real_door, "owner")

@@ -5,15 +5,18 @@ Run with: python3 -m unittest discover -s scripts -p test_source_versions.py
 
 import contextlib
 import errno
+import io
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "clients"))
 
+import source_update
 import source_versions as sv
 from source_errors import Refused
 
@@ -176,6 +179,36 @@ class SwitchTests(unittest.TestCase):
             self.assertEqual((root / ".source.new").read_text(), "mine")
             self.assertEqual(os.readlink(root / ".source.new1"), "my/own/link")
             self.assertEqual(len(os.listdir(root)), 4)  # and `source` and `versions`
+
+    def test_a_source_that_is_a_disk_of_its_own_stays_where_it_is(self):
+        """Two disks: the update then changes the installed version itself, as it always did."""
+        real, source = Path.stat, self.root / "source"
+
+        def stat(path, **how):
+            found = real(path, **how)
+            if path != source:
+                return found
+            return SimpleNamespace(st_dev=found.st_dev + 1, st_mode=found.st_mode)
+
+        with patch.object(Path, "stat", stat), contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(source_update.plan(self.root, None, aside=False), "here")
+            self.assertIn("a disk of its own", said.getvalue())
+            with self.assertRaisesRegex(Refused, "a disk of its own"):
+                source_update.plan(self.root, C, aside=False)
+            with self.assertRaisesRegex(Refused, "cannot be moved"):
+                sv.switch(self.root, "b", "a", A)
+        self.assertEqual((source / "name").read_text(), "a")
+        self.assertEqual([p.name for p in (self.root / "versions").iterdir()], ["b"])
+
+    def test_the_mark_is_written_when_the_files_are_on_the_disk(self):
+        """A power cut must not leave the mark beside files that never got there."""
+        steps = []
+        with (
+            patch.object(sv, "all_to_disk", lambda folder: steps.append("files")),
+            patch.object(sv, "write_whole", lambda path, text: steps.append(path.name)),
+        ):
+            sv.finish(self.root / "versions/b", B)
+        self.assertEqual(steps, ["files", sv.MARK])
 
     def test_the_mark_comes_after_everything_else(self):
         folder = self.root / "versions/c"
