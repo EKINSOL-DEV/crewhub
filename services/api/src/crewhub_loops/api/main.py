@@ -197,7 +197,8 @@ async def _pane_sweeper(state: AppState) -> None:
     owner, a
     disabled or revoked computer), so a snapshot never outlives its view because nobody called.
     CL-856: on the same beat, whether Intake stands still (one word in memory; the admins hear), and
-    whether its last closing is written down beside the database (`intake_mark`: one row)."""
+    whether its last closing is written down beside the database (`intake_mark`: one row).
+    CL-963: and the sessions that were ended while the database could not write that."""
     standstill = Standstill(state)
     while True:
         await asyncio.sleep(PANE_SWEEP_S)
@@ -214,6 +215,11 @@ async def _pane_sweeper(state: AppState) -> None:
                 await state.db.workers.run_sync(mark.sweep)
         except Exception:  # noqa: BLE001 - the timer never stops
             logger.warning("the file about the last closing of Intake failed", exc_info=True)
+        try:
+            if (auth := state.services.get("auth")) is not None:
+                await state.db.workers.run_sync(auth.remove_ended_sessions)
+        except Exception:  # noqa: BLE001 - the timer never stops
+            logger.warning("the clean-up of ended sessions failed", exc_info=True)
 
 
 def assert_route_checks(app: FastAPI) -> None:

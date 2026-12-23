@@ -4,6 +4,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from crewhub_loops.auth import ended_sessions
 from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain.tx import Tx, write_tx
@@ -328,9 +329,9 @@ class AuthStore:
                 return None
             if expected_cred_version is not None and row.cred_version != expected_cred_version:
                 return None
-            if (
-                require_session is not None
-                and conn.execute(
+            if require_session is not None and (
+                ended_sessions.is_ended(require_session)
+                or conn.execute(
                     "SELECT 1 FROM sessions WHERE token_hash = ? AND user_id = ?",
                     (require_session, user_id),
                 ).fetchone()
@@ -383,6 +384,8 @@ class AuthStore:
 
     # -- sessions --------------------------------------------------------------------
     def get_session(self, token_hash: str) -> SessionRow | None:
+        if ended_sessions.is_ended(token_hash):
+            return None
         row = self.db.query_one(
             "SELECT token_hash, user_id, last_seen_at, expires_at FROM sessions"
             " WHERE token_hash = ?",
@@ -429,6 +432,20 @@ class AuthStore:
     def delete_session(self, token_hash: str) -> None:
         with self.db.write() as conn:
             conn.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+
+    def remove_ended(self, *now: str) -> bool:
+        """The sessions that were ended while this could not be written, and the ones ended `now`.
+        False: the write was dropped, so they still wait."""
+        ended = [*ended_sessions.waiting(), *now]
+        outcome: dict[str, bool] = {}
+        with self.db.write(outcome) as conn:
+            conn.executemany(
+                "DELETE FROM sessions WHERE token_hash = ?", [(token_hash,) for token_hash in ended]
+            )
+        if outcome.get("dropped"):
+            return False
+        ended_sessions.removed(ended)
+        return True
 
     def purge_expired(self) -> None:
         with self.db.write() as conn:

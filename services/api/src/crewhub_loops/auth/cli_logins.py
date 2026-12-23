@@ -25,6 +25,7 @@ from datetime import timedelta
 from typing import Any
 
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth import ended_sessions
 from crewhub_loops.auth.agents import fingerprint_of, key_digest
 from crewhub_loops.auth.token_shapes import TOKEN_BODY, TOKEN_PREFIXES
 from crewhub_loops.db.connection import Database
@@ -88,6 +89,8 @@ def normalise_code(text: str) -> str | None:
 def session_alive(conn: sqlite3.Connection, session_id: str, user_id: str) -> sqlite3.Row | None:
     """The session row if it exists, is the user's and has not expired. READ-ONLY on purpose: the
     login must not renew the browser session it hangs on (`AuthService.resolve_session` does)."""
+    if ended_sessions.is_ended(session_id):
+        return None
     row = conn.execute(
         "SELECT token_hash, user_id, expires_at FROM sessions WHERE token_hash = ?", (session_id,)
     ).fetchone()

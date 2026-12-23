@@ -14,6 +14,7 @@ import { useSession } from "../state/session";
 import { useTheme } from "../state/theme";
 import { Icon, type IconName } from "./Icon";
 import { OwnerApproval } from "./ownerlogin/OwnerApproval";
+import { useToast } from "./Toast";
 import { LateNotice } from "./LateNotice";
 import { NeedsLoginNotice } from "./NeedsLoginNotice";
 import { PostmanNotice } from "./PostmanNotice";
@@ -42,6 +43,7 @@ const THEME_ICON: Record<string, IconName> = { system: "monitor", light: "sun", 
 export function AppShell() {
   const { t } = useT();
   const { status, principal, retry, logout } = useSession();
+  const { toastError } = useToast();
   const { theme, cycle } = useTheme();
   const location = useLocation();
   const narrow = useNarrow();
@@ -112,7 +114,7 @@ export function AppShell() {
   /* Restricted people never reach an ordinary page. They can sign out and, when explicitly
      provisioned, use their own requests for projects returned by the host. */
   if (principal.restricted) {
-    const signOut = () => void logout().then(() => navigate("/login", { replace: true }));
+    const signOut = () => void logout().then(() => navigate("/login", { replace: true })).catch(toastError);
     const fallback = (
       <div className="boot" data-testid="restricted-page">
         <div className="empty">

@@ -199,6 +199,10 @@ holder's admin keys stop working at once. A missing or unusable key file is `no_
 Settings > Agents > the agent > its key > **Revoke**, then confirm (you, or the crewhub lead for an agent of its own project). The next start of that agent ends in `no_key`: a revoked
 key is never replaced by a command; only you give the agent a new one. `crewhub agent stop <name>` leaves the key as it is.
 
+## 5a. Signing out while the disk is full
+
+If crewhub starts again while the disk is still full, a session that was signed out in that time can work again. Change your password when there is room: that ends all your other sessions.
+
 ## What is not there yet
 
 - You cannot run `crewhub setup` or `crewhub lead new` with a key of your own: they need the crewhub lead's admin key, so they are run in the crewhub lead's pane.

@@ -10,6 +10,7 @@ import { SETTINGS_SECTIONS } from "../../components/settings/sections";
 import { NOTIFICATIONS_SIDE, PROFILE_SIDE } from "../../components/settings/sideMenus";
 import { useT } from "../../i18n";
 import { useSession } from "../../state/session";
+import { useToast } from "../../components/Toast";
 import { NO_ACTION, useAppBar } from "../appbar";
 import "../phone.css";
 import "./team-phone.css"; // the reset of a button.row-stack (Help, Sign out)
@@ -59,6 +60,7 @@ function Row({ to, icon, title, meta }: { to: string; icon: IconName; title: str
 export function SettingsIndexPhone() {
   const { t } = useT();
   const { isAdmin, isOwner, isDesktop, logout } = useSession();
+  const { toastError } = useToast();
   const waiting = useWaitingCount();
   const users = useUsers(isAdmin);
   const you = [...PROFILE_SIDE, ...NOTIFICATIONS_SIDE].flatMap((g) => g.items).filter((i) => (!i.ownerOnly || isOwner) && (!i.adminOnly || isAdmin) && !(isDesktop && i.browserOnly));
@@ -86,7 +88,7 @@ export function SettingsIndexPhone() {
         <ul className="phone-list phone-list-index">
           <Row to="/waiting" icon="inbox" title={t("nav.waiting")} meta={waiting > 0 ? t("nav.waitingCount", { n: countLabel(waiting) }) : undefined} />
           <li><button type="button" className="row-stack" aria-haspopup="dialog" onClick={() => window.dispatchEvent(new Event("chl:open-help"))}><span className="lead"><Icon name="help" /></span><span className="row-stack-title">{t("shortcuts.helpLink")}</span><span className="trail"><Icon name="chevron-right" /></span></button></li>
-          <li><button type="button" className="row-stack" onClick={() => void logout()}><span className="lead"><Icon name="log-out" /></span><span className="row-stack-title">{t("nav.signOut")}</span></button></li>
+          <li><button type="button" className="row-stack" onClick={() => void logout().catch(toastError)}><span className="lead"><Icon name="log-out" /></span><span className="row-stack-title">{t("nav.signOut")}</span></button></li>
         </ul>
       </section>
     </div>

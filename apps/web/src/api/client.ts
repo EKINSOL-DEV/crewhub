@@ -34,6 +34,10 @@ export function intakeRefusal(error: unknown): string | null {
   return (error.code === "forbidden" && reason === "status_rule") || (error.code === "validation_error" && reason === "kind_name") || (error.code === "unavailable" && reason === "standstill") ? error.message : null;
 }
 
+/** CL-963: signed out in this browser, but the server could not save that. */
+export const signedOutNotSaved = (error: unknown): boolean =>
+  error instanceof ApiError && error.code === "unavailable" && (error.detail as { reason?: unknown } | null)?.reason === "signed_out_not_saved";
+
 /** CL-731: the server's own sentence when a lead start was refused because no computer can ever claim it (`conflict`, reason
     `no_claiming_host` only: every other 409 keeps its toast; the sentence names the project and what to change), else `null`. */
 export function noClaimingHostRefusal(error: unknown): string | null {

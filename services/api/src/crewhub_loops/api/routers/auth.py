@@ -9,7 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
-from crewhub_loops.api.errors import ApiError
+from crewhub_loops.api.errors import ApiError, error_body
 from crewhub_loops.api.state import AppState, get_state
 from crewhub_loops.auth.deps import Principal, require_human, require_user
 from crewhub_loops.auth.device import DEVICE_COOKIE_NAME, DEVICE_COOKIE_PATH, DEVICE_TTL_S
@@ -211,6 +211,13 @@ async def login(
     return response
 
 
+# The cookie goes in any case. The page says this sentence too (`login.notSaved`).
+SIGNED_OUT_NOT_SAVED = (
+    "You are signed out in this browser, but crewhub could not save that now. Do others use this"
+    " computer too? Then change your password later: that ends all your other sessions."
+)
+
+
 @router.post("/auth/logout", status_code=204)
 def logout(
     request: Request,
@@ -218,8 +225,15 @@ def logout(
     state: Annotated[AppState, Depends(get_state)],
     _: Annotated[Principal, Depends(require_human)],
 ) -> Response:
-    service.logout(request.cookies.get(SESSION_COOKIE))
-    response = Response(status_code=204)
+    saved = service.logout(request.cookies.get(SESSION_COOKIE))
+    response = (
+        Response(status_code=204)
+        if saved
+        else JSONResponse(
+            error_body("unavailable", SIGNED_OUT_NOT_SAVED, {"reason": "signed_out_not_saved"}),
+            status_code=503,
+        )
+    )
     response.delete_cookie(
         SESSION_COOKIE,
         path="/",

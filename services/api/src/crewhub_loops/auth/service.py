@@ -37,6 +37,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerifyMismatchError
 
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth import ended_sessions
 from crewhub_loops.auth.agents import AgentKeys, BearerLimiter
 from crewhub_loops.auth.cli_logins import CliLogins
 from crewhub_loops.auth.device import DeviceCookies
@@ -469,9 +470,18 @@ class AuthService:
             raise ApiError("bad_credentials", _BAD_CREDENTIALS)
         return self.store.get_user(row.id) or row, token
 
-    def logout(self, token: str | None) -> None:
-        if token:
-            self.store.delete_session(token_hash(token))
+    def logout(self, token: str | None) -> bool:
+        """End this session. False: the database cannot write that now. The session is refused all
+        the same (`ended_sessions`) and its row goes when there is room."""
+        if not token:
+            return True
+        ended_sessions.remember(token_hash(token))
+        try:
+            return self.store.remove_ended(token_hash(token))
+        except sqlite3.Error:
+            self._note_again_at = time.monotonic() + NOTE_AGAIN_S
+            log.exception("The end of a session could not be written")
+            return False
 
     def _audit_update(
         self, actor: str, changed: list[str], via: str
@@ -572,7 +582,7 @@ class AuthService:
             return updated, token
 
     # -- session and key resolution ---------------------------------------------------
-    def _note(self, write: Callable[..., None], *args: str) -> None:
+    def _note(self, write: Callable[..., object], *args: str) -> None:
         """Bookkeeping of a session, never what decides about the request: when the database cannot
         write it, a good session goes on (it gets no longer) and an expired one stays refused."""
         if time.monotonic() < self._note_again_at:
@@ -583,9 +593,15 @@ class AuthService:
             self._note_again_at = time.monotonic() + NOTE_AGAIN_S
             log.exception("The last use or the end of a session could not be written")
 
+    def remove_ended_sessions(self) -> None:
+        """At every request with a session and on the app's timer, so it needs nobody."""
+        if ended_sessions.waiting():
+            self._note(self.store.remove_ended)
+
     def resolve_session(self, token: str) -> SessionUser | None:
         """The cookie's user, or `None` for no usable session. A disabled user still resolves
         (the caller answers 403 `user_disabled`)."""
+        self.remove_ended_sessions()
         th = token_hash(token)
         session = self.store.get_session(th)
         if session is None:
