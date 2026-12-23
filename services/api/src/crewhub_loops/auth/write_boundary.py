@@ -69,6 +69,8 @@ COVERED: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"^/api/projects/\{slug\}/reports(/.*)?$"), "project_slug"),
     # CL-546: a project link is written in the project named in the path (the domain wants the lead)
     (re.compile(r"^/api/projects/\{slug\}/links(/.*)?$"), "project_slug"),
+    # CL-857: the lead fetches a brief and leaves advice in the project named in the path
+    (re.compile(r"^/api/intake/\{project_id\}/lead(/.*)?$"), "project_id"),
 )
 
 _COMMENT_ROADS = re.compile(r"^/api/(tickets/\{ref\}/comments|comments/\{comment_id\})$")
@@ -344,6 +346,8 @@ def _target(request: Request, reader: Any, how: str) -> tuple[str, str, sqlite3.
     elif how == "project_slug":
         found = reader.query_one("SELECT id FROM projects WHERE slug = ?", (params["slug"],))
         project_id = None if found is None else str(found["id"])
+    elif how == "project_id":
+        project_id = str(params["project_id"])
     if project_id is None:
         return None
     project = reader.query_one("SELECT slug FROM projects WHERE id = ?", (project_id,))
@@ -367,6 +371,7 @@ _MISSING = {
     "milestone": "Milestone not found",
     "release": "Release not found",
     "project_slug": "Project not found",
+    "project_id": "Project not found",
     "body_project": "Project not found",
 }
 

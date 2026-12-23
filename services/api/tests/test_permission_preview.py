@@ -295,7 +295,7 @@ def test_page_boundary_preserves_archived_projects_and_empty_results(project_db:
     # Before the first roles exist it counts as if on, so it shows what the working project shows.
     working = first["items"][1]
     assert row["changes"] == working["changes"] == []
-    assert row["plannedChanges"] == working["plannedChanges"] != []
+    assert row["newChanges"] == working["newChanges"] != []
     whole = own.post(URL, headers=ORIGIN, json={}).json()
     assert first["items"] + last["items"] == whole["items"]
     for page in (first, last, whole):

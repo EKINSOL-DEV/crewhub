@@ -462,6 +462,10 @@ POST	/api/intake/{project_id}/files	write-boundary	person-only	all
 POST	/api/intake/{project_id}/followups	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
 POST	/api/intake/{project_id}/followups	write-boundary	person-only	all
 GET	/api/intake/{project_id}/inbox	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/lead/next	guard	api.intake.private, api.intake_lead.lead_routes(desk=the lead's desk of this server), auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_agent, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+POST	/api/intake/{project_id}/lead/next	write-boundary	covered:project_id	all
+POST	/api/intake/{project_id}/lead/runs/{run_id}	guard	api.intake.private, api.intake_lead.lead_routes(desk=the lead's desk of this server), auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_agent, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+POST	/api/intake/{project_id}/lead/runs/{run_id}	write-boundary	covered:project_id	all
 POST	/api/intake/{project_id}/notes	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
 POST	/api/intake/{project_id}/notes	write-boundary	person-only	all
 GET	/api/intake/{project_id}/owner-notices	guard	api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all

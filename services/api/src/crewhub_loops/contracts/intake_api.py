@@ -260,12 +260,17 @@ class IntakeRestoreRequest(Request):
 class IntakePreviewRequest(Request):
     revision: Revision
     text: Text
-    example: Literal["copy", "database", "unclear"]
+    example: Literal["copy", "database", "mixed", "unclear", "trick"]
+
+
+class IntakePreviewAnswerOut(Response):
+    result: Literal["classes", "ask", "escalate", "invalid"]
+    evidence: list[IntakeEvidenceOut]
 
 
 class IntakePreviewOut(Response):
-    result: Literal["classes", "ask", "escalate", "invalid"]
-    evidence: list[IntakeEvidenceOut]
+    draft: IntakePreviewAnswerOut
+    current: IntakePreviewAnswerOut  # the same example with the published instructions
 
 
 class IntakeOwnerNoticesOut(Response):

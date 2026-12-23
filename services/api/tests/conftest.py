@@ -385,6 +385,7 @@ PROCESS_MODULES = frozenset(
         "test_app_keys_folder",  # the repo's own script run in a temp folder (`sh`)
         "test_build_env",  # the repo's own build script run in tmp (`bash`)
         "test_build_tmp",  # the same
+        "test_client_intake_box",  # CL-857: one program in the closed box of crewhub intake advise
         "test_child_env",  # CL-639: ONE child Python reports the variables it inherits
         "test_doctor_no_agent_key",  # the repo's own script run in tmp (`bash`)
         "test_live_paths_guard",  # CL-637: the guard is proven against `true` and a child

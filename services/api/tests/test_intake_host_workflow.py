@@ -13,6 +13,7 @@ from crewhub_loops.api.security import _walk
 from crewhub_loops.api.state import AppState
 from crewhub_loops.contracts import intake_api as dto
 from crewhub_loops.domain import plugin_receipts
+from crewhub_loops.domain.intake_advice import DEFAULT_PROMPT
 from crewhub_loops.domain.plugin_intake_host import IntakeHost
 from crewhub_loops.domain.plugin_intake_runs import OfflineRuns
 from crewhub_loops.domain.plugin_permissions import AccessRequest
@@ -79,11 +80,11 @@ def test_withdrawal_invalidates_inflight_lead_and_previously_visible_pages(
     owner = replace(requester, actor=ADMIN)
     [personal] = routes.navigation(app, REQUESTER).projects
     assert personal.pages == ["requests"] and personal.can_submit
-    routes.publish_prompt(dto.IntakePromptRequest(revision=0, text="Concise rules"), owner)
+    routes.publish_prompt(dto.IntakePromptRequest(revision=0, text=DEFAULT_PROMPT), owner)
     routes.submit(dto.IntakeSubmitRequest(title="Heading", body="Fix a heading"), requester)
     [own] = routes.own(requester).requests
     ticket = runs.offer(LEAD, PROJECT, own.request_id)
-    assert ticket.brief.prompt == "Concise rules"
+    assert ticket.brief.prompt == DEFAULT_PROMPT
     [settings] = routes.navigation(app, ADMIN).projects
     assert "notices" in settings.pages
     assert routes.owner_notices(app, ADMIN, PROJECT, Response(), "prompt").revisions == [1]

@@ -725,7 +725,7 @@ ACTIONS: tuple[Action, ...] = (
         "intake",
         "Record or change a request's classification",
         "---C-----",
-        status="planned",
+        status="by_roles",
         note="CL-853 §2.6: the current designated lead, a named request, a restricted triage run",
     ),
     _a(
@@ -733,7 +733,7 @@ ACTIONS: tuple[Action, ...] = (
         "intake",
         "Deliver a request to the designated lead for triage",
         "---C-----",
-        status="planned",
+        status="by_roles",
         note="CL-853 §2.6: to the current designated lead, bound to the request and a "
         "restricted run",
     ),
@@ -742,7 +742,7 @@ ACTIONS: tuple[Action, ...] = (
         "intake",
         "Ask the requester a bounded clarification question",
         "CC-C-----",
-        status="planned",
+        status="by_roles",
         note="decision 2; CL-853 §2.6: the lead within its request and run; a person, addressed "
         "to the requester and bounded",
     ),
@@ -767,7 +767,7 @@ ACTIONS: tuple[Action, ...] = (
         "intake",
         "Escalate a request to a human",
         "---C-----",
-        status="planned",
+        status="by_roles",
         note="decision 2; CL-853 §2.6: the current designated lead, within its request and run",
     ),
     _a(
@@ -1017,6 +1017,13 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", f"{_I}/prompts"): ("intake.policy_publish",),
     ("POST", f"{_I}/prompts/restore"): ("intake.policy_publish",),
     ("PUT", f"{_I}/visibility"): ("intake.requester_view",),
+    # The project's lead, with its own key: one brief, one answer. Only advice
+    ("POST", f"{_I}/lead/next"): ("intake.lead_delivery",),
+    ("POST", f"{_I}/lead/runs/{{run_id}}"): (
+        "intake.classify",
+        "intake.ask",
+        "intake.escalate",
+    ),
     # settings
     ("PUT", "/api/features/global/{key}"): ("settings.global_feature",),
     ("POST", "/api/ticket-templates"): ("settings.templates",),

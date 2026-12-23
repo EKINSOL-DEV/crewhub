@@ -7,6 +7,8 @@
     POST /api/intake/{project_id}/requests/{id}/withdraw   S  the caller takes it back
     POST /api/intake/{project_id}/files                    S  a file for a message being written
     GET  /api/intake/{project_id}/requests/{id}/files/{id} S  a file of a message they are shown
+    POST /api/intake/{project_id}/lead/next                A  the lead fetches one brief
+    POST /api/intake/{project_id}/lead/runs/{run_id}       A  and leaves one answer: advice only
     the rest of /api/intake/{project_id}                   S  triage and settings
 
 Always mounted. While Intake is off (the default) the first answers an empty list and every other
@@ -14,7 +16,7 @@ one `unavailable`. Who may do what is decided in `domain/intake_access.py`, insi
 """
 
 from crewhub_loops.api.intake_application import application_routes
-from crewhub_loops.plugins.intake_package import current_host
+from crewhub_loops.plugins.intake_package import current_desk, current_host
 
 MOUNT_ORDER = 720  # after the last router (710)
 ACCESS = {
@@ -29,4 +31,4 @@ ACCESS = {
         ("GET", "/api/intake/{project_id}/requests/{request_id}/files/{attachment_id}"),
     ],
 }
-router = application_routes(current_host)
+router = application_routes(current_host, desk=current_desk)

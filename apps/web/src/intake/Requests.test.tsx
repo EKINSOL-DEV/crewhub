@@ -129,6 +129,20 @@ test("a class the project refuses: the page says so, and there is no Accept", ()
   expect(view.getByText("Accept into Planned")).toBeInTheDocument();
 });
 
+test.each([
+  ["unanswered", /^The lead gave no answer/],
+  ["lead_failed", /^The lead could not assess this request/],
+] as const)("%s: the page says whether a lead failed or nobody answered", (leadState, says) => {
+  const { work } = transport();
+  const item: IntakeTriageOut = {
+    request: request("R1", 1), requester: "Morgan", leadState, notes: [], classes: [], refused: [], needsSensitive: [], own: false, needsOther: false, answer: null, proposal: null, answered: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null,
+    pending: null, evidence: [], waitingModeration: [],
+    scope: { projectId: project.projectId, requestId: "R1", revision: 1, promptRevision: 1, policyRevision: 1 },
+  };
+  const view = render(<IntakeAccess.Provider value={project}><Inbox rows={[item]} work={work} /></IntakeAccess.Provider>);
+  expect(view.getByText(says)).toBeInTheDocument();
+});
+
 test("a class only a sensitive reviewer may accept: the page names the role, and there is no Accept", () => {
   const { work } = transport();
   const item: IntakeTriageOut = {

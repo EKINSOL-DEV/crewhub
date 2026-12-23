@@ -67,7 +67,10 @@ def test_withdrawal_during_preview_blocks_the_result_and_private_notice_read(
     class Preview:
         def advise(self, lead: str, brief: advice.Brief) -> advice.Findings:
             assert lead == LEAD.id and brief.data == advice.RequestText("Spelling", "Fix a heading")
-            plugin_receipts.record(app, ADMIN, request, decision="withdraw", expected_revision=2)
+            if brief.prompt == "Review wording":  # the draft comes first, then the current text
+                plugin_receipts.record(
+                    app, ADMIN, request, decision="withdraw", expected_revision=2
+                )
             return COPY
 
     routes = SimpleNamespace(
@@ -78,7 +81,7 @@ def test_withdrawal_during_preview_blocks_the_result_and_private_notice_read(
         }
     )
     admin = Endpoint(app, ADMIN, PROJECT, host)
-    version = dto.IntakePromptRequest(revision=0, text="Private directions")
+    version = dto.IntakePromptRequest(revision=0, text=advice.DEFAULT_PROMPT)
     assert routes.publish_prompt(version, admin) == 1
     assert host.notices(ADMIN, PROJECT, "prompt") == (OwnerNotice(PROJECT, "prompt", 1),)
     body = dto.IntakePreviewRequest(revision=1, text="Review wording", example="copy")

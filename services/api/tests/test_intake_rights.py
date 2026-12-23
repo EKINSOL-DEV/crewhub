@@ -4,6 +4,7 @@ Each road refuses a person without the role it needs, also one with another admi
 and does not refuse the person who has it. `test_permission_parity.py` holds the same set."""
 
 from dataclasses import replace
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -13,12 +14,16 @@ from crewhub_loops.api.errors import ApiError, install_error_handlers
 from crewhub_loops.api.intake_application import application_routes
 from crewhub_loops.api.state import AppState
 from crewhub_loops.auth import permission_catalogue as cat
-from crewhub_loops.auth.deps import Principal, require_human
+from crewhub_loops.auth.deps import Principal, require_agent, require_human
+from crewhub_loops.auth.write_boundary import write_boundary
 from crewhub_loops.domain import plugin_receipts
+from crewhub_loops.domain.intake_desk import LeadDesk
 from crewhub_loops.domain.intake_navigation import directory
 from crewhub_loops.domain.intake_service import Intake
+from crewhub_loops.domain.plugin_intake_runs import LeadRuns
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.plugins import intake_package
+from test_intake_lead import LEAD
 from test_intake_service import ADMIN, OTHER, PROJECT, REQUESTER, SECOND, TRIAGER
 from test_plugin_intake_host import app as app
 from test_plugin_intake_host import change_roles, mount
@@ -57,12 +62,15 @@ ROADS = {
 }
 
 
+# The project's lead, with its own key (CL-857)
+LEAD_ROADS = {("POST", "/lead/next"), ("POST", "/lead/runs/{run_id}")}
+
 OTHER_ROLES = ("project_admin", "intake", "triager", "sensitive_reviewer")
 
 
 def test_every_road_of_these_actions_is_judged_here() -> None:
     new = {a.id for a in cat.actions(status="by_roles")}
-    judged = {(m, ROOT + p) for m, p in ROADS}
+    judged = {(m, ROOT + p) for m, p in {*ROADS, *LEAD_ROADS}}
     judged.add(("POST", ROOT + "/files"))  # an upload: `test_intake_files.py`
     assert judged == {road for road, actions in cat.ROADS.items() if new & set(actions)}
 
@@ -227,3 +235,37 @@ def test_a_person_starts_a_limited_number_of_previews_an_hour(app: AppState) -> 
         client.post("/api/intake/pr_1/prompts/preview", json=body).status_code for _ in range(21)
     ]
     assert 429 not in sent[:20] and sent[20] == 429
+
+
+@pytest.mark.parametrize("answer", ["classes", "ask", "escalate"])
+def test_the_roads_of_the_lead_refuse_everybody_else(app: AppState, answer: str) -> None:
+    host, _ = mount(app, intake_package.validate, ours=intake_package.MANIFEST)
+    with write_tx(app.db, app.bus) as tx:
+        Intake(tx, REQUESTER, PROJECT, host).submit("r1", "Title", "Text")
+    web = FastAPI()
+    web.state.chl = app
+    install_error_handlers(web)
+    web.include_router(application_routes(host, desk=LeadDesk(LeadRuns(host))))
+    web.dependency_overrides[write_boundary] = lambda: None  # judged in test_write_boundary.py
+    client = TestClient(web, raise_server_exceptions=False)
+    root = ROOT.format(project_id=PROJECT) + "/lead"
+    body = {
+        "result": answer,
+        "question": "Which one?",
+        "evidence": [{"name": "copy", "quote": "Text"}][: answer == "classes"],
+    }
+
+    def post(actor: Principal, path: str, *roles: str) -> Any:
+        with write_tx(app.db) as tx:
+            change_roles(tx, actor.id, *roles)
+        web.dependency_overrides[require_agent] = lambda: actor
+        return client.post(root + path, json=body if "runs" in path else None)
+
+    every = ("lead_triage", *OTHER_ROLES)
+    others = (LEAD, ()), (LEAD, OTHER_ROLES), (replace(LEAD, id="another"), ()), (ADMIN, every)
+    for actor, roles in others:
+        assert post(actor, "/next", *roles).status_code == 403
+    run = post(LEAD, "/next", "lead_triage").json()["run"]["runId"]
+    assert post(LEAD, f"/runs/{run}").status_code == 403  # the role went away meanwhile
+    with write_tx(app.db) as tx:
+        assert len(Intake(tx, TRIAGER, PROJECT, host).triage("r1").classes) == 0

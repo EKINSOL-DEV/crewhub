@@ -4488,6 +4488,11 @@ BY_ROLES = frozenset(
         "intake.decline",
         "intake.policy_publish",
         "intake.requester_view",
+        # CL-857, the coordinator's word: the project's lead, for its two routes
+        "intake.lead_delivery",
+        "intake.classify",
+        "intake.ask",
+        "intake.escalate",
     }
 )
 

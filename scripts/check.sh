@@ -77,10 +77,9 @@ run "plugins: typecheck (mypy strict, untyped decorators allowed)" bash -c "cd $
 # host: 30.77 s with 3, 24.87 s with 4; on a 4-vCPU CI runner 4 workers were slower than 3 (79 s against 69 s). The step's name shows the count and the core count.
 # The only override is CHL_API_TEST_WORKERS: unset by default, a positive integer only (anything else fails the step), and named in the step when used.
 # Never read from PYTEST_WORKERS (ekinsol-gate-slot exports 5 for its heavy pool: 6 slots x 5 workers is too much memory) and never `-n auto`.
-# Match tests/public_copy.py and show pytest's reasons for the public copy's skips.
+# pytest's reasons for its skips are always shown: the end of this script reads whether the box test was one of them (CL-857).
 is_private_copy() { [ -f scripts/lead/merge.sh ]; }
-pytest_report=
-if ! is_private_copy; then pytest_report=-rfEs; fi
+pytest_report=-rfEs
 # Keep the glob and git scans unchanged. Only report omissions in the public copy.
 report_public_skip() {
   if ! is_private_copy && [ ! -e "$1" ]; then
@@ -521,6 +520,11 @@ elif [ "${api_time%%.*}" -ge "$api_limit" ]; then
   printf '\033[33mWARNING\033[0m: API tests: %s passed in %s s; the limit is under %s s. Other work on this machine also makes them slower. This does not fail the check.\n' "$api_count" "$api_time" "$api_limit"
 else
   echo "API tests: $api_count passed in $api_time s (limit $api_limit s)"
+fi
+# CL-857: the one test that shows that the box of `crewhub intake advise` is closed needs bubblewrap and a systemd of this user. Without them it is skipped: said here, never red.
+box_test=tests/test_client_intake_box.py
+if [ ! -f "$API/$box_test" ] || grep -q "^SKIPPED.* $box_test" "$api_out" 2>/dev/null; then
+  printf '\033[33mWARNING\033[0m: the test of the closed box (%s) did NOT run here: it needs Linux with bubblewrap and a systemd of this user. So this check does not show that the box is closed. This does not fail the check.\n' "$box_test"
 fi
 if [ -s "$failed_file" ] || [ "$mark_lost" -ne 0 ]; then
   printf '\nfailed steps:\n'

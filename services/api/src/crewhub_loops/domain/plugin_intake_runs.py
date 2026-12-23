@@ -1,8 +1,9 @@
-"""One private lead invitation per request, available only to an offline in-memory host.
+"""One private lead invitation per request.
 
 The caller supplies the authenticated lead at both boundaries. Only the immutable
-brief may be handed to the advisor. There is no model, task, timer or live registration
-here. Every response is rechecked in a fresh transaction before the lead can record it.
+brief may be handed to the advisor. There is no model, task or timer here. Every
+response is rechecked in a fresh transaction before the lead can record it. Invitations
+live in memory: after a restart the request goes to a person at its deadline.
 """
 
 from dataclasses import dataclass, field, replace
@@ -20,10 +21,10 @@ from crewhub_loops.domain.intake_lead import Lead, Run, _lead
 from crewhub_loops.domain.plugin_intake_host import IntakeHost
 from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.plugins import intake_guard
-from crewhub_loops.timeutil import parse_iso, utcnow
+from crewhub_loops.timeutil import parse_iso, to_iso, utcnow
 
 _MAX_IN_FLIGHT: Final = 8
-_SERVICE: Final = "intake_offline_runs"
+_SERVICE: Final = "intake_runs"
 
 
 @dataclass(frozen=True, slots=True, eq=False, weakref_slot=True)
@@ -83,12 +84,12 @@ def _agent(actor: Principal) -> None:
         raise ApiError("forbidden", "A restricted Intake lead run is required")
 
 
-class OfflineRuns:
-    """Opt in explicitly for one isolated host. No provider gets a database or actor."""
+class LeadRuns:
+    """One service per application. No provider gets a database or actor."""
 
     def __init__(self, host: IntakeHost) -> None:
-        if host.app.db.path != ":memory:" or host.resolve_run is not None:
-            raise store.UnavailableError("An isolated Intake host is required")
+        if host.resolve_run is not None:
+            raise store.UnavailableError("An Intake host without a run is required")
         self._host = host
         self._pending: dict[tuple[str, str], _Pending] = {}
         with host.app.db.lock:
@@ -104,8 +105,8 @@ class OfflineRuns:
 
     def _active(self) -> None:
         app = self._host.app
-        if app.db.path != ":memory:" or app.services.get(_SERVICE) is not self:
-            raise store.UnavailableError("The offline Intake service is unavailable")
+        if app.services.get(_SERVICE) is not self:
+            raise store.UnavailableError("The Intake run service is unavailable")
         now = utcnow()
         self._pending = {
             k: v for k, v in self._pending.items() if now < v.expires and v.invitation() is not None
@@ -143,6 +144,38 @@ class OfflineRuns:
             return None
 
         return Lead(tx, actor, run, replace(self._host, resolve_run=resolve))
+
+    def holds(self, invitation: Invitation) -> bool:
+        """False once it was answered, replaced or is past the deadline."""
+        with self._host.app.db.lock:
+            self._active()
+            return any(p.invitation() is invitation for p in self._pending.values())
+
+    def waiting(self, actor: Principal, project: str) -> tuple[str, ...]:
+        """Requests the lead may still advise on and nobody holds now. IDs only, oldest first."""
+        _agent(actor)
+        app = self._host.app
+        found: list[str] = []
+        with app.db.lock:
+            self._active()
+            with write_tx(app.db) as tx:
+                self._versions(tx, actor, project)
+                rows = tx.query(
+                    "SELECT stream_id FROM p_intake_history WHERE project_id=?"
+                    " AND kind IN ('submit','reply') AND created_at>?"
+                    " GROUP BY stream_id ORDER BY max(created_at), stream_id",
+                    (project, to_iso(utcnow() - advice.TIMEOUT)),
+                )
+                for row in rows:
+                    request_id = str(row["stream_id"])
+                    scope, _ = _scope(tx, project, request_id)
+                    events = store.history(tx, project, request_id)
+                    held = self._pending.get((project, request_id))
+                    if (held is None or held.run.scope != scope) and advice.state(
+                        events, utcnow(), scope
+                    ) == "waiting":
+                        found.append(request_id)
+        return tuple(found)
 
     def offer(self, actor: Principal, project: str, request_id: str) -> Invitation:
         _agent(actor)
@@ -206,3 +239,17 @@ class OfflineRuns:
             if not committed:
                 raise store.ConflictError("Intake did not save this response")
             return revision
+
+
+class OfflineRuns(LeadRuns):
+    """The same service for one isolated in-memory host only."""
+
+    def __init__(self, host: IntakeHost) -> None:
+        if host.app.db.path != ":memory:":
+            raise store.UnavailableError("An isolated Intake host is required")
+        super().__init__(host)
+
+    def _active(self) -> None:
+        if self._host.app.db.path != ":memory:":
+            raise store.UnavailableError("The offline Intake service is unavailable")
+        super()._active()

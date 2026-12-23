@@ -8,9 +8,11 @@ from fastapi import APIRouter, Depends
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.intake import human_routes, private
+from crewhub_loops.api.intake_lead import DeskOf, lead_routes
 from crewhub_loops.api.state import AppState, StateDep
 from crewhub_loops.auth.deps import Principal, require_human
 from crewhub_loops.contracts.intake_navigation import IntakeDirectoryOut
+from crewhub_loops.domain.intake_desk import LeadDesk
 from crewhub_loops.domain.intake_lead import Preview
 from crewhub_loops.domain.intake_navigation import Look, directory, nowhere
 from crewhub_loops.domain.plugin_intake_host import IntakeHost
@@ -36,8 +38,24 @@ class Current:
         return "the Intake of this server"
 
 
+@dataclass(frozen=True)
+class CurrentDesk:
+    """The same for the desk of the project's lead."""
+
+    find: DeskOf
+
+    def __call__(self, state: AppState) -> LeadDesk | None:
+        return self.find(state)
+
+    def __repr__(self) -> str:
+        return "the lead's desk of this server"
+
+
 def application_routes(
-    host: IntakeHost | IntakeHostOf | None = None, *, preview: Preview | None = None
+    host: IntakeHost | IntakeHostOf | None = None,
+    *,
+    preview: Preview | None = None,
+    desk: LeadDesk | DeskOf | None = None,
 ) -> APIRouter:
     """`host`: the one to use, or how to find the one of the running server. Without a host the
     directory is empty and every other route answers `unavailable`."""
@@ -61,5 +79,8 @@ def application_routes(
             return directory(Look(window, verified_storage(state.db)), actor, found)
 
     # One flat router: the start reads the routes of a router file, not of one nested in it
-    router.routes.extend(human_routes(current, preview=preview).routes)
+    found = desk if desk is None or isinstance(desk, LeadDesk) else CurrentDesk(desk)
+    if found is not None:
+        router.routes.extend(lead_routes(found).routes)
+    router.routes.extend(human_routes(current, preview=preview or found).routes)
     return router

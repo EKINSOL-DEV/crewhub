@@ -14701,6 +14701,22 @@ def cmd_mcp(api: Api | None, args: argparse.Namespace) -> int:
     return crewhub_mcp.serve(request, agent)
 
 
+def cmd_intake_advise(api: Api, args: argparse.Namespace) -> int:
+    """CL-857: the lead's first look at requests, through the program the host names (`crewhub_intake`)."""
+    crewhub_intake = sibling_module("crewhub_intake")  # only loaded when asked for
+
+    if args.watch is not None and args.watch < 5:
+        raise CliError("--watch takes 5 seconds or more", EXIT_USAGE)
+    try:
+        count = crewhub_intake.advise(
+            api.request, url_quote(args.project, safe=""), shlex.split(args.program), CliError, watch=args.watch, say=lambda line: print(line, file=sys.stderr)
+        )
+    except ValueError as exc:
+        raise CliError(str(exc), EXIT_USAGE) from None
+    emit(args, {"read": count}, f"{count} read" if count else "nothing waits")
+    return EXIT_OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument(
@@ -14832,6 +14848,13 @@ def build_parser() -> argparse.ArgumentParser:
     boundary = sub.add_parser("write-boundary", parents=[common], help="what the membership rule would have refused (recording only; operators)")
     boundary.add_argument("--days", type=int, default=7, help="how many days back (1 to 90, default 7)")
     boundary.set_defaults(run=cmd_write_boundary)
+
+    intake = sub.add_parser("intake", help="requests of a project (its lead)").add_subparsers(dest="sub", required=True)
+    advise = intake.add_parser("advise", parents=[common], help="the project's lead: have a program read each waiting request in a closed box (no network, no files, no key) and send its advice; people decide. Needs Linux with bubblewrap. A normal agent program, which calls a model over the network, does not work here yet. Do not let an agent read the list of processes or the system's log as if they were yours: words of a request can stand there")
+    advise.add_argument("--project", required=True, help="the project's id")
+    advise.add_argument("--program", required=True, help="the command that reads one brief (JSON) on its standard input and answers with JSON; it sees only the programs of the system (/usr, without /usr/local), its own file and these arguments, so put no secret in them; nothing is chosen for you")
+    advise.add_argument("--watch", type=int, metavar="SECONDS", help="look again every so many seconds until you stop it (default: once)")
+    advise.set_defaults(run=cmd_intake_advise)
 
     dm = sub.add_parser("dm", help="participant chat").add_subparsers(dest="sub", required=True)
     dm_read = dm.add_parser("read", parents=[common], help="read a chat message")

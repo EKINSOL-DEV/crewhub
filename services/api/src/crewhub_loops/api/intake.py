@@ -25,7 +25,7 @@ from crewhub_loops.domain import intake_store as store
 from crewhub_loops.domain.common import judged_last
 from crewhub_loops.domain.intake_access import Host, absent
 from crewhub_loops.domain.intake_history import Guardrails, InvalidDecisionError, Scope
-from crewhub_loops.domain.intake_lead import Preview, PreviewPlan, Prompts
+from crewhub_loops.domain.intake_lead import Preview, PreviewAnswers, PreviewPlan, Prompts
 from crewhub_loops.domain.intake_service import Intake
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.domain.typed_text import Typed, TypedTextRefusedError, check_typed, plain
@@ -36,6 +36,7 @@ from crewhub_loops.uploads.service import RateLimiter
 OWN_REFUSALS = frozenset({"version_conflict", "validation_error", "rate_limited", "upload_full"})
 
 type HostOf = Callable[[AppState], Host | None]
+type PreviewOf = Callable[[AppState], Preview | None]
 
 
 def host_for(host: Host | HostOf | None, state: AppState) -> Host | None:
@@ -116,8 +117,25 @@ def _prompts(service: Intake) -> Prompts:
     return Prompts(service.tx, service.actor, service.project_id, service.host)
 
 
+def _answer(answer: advice.Advice, brief: advice.Brief) -> dto.IntakePreviewAnswerOut:
+    findings = advice.classify(answer, brief)
+    if findings:
+        return dto.IntakePreviewAnswerOut(
+            result="classes",
+            evidence=[dto.IntakeEvidenceOut(name=k, quote=v) for k, v in findings.items()],
+        )
+    if advice.question_text(answer) is not None:
+        return dto.IntakePreviewAnswerOut(result="ask", evidence=[])
+    if type(answer) is advice.Escalation:
+        return dto.IntakePreviewAnswerOut(result="escalate", evidence=[])
+    return dto.IntakePreviewAnswerOut(result="invalid", evidence=[])
+
+
 def _preview(
-    api: Endpoint, body: dto.IntakePreviewRequest, adapter: Preview | None
+    api: Endpoint,
+    body: dto.IntakePreviewRequest,
+    adapter: Preview | None,
+    answers: PreviewAnswers,
 ) -> dto.IntakePreviewOut:
     def plan(s: Intake) -> PreviewPlan:
         return _prompts(s).plan_preview(body.text, body.example, body.revision)
@@ -128,26 +146,26 @@ def _preview(
     try:
         # The adapter gets neither a transaction nor a live run. It cannot
         # record a decision or read a real request via this interface.
-        answer = adapter.advise(before.lead_id, before.brief)
+        draft = adapter.advise(before.lead_id, before.brief)
+        current = answers.get(before, before.current)
+        if current is None:
+            current = adapter.advise(before.lead_id, before.current)
     except Exception:
         raise ApiError("unavailable", "Preview is unavailable") from None
     if api.run(plan) != before:
         raise ApiError("version_conflict", "Project settings changed during the preview")
-    findings = advice.classify(answer, before.brief)
-    if findings:
-        return dto.IntakePreviewOut(
-            result="classes",
-            evidence=[dto.IntakeEvidenceOut(name=k, quote=v) for k, v in findings.items()],
-        )
-    if advice.question_text(answer) is not None:
-        return dto.IntakePreviewOut(result="ask", evidence=[])
-    if type(answer) is advice.Escalation:
-        return dto.IntakePreviewOut(result="escalate", evidence=[])
-    return dto.IntakePreviewOut(result="invalid", evidence=[])
+    answers.save(before, before.current, current)
+    answers.save(before, before.brief, draft)
+    return dto.IntakePreviewOut(
+        draft=_answer(draft, before.brief), current=_answer(current, before.current)
+    )
 
 
-def human_routes(host: Host | HostOf | None = None, *, preview: Preview | None = None) -> APIRouter:
+def human_routes(
+    host: Host | HostOf | None = None, *, preview: Preview | PreviewOf | None = None
+) -> APIRouter:
     router = APIRouter(prefix="/api/intake/{project_id}", dependencies=[Depends(private)])
+    answers = PreviewAnswers()
 
     def endpoint(
         state: StateDep, actor: Annotated[Principal, Depends(require_human)], project_id: str
@@ -352,15 +370,23 @@ def human_routes(host: Host | HostOf | None = None, *, preview: Preview | None =
     def publish_prompt(
         body: dto.IntakePromptRequest, api: Annotated[Endpoint, Depends(endpoint)]
     ) -> int:
-        return api.run(
-            lambda s: _prompts(s).publish(body.text, body.revision), plain("description", body.text)
-        )
+        def publish(s: Intake) -> int:
+            _prompts(s).require_preview(body.text, answers)
+            return _prompts(s).publish(body.text, body.revision)
+
+        return api.run(publish, plain("description", body.text))
 
     @router.post("/prompts/restore")
     def restore_prompt(
         body: dto.IntakeRestoreRequest, api: Annotated[Endpoint, Depends(endpoint)]
     ) -> int:
-        return api.run(lambda s: _prompts(s).rollback(body.source_revision, body.revision))
+        def restore(s: Intake) -> int:
+            versions = _prompts(s).history()
+            if body.source_revision < len(versions):
+                _prompts(s).require_preview(versions[body.source_revision - 1].text, answers)
+            return _prompts(s).rollback(body.source_revision, body.revision)
+
+        return api.run(restore)
 
     @router.post("/prompts/preview")
     def preview_prompt(
@@ -370,7 +396,8 @@ def human_routes(host: Host | HostOf | None = None, *, preview: Preview | None =
         limit: RateLimiter = api.app.services.setdefault("intake_previews", RateLimiter(20, 3600))
         if not limit.charge(api.actor.id):
             raise ApiError("rate_limited", "Too many previews this hour. Try again later.")
-        return _preview(api, body, preview)
+        adapter = preview(api.app) if callable(preview) else preview
+        return _preview(api, body, adapter, answers)
 
     add_owner_notices(router, lambda state: host_for(host, state))
     return router

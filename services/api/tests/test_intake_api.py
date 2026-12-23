@@ -198,16 +198,28 @@ def test_absent_authority_or_non_session_never_allocates_a_number(api, routes):
 
 
 def test_prompt_revisions_rollback_and_failure_handoff_are_separate_from_requester(api, routes):
+    from crewhub_loops.domain.intake_advice import DEFAULT_PROMPT
+    from crewhub_loops.domain.intake_lead import Prompts
     from test_intake_lead import Authority
 
     admin = replace(api, actor=ADMIN, host=Authority())
+    with write_tx(api.app.db) as tx:
+        tx.execute("INSERT INTO project_roles VALUES ('pr_1','leader','lead_triage','auto',1,NULL)")
     assert routes.prompts(admin).versions == []
-    assert routes.publish_prompt(dto.IntakePromptRequest(revision=0, text="First"), admin) == 1
-    assert routes.publish_prompt(dto.IntakePromptRequest(revision=1, text="Second"), admin) == 2
+    first = dto.IntakePromptRequest(revision=0, text=DEFAULT_PROMPT)
+    assert routes.publish_prompt(first, admin) == 1
+    with pytest.raises(ApiError, match="Preview"):
+        routes.publish_prompt(dto.IntakePromptRequest(revision=1, text="Second"), admin)
+    with write_tx(api.app.db) as tx:
+        assert Prompts(tx, ADMIN, PROJECT, admin.host).publish("Second", 1) == 2
     assert (
         routes.restore_prompt(dto.IntakeRestoreRequest(revision=2, source_revision=1), admin) == 3
     )
-    assert [v.text for v in routes.prompts(admin).versions] == ["First", "Second", "First"]
+    assert [v.text for v in routes.prompts(admin).versions] == [
+        DEFAULT_PROMPT,
+        "Second",
+        DEFAULT_PROMPT,
+    ]
     assert admin.host.notices[-1] == ("ada", PROJECT, "prompt", 3)
     with pytest.raises(ApiError):
         routes.prompts(api)
@@ -246,7 +258,7 @@ def test_preview_rechecks_authority_and_versions_after_the_adapter_returns(api, 
             with write_tx(api.app.db) as tx:
                 assert not tx.query("SELECT 1 FROM p_intake_requests")
             seen.append((lead, brief))
-            if len(seen) == 2:
+            if len(seen) == 3:
                 routes.publish(dto.IntakePolicyRequest(revision=0, rules={"copy": "refuse"}), admin)
             return advice.Findings((advice.Evidence("copy", "heading"),))
 
@@ -257,10 +269,9 @@ def test_preview_rechecks_authority_and_versions_after_the_adapter_returns(api, 
     with pytest.raises(ApiError):
         call(body, api)
     assert not seen
-    assert call(body, admin).dump() == {
-        "result": "classes",
-        "evidence": [{"name": "copy", "quote": "heading"}],
-    }
+    one = {"result": "classes", "evidence": [{"name": "copy", "quote": "heading"}]}
+    assert call(body, admin).dump() == {"draft": one, "current": one}
+    assert [brief.prompt for _, brief in seen] == ["Draft", advice.DEFAULT_PROMPT]
     assert seen[0][0] == "leader" and seen[0][1].safety == advice.SAFETY
     with pytest.raises(ApiError) as changed:
         call(body, admin)
@@ -283,5 +294,5 @@ def test_preview_never_forwards_unvalidated_remarks_or_a_real_question(api, rout
         row.endpoint for row in human_routes(preview=Fake()).routes if row.name == "preview_prompt"
     )
     body = dto.IntakePreviewRequest(revision=0, text="Draft", example="unclear")
-    assert call(body, admin).dump() == {"result": "invalid", "evidence": []}
+    assert call(body, admin).draft.dump() == {"result": "invalid", "evidence": []}
     assert routes.prompts(admin).versions == [] and routes.own(api).requests == []

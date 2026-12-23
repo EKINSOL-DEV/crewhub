@@ -32,13 +32,13 @@ def test_only_the_designated_agent_gets_a_conditional_triage_role_without_member
     assert unchanged == LeadTriagePlan("alpha", 2)
     assert unchanged.next_revision is None
     lead, operator = preview("active", (seeded,), owner_id=None)[0].principals
-    assert {r.id for r in lead.actions if r.planned and r.current == "conditional"} == {
+    assert {r.id for r in lead.actions if r.new and r.current == "conditional"} == {
         "intake.ask",
         "intake.classify",
         "intake.escalate",
         "intake.lead_delivery",
     }
-    assert all(r.current == "deny" for r in operator.actions if r.planned)
+    assert all(r.current == "deny" for r in operator.actions if r.planned or r.new)
 
 
 def test_lead_swap_replaces_only_the_automatic_source_in_one_revision() -> None:

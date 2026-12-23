@@ -77,15 +77,19 @@ test("reloading a prompt drops advice from the previous lead or rules but preser
   const settings = { defaultText: "Default", safety: "Safety", versions: [] };
   const draft = "Explain weekly totals";
   const { click, view } = openView({ name: "prompts" }, { name: "prompts", settings }, () => settings,
-    () => ({ result: "classes", evidence: [{ name: "copy", quote: "weekly totals" }] }));
+    () => ({ draft: { result: "classes", evidence: [{ name: "copy", quote: "weekly totals" }] }, current: { result: "ask", evidence: [] } }));
   fireEvent.change(view.getByLabelText("Instructions for the project lead"), { target: { value: draft } });
+  expect(view.getByText("Publish instructions")).toBeDisabled(); /* nobody saw what this text does */
   await click("Preview draft");
-  expect(view.getByText("Suggested classes")).toBeInTheDocument();
+  expect(view.getAllByText("Suggested classes")).toHaveLength(5);
+  expect(view.getAllByText("Different")).toHaveLength(5);
+  expect(view.getByText("Publish instructions")).toBeEnabled();
   await click("Reload");
   expect(view.queryByText("Suggested classes")).toBeNull();
+  expect(view.getByText("Publish instructions")).toBeDisabled();
   expect(view.getByDisplayValue(draft)).toBeEnabled();
   await click("Preview draft");
-  expect(view.getByText("Suggested classes")).toBeInTheDocument();
+  expect(view.getAllByText("Suggested classes")).toHaveLength(5);
 });
 
 test("a refusal that says what a person can do is read in the server's words, any other is not", async () => {

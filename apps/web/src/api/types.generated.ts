@@ -2280,12 +2280,18 @@ export interface IntakeRestoreRequest {
 export interface IntakePreviewRequest {
   revision: number
   text: string
-  example: 'copy' | 'database' | 'unclear'
+  example: 'copy' | 'database' | 'mixed' | 'unclear' | 'trick'
+}
+
+export interface IntakePreviewAnswerOut {
+  result: 'classes' | 'ask' | 'escalate' | 'invalid'
+  evidence: IntakeEvidenceOut[]
 }
 
 export interface IntakePreviewOut {
-  result: 'classes' | 'ask' | 'escalate' | 'invalid'
-  evidence: IntakeEvidenceOut[]
+  draft: IntakePreviewAnswerOut
+  /** the same example with the published instructions */
+  current: IntakePreviewAnswerOut
 }
 
 export interface IntakeOwnerNoticesOut {

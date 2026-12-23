@@ -16,12 +16,14 @@ from crewhub_loops.plugins import intake_guard
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from crewhub_loops.domain.intake_desk import LeadDesk
     from crewhub_loops.domain.plugin_intake_host import IntakeHost
     from crewhub_loops.domain.plugin_permissions import Change
     from crewhub_loops.plugins.hook_context import Sdk2Context
     from crewhub_loops.plugins.loader import PluginRegistry
 
 HOST: Final = "intake_host"
+DESK: Final = "intake_desk"
 CHECK: Final = "validate"
 # What Intake may change, and for the board also where
 OPERATIONS: Final[tuple[tuple[str, str | None], ...]] = (
@@ -36,6 +38,10 @@ OPERATIONS: Final[tuple[tuple[str, str | None], ...]] = (
     ("intake.admit", "planned"),
     ("intake.decline", None),
     ("intake.requester_view", None),
+    # The project's lead: it gets a request and leaves advice. It admits and declines nothing
+    ("intake.lead_delivery", None),
+    ("intake.classify", None),
+    ("intake.escalate", None),
 )
 MANIFEST: Final = PluginManifest.model_validate(
     {
@@ -77,11 +83,14 @@ def bind(
 ) -> None:
     """After the storage was verified at this start; without that nothing of Intake is installed.
     `load` and `mount` are the loader's own, as for every plugin."""
+    from crewhub_loops.domain.intake_desk import LeadDesk
     from crewhub_loops.domain.plugin_intake_host import IntakeHost
+    from crewhub_loops.domain.plugin_intake_runs import LeadRuns
     from crewhub_loops.plugins import bundled
     from crewhub_loops.plugins.loader import Installed
 
     state.services.pop(HOST, None)
+    state.services.pop(DESK, None)
     if intake_guard.ID not in verified_storage(state.db):
         return
     module = ModuleType("crewhub_intake")
@@ -93,9 +102,20 @@ def bind(
     # The one context core lets veto, and its check runs in the bounded worker of CL-921
     item.guard_owner = context
     item.guard_dispatch = lambda check, change: check(change)
-    state.services[HOST] = IntakeHost(state, context)
+    host = IntakeHost(state, context)
+    state.services[HOST] = host
+    state.services[DESK] = LeadDesk(LeadRuns(host))
 
 
 def current_host(state: AppState) -> "IntakeHost | None":
+    """Every call to Intake asks this first, so the lead's desk lets go here of what lapsed."""
+    desk = current_desk(state)
+    if desk is not None:
+        desk.forget_lapsed()
     host: IntakeHost | None = state.services.get(HOST)
     return host
+
+
+def current_desk(state: AppState) -> "LeadDesk | None":
+    desk: LeadDesk | None = state.services.get(DESK)
+    return desk

@@ -1,5 +1,7 @@
 """Pure validation of lead advice and its human handoff. No commands or deliveries."""
 
+import re
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Final, Literal
@@ -65,16 +67,38 @@ class Escalation:
 type Advice = Findings | Question | Escalation
 
 
+# Signs that are letters or marks to Unicode and show nothing
+_BLANK: Final = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]"
+)
+_MARKS: Final = frozenset(" .,?!'\"()-:;/&%+\u2018\u2019\u201c\u201d\u2013\u20ac")
+# What such text can still spell: an address, also of numbers, or a telephone number
+_ADDRESS: Final = re.compile(
+    r":/|::|\bwww\b|\w\.[^\W\d_]{2,}|\d+(?:\.\d+){2,}|(?:\d[^\w?!]*){7,}", re.IGNORECASE
+)
+
+
+def _visible(text: str) -> bool:
+    """One line without control characters or characters nobody sees."""
+    kinds = {unicodedata.category(c) for c in text}
+    return not _BLANK.search(text) and not any(k[0] == "C" or k in ("Zl", "Zp") for k in kinds)
+
+
+def _simple(text: str) -> bool:
+    """Only letters, digits and a few marks: everything else, and all that looks like an address,
+    is for a person to write."""
+    return (
+        _visible(text)
+        and all(c in _MARKS or unicodedata.category(c)[0] == "L" or c.isdecimal() for c in text)
+        and not _ADDRESS.search(text)
+    )
+
+
 def question_text(value: object) -> str | None:
-    if (
-        type(value) is Question
-        and type(value.text) is str
-        and value.text.strip()
-        and len(value.text) <= 500
-        and len(value.text.splitlines()) == 1
-    ):
-        return value.text.strip()
-    return None
+    if type(value) is not Question or type(value.text) is not str or len(value.text) > 500:
+        return None
+    text = unicodedata.normalize("NFKC", value.text).strip()  # what is judged is what is sent
+    return text if 0 < len(text) <= 500 and _simple(text) else None
 
 
 def classify(findings: object, brief: Brief) -> dict[str, str] | None:
@@ -94,6 +118,7 @@ def classify(findings: object, brief: Brief) -> dict[str, str] | None:
             or type(item.quote) is not str
             or not item.quote.strip()
             or len(item.quote) > 160
+            or not _visible(item.quote)
             or not any(item.quote in value for value in parts)
         ):
             return None

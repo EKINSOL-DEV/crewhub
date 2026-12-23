@@ -178,6 +178,7 @@ MIRRORED: tuple[str, ...] = (
     "IntakeOwnOut",
     "IntakePolicyOut",
     "IntakePolicyRequest",
+    "IntakePreviewAnswerOut",
     "IntakePreviewOut",
     "IntakePreviewRequest",
     "IntakeProjectOut",
