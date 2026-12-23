@@ -1357,7 +1357,7 @@ def lookup_keys(reader: Reader, keys: Iterable[str]) -> list[sqlite3.Row]:
         return []
     marks = ", ".join("?" for _ in wanted)
     return reader.query(
-        "SELECT t.key, t.title, t.status, t.resolution, t.priority, t.archived_at"  # noqa: S608
+        "SELECT t.id, t.key, t.title, t.status, t.resolution, t.priority, t.archived_at"  # noqa: S608
         f" FROM tickets t WHERE t.key IN ({marks}) ORDER BY t.key",
         tuple(wanted),
     )

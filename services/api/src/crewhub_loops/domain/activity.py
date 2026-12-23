@@ -15,6 +15,7 @@ from typing import Any
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.activity import ActivityChange, ReportRef
 from crewhub_loops.contracts.events import FEED_TYPES
+from crewhub_loops.domain import outside
 from crewhub_loops.domain.common import Reader, decode_cursor, encode_cursor
 from crewhub_loops.domain.event_visibility import feed_clause
 from crewhub_loops.domain.projects import get_project
@@ -162,6 +163,7 @@ class Detail:
 
     def __init__(self) -> None:
         self.excerpt: str | None = None
+        self.excerpt_from_outside = False
         self.change: ActivityChange | None = None
         self.system_code: str | None = None
         self.report: ReportRef | None = None
@@ -293,6 +295,7 @@ def details(reader: Reader, rows: Sequence[sqlite3.Row]) -> dict[int, Detail]:
             )
         }
 
+    theirs = outside.comments(reader, comments)
     for r in rows:
         seq = int(r["seq"])
         detail = out[seq]
@@ -317,6 +320,7 @@ def details(reader: Reader, rows: Sequence[sqlite3.Row]) -> dict[int, Detail]:
                 detail.system_code = str(comment["system_code"])
             else:
                 detail.excerpt = excerpt(comment["body_text"])
+                detail.excerpt_from_outside = str(comment["id"]) in theirs
         if seq in changes:
             field, old, new = changes[seq]
             if field in _PRINCIPAL_FIELDS:
@@ -341,7 +345,7 @@ def ticket_context(
         return last, waiting, tickets
     marks = _marks(ids)
     for c in reader.query(
-        "SELECT c.ticket_id, c.author_id, c.body_text, c.created_at FROM comments c"  # noqa: S608
+        "SELECT c.id, c.ticket_id, c.author_id, c.body_text, c.created_at FROM comments c"  # noqa: S608
         f" WHERE c.ticket_id IN ({marks}) AND c.rowid = ("
         " SELECT c2.rowid FROM comments c2 WHERE c2.ticket_id = c.ticket_id"
         " AND c2.kind = 'normal' AND c2.deleted_at IS NULL"

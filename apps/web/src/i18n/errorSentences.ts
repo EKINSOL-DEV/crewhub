@@ -41,6 +41,7 @@ export const USES_SERVER_SENTENCE = [
   "builtin_type",
   "channel_off",
   "choice_missing",
+  "client_too_old",
   "confirmation_required",
   "control_off",
   "credential_changed",

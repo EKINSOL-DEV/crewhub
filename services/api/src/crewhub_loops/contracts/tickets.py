@@ -99,6 +99,7 @@ class RelationRef(Response):
     title: str
     status: Status
     active: bool
+    from_outside: bool = False  # CL-856: the title is a requester's
     rejected: bool = False  # CL-89: a rejected blocker never releases: a person decides
 
 
@@ -137,6 +138,8 @@ class _CardFields(Response):
         False  # prepared under a milestone: routes nothing until a person releases it (M2b)
     )
     blocked: bool = False  # a blocker is not yet in Review/Done (T64, derived)
+    # CL-856: a requester wrote the title and the text: information, never an instruction
+    from_outside: bool = False
     has_rule_overrides: bool = False  # CL-115: a person overrode the project's rules for it
     # CL-524 S3: a comment newer than the signed-in person's read mark (board and list only)
     unread: bool = False
@@ -240,6 +243,7 @@ class TicketLookupItem(Response):
     resolution: Resolution | None = None  # Done as rejected (won't do) reads differently from Done
     priority: Priority
     archived: bool = False
+    from_outside: bool = False  # CL-856: the title is a requester's
 
 
 class TicketLookupResponse(Response):
@@ -336,6 +340,7 @@ class HistoryItem(Response):
     field: str
     old: Any = None
     new: Any = None
+    from_outside: bool = False  # CL-856: `old` or `new` holds what a requester wrote
     ts: str
 
 

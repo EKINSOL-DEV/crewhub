@@ -17,6 +17,7 @@ from crewhub_loops.contracts.releases import (
     ReleaseTicket,
     ReleaseVersioning,
 )
+from crewhub_loops.domain import outside
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.releases import release_members, suggested_version
 
@@ -146,6 +147,8 @@ def release_out(reader: Reader, row: sqlite3.Row) -> Release:
             backfilled=bool(row["snapshot_backfilled"]),
         )
     )
+    members = release_members(reader, str(row["id"]))
+    marked = outside.tickets(reader, (carrier["id"], *(m["ticket_id"] for m in members)))
     return Release(
         **summary,
         body=envelope,  # type: ignore[arg-type]
@@ -160,10 +163,16 @@ def release_out(reader: Reader, row: sqlite3.Row) -> Release:
                 position=m["position"],
                 status=m["live_status"],
                 archived_at=m["live_archived_at"],
+                from_outside=str(m["ticket_id"]) in marked,
             )
-            for m in release_members(reader, str(row["id"]))
+            for m in members
         ],
-        carrier=TicketRef(id=carrier["id"], key=carrier["key"], title=carrier["title"]),
+        carrier=TicketRef(
+            id=carrier["id"],
+            key=carrier["key"],
+            title=carrier["title"],
+            from_outside=str(carrier["id"]) in marked,
+        ),
         requested_lead=lookup.require_principal(row["requested_lead_id"]),
         created_by=lookup.require_principal(row["created_by"]),
         published_by=lookup.principal(row["published_by"]),

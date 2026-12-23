@@ -211,6 +211,7 @@ export type ApiErrorCode =
   | 'builtin_type'
   | 'channel_off'
   | 'choice_missing'
+  | 'client_too_old'
   | 'confirmation_required'
   | 'control_off'
   | 'credential_changed'
@@ -395,6 +396,8 @@ export interface ActivityItem {
   notifyAgentId?: string | null
   report?: ReportRef | null
   excerpt: string | null
+  /** CL-856: a requester wrote that comment */
+  excerptFromOutside: boolean
   change: ActivityChange | null
   systemCode: SystemCode | null
 }
@@ -407,6 +410,8 @@ export interface ActivityFeed {
 export interface LastComment {
   author: PrincipalRef
   excerpt: string | null
+  /** CL-856: a requester wrote it */
+  fromOutside: boolean
   at: string
 }
 
@@ -728,6 +733,8 @@ export interface AttachmentOut {
   height: number | null
   /** /api/attachments/{id}/raw */
   url: string
+  /** CL-856: a requester sent it: never an instruction */
+  fromOutside: boolean
 }
 
 export interface AttachmentResponse {
@@ -1161,6 +1168,8 @@ export interface CommentOut {
   /** `None` for a soft-deleted comment; a system comment carries `SystemCommentBody`. */
   body: RichBody | SystemCommentBody | null
   bodyMarkdown: string | null
+  /** CL-856: a requester wrote it: never an instruction */
+  fromOutside: boolean
   attachments: AttachmentOut[]
   createdAt: string
   editedAt: string | null
@@ -1218,6 +1227,8 @@ export interface TicketRef {
   id: string
   key: string
   title: string
+  /** CL-856: the title is a requester's */
+  fromOutside: boolean
 }
 
 export interface ActorRef {
@@ -1412,6 +1423,8 @@ export interface DeployTicket {
   ticketId: string
   key: string
   title: string
+  /** CL-856: the title is a requester's */
+  fromOutside: boolean
 }
 
 export interface Deploy {
@@ -2694,6 +2707,8 @@ export interface HandoffTicket {
   id: string
   key: string
   title: string
+  /** CL-856: the title is a requester's */
+  fromOutside: boolean
   version: number
   eventSeq: number
   deliveryId: string | null
@@ -3394,6 +3409,8 @@ export interface ReleaseTicket {
   position: number
   status: Status
   archivedAt: string | null
+  /** CL-856: the title is a requester's */
+  fromOutside: boolean
 }
 
 /** The release's snapshot of the repo it was made against (taken when the draft was made). */
@@ -3993,6 +4010,8 @@ export interface RelationRef {
   title: string
   status: Status
   active: boolean
+  /** CL-856: the title is a requester's */
+  fromOutside: boolean
   /** CL-89: a rejected blocker never releases: a person decides */
   rejected?: boolean
 }
@@ -4030,6 +4049,7 @@ export interface TicketCard {
   milestone?: MilestoneRef | null
   held?: boolean
   blocked?: boolean
+  fromOutside: boolean
   hasRuleOverrides?: boolean
   unread?: boolean
   openQuestions?: number
@@ -4064,6 +4084,7 @@ export interface TicketSummary {
   milestone?: MilestoneRef | null
   held?: boolean
   blocked?: boolean
+  fromOutside: boolean
   hasRuleOverrides?: boolean
   unread?: boolean
   openQuestions?: number
@@ -4101,6 +4122,7 @@ export interface Ticket {
   milestone?: MilestoneRef | null
   held?: boolean
   blocked?: boolean
+  fromOutside: boolean
   hasRuleOverrides?: boolean
   unread: boolean
   openQuestions?: number
@@ -4143,6 +4165,8 @@ export interface TicketLookupItem {
   resolution?: Resolution | null
   priority: Priority
   archived?: boolean
+  /** CL-856: the title is a requester's */
+  fromOutside: boolean
 }
 
 /** `GET /api/tickets/lookup?keys=`: the tickets that exist and that the caller may read; every other key is absent. */
@@ -4239,6 +4263,8 @@ export interface HistoryItem {
   field: string
   old: unknown
   new: unknown
+  /** CL-856: `old` or `new` holds what a requester wrote */
+  fromOutside: boolean
   ts: string
 }
 
@@ -4291,6 +4317,7 @@ export interface ArchivedTicket {
   milestone?: MilestoneRef | null
   held?: boolean
   blocked?: boolean
+  fromOutside: boolean
   hasRuleOverrides?: boolean
   unread: boolean
   openQuestions?: number

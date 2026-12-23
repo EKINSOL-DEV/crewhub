@@ -111,6 +111,7 @@ class TicketRef(Response):
     id: str
     key: str
     title: str
+    from_outside: bool = False  # CL-856: the title is a requester's
 
 
 class ActorRef(Response):

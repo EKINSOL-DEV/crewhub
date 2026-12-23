@@ -31,7 +31,7 @@ from crewhub_loops.contracts.tickets import (
     TicketCard,
     TicketSummary,
 )
-from crewhub_loops.domain import ticket_kind
+from crewhub_loops.domain import outside, ticket_kind
 from crewhub_loops.domain.cards import CardExtras, card_extras
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.event_visibility import sent_payload
@@ -40,7 +40,7 @@ from crewhub_loops.domain.milestones import milestone_key
 from crewhub_loops.domain.park import PARK_STATUSES, is_parked
 from crewhub_loops.domain.projects import release_target, ticket_counts
 from crewhub_loops.domain.ready_for_deploy import is_ready
-from crewhub_loops.domain.relations import blockers_of, blocking_of
+from crewhub_loops.domain.relations import Related, blockers_of, blocking_of
 from crewhub_loops.domain.repos import Repo, release_targets, repo_counts
 from crewhub_loops.domain.watchdog_read import shown, stall_detail, stall_summary
 from crewhub_loops.richtext.markdown_out import doc_to_markdown
@@ -253,7 +253,9 @@ def project_out(
     )
 
 
-def attachments_out(rows: Iterable[sqlite3.Row]) -> list[AttachmentOut]:
+def attachments_out(
+    rows: Iterable[sqlite3.Row], from_outside: frozenset[str] = frozenset()
+) -> list[AttachmentOut]:
     return [
         AttachmentOut(
             id=r["id"],
@@ -263,6 +265,7 @@ def attachments_out(rows: Iterable[sqlite3.Row]) -> list[AttachmentOut]:
             width=r["width"],
             height=r["height"],
             url=f"/api/attachments/{r['id']}/raw",
+            from_outside=str(r["id"]) in from_outside,
         )
         for r in rows
     ]
@@ -328,6 +331,7 @@ class TicketBatch:
             "milestone": self._milestone(row),
             "held": row["held_at"] is not None,
             "blocked": tid in self.extras.blocked,
+            "from_outside": tid in self.extras.outside,
             "has_rule_overrides": tid in self.extras.overridden,
             "open_questions": self.extras.open_questions.get(tid, 0),
             "unread": tid in self.extras.unread,
@@ -471,6 +475,11 @@ def checklists_out(reader: Reader, lookup: Lookup, ticket_id: str) -> list[Check
     return out
 
 
+def _relations(reader: Reader, related: list[Related]) -> list[RelationRef]:
+    marked = outside.tickets(reader, (r.id for r in related))
+    return [RelationRef(**r.__dict__, from_outside=r.id in marked) for r in related]
+
+
 def ticket_detail(reader: Reader, row: sqlite3.Row) -> Ticket:
     # CL-312 S4: a write's response shows the COMMITTED ticket, including what the automations
     # did in the same transaction after the caller's row was read (version, assignee, wait,
@@ -515,15 +524,20 @@ def ticket_detail(reader: Reader, row: sqlite3.Row) -> Ticket:
         closed_at=row["closed_at"],
         body=envelope,  # type: ignore[arg-type]
         body_markdown=markdown,
-        attachments=attachments_out(attachments),
+        attachments=attachments_out(
+            attachments,
+            outside.written(
+                reader, ((a["id"], tid, a["uploader_id"], a["created_at"]) for a in attachments)
+            ),
+        ),
         stall_detail=batch.stall_detail(row),
         created_by=batch.lookup.require_principal(row["created_by"]),
         seed_id=row["seed_id"],
         archived_at=row["archived_at"],
         ready_for_deploy=is_ready(reader, row),
         release=release_refs(reader, [tid]).get(tid),
-        blocked_by=[RelationRef(**r.__dict__) for r in blockers_of(reader, tid)],
-        blocking=[RelationRef(**r.__dict__) for r in blocking_of(reader, row)],
+        blocked_by=_relations(reader, blockers_of(reader, tid)),
+        blocking=_relations(reader, blocking_of(reader, row)),
         rule_overrides=rule_overrides_out(reader, tid),
     )
 
@@ -539,6 +553,21 @@ def comments_out(reader: Reader, rows: list[sqlite3.Row]) -> list[CommentOut]:
             tuple(ids),
         ):
             by_comment.setdefault(str(att["comment_id"]), []).append(att)
+    texts = outside.written(
+        reader,
+        (
+            (r["id"], r["ticket_id"], r["author_id"], r["edited_at"] or r["created_at"])
+            for r in rows
+        ),
+    )
+    files = outside.written(
+        reader,
+        (
+            (a["id"], r["ticket_id"], a["uploader_id"], a["created_at"])
+            for r in rows
+            for a in by_comment.get(str(r["id"]), [])
+        ),
+    )
     out: list[CommentOut] = []
     for row in rows:
         body: dict[str, Any] | None = None
@@ -559,7 +588,8 @@ def comments_out(reader: Reader, rows: list[sqlite3.Row]) -> list[CommentOut]:
                 delivery_id=row["delivery_id"],
                 body=body,  # type: ignore[arg-type]
                 body_markdown=markdown,
-                attachments=attachments_out(by_comment.get(str(row["id"]), [])),
+                from_outside=str(row["id"]) in texts,
+                attachments=attachments_out(by_comment.get(str(row["id"]), []), files),
                 created_at=row["created_at"],
                 edited_at=row["edited_at"],
                 deleted_at=row["deleted_at"],
@@ -592,6 +622,7 @@ def envelopes(reader: Reader, rows: Iterable[sqlite3.Row], public_url: str) -> l
                 tuple(ticket_ids),
             )
         }
+    marked = outside.tickets(reader, ticket_ids)
     out: list[Envelope] = []
     for row in rows:
         payload = sent_payload(row)
@@ -607,7 +638,12 @@ def envelopes(reader: Reader, rows: Iterable[sqlite3.Row], public_url: str) -> l
                 project=None if row["project_id"] is None else lookup.project(row["project_id"]),
                 ticket=None
                 if ticket is None
-                else TicketRef(id=ticket["id"], key=ticket["key"], title=ticket["title"]),
+                else TicketRef(
+                    id=ticket["id"],
+                    key=ticket["key"],
+                    title=ticket["title"],
+                    from_outside=str(ticket["id"]) in marked,
+                ),
                 actor=ActorRef(id=actor.id, kind=actor.kind),
                 recipient_ids=recipients.get(int(row["seq"]), []),
                 payload=payload,

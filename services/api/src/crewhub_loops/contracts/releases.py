@@ -88,6 +88,7 @@ class ReleaseTicket(Response):
     position: int
     status: Status
     archived_at: str | None = None
+    from_outside: bool = False  # CL-856: the title is a requester's
 
 
 class ReleaseVersioning(Response):

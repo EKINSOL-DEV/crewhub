@@ -29,7 +29,7 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.common import STATUSES, PrincipalRef
 from crewhub_loops.contracts.milestones import HandoffOut, HandoffTicket
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import lifecycle
+from crewhub_loops.domain import lifecycle, outside
 from crewhub_loops.domain.board import move_ticket_in_tx
 from crewhub_loops.domain.common import (
     Reader,
@@ -480,6 +480,7 @@ def _principal_ref(reader: Reader, principal_id: str) -> PrincipalRef:
 
 
 def _out(reader: Reader, handoff: sqlite3.Row, tickets: Sequence[sqlite3.Row]) -> HandoffOut:
+    marked = outside.tickets(reader, (t["ticket_id"] for t in tickets))
     return HandoffOut(
         id=handoff["id"],
         milestone_id=handoff["milestone_id"],
@@ -502,6 +503,7 @@ def _out(reader: Reader, handoff: sqlite3.Row, tickets: Sequence[sqlite3.Row]) -
                 id=t["ticket_id"],
                 key=t["key"],
                 title=t["title"],
+                from_outside=str(t["ticket_id"]) in marked,
                 version=t["version_after"],
                 event_seq=t["event_seq"],
                 delivery_id=t["delivery_id"],

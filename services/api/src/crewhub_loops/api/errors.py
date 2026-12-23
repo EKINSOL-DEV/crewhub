@@ -137,6 +137,7 @@ STATUS_BY_CODE: dict[str, int] = {
     "builtin_type": 409,
     "channel_off": 503,
     "choice_missing": 422,
+    "client_too_old": 409,  # CL-856: an agent's program that does not show the mark of outside text
     "confirmation_required": 409,
     "control_off": 409,
     "credential_changed": 409,

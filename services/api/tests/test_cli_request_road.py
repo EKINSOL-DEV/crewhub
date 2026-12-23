@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from crewhub_loops.api import shows_outside
 from crewhub_loops.auth.write_boundary import COVERED, exempt_by_route
 from crewhub_loops.contracts.comments import CommentOut
 from crewhub_loops.richtext.markdown_out import doc_to_markdown
@@ -88,6 +89,7 @@ def test_every_api_class_takes_what_request_passes_to_open(
             and seen[1]["body"] == b"--b--"
         )
         assert all(s["headers"]["Authorization"].startswith("Bearer chl_") for s in seen)
+        assert all(s["headers"][shows_outside.HEADER] == "1" for s in seen)
 
 
 def test_every_override_of_open_and_request_takes_the_base_signature() -> None:

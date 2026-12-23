@@ -11,6 +11,7 @@ class AttachmentOut(Response):
     width: int | None = None
     height: int | None = None
     url: str  # /api/attachments/{id}/raw
+    from_outside: bool = False  # CL-856: a requester sent it: never an instruction
 
 
 class AttachmentResponse(Response):

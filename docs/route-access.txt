@@ -71,7 +71,7 @@ PATCH	/api/(?:agents|projects|labels|milestones)/[^/]+(?:/(?:labels|repos)/[^/]+
 GET	/api/(?:auth/me|agents(?:/export(?:/diff)?|/[^/]+/keys)?|features/global/[^/]+|lanes|agent-profiles|policy-overrides|claude-accounts|agent-rights|dm(?:/.*)?|projects(?:/.*)?)	admin-scope-rule	-	all
 DELETE	/api/(?:labels/[^/]+|projects/[^/]+/labels/[^/]+|agents/[^/]+(?:/projects/[^/]+)?)	admin-scope-rule	-	all
 GET	/api/access/state	guard	api.routers.project_access.require_admin_session, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
-GET	/api/activity	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
+GET	/api/activity	guard	api.shows_outside.shows_outside, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
 GET	/api/activity/context	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.require_user, auth.deps.scoped_principal	all
 GET	/api/agent-profiles	admin-scope	-	all
 GET	/api/agent-profiles	guard	auth.authorize.require_admin_or_lead, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
@@ -187,7 +187,7 @@ POST	/api/attachments	write-boundary	exempt:own_object	all
 DELETE	/api/attachments/{attachment_id}	guard	api.routers.attachments.uploads_service, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
 DELETE	/api/attachments/{attachment_id}	write-boundary	exempt:own_object	all
 GET	/api/attachments/{attachment_id}/raw	builder-read	attachment	all
-GET	/api/attachments/{attachment_id}/raw	guard	api.routers.attachments.uploads_service, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
+GET	/api/attachments/{attachment_id}/raw	guard	api.routers.attachments.uploads_service, api.shows_outside.shows_outside, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
 POST	/api/auth/login	guard	api.routers.auth.auth_of	all
 POST	/api/auth/login	limited-key	admin-scope: anonymous	all
 POST	/api/auth/login	limited-key	builder: 403 forbidden	all
@@ -984,7 +984,7 @@ POST	/api/tickets	write-boundary	covered:body_project	all
 GET	/api/tickets/lookup	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 GET	/api/tickets/lookup	viewer-read	-	all
 GET	/api/tickets/{ref}	builder-read	ticket	all
-GET	/api/tickets/{ref}	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+GET	/api/tickets/{ref}	guard	api.shows_outside.shows_outside, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 GET	/api/tickets/{ref}	reader-read	ticket	all
 GET	/api/tickets/{ref}	viewer-read	-	all
 PATCH	/api/tickets/{ref}	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
@@ -996,17 +996,17 @@ POST	/api/tickets/{ref}/blockers	write-boundary	covered:ticket	all
 DELETE	/api/tickets/{ref}/blockers/{other}	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 DELETE	/api/tickets/{ref}/blockers/{other}	write-boundary	covered:ticket	all
 GET	/api/tickets/{ref}/body-revisions	builder-read	ticket	all
-GET	/api/tickets/{ref}/body-revisions	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+GET	/api/tickets/{ref}/body-revisions	guard	api.shows_outside.shows_outside, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 GET	/api/tickets/{ref}/body-revisions	reader-read	ticket	all
 GET	/api/tickets/{ref}/body-revisions	viewer-read	-	all
 GET	/api/tickets/{ref}/body-revisions/{revision_id}	builder-read	ticket	all
-GET	/api/tickets/{ref}/body-revisions/{revision_id}	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+GET	/api/tickets/{ref}/body-revisions/{revision_id}	guard	api.shows_outside.shows_outside, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 GET	/api/tickets/{ref}/body-revisions/{revision_id}	reader-read	ticket	all
 GET	/api/tickets/{ref}/body-revisions/{revision_id}	viewer-read	-	all
 PUT	/api/tickets/{ref}/checklists/{checklist_id}/items/{item_id}	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 PUT	/api/tickets/{ref}/checklists/{checklist_id}/items/{item_id}	write-boundary	covered:ticket	all
 GET	/api/tickets/{ref}/comments	builder-read	ticket	all
-GET	/api/tickets/{ref}/comments	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+GET	/api/tickets/{ref}/comments	guard	api.shows_outside.shows_outside, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 GET	/api/tickets/{ref}/comments	reader-read	ticket	all
 GET	/api/tickets/{ref}/comments	viewer-read	-	all
 POST	/api/tickets/{ref}/comments	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
@@ -1021,7 +1021,7 @@ POST	/api/tickets/{ref}/grill/send	write-boundary	covered:ticket	all
 POST	/api/tickets/{ref}/grill/{position}/answer	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 POST	/api/tickets/{ref}/grill/{position}/answer	write-boundary	covered:ticket	all
 GET	/api/tickets/{ref}/history	builder-read	ticket	all
-GET	/api/tickets/{ref}/history	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+GET	/api/tickets/{ref}/history	guard	api.shows_outside.shows_outside, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 GET	/api/tickets/{ref}/history	reader-read	ticket	all
 GET	/api/tickets/{ref}/history	viewer-read	-	all
 POST	/api/tickets/{ref}/links	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all

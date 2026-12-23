@@ -49,6 +49,8 @@ chat's writes, `/api/users`, anything under `/api/agents/` or `/api/team/`, `/ap
 every project). It never sees a person's grill answers (the comments and history leave them out as for the reader), and on the stream it sees what a plain lead
 agent sees minus `lane-watch.updated` plus the chat's `dm.*` events (the chat's deliveries stay the agent's). Paced and logged like the reader key, with its own setting: `CHL_VIEWER_REQUESTS_PER_MIN` per key (default 600) with 429 above it, one `reader_reads`
 row per request for the owner at `GET /api/agents/{name}/reads`, the public health route refused. Pinned by `services/api/tests/test_viewer_key.py`. For a
+program that watches (CrewHub World too) the header `Crewhub-Shows-Outside: 1` is needed to read text from outside, and it must show the mark: without it a ticket
+with such text, its comments and its history answer 409 `client_too_old` ("Text from outside" in `../external-bot.md`). For a
 browser page the relay of Option A below still holds the key; the relay's upstream key becomes this one, and "read only" is then true in loops too.
 
 ## Who can be a caller

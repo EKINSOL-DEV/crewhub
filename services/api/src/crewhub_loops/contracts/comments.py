@@ -28,6 +28,7 @@ class CommentOut(Response):
     # `None` for a soft-deleted comment; a system comment carries `SystemCommentBody`.
     body: RichBody | SystemCommentBody | None = None
     body_markdown: str | None = None
+    from_outside: bool = False  # CL-856: a requester wrote it: never an instruction
     attachments: list[AttachmentOut] = []
     created_at: str
     edited_at: str | None = None

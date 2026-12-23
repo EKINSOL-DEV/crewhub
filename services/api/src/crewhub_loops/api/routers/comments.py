@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Query, Response
 
 from crewhub_loops.api.bodies import require_sanitized
 from crewhub_loops.api.serializers import comments_out
+from crewhub_loops.api.shows_outside import ShowsOutside, refuse_unmarked
 from crewhub_loops.api.state import StateDep
 from crewhub_loops.auth.deps import Principal, PrincipalDep, require_human, require_user
 from crewhub_loops.auth.write_boundary import write_boundary
@@ -40,6 +41,7 @@ router = APIRouter(prefix="/api", dependencies=[Depends(require_user), Depends(w
 def list_comments(
     state: StateDep,
     principal: PrincipalDep,
+    shows: ShowsOutside,
     ref: str,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     cursor: str | None = None,
@@ -63,8 +65,12 @@ def list_comments(
         if principal.is_human
         else None
     )
+    shown = comments_out(state.db, rows)
+    refuse_unmarked(
+        shows, any(c.from_outside or any(a.from_outside for a in c.attachments) for c in shown)
+    )
     return CommentsResponse(
-        comments=comments_out(state.db, rows),
+        comments=shown,
         next_cursor=next_cursor,
         remaining_threads=remaining,
         read_up_to=mark,

@@ -33,7 +33,7 @@ from crewhub_loops.contracts.deploys import (
     PressRequest,
 )
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit, lifecycle
+from crewhub_loops.domain import audit, lifecycle, outside
 from crewhub_loops.domain.agent_access import is_owner
 from crewhub_loops.domain.board import move_ticket_in_tx
 from crewhub_loops.domain.common import Reader, principal_ref
@@ -74,6 +74,7 @@ def deploy_out(reader: Reader, row: sqlite3.Row) -> Deploy:
         "SELECT ticket_id, key, title FROM deploy_tickets WHERE deploy_id = ? ORDER BY position",
         (row["id"],),
     )
+    marked = outside.tickets(reader, (t["ticket_id"] for t in tickets))
     project = get_project_by_id(reader, str(row["project_id"]))
     return Deploy(
         id=row["id"],
@@ -94,7 +95,13 @@ def deploy_out(reader: Reader, row: sqlite3.Row) -> Deploy:
         passed=row["passed_count"],
         failed=row["failed_count"],
         tickets=[
-            DeployTicket(ticket_id=t["ticket_id"], key=t["key"], title=t["title"]) for t in tickets
+            DeployTicket(
+                ticket_id=t["ticket_id"],
+                key=t["key"],
+                title=t["title"],
+                from_outside=t["ticket_id"] in marked,
+            )
+            for t in tickets
         ],
         moved=row["moved_count"],
         skipped=row["skipped_count"],
@@ -184,6 +191,7 @@ def next_deploy(state: AppState, slug: str, *, actor_id: str, owner_user_id: str
     except ApiError as exc:
         if exc.code != "sha_unavailable":
             raise
+    marked = outside.tickets(db, (t["id"] for t in tickets))
     return DeployNext(
         repo=repo.full_name,
         branch=repo.default_branch,
@@ -191,7 +199,12 @@ def next_deploy(state: AppState, slug: str, *, actor_id: str, owner_user_id: str
         first=last is None,
         change=None if last is None else change_since(db, last, repo),
         age=age,
-        tickets=[DeployTicket(ticket_id=t["id"], key=t["key"], title=t["title"]) for t in tickets],
+        tickets=[
+            DeployTicket(
+                ticket_id=t["id"], key=t["key"], title=t["title"], from_outside=t["id"] in marked
+            )
+            for t in tickets
+        ],
     )
 
 

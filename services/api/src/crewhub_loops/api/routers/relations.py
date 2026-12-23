@@ -2,9 +2,9 @@
 until Review; `DELETE /api/tickets/{ref}/blockers/{other}` drops it. Both answer with the blocked
 ticket's detail (`blockedBy`, `blocking`); the delete is 204."""
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Request, Response
 
-from crewhub_loops.api.serializers import ticket_detail
+from crewhub_loops.api.shows_outside import written
 from crewhub_loops.api.state import StateDep
 from crewhub_loops.auth.deps import PrincipalDep, require_user
 from crewhub_loops.auth.write_boundary import note_other_ticket, write_boundary
@@ -17,7 +17,7 @@ router = APIRouter(prefix="/api", dependencies=[Depends(require_user), Depends(w
 
 @router.post("/tickets/{ref}/blockers", status_code=201)
 def add_blocker(
-    ref: str, body: AddBlockerRequest, principal: PrincipalDep, state: StateDep
+    ref: str, body: AddBlockerRequest, principal: PrincipalDep, state: StateDep, request: Request
 ) -> TicketResponse:
     """400 self, 404 unknown ticket, 409 `relation_exists`, `relation_cycle` or
     `ticket_archived`."""
@@ -26,7 +26,7 @@ def add_blocker(
     row = relations.add_block(
         state.db, state.bus, ref, blocker_ref=body.by.strip(), actor_id=principal.id
     )
-    return TicketResponse(ticket=ticket_detail(state.db, row))
+    return written(state, row, request, principal)
 
 
 @router.delete("/tickets/{ref}/blockers/{other}", status_code=204)
