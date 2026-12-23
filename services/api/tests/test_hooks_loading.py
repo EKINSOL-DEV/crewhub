@@ -245,7 +245,7 @@ def test_an_sdk2_manifest_is_read_and_its_hook_range_is_held_to_this_servers_api
         ),
         (
             plugin(tmp_path, "sdk3", SDK2_PLUGIN, sdk=3),
-            "this server requires sdk 2",
+            "this server speaks sdk 2",
             "invalid_manifest",
         ),
         (
@@ -977,19 +977,19 @@ def _loader_alone(tmp_path: Path, plugins: Path) -> Any:
     return setup_plugins(FastAPI(docs_url=None, redoc_url=None, openapi_url=None), state)
 
 
-@pytest.mark.parametrize("unsupported", [1, "2", 2.0, True, None, pytest.param(..., id="missing")])
-def test_unsupported_sdk_stops_discovery_before_any_import_or_migration(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unsupported: object
+@pytest.mark.parametrize("unreadable", [None, "two", pytest.param(..., id="missing")])
+def test_an_unreadable_sdk_stops_discovery_before_any_import_or_migration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unreadable: object
 ) -> None:
     plugins = tmp_path / "plugins"
     plugin(plugins, "aaa", SDK2_PLUGIN, sql="CREATE TABLE p_aaa_t (x TEXT);")
     folder = plugin(plugins, "zzz", TIMER_PLUGIN)
     path = folder / "plugin.json"
     manifest = json.loads(path.read_text())
-    if unsupported is ...:
+    if unreadable is ...:
         del manifest["sdk"]
     else:
-        manifest["sdk"] = unsupported
+        manifest["sdk"] = unreadable
     path.write_text(json.dumps(manifest))
     monkeypatch.setattr(migrations, "apply", lambda *args: pytest.fail("unexpected migration"))
     monkeypatch.setattr(
@@ -999,9 +999,6 @@ def test_unsupported_sdk_stops_discovery_before_any_import_or_migration(
         _loader_alone(tmp_path, plugins)
     assert (caught.value.reason, caught.value.plugin) == ("invalid_manifest", "zzz")
     assert "sdk" in str(caught.value)
-    if type(unsupported) is int:
-        assert "requires sdk 2" in str(caught.value)
-        assert "docs/plugins.md, section 12" in str(caught.value)
 
 
 def test_a_plugin_cannot_register_a_watchdog_decision_hook_however_it_marks_the_function(

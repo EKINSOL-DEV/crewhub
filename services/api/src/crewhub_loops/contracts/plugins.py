@@ -11,7 +11,7 @@ secrets, declared hosts) are rules the loader checks, not a wall."""
 import re
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, Field, SecretStr, StringConstraints, field_validator
+from pydantic import AfterValidator, Field, SecretStr, StringConstraints
 
 from crewhub_loops.contracts.common import Request, Response
 from crewhub_loops.semver import MANIFEST_VERSION_PATTERN, VERSION_PATTERN, validate_range
@@ -60,7 +60,8 @@ class PluginManifest(Request):
     id: Id
     version: ManifestVersion
     title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
-    sdk: int = Field(strict=True, json_schema_extra={"enum": list(SUPPORTED_SDKS)})
+    # any number is read here: the loader leaves out a plugin of an SDK it does not speak (CL-915)
+    sdk: int = Field(json_schema_extra={"enum": list(SUPPORTED_SDKS)})
     channel: Channel = "stable"  # CL-848; no field in plugin.json = stable
     requires: Requires = Field(default_factory=Requires)  # CL-848; none = needs nothing
     contributes: Contributes = Field(default_factory=Contributes)
@@ -83,13 +84,6 @@ class PluginManifest(Request):
     installation_wide: list[
         Annotated[str, StringConstraints(pattern=r"^/[A-Za-z0-9/_{}.-]{0,100}$")]
     ] = Field(default_factory=list, max_length=16)
-
-    @field_validator("sdk")
-    @classmethod
-    def supported_sdk(cls, sdk: int) -> int:
-        if sdk not in SUPPORTED_SDKS:
-            raise ValueError("this server requires sdk 2. See docs/plugins.md, section 12")
-        return sdk
 
 
 SecretState = Literal["present", "missing", "unreadable"]

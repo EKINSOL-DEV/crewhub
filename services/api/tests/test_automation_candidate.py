@@ -80,7 +80,6 @@ def dispatcher() -> Dispatcher:
     source.exec_module(entry)
     prepared = hook_load.prepare(
         manifests=[manifest],
-        sdk1_contexts={},
         sdk2=[(PACKAGE, manifest)],
         make_context=bare,
         load_module=lambda *_: entry,
@@ -445,7 +444,6 @@ def test_automation_sdk_appears_only_on_the_existing_switch_when_loaded(project_
 def without_automation_package(absent=()):
     return hook_load.prepare(
         manifests=[],
-        sdk1_contexts={},
         sdk2=[],
         load_module=lambda *_: pytest.fail("Unexpected package import"),
         absent=absent,

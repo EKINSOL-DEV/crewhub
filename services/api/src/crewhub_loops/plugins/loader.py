@@ -60,6 +60,11 @@ if TYPE_CHECKING:
     from crewhub_loops.domain.plugin_permissions import PluginPolicy
 
 MAX_MANIFEST_BYTES = 16 * 1024
+# CL-889: said of a plugin for an SDK that is gone; the person who reads it may not be its maker
+_PORT_IT = (
+    ". Its maker has to move it to sdk 2, which is more than changing the number:"
+    " docs/plugins.md in the crewhub repository, section 12, says how"
+)
 log = logging.getLogger(__name__)
 
 
@@ -178,7 +183,8 @@ def _read_checked(folder: Path) -> tuple[PluginManifest, fit.Misfit | None]:
             "sdk_version",
             PluginError(
                 f"plugin {name}: it is made for sdk {manifest.sdk},"
-                f" this server speaks sdk {' and '.join(str(v) for v in SUPPORTED_SDKS)}",
+                f" this server speaks sdk {' and '.join(str(v) for v in SUPPORTED_SDKS)}"
+                + (_PORT_IT if manifest.sdk < min(SUPPORTED_SDKS) else ""),
                 reason="invalid_manifest",
                 plugin=name,
             ),
