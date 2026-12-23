@@ -30,6 +30,8 @@ const intakeNavigation: Record<string, string> = {
   "intake.erase.stays": "Not erased: who did what and when, the classes, how long each text was, and a line that says who erased it. Look first whether a class says too much.",
   "intake.erase.ticket": "Ticket {key} has its own copy of the title and the text, and that copy stays. You can change them on the ticket, but the old ones stay in its history and nobody can take them out. Releases, reports and comments that repeat them stay too, and so do backups.",
   "intake.erase.look": "Open {key}",
+  "intake.erase.became": "The text of a reply that became a new request also stands there: {keys}. Erase it there too.",
+  "intake.erase.cameFrom": "This text came from a reply to {key} and also stands there. Erase it there too.",
   "intake.erase.copies": "Also out of reach: what somebody downloaded, what the lead already read, and every older copy of the database, such as a backup or the copy an update makes. If an older backup is put back, the text is back too.",
   "intake.erase.also.one": "Also remove its file",
   "intake.erase.also.other": "Also remove its {count} files",

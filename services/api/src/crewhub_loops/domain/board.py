@@ -292,6 +292,9 @@ def move_ticket_in_tx(
                 resolution=result,
                 removal=removal,
             )
+    from crewhub_loops.domain import intake_notices  # noqa: PLC0415 - import cycle
+
+    intake_notices.turned(tx, ticket, resolution, actor_id)
     if changed:  # a reorder inside a column does not claim the ticket
         # A successful lead claim uses the same checked move and no second version bump.
         assignment = Assignment(

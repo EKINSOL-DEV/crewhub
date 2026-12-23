@@ -42,6 +42,11 @@ from crewhub_loops.uploads.service import AttachmentRow
 # What one person may send to one project within 24 hours
 REQUESTS_A_DAY = 20
 REPLIES_A_DAY = 100
+TITLE_OF_REPLY = 80  # a reply has no title: the start of its first line
+CANNOT_ASK = (
+    "This person can send no requests here any more."
+    " You can keep the reply with the ticket, or say no."
+)
 CLOSED = 20  # closed requests per page: each has a whole discussion
 
 log = logging.getLogger(__name__)
@@ -641,7 +646,8 @@ class Intake(Session):
         self._tell(scope, "declined")
         return revision
 
-    def moderate(self, scope: Scope, reply_revision: int) -> int:
+    def _followup(self, scope: Scope, reply_revision: int) -> Events:
+        """A reply after the acceptance that nobody chose anything for yet. Each gets one choice."""
         self.require("intake.note")
         events = self._current(scope, accepted=True)
         terminal = views.decision(events)
@@ -650,12 +656,70 @@ class Intake(Session):
             or type(reply_revision) is not int
             or not terminal.revision < reply_revision <= scope.revision
             or events[reply_revision - 1].kind != "reply"
-            or reply_revision in views.approved(events)
+            or reply_revision in views.looks(events)
         ):
             raise InvalidDecisionError("No follow-up awaiting review")
         if self.actor.id == events[0].actor_id:
             raise InvalidDecisionError("Somebody else than the requester reviews a follow-up")
-        return self._append(scope, "ask", audience="ticket", reply_revision=reply_revision)
+        return events
+
+    def moderate(self, scope: Scope, reply_revision: int) -> int:
+        """The reply goes with the ticket. The requester hears every choice."""
+        self._followup(scope, reply_revision)
+        revision = self._append(scope, "ask", audience="ticket", reply_revision=reply_revision)
+        self._tell(scope, "reply_kept")
+        return revision
+
+    def request_from_reply(self, scope: Scope, reply_revision: int, new_id: str) -> int:
+        """The reply asks for something else: a request of its own, IN THE NAME OF ITS REQUESTER.
+        Only this road writes in the name of somebody who did not click. It takes the text of the
+        reply as it stands and nothing of what was decided; both requests say who clicked."""
+        events = self._followup(scope, reply_revision)
+        asker, body = events[0].actor_id, str(events[reply_revision - 1].payload["body"])
+        if self.host is None or not (
+            intake_notices.may_ask(self.tx, asker, self.project_id)
+            and self.host.permits(self.tx, self.actor, self.project_id, "intake.submit")
+        ):
+            raise ApiError("forbidden", CANNOT_ASK, {"reason": "cannot_ask"})
+        title = next((line.strip() for line in body.splitlines() if line.strip()), "")
+        if not title:  # erased
+            raise InvalidDecisionError("The reply has no text any more")
+        source = {
+            "request_id": scope.request_id,
+            "revision": reply_revision,
+            "by": self.actor.id,
+        }
+        with self.tx.savepoint():
+            store.submit(
+                self.tx,
+                self.project_id,
+                new_id,
+                asker,
+                {"title": title[:TITLE_OF_REPLY].rstrip(), "body": body, "from": source},
+            )
+            revision = self._append(
+                scope,
+                "ask",
+                audience="new_request",
+                reply_revision=reply_revision,
+                request_id=new_id,
+            )
+            intake_notices.submitted(self.tx, self.project_id, new_id, asker, self.actor.id)
+            self._tell(scope, "reply_new")
+        return revision
+
+    def refuse_followup(self, scope: Scope, reply_revision: int, reason: str) -> int:
+        """No to the reply, with a reason that the requester reads. The acceptance stands."""
+        self._followup(scope, reply_revision)
+        revision = self._append(
+            scope,
+            "ask",
+            audience="refused_reply",
+            reply_revision=reply_revision,
+            body=_text(reason, 500),
+        )
+        self._tell(scope, "reply_refused")
+        return revision
 
     def publish_policy(self, rules: dict[str, Rule], expected_revision: int) -> int:
         self.require("intake.policy_publish")
@@ -770,7 +834,7 @@ class Intake(Session):
                 found.append(self._render(row[0], self._request(row[0], own=True)))
             except intake_notices.DAMAGED:
                 log.warning("intake: a request cannot be read, project=%s", self.project_id)
-                unreadable.append(intake_notices.key_of(self.tx, self.project_id, row[0]))
+                unreadable.append(store.key_of(self.tx, self.project_id, row[0]))
         return views.Own(tuple(found), tuple(unreadable))
 
     def own(self) -> tuple[views.Request, ...]:
@@ -843,13 +907,11 @@ class Intake(Session):
         state, review = self._handoff(scope, events)
         if terminal is not None:
             classes = _names(terminal.payload.get("classes", []))  # none when withdrawn
-            visible = views.approved(events)
+            looked = views.looks(events)
             waiting = tuple(
                 e.revision
                 for e in events
-                if e.revision > terminal.revision
-                and e.kind == "reply"
-                and e.revision not in visible
+                if e.revision > terminal.revision and e.kind == "reply" and e.revision not in looked
             )
         elif review is not None:
             classes = review.assessment.classes
@@ -992,7 +1054,7 @@ class Intake(Session):
                 items.append(views.to_erase(item) if only_erase else item)
             except intake_notices.DAMAGED:
                 log.warning("intake: a request cannot be read, project=%s", self.project_id)
-                key = intake_notices.key_of(self.tx, self.project_id, request)
+                key = store.key_of(self.tx, self.project_id, request)
                 unreadable.append(key)
                 if found := intake_erase.damaged(self, request, key):
                     damaged.append(found)
@@ -1028,7 +1090,7 @@ class Intake(Session):
             "  AND reply.kind='reply' AND NOT EXISTS ("
             "   SELECT 1 FROM p_intake_history seen WHERE seen.project_id=reply.project_id"
             "   AND seen.stream_id=reply.stream_id AND seen.kind='ask'"
-            "   AND json_extract(seen.payload,'$.audience')='ticket'"
+            f"   AND json_extract(seen.payload,'$.audience') IN {views.LOOKS_SQL}"
             "   AND json_extract(seen.payload,'$.reply_revision')=reply.revision)))"
             " ORDER BY r.number",
             (self.project_id, self.project_id),

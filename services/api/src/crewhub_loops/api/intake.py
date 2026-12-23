@@ -450,6 +450,24 @@ def human_routes(
     ) -> int:
         return api.run(lambda s: s.moderate(api.target(body.scope), body.reply_revision))
 
+    @router.post("/followups/new")
+    def request_from_reply(
+        body: dto.IntakeModerateRequest, api: Annotated[Endpoint, Depends(endpoint)]
+    ) -> int:
+        """Written in the name of the requester: it is their reply, unchanged."""
+        return api.run(
+            lambda s: s.request_from_reply(api.target(body.scope), body.reply_revision, uuid4().hex)
+        )
+
+    @router.post("/followups/refuse")
+    def refuse_followup(
+        body: dto.IntakeRefuseReplyRequest, api: Annotated[Endpoint, Depends(endpoint)]
+    ) -> int:
+        return api.run(
+            lambda s: s.refuse_followup(api.target(body.scope), body.reply_revision, body.reason),
+            plain("comment", body.reason),
+        )
+
     @router.get("/policies")
     def history(api: Annotated[Endpoint, Depends(endpoint)]) -> list[dto.IntakePolicyOut]:
         return api.read(_history)

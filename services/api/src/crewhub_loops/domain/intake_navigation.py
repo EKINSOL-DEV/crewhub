@@ -20,6 +20,7 @@ from crewhub_loops.contracts.intake_navigation import (
     IntakeProjectOut,
 )
 from crewhub_loops.domain import intake_mark, intake_notices, intake_reopened, write_journal
+from crewhub_loops.domain import intake_store as store
 from crewhub_loops.domain.intake_history import InvalidDecisionError, Rule
 from crewhub_loops.domain.intake_look import Look
 from crewhub_loops.domain.intake_service import Intake
@@ -198,7 +199,7 @@ def _links(
         pages=pages,
         active=True,
         review_targets=targets,
-        review_keys={request: intake_notices.key_of(tx, project, request) for request in targets},
+        review_keys={request: store.key_of(tx, project, request) for request in targets},
         waiting=0 if actor.restricted else service.waiting_for_me(),
         classified=service.classified() if "policies" in pages else 0,
         held=service.held() if "policies" in pages else 0,
@@ -259,6 +260,17 @@ def directory(reader: Tx | Look, actor: Principal, host: IntakeHost) -> IntakeDi
         result.notices = [
             IntakeNoticeOut(key=key, project=slugs[project], what=what, at=at)
             for key, project, what, at in intake_notices.waiting(tx, actor.id, slugs)
-            if what in ("question", "accepted", "declined", "reply")
+            if what
+            in (
+                "question",
+                "accepted",
+                "declined",
+                "reply",
+                "reply_kept",
+                "reply_new",
+                "reply_refused",
+                "ticket_rejected",
+                "ticket_reopened",
+            )
         ]
     return result

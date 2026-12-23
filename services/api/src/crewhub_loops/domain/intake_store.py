@@ -98,6 +98,14 @@ def reserved_number(reader: Reader, project_id: str, request_id: str) -> int | N
     return None if row is None else int(row["number"])
 
 
+def key_of(reader: Reader, project_id: str, request_id: str) -> str:
+    row = reader.query_one("SELECT key FROM projects WHERE id = ?", (project_id,))
+    number = reserved_number(reader, project_id, request_id)
+    if row is None or number is None:
+        raise UnavailableError("Missing Intake reservation")
+    return f"{row['key']}-{number}"
+
+
 def history(
     reader: Reader, project_id: str, stream_id: str, *, through: int | None = None
 ) -> tuple[StoredEvent, ...]:

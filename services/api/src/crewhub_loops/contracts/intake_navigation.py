@@ -47,7 +47,17 @@ class IntakeNoticeOut(Response):
 
     key: str
     project: str
-    what: Literal["question", "accepted", "declined", "reply"]
+    what: Literal[
+        "question",
+        "accepted",
+        "declined",
+        "reply",
+        "reply_kept",
+        "reply_new",
+        "reply_refused",
+        "ticket_rejected",
+        "ticket_reopened",
+    ]
     at: str
 
 

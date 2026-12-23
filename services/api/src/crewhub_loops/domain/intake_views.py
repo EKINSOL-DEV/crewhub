@@ -10,7 +10,28 @@ from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.intake_erase import Damaged, EraseAt, Removals, of_request
 from crewhub_loops.domain.intake_files import File, of_comment, of_message
 from crewhub_loops.domain.intake_history import Rule, Scope
-from crewhub_loops.domain.intake_store import ENDINGS, StoredEvent
+from crewhub_loops.domain.intake_store import ENDINGS, StoredEvent, key_of
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """What a triager chose for a reply that came after the acceptance. The requester reads it under
+    that reply. `by`: only for who handles the request."""
+
+    kind: Literal["kept", "new", "refused"]
+    key: str | None  # of the request that it became
+    reason: str | None  # of a no
+    by: str | None
+    at: str
+
+
+@dataclass(frozen=True)
+class ComesFrom:
+    """The request whose reply this one is. `by`: who made it one, for who handles the request."""
+
+    key: str
+    by: str | None
+    at: str
 
 
 @dataclass(frozen=True)
@@ -19,6 +40,7 @@ class Message:
     author: str
     body: str
     files: tuple[File, ...] = ()
+    outcome: Outcome | None = None
 
 
 @dataclass(frozen=True)
@@ -45,6 +67,8 @@ class Request:
     reason: str | None
     ticket: Ticket | None
     gone: Removals
+    comes_from: ComesFrom | None = None
+    resolution: Literal["rejected"] | None = None  # its ticket was refused after the acceptance
 
 
 @dataclass(frozen=True)
@@ -153,7 +177,12 @@ def to_erase(item: Triage) -> Triage:
     the files. Nothing of how it is judged, and each field is named, so a new one is a decision."""
     scope = item.scope
     return Triage(
-        request=replace(item.request, reason=None),
+        request=replace(
+            item.request,
+            reason=None,
+            comes_from=None,
+            messages=tuple(replace(m, outcome=None) for m in item.request.messages),
+        ),
         scope=Scope(scope.project_id, scope.request_id, scope.revision, 0, 0),
         requester=item.requester,
         classes=frozenset(),
@@ -226,14 +255,28 @@ def file_ids(*shown: Request | Triage) -> set[str]:
     return found
 
 
-def approved(history: tuple[StoredEvent, ...]) -> set[int]:
+# Each choice for a reply after the acceptance: for whom that line of the history is, and what it is
+LOOKS: Final[dict[str, Literal["kept", "new", "refused"]]] = {
+    "ticket": "kept",
+    "new_request": "new",
+    "refused_reply": "refused",
+}
+LOOKS_SQL: Final = "(" + ",".join(f"'{audience}'" for audience in LOOKS) + ")"
+
+
+def looks(history: tuple[StoredEvent, ...]) -> dict[int, StoredEvent]:
+    """Per reply after the acceptance: the line that says what a triager chose."""
     return {
-        source
+        source: e
         for e in history
         if e.kind == "ask"
-        and e.payload.get("audience") == "ticket"
+        and e.payload.get("audience") in LOOKS
         and type(source := e.payload.get("reply_revision")) is int
     }
+
+
+def approved(history: tuple[StoredEvent, ...]) -> set[int]:
+    return {n for n, e in looks(history).items() if e.payload["audience"] == "ticket"}
 
 
 # Every ending of the store but `accept`: what it is to whoever looks at the request
@@ -391,6 +434,7 @@ def render(
     outcome: Waiting | Declined | Withdrawn | Accepted = Waiting()
     reason = None
     ticket = None
+    resolution: Literal["rejected"] | None = None
     if terminal is not None:
         if terminal.kind != "accept":
             outcome = CLOSED[terminal.kind]()
@@ -401,10 +445,10 @@ def render(
             if destination not in ("backlog", "planned"):
                 raise ValueError("Invalid Intake destination")
             outcome = Accepted(destination=destination)
+            accepted = str(terminal.payload["ticket_id"])
+            resolution = _rejected(reader, project, accepted)  # also with "Outcome only"
             if ticket_visible:
-                ticket = _ticket(
-                    reader, project, request_id, str(terminal.payload["ticket_id"]), events
-                )
+                ticket = _ticket(reader, project, request_id, accepted, events)
     view = IntakeViewV1(
         key=key, revision=events[-1].revision, title=str(initial["title"]), outcome=outcome
     )
@@ -413,11 +457,63 @@ def render(
         for e in events
         if e.kind == "reply" or (e.kind == "ask" and e.payload.get("audience") == "requester")
     ]
-    public = tuple(message(reader, project, request_id, e) for e in said)
+    looked = looks(events)
+    public = tuple(
+        replace(
+            message(reader, project, request_id, e),
+            outcome=_outcome(reader, project, chosen, team=team)
+            if (chosen := looked.get(e.revision))
+            else None,
+        )
+        for e in said
+    )
     files = of_message(reader, project, request_id, events[0].revision)
     known = {e.actor_id for e in (events[0], *said)}
     if ticket is not None and terminal is not None:
         shown = shown_comments(reader, str(terminal.payload["ticket_id"]))
         known |= {str(c["author_id"]) for c in shown}
     gone = of_request(reader, project, request_id, known=None if team else known)
-    return Request(request_id, view, str(initial["body"]), files, public, reason, ticket, gone)
+    return Request(
+        request_id,
+        view,
+        str(initial["body"]),
+        files,
+        public,
+        reason,
+        ticket,
+        gone,
+        _comes_from(reader, project, events[0], team=team),
+        resolution,
+    )
+
+
+def _rejected(reader: Reader, project: str, ticket_id: str) -> Literal["rejected"] | None:
+    """Only that it was refused: the reason and who did it are the team's."""
+    row = reader.query_one(
+        "SELECT resolution FROM tickets WHERE id = ? AND project_id = ?", (ticket_id, project)
+    )
+    return "rejected" if row is not None and row["resolution"] == "rejected" else None
+
+
+def _comes_from(
+    reader: Reader, project: str, first: StoredEvent, *, team: bool
+) -> ComesFrom | None:
+    source = first.payload.get("from")
+    if not isinstance(source, dict):
+        return None
+    return ComesFrom(
+        key_of(reader, project, str(source["request_id"])),
+        person(reader, str(source["by"])) if team else None,
+        first.created_at,
+    )
+
+
+def _outcome(reader: Reader, project: str, event: StoredEvent, *, team: bool) -> Outcome:
+    kind = LOOKS[str(event.payload["audience"])]
+    return Outcome(
+        kind,
+        key_of(reader, project, str(event.payload["request_id"])) if kind == "new" else None,
+        str(event.payload["body"]) if kind == "refused" else None,
+        person(reader, event.actor_id) if team else None,
+        event.created_at,
+    )

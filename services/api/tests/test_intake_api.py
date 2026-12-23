@@ -79,6 +79,8 @@ def test_human_requests_have_separate_messages_and_notes_in_the_same_project(api
         "body",
         "files",
         "messages",
+        "comesFrom",
+        "resolution",
         "reason",
         "ticket",
         "gone",

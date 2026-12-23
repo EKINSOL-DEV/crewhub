@@ -68,6 +68,8 @@ class EraseAt:
     request_id: str
     revision: int
     files: int
+    became: tuple[str, ...] = ()  # the requests that have the text of a reply of this one too
+    came_from: str | None = None  # the request that has the text of this one too, as a reply
 
 
 @dataclass(frozen=True)
@@ -109,6 +111,44 @@ def of_request(
     )
 
 
+# What was chosen for a reply of the requester, without words of its own
+WORDLESS = ("ticket", "new_request")
+
+
+def _became(reader: Reader, project: str, request: str) -> tuple[str, ...]:
+    """The keys of the requests that replies of this one became, while they still have that text."""
+    rows = reader.query(
+        "SELECT DISTINCT p.key || '-' || r.number AS key, r.number FROM p_intake_history h"
+        " JOIN p_intake_requests r ON r.project_id = h.project_id AND r.request_id ="
+        " CASE WHEN json_valid(h.payload) THEN json_extract(h.payload, '$.request_id') END"
+        " JOIN projects p ON p.id = h.project_id"
+        " WHERE h.project_id = ? AND h.stream_id = ? AND h.kind = 'ask'"
+        " AND NOT EXISTS (SELECT 1 FROM p_intake_removals gone WHERE gone.what = 'text'"
+        " AND gone.project_id = r.project_id AND gone.request_id = r.request_id)"
+        " ORDER BY r.number",
+        (project, request),
+    )
+    return tuple(str(r["key"]) for r in rows)
+
+
+def _came_from(reader: Reader, project: str, request: str) -> str | None:
+    """The other way round: the key of the request whose reply this one is, while it still has the
+    text of that reply."""
+    row = reader.query_one(
+        "SELECT p.key || '-' || r.number AS key FROM"
+        " (SELECT project_id, json_extract(payload, '$.from.request_id') AS request_id,"
+        "  json_extract(payload, '$.from.revision') AS revision FROM p_intake_history"
+        "  WHERE project_id = ? AND stream_id = ? AND kind = 'submit' AND json_valid(payload)) made"
+        " JOIN p_intake_requests r USING (project_id, request_id)"
+        " JOIN projects p ON p.id = r.project_id"
+        " WHERE NOT EXISTS (SELECT 1 FROM p_intake_removals gone WHERE gone.what = 'text'"
+        " AND gone.project_id = r.project_id AND gone.request_id = r.request_id"
+        " AND gone.through >= made.revision)",
+        (project, request),
+    )
+    return None if row is None else str(row["key"])
+
+
 def _wordless(reader: Reader, project: str, request: str) -> bool:
     """A message that always has words and has no line with them: that line can have come to name
     another request, so nobody is sure that the words are gone."""
@@ -130,7 +170,7 @@ def _wordless(reader: Reader, project: str, request: str) -> bool:
         except ValueError:
             return True
         if not isinstance(payload, dict) or not (
-            payload.get("audience") == "ticket"  # shows a reply on the ticket: no words of its own
+            payload.get("audience") in WORDLESS
             or (row["kind"] == "sensitive_review" and not payload.get("refused"))
         ):
             return True
@@ -195,7 +235,9 @@ def here(service: "Intake", request_id: str, revision: int) -> EraseAt | None:
     except (ApiError, store.UnavailableError):
         return None
     files = len(_sent(service.tx, service.project_id, request_id))
-    return EraseAt(service.project_id, request_id, revision, files)
+    tx, project = service.tx, service.project_id
+    became, came_from = _became(tx, project, request_id), _came_from(tx, project, request_id)
+    return EraseAt(project, request_id, revision, files, became, came_from)
 
 
 def damaged(service: "Intake", request_id: str, key: str) -> Damaged | None:

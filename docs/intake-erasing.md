@@ -4,6 +4,8 @@ A request can hold something that should never have been sent: a password, or de
 
 An admin of the project who is no triager can open the Intake page too, only for this. They read the messages, the internal notes and the files, so that they can choose what has to go. They decide nothing about a request. The reasons and what the lead quoted go too, but they do not see those there.
 
+Are you admin of the project and triager, and does the Intake page not open? Then Intake refuses its work here, for example because its approval does not count any more. A request that became a ticket you erase on the ticket. For a request that is no ticket yet, ask an admin of the installation to switch Intake off in this project: the page opens again and you can erase. After it is switched on again, requesters see only the outcome, until somebody chooses what they see.
+
 **Erase before you take Intake itself out of the installation.** Without the package of Intake nobody can erase any more, while the texts stay in the database and the files on the disk. Is it out already? Put the same version of the package back, restart crewhub, and erase then. To stop using Intake, switch it off in the project: then you can still erase.
 
 **Erasing cannot be undone.**
@@ -21,6 +23,7 @@ Nobody can open it from that moment, also not with an old link.
 - One line: who erased the text or removed a file, and when. It never says what it was. The requester reads "a person" instead of a name, unless that person wrote to them before.
 - **How long each text was.** A text is overwritten with as many blanks, so its length can still be seen in the database.
 - **The copy on the ticket.** An accepted request became a ticket with its own title and text. You can change those on the ticket, but the old ones stay in its history and nobody can take them out. Comments, reports and releases that repeat them stay too.
+- **A reply that became a request of its own.** Its text stands in both requests, and each is erased by itself. The question before erasing names the other one.
 - **Every older copy of the database**: your backups, the copy that an update makes, and the copy of a trial start. If an older backup is put back, the text is back too: erase it again. The steps after a backup are in the guide of your installation: [from source](install-source.md#putting-a-backup-back) or [with Docker](compose.md#back-up-and-put-a-backup-back).
 - **Copies made earlier still hold what you erased.** crewhub removes its own old copies by number, not by time: a new copy takes the place of the oldest one. With the service that is after about a week. From source, with Docker and in the Mac app it is only after later updates, and that can take months. These stay until a person removes them: copies of an earlier database (when crewhub once started with a new, empty one), a copy that is damaged or cannot be read, a copy that you made in another way than with crewhub, and every folder `set-aside-…` or `replaced-…`. Look here after you erased something, and remove what you no longer need:
   - from source: `data/state/backup`, `set-aside-…` in `data/state`, and `crewhub-before-….db` and `damaged-….db` in `data`. Only the database is in these copies, not the uploaded files.

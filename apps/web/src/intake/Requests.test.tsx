@@ -17,7 +17,7 @@ const project: IntakeProjectOut = {
 
 function request(requestId: string, revision: number, accepted = false): IntakeRequestOut {
   return {
-    requestId, body: "Which label?", files: [], reason: null, messages: [], ticket: null, gone: { erased: null, files: [], traces: false, failed: null, stays: { text: false, files: 0, name: false } },
+    requestId, body: "Which label?", files: [], reason: null, messages: [], comesFrom: null, resolution: null, ticket: null, gone: { erased: null, files: [], traces: false, failed: null, stays: { text: false, files: 0, name: false } },
     view: {
       version: 1, key: requestId, title: "Labels", revision,
       outcome: accepted ? { status: "accepted", destination: "planned" } : { status: "intake" },
@@ -184,7 +184,7 @@ test("whoever asked for it does not name its classes: the page says who does, an
 test("whoever asked for it does not decide on their own later reply: the page says who does", () => {
   const { work } = transport();
   const row = request("R1", 2);
-  row.messages = [{ revision: 2, author: "Morgan", body: "Also in green", files: [] }];
+  row.messages = [{ revision: 2, author: "Morgan", body: "Also in green", files: [], outcome: null }];
   const item: IntakeTriageOut = {
     request: row, requester: "Morgan", leadState: "review", erase: null, eraseOnly: false, notes: [], classes: ["copy"], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: true, answer: null,
     pending: null, proposal: null, answered: false, evidence: [], waitingModeration: [2],
@@ -195,6 +195,59 @@ test("whoever asked for it does not decide on their own later reply: the page sa
   expect(view.getByText("You wrote this yourself, so another triager decides whether it is kept with the ticket.")).toBeInTheDocument();
   view.rerender(<Inbox rows={[{ ...item, own: false }]} work={work} />);
   expect(view.getByText("Keep with the ticket")).toBeInTheDocument();
+});
+
+test("a reply after the acceptance: keep it, make it a new request, or say no with a reason; both sides read what was chosen", () => {
+  const { calls, work } = transport();
+  const row = request("R1", 3, true);
+  row.messages = [{ revision: 3, author: "Morgan", body: "Also change the database", files: [], outcome: null }];
+  const scope = { projectId: project.projectId, requestId: "R1", revision: 3, promptRevision: 1, policyRevision: 1 };
+  const item: IntakeTriageOut = {
+    request: row, requester: "Morgan", leadState: "closed", erase: null, eraseOnly: false, notes: [], classes: ["ui"], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null,
+    pending: null, proposal: null, answered: false, evidence: [], waitingModeration: [3], scope,
+  };
+  const view = render(<Inbox rows={[item]} work={work} />);
+  fireEvent.click(view.getByText("Keep with the ticket"));
+  fireEvent.click(view.getByText("Make it a new request"));
+  const why = view.getByLabelText("Why not? The requester reads this.");
+  expect(why).not.toBeVisible();
+  const [open, send] = view.getAllByText("Say no");
+  fireEvent.click(open);
+  fireEvent.change(why, { target: { value: "Not this year" } });
+  fireEvent.click(send);
+  expect(calls).toEqual([
+    ["POST", "/api/intake/design/followups", { scope, replyRevision: 3 }],
+    ["POST", "/api/intake/design/followups/new", { scope, replyRevision: 3 }],
+    ["POST", "/api/intake/design/followups/refuse", { scope, replyRevision: 3, reason: "Not this year" }],
+  ]);
+
+  type Said = NonNullable<IntakeRequestOut["messages"][number]["outcome"]>;
+  const chosen = (said: Partial<Said>): IntakeRequestOut => ({ ...row, messages: [{ ...row.messages[0], outcome: { kind: "new", key: null, reason: null, by: null, at: "2026-12-23T18:00:00Z", ...said } }] });
+  view.rerender(<Inbox rows={[{ ...item, waitingModeration: [], request: chosen({ key: "R7", by: "Mira" }) }]} work={work} />);
+  expect(view.getByText("This reply became request R7.").parentElement).toHaveTextContent("Mira");
+  expect(view.queryByText("Make it a new request")).toBeNull();
+  view.unmount();
+
+  const { view: own, refresh } = personal([chosen({ key: "R7" })]);
+  expect(own.getByText(/so it is a request of its own now: R7\. .* send them again there/)).toBeInTheDocument();
+  expect(own.getByText("Something else, or more than you asked for? Send a new request.")).toBeInTheDocument();
+  refresh([chosen({ kind: "refused", reason: "Not this year" })]);
+  expect(own.getByText("The team said no to this reply: Not this year")).toBeInTheDocument();
+  refresh([{ ...request("R7", 1), comesFrom: { key: "R1", by: null, at: "2026-12-23T18:00:00Z" } }]);
+  expect(own.getByText("This comes from your reply to R1.")).toBeInTheDocument();
+});
+
+test("a request whose ticket was rejected later never reads as done or accepted, with the ticket and without it", () => {
+  const row: IntakeRequestOut = { ...request("R1", 4, true), resolution: "rejected" };
+  const { view, refresh } = personal([row]);
+  const says = () => {
+    expect(view.getByText("The team accepted this request earlier and rejected it later.")).toBeInTheDocument();
+    expect(view.getAllByText("Rejected").length).toBeGreaterThan(0);
+    expect(view.queryByText(/^(Done|Accepted into)/)).toBeNull();
+  };
+  says();
+  refresh([{ ...row, ticket: { key: "R1", title: "Labels", status: "done", priority: "normal", labels: [], assignee: null, milestone: null, body: "Which label?", discussion: [], followups: [] } }]);
+  says();
 });
 
 test("the classes of the project are ticks, and a name with a capital is said before anything is sent", () => {
@@ -222,7 +275,7 @@ test("the classes of the project are ticks, and a name with a capital is said be
 
 test("what the ticket copies from the request is read once, and an approved reply says that it is kept with the ticket", () => {
   const row = request("R1", 3, true);
-  const reply = { revision: 3, author: "Morgan", body: "Also in green", files: [] };
+  const reply = { revision: 3, author: "Morgan", body: "Also in green", files: [], outcome: null };
   row.messages = [reply];
   row.ticket = { key: "DES-1", title: "Labels", body: "Which  label?", status: "planned", priority: "normal", labels: [], assignee: null, milestone: null, discussion: [], followups: [reply] };
   const { view, refresh } = personal([row]);
@@ -260,7 +313,7 @@ test("whoever may erase a request that cannot be read has the same button there,
   const { work } = transport();
   const post = vi.spyOn(http, "post").mockResolvedValue(undefined);
   const nothing = { erased: null, files: [], traces: false, failed: null, stays: { text: false, files: 0, name: false } };
-  const one = { key: "AL-7", requestId: "r7", gone: nothing, erase: { projectId: "design", requestId: "r7", revision: 5, files: 2 }, eraseOnly: false, ticket: true };
+  const one = { key: "AL-7", requestId: "r7", gone: nothing, erase: { projectId: "design", requestId: "r7", revision: 5, files: 2, became: [], cameFrom: null }, eraseOnly: false, ticket: true };
   const page = (damaged: IntakeDamagedOut[]) => <QueryClientProvider client={new QueryClient()}><Inbox rows={[]} unreadable={["AL-7", "AL-8"]} damaged={damaged} work={work} /></QueryClientProvider>;
   const view = render(page([one]));
   expect(view.getByText("AL-8 cannot be read. Tell an admin.")).toBeInTheDocument();
@@ -360,7 +413,7 @@ test("with Intake off a triager reads everything and finds no button or field", 
   const file = { id: "at_1", filename: "week.csv", mime: "text/csv", size: 3, url: "/api/intake/design/requests/R1/files/at_1" };
   const item: IntakeTriageOut = {
     request: { ...request("R1", 1), files: [file] }, requester: "Morgan", leadState: "waiting", erase: null, eraseOnly: false,
-    notes: [{ revision: 2, author: "Mira", body: "Ask finance", files: [] }], classes: ["copy"], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null,
+    notes: [{ revision: 2, author: "Mira", body: "Ask finance", files: [], outcome: null }], classes: ["copy"], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null,
     pending: null, proposal: null, answered: false, evidence: [], waitingModeration: [],
     scope: { projectId: project.projectId, requestId: "R1", revision: 1, promptRevision: 1, policyRevision: 1 },
   };
@@ -447,10 +500,10 @@ test("switching project clears both drafts even for matching request IDs and rev
 test("a project admin who is no triager reads the words and has only the button to erase", () => {
   const { work } = transport();
   const row = request("R1", 2);
-  row.messages = [{ revision: 2, author: "Morgan", body: "Also in green", files: [] }];
+  row.messages = [{ revision: 2, author: "Morgan", body: "Also in green", files: [], outcome: null }];
   const item: IntakeTriageOut = {
-    request: row, requester: "Morgan", leadState: null, eraseOnly: true, notes: [{ revision: 3, author: "Jo", body: "A note", files: [] }],
-    erase: { projectId: project.projectId, requestId: "R1", revision: 3, files: 0 },
+    request: row, requester: "Morgan", leadState: null, eraseOnly: true, notes: [{ revision: 3, author: "Jo", body: "A note", files: [], outcome: null }],
+    erase: { projectId: project.projectId, requestId: "R1", revision: 3, files: 0, became: [], cameFrom: null },
     classes: [], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null,
     pending: null, proposal: null, answered: false, evidence: [], waitingModeration: [],
     scope: { projectId: project.projectId, requestId: "R1", revision: 3, promptRevision: 0, policyRevision: 0 },

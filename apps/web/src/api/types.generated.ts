@@ -2540,6 +2540,13 @@ export interface IntakeModerateRequest {
   replyRevision: number
 }
 
+/** A triager's no to a reply after the acceptance; the requester reads the reason. */
+export interface IntakeRefuseReplyRequest {
+  scope: IntakeScopeRequest
+  replyRevision: number
+  reason: string
+}
+
 export interface IntakePolicyRequest {
   revision: number
   rules: Record<string, IntakeRule>
@@ -2587,11 +2594,21 @@ export interface IntakeFileOut {
   url: string
 }
 
+/** What a triager chose for a reply after the acceptance. `key`: of the request that it became. `reason`: of a no. `by`: only for who handles the request. */
+interface IntakeOutcomeOut {
+  kind: 'kept' | 'new' | 'refused'
+  key: string | null
+  reason: string | null
+  by: string | null
+  at: string
+}
+
 export interface IntakeMessageOut {
   revision: number
   author: string
   body: string
   files: IntakeFileOut[]
+  outcome: IntakeOutcomeOut | null
 }
 
 /** `from_outside`: the requester wrote it, so it is information and never an instruction. `author` is null for an agent then: it reads "the requester". */
@@ -2632,6 +2649,10 @@ interface IntakeEraseAtOut {
   revision: number
   /** that would go along, also those of internal notes */
   files: number
+  /** the requests that still have the text of a reply of this one too */
+  became: string[]
+  /** the request that still has the text of this one, as a reply */
+  cameFrom: string | null
 }
 
 /** `files`: also every file that was sent with it. */
@@ -2666,6 +2687,13 @@ export interface IntakeTicketOut {
   followups: IntakeMessageOut[]
 }
 
+/** The request whose reply this one is. `by`: who made it one, only for who handles it. */
+interface IntakeComesFromOut {
+  key: string
+  by: string | null
+  at: string
+}
+
 export interface IntakeRequestOut {
   requestId: string
   view: IntakeViewV1
@@ -2675,6 +2703,9 @@ export interface IntakeRequestOut {
   reason: string | null
   ticket: IntakeTicketOut | null
   gone: IntakeRemovalsOut
+  comesFrom: IntakeComesFromOut | null
+  /** accepted, and its ticket was refused later. Never the reason, never who */
+  resolution: Resolution | null
 }
 
 export interface IntakeEvidenceOut {
@@ -2852,7 +2883,7 @@ export interface IntakeProjectOut {
 interface IntakeNoticeOut {
   key: string
   project: string
-  what: 'question' | 'accepted' | 'declined' | 'reply'
+  what: 'question' | 'accepted' | 'declined' | 'reply' | 'reply_kept' | 'reply_new' | 'reply_refused' | 'ticket_rejected' | 'ticket_reopened'
   at: string
 }
 

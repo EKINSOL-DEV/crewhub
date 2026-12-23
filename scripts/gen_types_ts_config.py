@@ -206,6 +206,7 @@ MIRRORED: tuple[str, ...] = (
     "IntakePromptOut",
     "IntakePromptRequest",
     "IntakePromptsOut",
+    "IntakeRefuseReplyRequest",
     "IntakeRefuseRequest",
     "IntakeReplyRequest",
     "IntakeRequestOut",

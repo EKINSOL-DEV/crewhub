@@ -620,7 +620,14 @@ def test_the_page_has_the_button_for_a_request_that_cannot_be_read(
     [one] = page["damaged"]
     at = one["erase"]
     assert one["key"] == page["unreadable"][0] and not one["ticket"]
-    assert at == {"projectId": PROJECT, "requestId": "r1", "revision": 5, "files": 2}
+    assert at == {
+        "projectId": PROJECT,
+        "requestId": "r1",
+        "revision": 5,
+        "files": 2,
+        "became": [],
+        "cameFrom": None,
+    }
     assert not any(word in json.dumps(page) for word in WORDS)
     body = {"revision": at["revision"], "files": True}
     assert desk.call(who, "POST", f"/requests/{at['requestId']}/erase", body).status_code == 204

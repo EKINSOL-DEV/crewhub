@@ -85,6 +85,8 @@ function EraseForm({ at, files, ticket, erased, link = true, narrow = false }: P
       {narrow && <p>{t("intake.erase.unseen")}</p>}
       <p>{t("intake.erase.stays")}</p>
       {ticket && <p><strong>{t("intake.erase.ticket", { key: ticket })}</strong>{link && <> <a href={`/t/${ticket}`}>{t("intake.erase.look", { key: ticket })}</a></>}</p>}
+      {at.became.length > 0 && <p><strong>{t("intake.erase.became", { keys: at.became.join(", ") })}</strong></p>}
+      {at.cameFrom && <p><strong>{t("intake.erase.cameFrom", { key: at.cameFrom })}</strong></p>}
       <p>{t("intake.erase.copies")}</p>
       {at.files > 0 && <Field control="checkbox" checked={also} disabled={work.isPending} label={t(at.files === 1 ? "intake.erase.also.one" : "intake.erase.also.other", { count: at.files })} onChange={(event) => setAlso(event.currentTarget.checked)} />}
       <div className="cluster">

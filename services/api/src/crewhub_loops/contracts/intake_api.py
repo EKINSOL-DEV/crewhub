@@ -71,6 +71,14 @@ class IntakeModerateRequest(Request):
     reply_revision: Sequence
 
 
+class IntakeRefuseReplyRequest(Request):
+    """A triager's no to a reply after the acceptance; the requester reads the reason."""
+
+    scope: IntakeScopeRequest
+    reply_revision: Sequence
+    reason: str = Field(min_length=1, max_length=500)
+
+
 class IntakePolicyRequest(Request):
     revision: Revision
     rules: dict[ClassName, IntakeRule] = Field(min_length=1, max_length=32)
@@ -121,11 +129,24 @@ class IntakeFileOut(Response):
     url: str  # the route of the request, never /api/attachments
 
 
+class IntakeOutcomeOut(Response):
+    """What a triager chose for a reply after the acceptance. `key`: of the request that it became.
+    `reason`: of a no. `by`: only for who
+    handles the request."""
+
+    kind: Literal["kept", "new", "refused"]
+    key: str | None
+    reason: str | None
+    by: str | None
+    at: str
+
+
 class IntakeMessageOut(Response):
     revision: int
     author: str
     body: str
     files: list[IntakeFileOut] = []
+    outcome: IntakeOutcomeOut | None = None
 
 
 class TicketSaidOut(Response):
@@ -175,6 +196,8 @@ class IntakeEraseAtOut(Response):
     request_id: str
     revision: int
     files: int  # that would go along, also those of internal notes
+    became: list[str]  # the requests that still have the text of a reply of this one too
+    came_from: str | None  # the request that still has the text of this one, as a reply
 
 
 class IntakeEraseRequest(Request):
@@ -213,6 +236,14 @@ class IntakeTicketOut(Response):
     followups: list[IntakeMessageOut]
 
 
+class IntakeComesFromOut(Response):
+    """The request whose reply this one is. `by`: who made it one, only for who handles it."""
+
+    key: str
+    by: str | None
+    at: str
+
+
 class IntakeRequestOut(Response):
     request_id: str
     view: IntakeViewV1
@@ -222,6 +253,9 @@ class IntakeRequestOut(Response):
     reason: str | None
     ticket: IntakeTicketOut | None
     gone: IntakeRemovalsOut
+    comes_from: IntakeComesFromOut | None
+    # accepted, and its ticket was refused later. Never the reason, never who
+    resolution: Literal["rejected"] | None
 
 
 class IntakeEvidenceOut(Response):

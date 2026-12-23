@@ -25,13 +25,13 @@ export function nameKeyLikeRefusal(error: unknown): string | null {
   return error instanceof ApiError && error.code === "validation_error" && (error.detail as { reason?: unknown } | null)?.reason === "name_key_like" ? error.message : null;
 }
 
-/** CL-856: the server's own sentence for two refusals that say what a person can do: a project's rule for a status change
+/** CL-856: the server's own sentence for refusals that say what a person can do: a project's rule for a status change
     (`forbidden`, reason `status_rule`: another column may still be open) and a kind that is written wrong
-    (`validation_error`, reason `kind_name`). Else `null`. */
+    (`validation_error`, reason `kind_name`), or that a requester can send nothing any more (`cannot_ask`). Else `null`. */
 export function intakeRefusal(error: unknown): string | null {
   if (!(error instanceof ApiError)) return null;
   const reason = (error.detail as { reason?: unknown } | null)?.reason;
-  return (error.code === "forbidden" && reason === "status_rule") || (error.code === "validation_error" && reason === "kind_name") || (error.code === "unavailable" && reason === "standstill") ? error.message : null;
+  return (error.code === "forbidden" && reason === "status_rule") || (error.code === "validation_error" && reason === "kind_name") || (error.code === "unavailable" && reason === "standstill") || (error.code === "forbidden" && reason === "cannot_ask") ? error.message : null;
 }
 
 /** CL-963: signed out in this browser, but the server could not save that. */

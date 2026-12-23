@@ -6,7 +6,7 @@ import { Erase, Gone } from "./Erase";
 
 afterEach(() => vi.restoreAllMocks());
 
-const at = { projectId: "design", requestId: "r1", revision: 4, files: 2 };
+const at = { projectId: "design", requestId: "r1", revision: 4, files: 2, became: ["AL-7"], cameFrom: "AL-3" };
 const file = { id: "f1", filename: "week.csv", mime: "text/csv", size: 4, url: "/f1" };
 const page = (props: Partial<Parameters<typeof Erase>[0]>) =>
   render(<QueryClientProvider client={new QueryClient()}><Erase at={at} files={[file]} ticket="AL-1" erased={false} {...props} /></QueryClientProvider>);
@@ -16,6 +16,8 @@ test("before anything goes the page says what stays with the ticket, and asks on
   page({});
   fireEvent.click(screen.getByText("Erase or remove…"));
   expect(screen.getByText(/Ticket AL-1 has its own copy .* nobody can take them out/)).toBeInTheDocument();
+  expect(screen.getByText("The text of a reply that became a new request also stands there: AL-7. Erase it there too.")).toBeInTheDocument();
+  expect(screen.getByText("This text came from a reply to AL-3 and also stands there. Erase it there too.")).toBeInTheDocument();
   fireEvent.click(screen.getByLabelText("Also remove its 2 files"));
   fireEvent.click(screen.getByText("Erase for good"));
   expect(screen.getByText("This cannot be undone. Erase it?")).toBeInTheDocument();

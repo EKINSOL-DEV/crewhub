@@ -8,7 +8,7 @@ of Intake, which they ask anyway (`waiting`)."""
 import json
 import logging
 import sqlite3
-from collections.abc import Collection
+from collections.abc import Callable, Collection, Sequence
 from typing import Literal
 
 from crewhub_loops.api.errors import ApiError
@@ -37,6 +37,11 @@ What = Literal[
     "reply",
     "answered",
     "followup",
+    "reply_kept",
+    "reply_new",
+    "reply_refused",
+    "ticket_rejected",
+    "ticket_reopened",
     "person_needed",
     "correction_waiting",
     "correction_retracted",
@@ -55,6 +60,8 @@ What = Literal[
 # What reading ONE request raises when its history is damaged. A fault of the database is not here
 DAMAGED = (ApiError, store.UnavailableError, ValueError, LookupError, TypeError, AttributeError)
 EVENT = "intake.notice"
+# Of these only the last one counts, and only while it is true
+TURNS = ("ticket_rejected", "ticket_reopened")
 SHOWN = 20  # of the last week, to a restricted person
 
 
@@ -67,6 +74,12 @@ def _tell(
 
 def _holds(tx: Tx, who: str, project: str, *roles: str) -> bool:
     return {held.id for held in held_roles.held_roles(tx, who, project)}.issuperset(roles)
+
+
+def may_ask(tx: Tx, who: str, project: str) -> bool:
+    """This person can still send requests here."""
+    person = tx.query_one("SELECT disabled FROM users WHERE principal_id = ?", (who,))
+    return person is not None and person["disabled"] == 0 and _holds(tx, who, project, "intake")
 
 
 def holders(tx: Tx, project: str, *roles: str) -> list[str]:
@@ -83,18 +96,10 @@ def _tell_all(
 ) -> None:
     """The event names nobody else: a triager reads the requester's name in the inbox, never
     their account."""
-    key = key_of(tx, project, request_id)
+    key = store.key_of(tx, project, request_id)
     for person in people:
         if person not in but:
             _tell(tx, project, person, what, key, by="system")
-
-
-def key_of(tx: Tx, project: str, request_id: str) -> str:
-    row = tx.query_one("SELECT key FROM projects WHERE id = ?", (project,))
-    number = store.reserved_number(tx, project, request_id)
-    if row is None or number is None:
-        raise store.UnavailableError("Missing Intake reservation")
-    return f"{row['key']}-{number}"
 
 
 def published(tx: Tx, project: str, owner: str, by: str, setting: str) -> None:
@@ -137,9 +142,9 @@ def erase_waits(tx: Tx, since: str) -> None:
         _tell(tx, str(row["project_id"]), str(user["id"]), "erase_waits", None, by="system")
 
 
-def submitted(tx: Tx, project: str, request_id: str, by: str) -> None:
-    """Every triager of the project."""
-    _tell_all(tx, project, request_id, "request", holders(tx, project, "triager"), (by,))
+def submitted(tx: Tx, project: str, request_id: str, *but: str) -> None:
+    """Every triager of the project. `but`: who wrote it, and who made it a request."""
+    _tell_all(tx, project, request_id, "request", holders(tx, project, "triager"), but)
 
 
 def wrote(tx: Tx, project: str, request_id: str, what: What, but: Collection[str]) -> None:
@@ -206,7 +211,7 @@ def proposal_erased(
 def proposal_ended(tx: Tx, project: str, request_id: str, proposer: str, what: What) -> None:
     """The triager who proposed a correction: the second person confirmed or refused it (the
     reason of a no stands in the inbox), or the requester replied, and then it has lapsed."""
-    _tell(tx, project, proposer, what, key_of(tx, project, request_id), by="system")
+    _tell(tx, project, proposer, what, store.key_of(tx, project, request_id), by="system")
 
 
 def answered(tx: Tx, project: str, request_id: str, what: What, by: str) -> None:
@@ -218,11 +223,54 @@ def answered(tx: Tx, project: str, request_id: str, what: What, by: str) -> None
     )
     if row is None or row["actor_id"] == by or not _holds(tx, row["actor_id"], project, "intake"):
         return
-    _tell(tx, project, str(row["actor_id"]), what, key_of(tx, project, request_id), by="system")
+    _tell(
+        tx, project, str(row["actor_id"]), what, store.key_of(tx, project, request_id), by="system"
+    )
 
 
 def commented(tx: Tx, ticket: sqlite3.Row, comment_id: str, by: str) -> None:
-    """A comment that the requester of this ticket is shown. It never stops the comment."""
+    """A comment that the requester of this ticket is shown."""
+    _of_ticket(
+        tx,
+        ticket,
+        "reply",
+        by,
+        lambda: comment_id not in intake_views.hidden_comments(tx, str(ticket["id"])),
+    )
+
+
+def turned(tx: Tx, ticket: sqlite3.Row, resolution: str | None, by: str) -> None:
+    """The ticket was rejected, or is not any more. `ticket`: as it was before."""
+    if (resolution == "rejected") != (ticket["resolution"] == "rejected"):
+        _of_ticket(tx, ticket, "ticket_rejected" if resolution else "ticket_reopened", by)
+
+
+def outdated(reader: Reader, events: Sequence[sqlite3.Row]) -> set[int]:
+    """The `seq`s of the notices about a rejection that say what is not true any more, or that a
+    later one took the place of: a ticket can go back and forth before somebody hears of it."""
+    found = set()
+    for event in events:
+        notice = json.loads(event["payload"])
+        if notice.get("what") not in TURNS:
+            continue
+        now = reader.query_one(
+            "SELECT resolution, EXISTS (SELECT 1 FROM events e WHERE e.seq > ?1 AND e.type = ?2"
+            " AND json_extract(e.payload, '$.recipientId') = ?3"
+            " AND json_extract(e.payload, '$.key') = ?4"
+            " AND json_extract(e.payload, '$.what') IN (?5, ?6)) AS later"
+            " FROM tickets WHERE key = ?4",
+            (event["seq"], EVENT, notice["recipientId"], notice["key"], *TURNS),
+        )
+        rejected = notice["what"] == "ticket_rejected"
+        if now is None or now["later"] or (now["resolution"] == "rejected") != rejected:
+            found.add(int(event["seq"]))
+    return found
+
+
+def _of_ticket(
+    tx: Tx, ticket: sqlite3.Row, what: What, by: str, shown: Callable[[], bool] = lambda: True
+) -> None:
+    """Something on an accepted ticket, for its requester. It never stops what is done there."""
     project = str(ticket["project_id"])
     if intake_guard.ID not in tx.verified_plugin_storage or ticket["parent_id"] is not None:
         return
@@ -234,14 +282,14 @@ def commented(tx: Tx, ticket: sqlite3.Row, comment_id: str, by: str) -> None:
             )
             if source is None or not plugins.state_of(tx, project, intake_guard.ID)[0]:
                 return
-            if not intake_reopened.shows_ticket(tx, project):
+            if what not in TURNS and not intake_reopened.shows_ticket(tx, project):
                 return
-            if comment_id not in intake_views.hidden_comments(tx, str(ticket["id"])):
-                answered(tx, project, str(source["request_id"]), "reply", by)
+            if shown():
+                answered(tx, project, str(source["request_id"]), what, by)
     except Exception:
         if not tx.conn.in_transaction:
             raise
-        log.exception("intake: the requester could not be told of a comment; the comment goes on")
+        log.exception("intake: the requester could not be told of their ticket; the change goes on")
 
 
 def waiting(
@@ -252,16 +300,17 @@ def waiting(
     if dnd is not None or not types.get(INTAKE):
         return []
     rows = reader.query(
-        "SELECT project_id, ts, payload FROM events WHERE type = ? AND ts > ?"
+        "SELECT seq, project_id, ts, payload FROM events WHERE type = ? AND ts > ?"
         " AND json_extract(payload, '$.recipientId') = ? ORDER BY seq DESC LIMIT ?",
         (EVENT, iso_after(-7 * 86_400), person, SHOWN),
     )
+    past = outdated(reader, rows)
     found = []
     asked: dict[str, int] = {}  # per request, how many questions they did not write after yet
     for row in rows:
         notice, project = json.loads(row["payload"]), str(row["project_id"])
         key, what = str(notice["key"]), notice["what"]
-        if project not in projects:
+        if project not in projects or row["seq"] in past:
             continue
         if what == "question":  # newest first, as the rows are
             if key not in asked:

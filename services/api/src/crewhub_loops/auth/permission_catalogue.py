@@ -1184,6 +1184,8 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", f"{_I}/questions"): ("intake.note",),
     ("POST", f"{_I}/notes"): ("intake.note",),
     ("POST", f"{_I}/followups"): ("intake.note",),
+    ("POST", f"{_I}/followups/new"): ("intake.note",),
+    ("POST", f"{_I}/followups/refuse"): ("intake.note",),
     ("POST", f"{_I}/clarifications"): ("intake.reclassify",),
     ("POST", f"{_I}/corrections"): ("intake.reclassify",),
     ("POST", f"{_I}/confirmations"): ("intake.sensitive_review",),

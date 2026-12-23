@@ -8,7 +8,7 @@ import pytest
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.stream import EventFilter, fetch_events
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import comments, intake_notices
+from crewhub_loops.domain import board, comments, intake_notices
 from crewhub_loops.domain import intake_store as store
 from crewhub_loops.domain.intake_service import Intake
 from crewhub_loops.domain.notifications import update_prefs
@@ -260,3 +260,69 @@ def test_without_anybody_who_may_accept_it_the_triagers_hear_that(db: Database) 
         tx.execute("UPDATE users SET disabled = 1 WHERE principal_id = ?", (ELI,))
         intake_notices.decision_waits(tx, PROJECT, "r1", "leader", KIM, (KIM,), proposal=False)
     assert told(db) == [(JO, "person_needed")]
+
+
+def test_a_ticket_that_goes_back_and_forth_gives_one_notice_that_is_true(db: Database) -> None:
+    with write_tx(db) as tx:
+        use(tx, REQUESTER).submit("r1", SECRET, SECRET)
+        jo = use(tx, TRIAGER)
+        jo.clarify(jo.triage("r1").scope, frozenset({"copy"}), SECRET)
+        key = jo.accept(jo.triage("r1").scope, "planned")
+    told(db)
+
+    def move(status: str, *no: str) -> None:
+        with write_tx(db) as tx:
+            [row] = tx.query("SELECT version FROM tickets WHERE key = ?", (key,))
+            board.move_ticket_in_tx(
+                tx, key, actor_id=JO, version=row["version"], status=status, after_id=None,
+                resolution=no[0] if no else None, reason=SECRET if no else None,
+            )  # fmt: skip
+
+    def hears() -> tuple[list[str], list[str]]:
+        """What Kim is told by the page of a restricted person, and what a stream would say."""
+        flt = EventFilter(viewer_id=KIM, notify_for=KIM, types=("intake.notice",))
+        sent = fetch_events(db, after=0, limit=20, flt=flt)[0]
+        with write_tx(db) as tx:
+            waits = [what for _, _, what, _ in intake_notices.waiting(tx, KIM, {PROJECT})]
+        return waits, [str(e["payload"]["what"]) for e in sent if e.get("notify")]
+
+    move("done", "rejected")
+    move("done", "rejected")  # only its place in the column
+    assert hears() == (["ticket_rejected"], ["ticket_rejected"])
+    move("planned")
+    assert hears() == (["ticket_reopened"], ["ticket_reopened"])
+    move("done", "rejected")
+    move("backlog")
+    move("done", "rejected")
+    assert hears() == (["ticket_rejected"], ["ticket_rejected"])
+    with write_tx(db) as tx:  # and one that is no longer true without a notice after it
+        use(tx, REQUESTER)
+        tx.execute("UPDATE users SET disabled = 1 WHERE principal_id = ?", (KIM,))
+    move("planned")
+    with write_tx(db) as tx:
+        tx.execute("UPDATE users SET disabled = 0 WHERE principal_id = ?", (KIM,))
+    assert hears() == ([], [])
+    assert told(db) == [(KIM, w) for w in ("ticket_rejected", "ticket_reopened") * 2] + [
+        (KIM, "ticket_rejected")
+    ]
+
+
+def test_a_move_goes_on_when_its_requester_cannot_be_told(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with write_tx(db) as tx:
+        use(tx, REQUESTER).submit("r1", SECRET, SECRET)
+        jo = use(tx, TRIAGER)
+        jo.clarify(jo.triage("r1").scope, frozenset({"copy"}), SECRET)
+        key = jo.accept(jo.triage("r1").scope, "planned")
+
+    def broken(*_: object, **__: object) -> None:
+        raise RuntimeError("no notice")
+
+    monkeypatch.setattr(intake_notices, "answered", broken)
+    with write_tx(db) as tx:
+        moved, _ = board.move_ticket_in_tx(
+            tx, key, actor_id=JO, version=1, status="done", after_id=None,
+            resolution="rejected", reason=SECRET,
+        )  # fmt: skip
+    assert moved["resolution"] == "rejected"

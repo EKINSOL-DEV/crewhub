@@ -196,6 +196,8 @@ ACTS: dict[str, dict[str, object] | None] = {  # None: the scope is the whole bo
     "/questions": {"body": "What?"},
     "/notes": {"body": "Hm"},
     "/followups": {"replyRevision": 4},
+    "/followups/new": {"replyRevision": 4},
+    "/followups/refuse": {"replyRevision": 4, "reason": "No"},
     "/clarifications": CLASSES,
     "/corrections": CLASSES,
     "/retractions": None,

@@ -49,6 +49,8 @@ ROADS = {
     ("POST", "/questions"): ({"scope": SCOPE, "body": "B"}, TRIAGE),
     ("POST", "/notes"): ({"scope": SCOPE, "body": "B"}, TRIAGE),
     ("POST", "/followups"): ({"scope": SCOPE, "replyRevision": 1}, TRIAGE),
+    ("POST", "/followups/new"): ({"scope": SCOPE, "replyRevision": 1}, TRIAGE),
+    ("POST", "/followups/refuse"): ({"scope": SCOPE, "replyRevision": 1, "reason": "No"}, TRIAGE),
     ("POST", "/clarifications"): (CLASSES, TRIAGE),
     ("POST", "/corrections"): (CLASSES, TRIAGE),
     ("POST", "/confirmations"): (SCOPE, ("sensitive_reviewer",)),

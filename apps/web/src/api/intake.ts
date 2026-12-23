@@ -3,7 +3,7 @@ import type {
   IntakeAcceptRequest, IntakeClassesRequest, IntakeDeclineRequest, IntakeEraseRequest, IntakeFileRemoveRequest, IntakeInboxOut, IntakeMessageRequest,
   IntakeModerateRequest, IntakeOwnerNoticesOut, IntakeOwnOut, IntakePolicyOut, IntakePolicyRequest, IntakeReplyRequest,
   IntakePreviewOut, IntakePreviewRequest, IntakePromptRequest, IntakePromptsOut, IntakeRestoreRequest,
-  IntakeRefuseRequest, IntakeReviewOut, IntakeScopeRequest, IntakeSubmitRequest, IntakeUploadOut, IntakeVisibilityOut, IntakeVisibilityRequest,
+  IntakeRefuseReplyRequest, IntakeRefuseRequest, IntakeReviewOut, IntakeScopeRequest, IntakeSubmitRequest, IntakeUploadOut, IntakeVisibilityOut, IntakeVisibilityRequest,
 } from "./types";
 
 type Transport = <T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown) => Promise<T>;
@@ -51,6 +51,9 @@ export function intakeClient(projectId: string, send: Transport) {
     accept: (body: IntakeAcceptRequest) => send<string>("POST", root + "/acceptances", body),
     decline: (body: IntakeDeclineRequest) => post("/declines", body),
     moderate: (body: IntakeModerateRequest) => post("/followups", body),
+    /** A reply that asks for something else becomes a request of its own. */
+    requestFromReply: (body: IntakeModerateRequest) => post("/followups/new", body),
+    refuseReply: (body: IntakeRefuseReplyRequest) => post("/followups/refuse", body),
     history: () => send<IntakePolicyOut[]>("GET", root + "/policies"),
     publish: (body: IntakePolicyRequest) => post("/policies", body),
     visibility: () => send<IntakeVisibilityOut>("GET", root + "/visibility"),

@@ -20,6 +20,49 @@ export function Messages({ rows }: { rows: IntakeMessageOut[] }) {
   ));
 }
 
+/** What a triager chose for a reply after the acceptance. Only who handles the request gets a name with it; the requester reads a whole sentence. */
+function Outcome({ said }: { said: NonNullable<IntakeMessageOut["outcome"]> }) {
+  const { t } = useT();
+  const { kind, by } = said;
+  const words = { key: said.key ?? "", reason: said.reason ?? t("intake.gone.title") };
+  if (by === null) return <p className="intake-message" role="status"><Text>{t("intake.more.heard." + kind, words)}</Text></p>;
+  return <div className="intake-line" role="status">
+    <span><strong>{kind === "kept" ? t("intake.onTicket") : t("intake.more.did." + kind, words)}</strong>{by && ` · ${by}`} · <Time iso={said.at} /></span>
+    {kind === "refused" && <p className="intake-message"><Text>{words.reason}</Text></p>}
+  </div>;
+}
+
+/** A reply after the acceptance: keep it, make it a request of its own, or say no. The first choice counts. */
+function MoreAsked({ scope, revision, work }: { scope: IntakeTriageOut["scope"]; revision: number; work: Work }) {
+  const { t } = useT();
+  const [refusing, setRefusing] = useState(false);
+  const reply = { scope, replyRevision: revision };
+  return <div className="intake-section">
+    <p>{t("intake.more.ask")}</p>
+    <div className="stack">
+      <p className="muted">{t("intake.moderateReads")}</p>
+      <div className="cluster"><Button disabled={work.busy} wrap onClick={() => work.run((api) => api.moderate(reply))}>{t("intake.moderate")}</Button></div>
+    </div>
+    <div className="stack">
+      <p className="muted">{t("intake.more.only")}</p>
+      <div className="cluster">
+        <Button disabled={work.busy} wrap onClick={() => work.run((api) => api.requestFromReply(reply))}>{t("intake.more.new")}</Button>
+        <Button disabled={work.busy} expanded={refusing} onClick={() => setRefusing(!refusing)}>{t("intake.more.no")}</Button>
+      </div>
+    </div>
+    {/* Kept while closed: what was typed is still there. */}
+    <form className="stack" hidden={!refusing} onSubmit={(event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const reason = String(new FormData(form).get("reason"));
+      work.run((api) => api.refuseReply({ ...reply, reason }), form);
+    }}>
+      <Field control="textarea" name="reason" label={t("intake.more.why")} required maxLength={500} rows={2} disabled={work.busy} />
+      <div className="cluster"><Button type="submit" disabled={work.busy}>{t("intake.more.no")}</Button></div>
+    </form>
+  </div>;
+}
+
 function Conversation({ row, triage }: { row: IntakeRequestOut; triage?: { item: IntakeTriageOut; work: Work } }) {
   const { t } = useT();
   const ticket = row.ticket;
@@ -30,6 +73,9 @@ function Conversation({ row, triage }: { row: IntakeRequestOut; triage?: { item:
   return (
     <>
       <Gone gone={row.gone} />
+      {row.comesFrom && <p role="note">{t(row.comesFrom.by === null ? "intake.more.from.own" : "intake.more.from.triage", { key: row.comesFrom.key })}
+        {row.comesFrom.by !== null && <span className="muted"> {row.comesFrom.by && `${row.comesFrom.by} · `}<Time iso={row.comesFrom.at} /></span>}</p>}
+      {row.resolution && <p role="status">{t("intake.rejectedLater")}</p>}
       {row.body && <p className="intake-message"><Text>{row.body}</Text></p>}
       <FileLinks files={row.files} />
       {row.reason && <div className="intake-line"><strong>{t("intake.declineReason")}</strong><p className="intake-message">{row.reason}</p></div>}
@@ -37,20 +83,13 @@ function Conversation({ row, triage }: { row: IntakeRequestOut; triage?: { item:
         <h3>{t("intake.conversation")}</h3>
         {row.messages.map((message) => <div key={message.revision} className="stack">
           <Messages rows={[message]} />
-          {onTicket.has(message.revision) && <div className="cluster"><Chip>{t("intake.onTicket")}</Chip></div>}
+          {message.outcome ? <Outcome said={message.outcome} /> : onTicket.has(message.revision) && <div className="cluster"><Chip>{t("intake.onTicket")}</Chip></div>}
           {triage?.item.waitingModeration.includes(message.revision) && (triage.item.own ? <p className="muted">{t("intake.ownReply")}</p> :
-            <div className="stack">
-              <p className="muted">{t("intake.moderateReads")}</p>
-              <div className="cluster"><Button disabled={triage.work.busy} wrap onClick={() => triage.work.run((api) =>
-                api.moderate({ scope: triage.item.scope, replyRevision: message.revision }))}>
-                {t("intake.moderate")}
-              </Button></div>
-            </div>
-          )}
+            <MoreAsked scope={triage.item.scope} revision={message.revision} work={triage.work} />)}
         </div>)}
       </div>}
       {ticket && <div className="intake-section">
-        <div className="cluster"><h3>{flat(ticket.title) === flat(row.view.title) ? t("intake.theTicket") : <Text>{ticket.title}</Text>}</h3><Chip>{t("status." + ticket.status)}</Chip></div>
+        <div className="cluster"><h3>{flat(ticket.title) === flat(row.view.title) ? t("intake.theTicket") : <Text>{ticket.title}</Text>}</h3><Chip>{t(row.resolution ? "resolution." + row.resolution : "status." + ticket.status)}</Chip></div>
         <div className="cluster">
           <Chip>{t("intake.priority", { name: t("priority." + ticket.priority) })}</Chip>
           {ticket.labels.map((label) => <Chip key={label}>{label}</Chip>)}
@@ -82,7 +121,7 @@ function EraseItem({ item }: { item: IntakeTriageOut }) {
 function Status({ row, own = false }: { row: IntakeRequestOut; own?: boolean }) {
   const { t } = useT();
   const { outcome } = row.view;
-  return <Chip className="intake-status">{outcome.status === "accepted"
+  return <Chip className="intake-status">{row.resolution ? t("resolution." + row.resolution) : outcome.status === "accepted"
     ? t("intake.accepted", { column: t("status." + outcome.destination) })
     : t(own && outcome.status === "intake" ? "intake.withTeam" : "intake." + outcome.status)}</Chip>;
 }
@@ -101,6 +140,7 @@ function MessageForm({ target, work, onSent }: { target: MessageTarget; work: Wo
   const { t } = useT();
   const { kind } = target;
   const labels = messageLabels[kind];
+  const access = useContext(IntakeAccess);
   // Each audience keeps its own draft. A refresh may change the request, its
   // triage rules or whether the reply can become a moderated ticket follow-up.
   const revision = kind === "reply" ? target.row.view.revision : JSON.stringify(target.scope);
@@ -120,6 +160,7 @@ function MessageForm({ target, work, onSent }: { target: MessageTarget; work: Wo
     <Field control="textarea" name={kind} label={t(labels.label)} required maxLength={4000}
       rows={2} disabled={work.busy} hint={kind === "reply" && target.row.view.outcome.status === "accepted" && t("intake.followup")}
       onChange={(event) => setDraftRevision(event.currentTarget.value ? draftRevision ?? revision : null)} />
+    {kind === "reply" && target.row.view.outcome.status === "accepted" && access?.canSubmit && <p className="muted">{t("intake.more")}</p>}
     {stale && <p role="alert">{t(kind === "reply" ? "intake.replyChanged" : "intake.triageChanged")}</p>}
     <div className="cluster">
       {stale && <Button wrap disabled={work.busy} onClick={() => setDraftRevision(revision)}>{t(labels.keep)}</Button>}
