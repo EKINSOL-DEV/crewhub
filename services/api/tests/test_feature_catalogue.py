@@ -26,7 +26,15 @@ ADA = Principal(id="ada", kind="user", display_name="Ada", via="session", role="
 
 
 def _registry() -> PluginRegistry:
-    manifest = PluginManifest(id="hello", version="0.1.0", title="Hello", sdk=1)
+    manifest = PluginManifest.model_validate(
+        {
+            "id": "hello",
+            "version": "0.1.0",
+            "title": "Hello",
+            "sdk": 2,
+            "requires": {"hooks": ">=2.0.0"},
+        }
+    )
     return PluginRegistry(installed={"hello": Installed(manifest, Path("."))})
 
 
@@ -144,10 +152,14 @@ def test_the_catalogue_values_equal_their_sources(
     assert (brake.value, brake.kind, brake.default, brake.revision) == (True, "fact", None, None)
     plugin = paused[("plugins", "hello")]
     assert (plugin.kind, plugin.default, plugin.revision) == ("fact", None, None)
-    # an SDK 1 plugin that names no channel: stable, compatible, needs nothing (CL-848)
+    # An SDK 2 plugin that names no channel defaults to stable.
     assert plugin.meta is not None
     assert (plugin.meta.version, plugin.meta.channel) == ("0.1.0", "stable")
-    assert plugin.meta.compatibility.model_dump() == {"sdk": 1, "hooks": None, "compatible": True}
+    assert plugin.meta.compatibility.model_dump() == {
+        "sdk": 2,
+        "hooks": ">=2.0.0",
+        "compatible": True,
+    }
     assert plugin.meta.dependencies == []
     # metadata is on every switch and no setting or brake has it
     for entry in [*paused.values(), *got.values()]:
@@ -227,7 +239,7 @@ def test_versions_and_ranges() -> None:
     assert not semver.satisfies("1.5.0-beta.1", one)  # a prerelease only where the range names it
     assert semver.satisfies("1.3.0-beta.2", ">=1.3.0-beta.1 <2.0.0")
     with pytest.raises(ValueError):
-        PluginManifest(id="abc", version="1.0.0", title="x", sdk=1, requires={"hooks": "nope"})  # type: ignore[arg-type]
+        PluginManifest(id="abc", version="1.0.0", title="x", sdk=2, requires={"hooks": "nope"})  # type: ignore[arg-type]
 
 
 def test_dependencies_meet_the_real_versions(project_db: Database) -> None:
@@ -235,14 +247,22 @@ def test_dependencies_meet_the_real_versions(project_db: Database) -> None:
         id="needy",
         version="01.2.3",
         title="Needy",
-        sdk=1,
+        sdk=2,
         channel="beta",
         requires={  # type: ignore[arg-type]
             "features": {"releases": ">=1.0.0 <2.0.0", "gone": ">=1.0.0", "hello": ">=2.0.0"},
-            "hooks": ">=2.0.0",
+            "hooks": ">=3.0.0",
         },
     )
-    hello = PluginManifest(id="hello", version="0.1.0", title="Hello", sdk=1)
+    hello = PluginManifest.model_validate(
+        {
+            "id": "hello",
+            "version": "0.1.0",
+            "title": "Hello",
+            "sdk": 2,
+            "requires": {"hooks": ">=2.0.0"},
+        }
+    )
     registry = PluginRegistry(
         installed={"needy": Installed(legacy, Path(".")), "hello": Installed(hello, Path("."))}
     )
@@ -254,8 +274,8 @@ def test_dependencies_meet_the_real_versions(project_db: Database) -> None:
         assert needy is not None
         assert (needy.version, needy.channel) == ("1.2.3", "beta")  # normalised for comparison
         assert needy.compatibility.model_dump() == {
-            "sdk": 1,
-            "hooks": ">=2.0.0",
+            "sdk": 2,
+            "hooks": ">=3.0.0",
             "compatible": False,
         }
         # matching, missing and out of range, in ID order
@@ -272,7 +292,7 @@ def test_a_taken_id_is_left_out(tmp_path: Path) -> None:
         folder = tmp_path / plugin_id
         folder.mkdir()
         (folder / "plugin.json").write_text(
-            f'{{"id": "{plugin_id}", "version": "0.1.0", "title": "X", "sdk": 1}}'
+            f'{{"id": "{plugin_id}", "version": "0.1.0", "title": "X", "sdk": 2, "requires": {{"hooks": ">=2.0.0"}}}}'
         )
         (folder / "plugin.py").write_text("")
         found = discover_plugins(tmp_path)

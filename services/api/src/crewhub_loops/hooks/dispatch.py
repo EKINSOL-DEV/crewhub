@@ -102,7 +102,6 @@ class UnloadProgress:
     total: int = 0
     deadline: float = float("inf")
     done: int = 0
-    skipped: int = 0
     errors: int = 0
     expired: bool = False
 
@@ -193,8 +192,7 @@ class Dispatcher:
         implementation runs in that order and one failing never stops the others (a collect
         hook). Returns how many failed. A feature whose implementations raised is logged ONCE, by
         the class of its first exception only (`hooks: on_unload: <feature> raised (<Class>)`);
-        every failure is still counted. An SDK 1 plugin's `ctx.on_unload` undos are the loader's
-        own and unchanged. Never raises into a shutdown."""
+        every failure is still counted. Never raises into a shutdown."""
         try:
             session = Session(self, _InstallationUnit())
             session.unloading = progress

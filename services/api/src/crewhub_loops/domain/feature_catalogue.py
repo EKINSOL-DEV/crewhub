@@ -31,7 +31,7 @@ from crewhub_loops.contracts.feature_catalogue import (
     FeatureCompatibility,
     FeatureMeta,
 )
-from crewhub_loops.contracts.plugins import HOOK_API_VERSION, SDK_VERSION, PluginManifest
+from crewhub_loops.contracts.plugins import HOOK_API_VERSION, SUPPORTED_SDKS, PluginManifest
 from crewhub_loops.domain import features
 from crewhub_loops.domain.agent_access import is_human_admin
 from crewhub_loops.domain.common import Reader
@@ -85,17 +85,11 @@ class ProjectView:
 
 
 def manifest_meta(manifest: PluginManifest, available: Mapping[str, str]) -> FeatureMeta:
-    """The catalogue metadata of a plugin manifest, for both SDKs (it was `sdk1_adapter.adapt`:
-    it lives on after step 13, so it sits beside the catalogue, not in the file step 13 deletes).
-    A plugin whose manifest names no channel is `stable`, and one that requires nothing has no
-    dependencies. `available` maps each feature ID this installation has to its normalised
-    version."""
+    """Compute SDK 2 hook compatibility and dependencies against the installed versions."""
     hooks = manifest.requires.hooks
-    if manifest.sdk == SDK_VERSION:
-        # an SDK 1 plugin does not use hooks: one that asks for a range of them cannot be met
-        compatible = hooks is None
-    else:  # SDK 2 names the range (the loader refuses one that does not); it must hold here
-        compatible = hooks is not None and satisfies(HOOK_API_VERSION, hooks)
+    compatible = (
+        manifest.sdk in SUPPORTED_SDKS and hooks is not None and satisfies(HOOK_API_VERSION, hooks)
+    )
     return FeatureMeta(
         version=normalise(manifest.version),  # the plugin list keeps the manifest's own string
         channel=manifest.channel,

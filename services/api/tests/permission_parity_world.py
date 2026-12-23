@@ -656,7 +656,7 @@ def make_client(tmp: Path, watch: Watch | None = None) -> Iterator[TestClient]:
         from crewhub_loops.plugins.loader import Installed, PluginManifest
 
         manifest = PluginManifest(
-            id=VAULT, version="0.1.0", title="Vault", sdk=1, secrets=["token"]
+            id=VAULT, version="0.1.0", title="Vault", sdk=2, secrets=["token"]
         )
         state.services["plugins"].installed[VAULT] = Installed(manifest, Path("."))  # type: ignore[attr-defined]
         yield c  # the second admin and the rule's label are made by the first request that needs them

@@ -248,6 +248,48 @@ a run that was cut can simply be run again (a leftover `crewhub.db.restoring` or
 starts it. The exception: restoring the snapshot an update just took (after the new release was committed) also switches the pointer back to the previous release, durably, tells how
 many audit rows were written since the commit, and starts that previous release.
 
+The archive of an update has the name of the version you updated **to**, and holds what you had before it.
+
+### Putting the daily backup back
+
+The daily backup is a folder with the database and, with `--uploads-backup on`, a file with the uploads.
+
+**Before you restore a daily backup, copy its folder to another place, and restore from that copy.** The
+nightly backup also runs while crewhub is stopped. It keeps the newest seven and removes older ones, so the
+one you want can disappear. For an uploads archive, copy the `.sha256` file with it. Keep the names as they
+are, and fill in the times:
+
+```sh
+mkdir ~/crewhub-restore
+cp -Rp ~/.local/state/crewhub-loops/backup/state-DATE-TIME-daily ~/crewhub-restore/
+cp -p ~/.local/state/crewhub-loops/backup/uploads-DATE-TIME.tar ~/crewhub-restore/
+cp -p ~/.local/state/crewhub-loops/backup/uploads-DATE-TIME.tar.sha256 ~/crewhub-restore/
+```
+
+Then put both back before you start the service. Each restore asks you to type `restore`:
+
+```sh
+~/.local/bin/crewhub service stop
+~/.local/bin/crewhub service restore ~/crewhub-restore/state-DATE-TIME-daily
+~/.local/bin/crewhub service restore ~/crewhub-restore/uploads-DATE-TIME.tar
+~/.local/bin/crewhub service start
+```
+
+Did you lose only files, and is the database good? Then leave out the restore of the `state-` folder.
+
+### When the same version is refused
+
+After you went back, or after an update that was cut off, an update to that same version can be refused:
+`could not be staged (FileExistsError)`, or `a release folder ... is already in ...`. First see with
+`crewhub service status` that an older release runs. Then rename the folder of the version that is refused
+(never the one that runs) and update again:
+
+```sh
+mv ~/.local/share/crewhub-loops/releases/VERSION ~/.local/share/crewhub-loops/releases/VERSION-old
+```
+
+### What comes back, and what does not
+
 **When the backup holds no uploads** (every daily snapshot folder: it has only the database), your current uploads folder stays in use.
 **The uploads belong with the database.** Attachments are files in the uploads folder; the database only
 knows their names. Back them up together, and **copy the current uploads folder before you put an

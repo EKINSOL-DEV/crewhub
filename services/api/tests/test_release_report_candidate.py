@@ -45,7 +45,7 @@ FEATURE = "release-report"
 HOOK = "compose_release_report"
 PACKAGE = Path(__file__).resolve().parents[3] / "plugins" / FEATURE
 # The package previously exercised offline, now checked against the generated inventory too.
-PACKAGE_SHA256 = "d3cad02647fae5cf5fa65248ef3c96543fe9be7420d1c6e2b54d199ae731c690"
+PACKAGE_SHA256 = "68cbe32a4590f24f083fc1474834594ecbbf15ae8bb61b789498395906950229"
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,7 +219,6 @@ def prepare_report(db: Database) -> hook_load.Prepared:
     manifest = next(m for _, m in found if m.id == FEATURE)
     return hook_load.prepare(
         manifests=[manifest],
-        sdk1_contexts={},
         sdk2=[(PACKAGE, manifest)],
         make_context=bare,
         load_module=lambda *_: package_entry(),

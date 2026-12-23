@@ -8,7 +8,5 @@
   "contributes": {
     "projectTabs": ["greeting"],
     "ticketCards": ["greeting"]
-  },
-  "secrets": [],
-  "hosts": []
+  }
 }

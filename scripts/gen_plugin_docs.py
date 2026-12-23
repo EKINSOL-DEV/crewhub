@@ -9,6 +9,9 @@
 - `hook-api.json` is `Dispatcher.describe_api(HOOK_API_VERSION)` on a dispatcher built from CODE only: the declared hook specs, the
   event declarations and the SDK 2 `ctx` names. No plugin is loaded and no installation is read, so the file is the same everywhere.
 - `plugin-manifest.schema.json` is the JSON Schema of `contracts.plugins.PluginManifest` (`plugin.json`).
+- A name in either file is a PROMISE for the whole 2.x series (check_plugin_api_compat.py). `NOT_PROMISED` names what the code has and
+  these files leave out, each with its reason: it can be added later as an ordinary addition (a command needs a change of that check first), and a
+  promised name cannot be taken back.
 - `index.json` names the versions inside (the hook API, the supported SDKs, this folder's format) and what a hook's status means.
 
 PUBLIC TEXT ONLY. Every key and every string of these files is published, and many come from docstrings and descriptions in the code.
@@ -40,7 +43,7 @@ import os
 import re
 import sys
 import typing
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -54,12 +57,15 @@ from plugin_api_files import Refused, links, read_bytes, read_json, strict_loads
 
 from crewhub_loops.contracts.plugins import HOOK_API_VERSION, SUPPORTED_SDKS, PluginManifest  # noqa: E402
 from crewhub_loops.domain.hook_events import event_declarations  # noqa: E402
+from crewhub_loops.hooks.commands import COMMAND_NAMES  # noqa: E402
 from crewhub_loops.hooks.dispatch import Dispatcher  # noqa: E402
 from crewhub_loops.hooks.events import EventDecl  # noqa: E402
-from crewhub_loops.hooks.nudge_views import describe_views, type_text  # noqa: E402
+from crewhub_loops.hooks.nudge_views import DECISION_HOOKS, describe_views, type_text  # noqa: E402
 from crewhub_loops.hooks.registry import Registry  # noqa: E402
 from crewhub_loops.hooks.specs import SPECS  # noqa: E402
 from crewhub_loops.plugins.hook_context import SDK2_CTX_NAMES  # noqa: E402
+from crewhub_loops.plugins.host_tasks import CORE_ONLY_TASKS, CORE_PLUGIN, CORE_TASKS  # noqa: E402
+from crewhub_loops.semver import RANGE_PATTERN  # noqa: E402
 
 FORMAT = 1  # the layout of docs/plugin-api/; the website's reader checks it, a change is a new number
 OUT = ROOT / "docs" / "plugin-api"
@@ -74,6 +80,34 @@ KNOWN_FILES = frozenset({*GENERATED, LEDGER.name, *HAND_FILES})
 GEN = "cd services/api && uv run python ../../scripts/gen_plugin_docs.py"
 FIX = f"run `{GEN}` and commit the result (docs.crewhub.dev renders this folder)"
 REVIEW = f"read the new text in `git diff docs/plugin-api/`; only if all of it may be public, run `{GEN} --record-reviewed` and commit"
+
+# What the code has and the published files do NOT promise, with the reason. Leave a name out as long as no plugin from outside can
+# really use it. To promise one: take its row away, and say which example or test covers it. `EVERY` leaves out a whole list.
+EVERY = "*"
+NOT_PROMISED: dict[str, dict[str, str]] = {
+    "specs": {
+        **dict.fromkeys(DECISION_HOOKS, "only one of the built-in plugins may register it; the loader refuses every other plugin"),
+        "on_event": "observed only: the server runs no plugin code for it",
+        "after_event": "observed only: the server runs no plugin code for it",
+        "on_state_changed": "the server does not call it yet",
+    },
+    "views": {EVERY: "the inputs and answers of the decision hooks, which only the built-in plugins may use"},
+    "events": {EVERY: "no plugin receives an event yet; the list is the server's own"},
+    "commands": {"audit.record": "a manifest may declare it, but ctx has no method for it"},
+    "ctx": {
+        "enabled_by": "says who LAST changed the switch, not who switched the plugin on",
+        "http": "no outside host may be declared, so it reaches nothing",
+        "id": "no example and no test uses it; a plugin knows its own id",
+        "manifest": "the loader's own object; a plugin knows its own plugin.json",
+        "secret": "no secret may be declared, so it gives nothing",
+        "timers": "the loader's list behind `every`",
+        "twg_installed": "the same as `this_machine().twg_installed`",
+        "user": "gives one role for the whole installation; roles per project come",
+    },
+    "manifest": {
+        **dict.fromkeys(("secrets", "hosts", "installationWide"), "must be empty in SDK 2: promised as empty, it could not be opened later"),
+    },
+}
 
 # The only sites a URL may point to; the code repository only under its own public path.
 ALLOWED_HOSTS = frozenset({"json-schema.org", "crewhub.dev", "docs.crewhub.dev"})
@@ -157,8 +191,8 @@ def text_finds(files: dict[str, Any], reviewed: frozenset[str] | None) -> list[s
     return finds
 
 
-def hook_api() -> dict[str, Any]:
-    """The hook API as the server declares it: the construction of `plugins.hook_load.activate`, with only the specs registered."""
+def declared_api() -> dict[str, Any]:
+    """The WHOLE hook API as the server declares it, also what is not promised: the construction of `plugins.hook_load.activate`, with only the specs registered."""
     dispatcher = Dispatcher(
         Registry(SPECS),
         events=[EventDecl(*declared) for declared in event_declarations()],
@@ -169,8 +203,55 @@ def hook_api() -> dict[str, Any]:
     return api
 
 
+def _names(entries: Any) -> list[str]:
+    """The names of one list of the hook API: of hooks (`name`), of events (`type`), or of a list or a map of names."""
+    return [e if isinstance(e, str) else e.get("name") or e["type"] for e in entries]
+
+
+def promised_api(api: dict[str, Any]) -> dict[str, Any]:
+    """The hook API without the names of `NOT_PROMISED`."""
+    out = dict(api)
+    for key in api.keys() & NOT_PROMISED.keys():
+        left_out, entries = NOT_PROMISED[key], api[key]
+        kept = [] if EVERY in left_out else [n for n in _names(entries) if n not in left_out]
+        out[key] = {n: entries[n] for n in kept} if isinstance(entries, dict) else [e for e, n in zip(entries, _names(entries), strict=True) if n in kept]
+    return out
+
+
+def unknown_rows(api: dict[str, Any], fields: Collection[str]) -> list[str]:
+    """Rows of `NOT_PROMISED` for a name the code does not have (renamed or gone): each would leave out nothing, without a word."""
+    known = {key: set(_names(api[key])) for key in NOT_PROMISED.keys() & api.keys()} | {"manifest": set(fields)}
+    return [f"NOT_PROMISED: {key} has no {name!r}" for key, rows in NOT_PROMISED.items() for name in rows if name != EVERY and name not in known.get(key, ())]
+
+
+def _as_the_loader_reads(schema: dict[str, Any]) -> None:
+    """What the loader refuses in a manifest of this SDK and the model does not: the model also reads the manifest of another SDK,
+    to leave that plugin out with a reason. Published before the first baseline, for a stricter schema is a break afterwards.
+    A schema cannot say: the folder has the plugin's id, the file is at most 16 KiB, no features need each other in a circle."""
+    fields, requires = schema["properties"], schema["$defs"]["Requires"]
+    version_range = {"pattern": RANGE_PATTERN, "type": "string"}
+    schema["required"] = [*schema["required"], "requires"]
+    requires["required"] = ["hooks"]
+    requires["properties"]["hooks"] = {**version_range, "title": requires["properties"]["hooks"]["title"]}
+    features = requires["properties"]["features"]
+    features["patternProperties"] = dict.fromkeys(features["patternProperties"], version_range)
+    features["additionalProperties"] = False
+    fields["id"]["not"] = {"const": CORE_PLUGIN}
+    fields["title"]["pattern"] = r"\S"  # not only spaces
+    for name in NOT_PROMISED["manifest"]:
+        del fields[name]
+    for name, known in (("commands", COMMAND_NAMES - NOT_PROMISED["commands"].keys()), ("hostTasks", CORE_TASKS.keys() - CORE_ONLY_TASKS)):
+        fields[name]["uniqueItems"] = True
+        fields[name]["items"] = {"enum": sorted(known), "type": "string"}
+    # host tasks and the command that asks for them: both or neither
+    asks = {"properties": {"commands": {"contains": {"const": "host_task.ask"}}}, "required": ["commands"]}
+    tasks = {"properties": {"hostTasks": {"minItems": 1}}, "required": ["hostTasks"]}
+    schema["allOf"] = [{"if": asks, "then": tasks}, {"if": tasks, "then": asks}]
+
+
 def manifest_schema() -> dict[str, Any]:
     schema = PluginManifest.model_json_schema(by_alias=True)
+    _as_the_loader_reads(schema)
     schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
     schema["$id"] = f"crewhub-plugin-manifest-sdk-{max(SUPPORTED_SDKS)}"
     return schema
@@ -182,8 +263,8 @@ def index() -> dict[str, Any]:
         "hook_api": HOOK_API_VERSION,
         "sdks": list(SUPPORTED_SDKS),
         "status": {
-            "called": "the server reaches this hook; while the hook API is in observe mode it records the call and runs no plugin code",
-            "declared_only": "the hook is declared and the server does not call it yet; a registration is accepted only where its own description says the hook is open to plugins (on_state_changed is; the watchdog decision hooks are not, and a plugin that registers one is refused)",
+            "called": "the server runs the function a plugin registered for this hook",
+            "declared_only": "the hook is declared and the server runs no plugin code for it yet",
         },
     }
 
@@ -191,7 +272,7 @@ def index() -> dict[str, Any]:
 def render() -> tuple[dict[str, bytes], dict[str, Any]]:
     """Each file serialized ONCE, and those exact bytes parsed back: the patterns and the ledger read the parsed bytes (a tuple, a
     non-string key, anything the serializer turns into text is checked as the text it becomes), and the same bytes are written."""
-    data = {"hook-api.json": hook_api(), "plugin-manifest.schema.json": manifest_schema(), "index.json": index()}
+    data = {"hook-api.json": promised_api(declared_api()), "plugin-manifest.schema.json": manifest_schema(), "index.json": index()}
     blobs = {name: _json(value).encode("utf-8") for name, value in data.items()}
     return blobs, {name: strict_loads(blob, name) for name, blob in blobs.items()}
 
@@ -201,8 +282,8 @@ def render() -> tuple[dict[str, bytes], dict[str, Any]]:
 REQUIRED_LISTS = ("specs", "events", "ctx", "commands", "views")
 
 
-def empty_lists(files: dict[str, Any]) -> list[str]:
-    api = files["hook-api.json"]
+def empty_lists(api: dict[str, Any]) -> list[str]:
+    """Asked of the WHOLE API (`declared_api`): a list that is left out on purpose is empty in the published file."""
     return [
         f"hook-api.json: the list {name!r} is empty (an input of the dispatcher was not passed)"
         for name in REQUIRED_LISTS
@@ -306,11 +387,16 @@ def self_test(files: dict[str, Any]) -> list[str]:
             failures.append(f"self-test: {label} was not checked as published text")
     if "/map/<sha256:" not in finds:
         failures.append("self-test: an unreviewed numeric key was shown in a path")
+    whole = declared_api()
     for name in REQUIRED_LISTS:
-        data = json.loads(json.dumps(files))
-        data["hook-api.json"][name] = []
-        if not empty_lists(data):
+        if not empty_lists({**whole, name: []}):
             failures.append(f"self-test: an empty {name!r} list was not refused")
+    published = {key: _names(files["hook-api.json"][key]) for key in REQUIRED_LISTS} | {"manifest": list(files["plugin-manifest.schema.json"]["properties"])}
+    for key, rows in NOT_PROMISED.items():
+        if any(name in published[key] or (name == EVERY and published[key]) for name in rows):
+            failures.append(f"self-test: a name of {key!r} that is not promised is published")
+    if not unknown_rows({**whole, "ctx": [n for n in whole["ctx"] if n != "timers"]}, PluginManifest.model_json_schema(by_alias=True)["properties"]):
+        failures.append("self-test: a row of NOT_PROMISED for a name that is gone was not refused")
     spellings = ((str | None, typing.Optional[str], typing.Union[None, str]), (typing.Literal["b", "a"], typing.Literal["a", "b"]))  # noqa: UP007
     for same in spellings:
         if len({type_text(t) for t in same}) != 1:
@@ -350,9 +436,10 @@ def main() -> int:
 
 
 def run(args: argparse.Namespace, blobs: dict[str, bytes], files: dict[str, Any]) -> int:
-    empty = empty_lists(files)
-    if empty:
-        print("\n".join(empty))
+    whole = declared_api()
+    wrong = empty_lists(whole) + unknown_rows(whole, PluginManifest.model_json_schema(by_alias=True)["properties"])
+    if wrong:
+        print("\n".join(wrong))
         return 1
     published = files | committed()  # every published file of the folder: the generated ones and the deprecation list and baseline
     hits = text_finds(published, None)  # the patterns, in every mode: nothing that breaks one is ever written
@@ -410,6 +497,10 @@ def promote(blobs: dict[str, bytes]) -> int:
     if issues:
         print("\n".join([*issues, compat.END, "not promoted: released/ is unchanged"]))
         return 1
+    tried, passed = compat.unguarded(parsed)  # this baseline must bite: no name of it may go unseen in a later release
+    if passed:
+        print("\n".join([*passed, "not promoted: released/ is unchanged"]))
+        return 1
     new, old = OUT / "released.new", OUT / "released.old"
     if os.path.lexists(new) or os.path.lexists(old):
         print("not promoted: released.new or released.old of an earlier run is there; read it and remove it by hand")
@@ -429,6 +520,7 @@ def promote(blobs: dict[str, bytes]) -> int:
             (old / name).unlink()
     old.rmdir()
     print(f"docs/plugin-api/released/ is now hook API {'.'.join(map(str, own))}" + (f" ({note})" if note else ""))
+    print(f"each of its {tried} names is held: a later release that drops one is refused")
     return 0
 
 

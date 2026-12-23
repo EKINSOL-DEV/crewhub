@@ -1,10 +1,4 @@
-"""CL-858 (S2): what a plugin contributes to the registry, read in ONE place for both SDKs.
-
-`registration(ctx, ...)` turns a finished context (the plugin's `register(ctx)` has returned) into
-the `Registration` the hook registry publishes: the routes it mounted (`ctx.router`), the timers it
-asked for (`ctx.every`, as jobs), and whatever the caller adds (the hook functions and the commands
-and host tasks of an SDK 2 plugin; the `ctx.on_unload` undos of an SDK 1 plugin). It only READS the
-context; nothing a plugin does changes, and nothing here is ever called by the registry.
+"""Read the registered hooks, routes, jobs and reviewed capabilities of a plugin.
 
 A timer is named in ONE place, `timer_jobs` (`every 60s`, then `every 60s #2`), and `routes` is
 the inventory of what a plugin mounts (routes are not hooks: `hooks.registry.NOT_HOOKS`)."""
@@ -16,7 +10,7 @@ from fastapi import APIRouter
 
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.hooks.jobs import Job
-from crewhub_loops.hooks.registry import Declaration, Registration, Route
+from crewhub_loops.hooks.registry import Registration, Route
 from crewhub_loops.plugins.reviewed import ReviewedManifest
 
 
@@ -36,7 +30,7 @@ def timer_jobs(ctx: Contributor) -> tuple[Job, ...]:
     seen: dict[int, int] = {}
     out: list[Job] = []
     for raw, fn in ctx.timers:
-        seconds = int(raw)  # SDK 1 accepted an int subclass (an IntEnum): a plain int here
+        seconds = int(raw)
         seen[seconds] = seen.get(seconds, 0) + 1
         name = f"every {seconds}s" if seen[seconds] == 1 else f"every {seconds}s #{seen[seconds]}"
         out.append(Job(name, seconds, fn))
@@ -62,21 +56,14 @@ def registration(
     rank: int,
     *,
     impls: tuple[Callable[..., object], ...] = (),
-    declared: tuple[Declaration, ...] = (),
 ) -> Registration:
-    """The one assembly of a plugin's registration, for both SDKs. The feature ID, the commands
-    and the host tasks come from the MANIFEST, whole and as tuples, so the lists a plugin was
-    reviewed with are exactly the lists it can reach (an SDK 1 plugin declares no capabilities
-    to the registry: its host tasks are checked by its own context); routes and jobs are read from
-    the context; the hook functions and the SDK 1 undos come from the caller."""
-    sdk2 = manifest.sdk != 1
+    """Commands and host tasks come from the reviewed manifest, routes and jobs from ctx."""
     return Registration(
         manifest.id,
         impls,
         rank=rank,
-        declared=declared,
         routes=route_declarations(ctx),
-        commands=tuple(manifest.commands) if sdk2 else (),
-        host_tasks=tuple(manifest.host_tasks) if sdk2 else (),
+        commands=tuple(manifest.commands),
+        host_tasks=tuple(manifest.host_tasks),
         jobs=timer_jobs(ctx),
     )

@@ -23,7 +23,7 @@ def dependency_ranks(
     `requires`, else one more than the deepest it needs (an ID that is not a key is not a node).
     The one walker of the plugin graph. A cycle stops the start, naming the plugins, when it
     touches an ID of `refuse_for` (None: any cycle). A cycle among other IDs only is left as it
-    always was (an SDK 1 plugin's `requires` is information): its members share one depth.
+    always was: its members share one depth.
 
     Cycles are found as strongly connected groups first, so one cycle can never hide another that
     shares a plugin with it."""

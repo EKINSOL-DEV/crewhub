@@ -1,5 +1,5 @@
-"""CL-259 plugins: find the plugin folders, check them, run their own migrations, call
-`register(ctx)`.
+"""CL-259 plugins: find the plugin folders, check them, call
+`register(ctx)`, then migrate and mount the validated plugins.
 
 Called from the lifespan after the links setup. The directory is a setting (`CHL_PLUGINS_DIR`;
 default the image's
@@ -15,7 +15,6 @@ import asyncio
 import importlib.abc
 import importlib.machinery
 import importlib.util
-import inspect
 import json
 import logging
 import os
@@ -38,7 +37,6 @@ from crewhub_loops.auth.deps import Principal, require_human
 from crewhub_loops.contracts.plugins import (
     HOOK_API_VERSION,
     PLUGIN_ID,
-    SDK_VERSION,
     SUPPORTED_SDKS,
     PluginManifest,
 )
@@ -47,7 +45,7 @@ from crewhub_loops.domain.plugins import tell_admins_left_out
 from crewhub_loops.domain.projects import get_project
 from crewhub_loops.domain.tickets import get_ticket
 from crewhub_loops.plugins import bundled, fit, hook_load, loader_state, migrations
-from crewhub_loops.plugins.context import ContextBase, PluginContext
+from crewhub_loops.plugins.context import ContextBase
 from crewhub_loops.plugins.errors import PluginError, PluginOwnFailure
 from crewhub_loops.plugins.hook_context import Sdk2Context
 from crewhub_loops.plugins.host_tasks import CORE_ONLY_TASKS, CORE_PLUGIN, CORE_TASKS
@@ -62,6 +60,13 @@ if TYPE_CHECKING:
     from crewhub_loops.domain.plugin_permissions import PluginPolicy
 
 MAX_MANIFEST_BYTES = 16 * 1024
+# CL-889: said of a plugin for an SDK that is gone; the person who reads it may not be its maker
+_PORT_IT = (
+    ". Its maker has to move it to sdk 2, which is more than changing the number:"
+    " docs/plugins.md in the crewhub repository, section 12, says how"
+)
+# the same of a plugin crewhub ships: an old copy of it was put back
+_OUR_COPY = ". It comes with crewhub: put back the folder of this version"
 log = logging.getLogger(__name__)
 
 
@@ -100,7 +105,6 @@ class PluginRegistry:
     observe_start: Callable[[Iterable[tuple[str, int]]], None] | None = None
     unload_registered: Callable[[], int] | None = None
     progress: hook_load.UnloadProgress = field(default_factory=hook_load.UnloadProgress)
-    undos: list[tuple[Callable[[], object], ...]] | None = None
     report_observation: Callable[[], None] | None = None  # S7: the one INFO line at shutdown
     # CL-859 R1a: the health list of the bundled built-ins
     builtins: list["bundled.BuiltinState"] = field(default_factory=list)
@@ -177,11 +181,13 @@ def _read_checked(folder: Path) -> tuple[PluginManifest, fit.Misfit | None]:
             plugin=name,
         )
     if manifest.sdk not in SUPPORTED_SDKS:
+        advice = _OUR_COPY if name in fit.SHIPPED_PLUGINS else _PORT_IT
         misfit = fit.Misfit(
             "sdk_version",
             PluginError(
                 f"plugin {name}: it is made for sdk {manifest.sdk},"
-                f" this server speaks sdk {' and '.join(str(v) for v in SUPPORTED_SDKS)}",
+                f" this server speaks sdk {' and '.join(str(v) for v in SUPPORTED_SDKS)}"
+                + (advice if manifest.sdk < min(SUPPORTED_SDKS) else ""),
                 reason="invalid_manifest",
                 plugin=name,
             ),
@@ -200,28 +206,14 @@ def _read_checked(folder: Path) -> tuple[PluginManifest, fit.Misfit | None]:
 
 
 def _check_fields(manifest: PluginManifest) -> fit.Misfit | None:
-    """The rules of the manifest's own SDK (one this server speaks). An SDK 2 hook range that
-    excludes this server is returned, and read FIRST: the other fields of such a plugin are for the
-    server it was made for, which may know commands, host tasks or secrets this one does not. The
-    rest is refused."""
+    """The rules of a manifest whose SDK this server speaks. A hook range that excludes this server
+    is returned, and read FIRST: the other fields of such a plugin are for the server it was made
+    for, which may know commands, host tasks or secrets this one does not. The rest is refused."""
     name = manifest.id
-    if manifest.sdk != SDK_VERSION:
-        misfit = _hook_misfit(manifest)
-        if misfit is not None:
-            return misfit
-        _check_sdk2_manifest(manifest)
-    elif manifest.commands:  # an SDK 1 plugin has no commands: a field that would do nothing
-        raise PluginError(
-            f"plugin {name}: commands are for an sdk 2 plugin; an sdk 1 plugin has none",
-            reason="invalid_manifest",
-            plugin=name,
-        )
-    if manifest.secrets and not manifest.hosts:
-        raise PluginError(
-            f"plugin {name}: it declares secrets, so it must declare the hosts it calls (`hosts`)",
-            reason="invalid_manifest",
-            plugin=name,
-        )
+    misfit = _hook_misfit(manifest)
+    if misfit is not None:
+        return misfit
+    _check_sdk2_manifest(manifest)
     for wanted in manifest.host_tasks:
         if wanted not in CORE_TASKS or wanted in CORE_ONLY_TASKS:
             raise PluginError(
@@ -363,13 +355,11 @@ def judge(
 
 def refuse_unloadable(found: Found, removed: Collection[str]) -> None:
     """What the start refuses later on, while it loads, and what can be seen without running a
-    plugin: no `plugin.py`, an SDK 2 one that names the server's internals, plugins that need each
+    plugin: no `plugin.py`, one that names the server's internals, plugins that need each
     other in a cycle. For the check before an update; the start asks the same functions itself."""
     for folder, manifest in found:
         _refuse_source(manifest, folder / "plugin.py")
-    hook_load.refuse_cycle(
-        [m for _, m in found], {m.id for _, m in found if m.sdk != SDK_VERSION}, removed
-    )
+    hook_load.refuse_cycle([m for _, m in found], {m.id for _, m in found}, removed)
 
 
 def _brings_migrations(folder: Path) -> bool:
@@ -447,16 +437,6 @@ def _warn_once(plugin_id: str, kind: str) -> None:
         log.warning("plugin %s: its project switch could not be read (%s)", plugin_id, kind)
 
 
-def _warn_sdk1_deprecated(plugin_id: str) -> None:
-    """CL-858 S10a: SDK 1 is deprecated. One line per SDK 1 plugin at every start (discovery
-    already refuses a duplicate id): the id only, nothing of the plugin's own text. It loads
-    exactly as before."""
-    log.warning(
-        "plugin %s: sdk 1 is deprecated; see docs/plugins.md, section 12",
-        plugin_id,
-    )
-
-
 def _switched_on(state: AppState, project_id: str, plugin_id: str) -> bool:
     """CL-852 (S3): the project switch. The OLD row decides (`feature_states.plugin_switch`) until
     the step that moves authority to the store; the mirror is compared and a drift is logged. A
@@ -475,19 +455,16 @@ def _switched_on(state: AppState, project_id: str, plugin_id: str) -> bool:
 def _refuse_routes_without_a_project(
     manifest: PluginManifest | ReviewedManifest, router: APIRouter
 ) -> None:
-    """CL-273: the project switch is checked from `{slug}` or `{ref}` in the path. A route with
-    neither is not held to it, so the start stops (like every other plugin refusal, one sentence
-    naming the plugin and the route) unless plugin.json declares it under `installationWide`."""
+    """Every route must name a project or ticket so its project switch is enforced."""
     prefix = router.prefix
     for route in router.routes:
         path = getattr(route, "path", "")
         local = path[len(prefix) :] if path.startswith(prefix) else path
-        if "{slug}" in path or "{ref}" in path or local in manifest.installation_wide:
+        if "{slug}" in path or "{ref}" in path:
             continue
         raise PluginError(
             f"plugin {manifest.id}: the route {local or '/'} names no project ({{slug}}) or"
-            f" ticket ({{ref}}), so the project switch cannot hold it: put the project in the path,"
-            " or declare the route in plugin.json under installationWide",
+            f" ticket ({{ref}}). Include the project or ticket in the path",
             reason="route_without_project",
             plugin=manifest.id,
         )
@@ -573,15 +550,14 @@ def _refuse_source(manifest: PluginManifest, path: Path) -> None:
             reason="missing_plugin_py",
             plugin=manifest.id,
         )
-    if manifest.sdk != SDK_VERSION:  # an SDK 2 plugin's source is read before it is imported
-        named = internal_references(path.read_text())
-        if named:
-            raise PluginError(
-                f"plugin {manifest.id}: plugin.py names the server's internals"
-                f" ({', '.join(named)}): a plugin uses the public names of ctx only",
-                reason="hooks_invalid",
-                plugin=manifest.id,
-            )
+    named = internal_references(path.read_text())
+    if named:
+        raise PluginError(
+            f"plugin {manifest.id}: plugin.py names the server's internals"
+            f" ({', '.join(named)}): a plugin uses the public names of ctx only",
+            reason="hooks_invalid",
+            plugin=manifest.id,
+        )
 
 
 def _load_module(manifest: PluginManifest, folder: Path):  # type: ignore[no-untyped-def]
@@ -662,8 +638,7 @@ def _folder_names(directory: Path) -> set[str]:
 
 
 def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
-    """Load every plugin of the directory (all or the start stops), run its own migrations,
-    register it."""
+    """Validate every registration before migrating or mounting any plugin."""
     from crewhub_loops.api.security import (
         assert_plain_inclusions,
         assert_route_kinds_known,
@@ -675,7 +650,6 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
     state.services["plugin_secrets"] = secrets
     transport = state.services.get("plugin_http_transport")  # a test's fake network; none in prod
     directory = plugins_dir(state.settings)
-    stopped_at = ""
     try:
         read = bundled.read_removals(state.db)  # BEFORE the package checks (§1.5)
         removed = read or {}
@@ -692,21 +666,10 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
         _serve_bundled_from_source(found)  # before any plugin is imported
         for left in registry.left_out:  # one fixed line for each: it is counted
             log.error("plugin %s: left out (%s)", left.id, left.reason)
-        for folder, manifest in found:
-            if manifest.sdk == SDK_VERSION:  # CL-852: SDK 1 loads exactly as before
-                stopped_at = folder.name
-                _warn_sdk1_deprecated(manifest.id)
-                _load_one(app, state, registry, secrets, transport, folder, manifest)
-        stopped_at = ""  # an SDK 2 refusal names its own plugin
         guards: dict[str, params.Depends] = {}  # the loader's own record of each router's guard
         prepared = hook_load.prepare(
             manifests=[m for _, m in found],
-            sdk1_contexts={
-                i.manifest.id: i.context
-                for i in registry.list()
-                if isinstance(i.context, PluginContext)
-            },
-            sdk2=[(f, m) for f, m in found if m.sdk != SDK_VERSION],
+            sdk2=found,
             load_module=_load_module,
             make_context=lambda manifest: _sdk2_context(
                 state, secrets, transport, manifest, guards
@@ -737,7 +700,7 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
         # that is not one of the loader's fixed words is `register_failed`, and the plugin is the
         # folder being loaded
         reason = exc.reason if exc.reason in REASONS else "register_failed"
-        plugin = stopped_at or (exc.plugin if exc.plugin in _folder_names(directory) else "")
+        plugin = exc.plugin if exc.plugin in _folder_names(directory) else ""
         log.error(
             "plugin %s: %s (%s)",
             plugin or "(the plugin folders)",
@@ -769,7 +732,7 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
 
 
 def _migrate(state: AppState, manifest: PluginManifest, folder: Path) -> tuple[Installed, int]:
-    """One plugin's own migrations (SDK 1 and SDK 2 alike): the `Installed` record with the schema
+    """One plugin's own migrations: the `Installed` record with the schema
     version now applied, and the version it had before. A refusal from the migrations is named
     after the plugin, with the loader's reason word."""
     installed = Installed(manifest, folder)
@@ -915,54 +878,6 @@ def _mount_sdk2(
     registry.installed[manifest.id].context = ctx
 
 
-def _load_one(  # type: ignore[no-untyped-def]
-    app: FastAPI,
-    state: AppState,
-    registry: PluginRegistry,
-    secrets: SecretStore,
-    transport,
-    folder: Path,
-    manifest: PluginManifest,
-) -> None:
-    """One plugin: its own migrations, its module, `register(ctx)`; then one log line (id,
-    version, own schema version, migrations applied now)."""
-    installed, before = _migrate(state, manifest, folder)
-    module = _load_module(manifest, folder)
-    router = _plugin_router(manifest)
-    ctx = PluginContext(
-        manifest,
-        state.db,
-        state.bus,
-        router,
-        secrets.reader_for(manifest.id, manifest.secrets),
-        transport,
-        state.feature_states,
-    )
-    try:
-        # a name the SDK removed refuses with `sdk_removed` inside the window (CL-768)
-        with loader_state.of(ctx).control.register():
-            module.register(ctx)
-    except PluginError:
-        raise
-    except Exception as exc:  # noqa: BLE001
-        raise PluginError(
-            f"plugin {manifest.id}: register(ctx) failed ({type(exc).__name__}: {exc})",
-            reason="register_failed",
-            plugin=manifest.id,
-        ) from None
-    _refuse_routes_without_a_project(manifest, router)
-    _mount_router(app, router)
-    installed.context = ctx
-    registry.installed[manifest.id] = installed
-    log.info(
-        "plugin %s: loaded, version %s, schema version %d, %d migration(s) applied now",
-        manifest.id,
-        manifest.version,
-        installed.version_applied,
-        installed.version_applied - before,
-    )
-
-
 def _report_observation(registry: PluginRegistry) -> None:
     report = registry.report_observation
     if report is not None:
@@ -972,63 +887,14 @@ def _report_observation(registry: PluginRegistry) -> None:
             hook_load.observation_lost("the observation report could not run")
 
 
-def _snapshot_undos(registry: PluginRegistry) -> list[tuple[Callable[[], object], ...]]:
-    """Freeze the exact SDK 1 batch we count, after the last in-flight timers drain."""
-    batches: list[tuple[Callable[[], object], ...]] = []
-    for installed in registry.list():
-        ctx = installed.context
-        if not isinstance(ctx, PluginContext):
-            continue
-        if not isinstance(ctx.undo, list):
-            # A mistaken assignment of on_unload's return value must not suppress the report.
-            registry.progress.errors += 1
-            log.warning("plugin unload list invalid (TypeError)")
-            continue
-        batch = tuple(reversed(list.copy(ctx.undo)))
-        ctx.undo = []
-        if batch:
-            registry.progress.total += len(batch)
-            batches.append(batch)
-    return batches
-
-
 def unload_plugins(registry: PluginRegistry) -> None:
-    """Every registration's undo, in reverse. Run when the app stops (the lifespan, CL-273); the
-    routes stay mounted until then: a switch-off is the project's, not the process's."""
-    progress = registry.progress
-    try:
-        batches = registry.undos if registry.undos is not None else _snapshot_undos(registry)
-        registry.undos = []  # never replay a batch after a late return
-        first_error: BaseException | None = None
-        for batch in batches:
-            for index, undo in enumerate(batch):
-                if not progress.may_start():
-                    break
-                try:
-                    result = undo()
-                    if inspect.isawaitable(result):
-                        if inspect.iscoroutine(result):
-                            result.close()
-                        log.warning("plugin unload returned an awaitable (TypeError)")
-                        progress.finished(failed=True)
-                    else:
-                        progress.finished(failed=False)
-                except BaseException as exc:
-                    progress.finished(failed=True)
-                    if not progress.expired:
-                        progress.skipped += len(batch) - index - 1
-                    if first_error is None:
-                        first_error = exc
-                    break  # only this plugin's remaining undos are skipped
-        if first_error is not None:
-            raise first_error
-    finally:  # an SDK 1 undo that raises still propagates as ever, and the registry's step runs
-        if registry.unload_registered is not None and progress.may_start():
-            try:  # observation-grade: never stops a shutdown, a cancellation included
-                registry.unload_registered()
-            except (Exception, asyncio.CancelledError):  # noqa: BLE001
-                hook_load.observation_lost("the registry's undos could not run")
-        _report_observation(registry)  # direct callers outside the lifespan
+    """Run registered unload hooks in reverse dependency order within the shutdown budget."""
+    if registry.unload_registered is not None and registry.progress.may_start():
+        try:
+            registry.unload_registered()
+        except (Exception, asyncio.CancelledError):  # noqa: BLE001
+            hook_load.observation_lost("the registry's undos could not run")
+    _report_observation(registry)  # direct callers outside the lifespan
 
 
 def _unload_worker(registry: PluginRegistry) -> "_WorkerCompletion":
@@ -1040,7 +906,7 @@ def _unload_worker(registry: PluginRegistry) -> "_WorkerCompletion":
         try:
             unload_plugins(registry)
         except BaseException as exc:
-            failure = exc  # propagate SDK 1 exceptions only to a still present waiter
+            failure = exc
         done.finish(failure)
 
     threading.Thread(target=run, daemon=True).start()
@@ -1090,7 +956,6 @@ class PluginLifecycle:
         progress.deadline = min(deadline, time.monotonic() + 2.0)
         try:
             await stop_plugin_timers(registry, deadline=progress.deadline)
-            registry.undos = _snapshot_undos(registry)
             if not progress.total:
                 unload_plugins(registry)  # no callbacks, no worker
             elif progress.may_start():
@@ -1105,7 +970,7 @@ class PluginLifecycle:
                 else:
                     progress.expired = True
         finally:
-            timed_out = progress.total - progress.done - progress.skipped if progress.expired else 0
+            timed_out = progress.total - progress.done if progress.expired else 0
             if timed_out:
                 log.warning("plugin unload timed out (TimeoutError)")
             log.info(

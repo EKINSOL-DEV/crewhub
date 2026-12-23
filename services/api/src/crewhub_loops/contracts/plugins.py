@@ -16,8 +16,7 @@ from pydantic import AfterValidator, Field, SecretStr, StringConstraints
 from crewhub_loops.contracts.common import Request, Response
 from crewhub_loops.semver import MANIFEST_VERSION_PATTERN, VERSION_PATTERN, validate_range
 
-SDK_VERSION = 1  # the SDK 1 contract: `register(ctx)` with routes, timers and undos
-SUPPORTED_SDKS = (1, 2)  # CL-852: SDK 2 plugins register hooks (`register(ctx)` with `ctx.hooks`)
+SUPPORTED_SDKS = (2,)
 HOOK_API_VERSION = "2.6.0"  # what `requires.hooks` of an SDK 2 manifest is checked against
 PLUGIN_ID = re.compile(r"[a-z0-9-]{2,24}")  # fullmatch: the folder name is the id, byte for byte
 
@@ -61,7 +60,8 @@ class PluginManifest(Request):
     id: Id
     version: ManifestVersion
     title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
-    sdk: int
+    # any number is read here: the loader leaves out a plugin of an SDK it does not speak (CL-915)
+    sdk: int = Field(json_schema_extra={"enum": list(SUPPORTED_SDKS)})
     channel: Channel = "stable"  # CL-848; no field in plugin.json = stable
     requires: Requires = Field(default_factory=Requires)  # CL-848; none = needs nothing
     contributes: Contributes = Field(default_factory=Contributes)
@@ -74,7 +74,7 @@ class PluginManifest(Request):
     # CL-259 step 5: the tasks it may ask a MACHINE for, by name; each must be on the core's own
     # closed list (plugins/host_tasks.py), else the start stops
     host_tasks: list[HostTaskName] = Field(default_factory=list, max_length=8)
-    # CL-858: the commands an SDK 2 plugin may ask the core for, by name (SDK 1 has none); declared
+    # CL-858: the commands an SDK 2 plugin may ask the core for, by name; declared
     # here so the list it was reviewed with is the list it can reach
     commands: list[CommandName] = Field(default_factory=list, max_length=8)
     # CL-273: a route whose path names neither a project (`{slug}`) nor a ticket (`{ref}`) is not

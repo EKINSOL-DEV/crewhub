@@ -1,7 +1,4 @@
-"""CL-858 (S3): the `ctx` of an SDK 2 plugin. It is the base context both SDKs share (a guarded
-router, the database through the one gate, the helpers and the timers) plus `ctx.hooks`, where the
-plugin registers its marked functions. What it does NOT have is SDK 1's: no `ctx.on_unload` (the
-hook `on_unload` is the way) and none of the names CL-768 removed.
+"""The SDK 2 context adds hook registration to the guarded router, database gate and timers.
 
 The plugin registers BEFORE its migrations ran, so the database is shut (the base context's gate)
 until the loader has validated the whole registry and migrated the plugin. What the plugin may ask

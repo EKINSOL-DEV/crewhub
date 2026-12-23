@@ -5,19 +5,19 @@
       "id": "automations",
       "version": "0.1.0",
       "sdk": 2,
-      "package_sha256": "b36096c3b306cf2d28fc569c431a4213f421b4cfbe70288591c241a972643055"
+      "package_sha256": "15648994de08d7a488d33c8b6b62ddcd563dd2e6b9491dcdcc0660470716883c"
     },
     {
       "id": "release-report",
       "version": "0.1.0",
       "sdk": 2,
-      "package_sha256": "d3cad02647fae5cf5fa65248ef3c96543fe9be7420d1c6e2b54d199ae731c690"
+      "package_sha256": "68cbe32a4590f24f083fc1474834594ecbbf15ae8bb61b789498395906950229"
     },
     {
       "id": "watchdog-nudge",
       "version": "0.1.0",
       "sdk": 2,
-      "package_sha256": "c05302f19b5dad229b60947008a245d368be2274ef9cae1c4d176bd063f7f93e"
+      "package_sha256": "ac44227cc4191121a40cc9d309b1ef0a23aa795a6719856d621f56e1919a6609"
     }
   ]
 }

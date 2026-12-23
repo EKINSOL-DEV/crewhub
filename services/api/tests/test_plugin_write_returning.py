@@ -9,16 +9,16 @@ import threading
 from typing import Any
 
 import pytest
-from fastapi import APIRouter
 
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.db.connection import AuthorizerBusyError, Database
 from crewhub_loops.domain.tx import Tx
 from crewhub_loops.plugins import sql_guard
-from crewhub_loops.plugins.context import OwnTables, PluginContext, PluginReader
+from crewhub_loops.plugins.context import OwnTables, PluginReader
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.sql_guard import authorized
 from raw_conn import unlocked
+from sdk2_context import opened_sdk2_context
 
 
 def _world() -> Database:
@@ -131,9 +131,9 @@ def test_ctx_read_writes_nothing_and_still_reads_everywhere() -> None:
             read.query_one(sql)
     assert _rows(db, "tickets") == [(1, "core")] and len(_rows(db, "p_mine_notes")) == 1
     manifest = PluginManifest.model_validate(
-        {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 1}
+        {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 2}
     )
-    ctx = PluginContext(manifest, db, None, APIRouter(), lambda name: "s")  # type: ignore[arg-type]
+    ctx = opened_sdk2_context(manifest, db, None, lambda name: "s")
     with pytest.raises(PluginError):  # the context's own `ctx.read` is that reader
         ctx.read.query_one("DELETE FROM tickets RETURNING id")
 
@@ -239,9 +239,9 @@ def test_a_write_transaction_is_its_threads_and_its_blocks_and_gives_no_raw_curs
 def test_a_transaction_sqlite_rolled_back_itself_takes_no_more_writes() -> None:
     db = _world()
     manifest = PluginManifest.model_validate(
-        {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 1}
+        {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 2}
     )
-    ctx = PluginContext(manifest, db, None, APIRouter(), lambda name: "s")  # type: ignore[arg-type]
+    ctx = opened_sdk2_context(manifest, db, None, lambda name: "s")
     with pytest.raises(PluginError, match="ended by SQLite"):
         with ctx.write() as tx:
             tx.execute("INSERT INTO p_mine_notes (id, text) VALUES (2, 'kept?')")

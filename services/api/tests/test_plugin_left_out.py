@@ -3,6 +3,7 @@ and touches nothing it owns. One of OUR plugins that does not fit still stops th
 
 import json
 import logging
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -24,7 +25,7 @@ from crewhub_loops.domain.notifications import update_prefs
 from crewhub_loops.hooks.nudge_views import DECISION_HOOKS
 from crewhub_loops.hooks.spec import Kind
 from crewhub_loops.hooks.specs import SPECS
-from crewhub_loops.plugins import fit, loader
+from crewhub_loops.plugins import fit, loader, loader_state
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.hook_load import HOOKS_SERVICE_KEY
 from crewhub_loops.plugins.loader import PluginRegistry, setup_plugins
@@ -43,7 +44,8 @@ def add(directory: Path, plugin_id: str, **manifest: Any) -> None:
     """A plugin with a table, whose code fails loudly when anything imports it."""
     folder = directory / plugin_id
     (folder / "migrations").mkdir(parents=True)
-    fields = {"id": plugin_id, "version": "1.0.0", "title": plugin_id, "sdk": 1, **manifest}
+    fields = {"id": plugin_id, "version": "1.0.0", "title": plugin_id, "sdk": 2, **manifest}
+    fields.setdefault("requires", {"hooks": ">=2.0.0 <3.0.0"})
     (folder / "plugin.json").write_text(json.dumps(fields))
     (folder / "plugin.py").write_text("raise RuntimeError('it ran')\n")
     table = f"p_{plugin_id.replace('-', '_')}_notes"
@@ -87,7 +89,7 @@ MISFITS: list[tuple[str, dict[str, Any], str]] = [
         },
         "hook_version",
     ),
-    ("ancient", {"sdk": 99}, "sdk_version"),
+    ("newer", {"sdk": 99}, "sdk_version"),
 ]
 
 
@@ -111,6 +113,54 @@ def test_the_server_starts_without_a_plugin_that_no_longer_fits(
     # it did not migrate, and what was kept is still there
     assert db.query("SELECT name FROM sqlite_master WHERE name GLOB 'p_*_notes'") == []
     assert [r[0] for r in db.query("SELECT plugin_id FROM plugin_schema")] == ["notes"]
+
+
+def test_an_sdk1_plugin_is_left_out_with_what_its_maker_must_do_and_keeps_all_it_had(
+    tmp_path: Path, db: Database
+) -> None:
+    """CL-889: SDK 1 is gone. The plugin was on in a project, with rows and a secret."""
+    add(
+        tmp_path,
+        "old",
+        sdk=1,
+        requires={},
+        secrets=["token"],
+        hosts=["api.example.com"],
+        installationWide=["/status"],
+        hostTasks=["a.task.of.then"],
+    )
+    keep(db, "old")
+    with db.write() as w:
+        w.execute("CREATE TABLE p_old_notes (id TEXT)")
+        w.execute("INSERT INTO p_old_notes VALUES ('kept')")
+        w.execute(
+            "INSERT INTO principals (id, kind, display_name, created_at)"
+            " VALUES ('ada', 'user', 'Ada', '2026-01-01')"
+        )
+        w.execute(
+            "INSERT INTO projects (id, slug, key, name, lead_id, created_at, updated_at)"
+            " VALUES ('p1', 'one', 'ONE', 'One', 'ada', '2026-01-01', '2026-01-01')"
+        )
+        w.execute(
+            "INSERT INTO project_plugins (project_id, plugin_id, enabled, revision, updated_at,"
+            " updated_by) VALUES ('p1', 'old', 1, 1, '2026-01-01', 'ada')"
+        )
+        w.execute(
+            "INSERT INTO plugin_secrets (plugin_id, name, nonce, ciphertext, updated_at,"
+            " updated_by) VALUES ('old', 'token', zeroblob(12), zeroblob(4114), '2026-01-01', 'ada')"
+        )
+    owned = ("p_old_notes", "project_plugins", "plugin_secrets", "plugin_schema")
+    before = [[tuple(r) for r in db.query(f"SELECT * FROM {t}")] for t in owned]
+    registry = load(tmp_path, db)
+    assert registry.list() == [] and [p.reason for p in registry.left_out] == ["sdk_version"]
+    said = registry.left_out[0].message
+    assert "made for sdk 1, this server speaks sdk 2. Its maker has to move it to sdk 2" in said
+    assert "docs/plugins.md in the crewhub repository, section 12" in said
+    assert [[tuple(r) for r in db.query(f"SELECT * FROM {t}")] for t in owned] == before
+    # an old copy of one of ours stops the start, and its maker is us
+    add(tmp_path, "hello", sdk=1)
+    with pytest.raises(PluginError, match="put back the folder of this version"):
+        load(tmp_path, db)
 
 
 def test_a_signed_in_person_reads_what_is_left_out_and_our_own_feature_stays(
@@ -140,7 +190,7 @@ def manifest_of(plugin_id: str, *needs: str) -> PluginManifest:
             "id": plugin_id,
             "version": "1.0.0",
             "title": plugin_id,
-            "sdk": 1,
+            "sdk": 2,
             "requires": {"features": {n: ">=1.0.0" for n in needs}},
         }
     )
@@ -196,9 +246,7 @@ def test_the_rename_we_advise_works_for_a_plugin_with_tables(tmp_path: Path, db:
         w.execute("INSERT INTO p_deploy_notes VALUES ('kept')")
     add(tmp_path, "deploy")
     old, new = tmp_path / "deploy", tmp_path / "my-deploy"
-    (old / "plugin.py").write_text(
-        "def register(ctx):\n    assert ctx.read.query('SELECT id FROM p_deploy_notes') == []\n"
-    )
+    (old / "plugin.py").write_text("TABLE = 'p_deploy_notes'\n\ndef register(ctx):\n    pass\n")
     advice = load(tmp_path, db).left_out[0].message
     assert "its folder, its id, and every p_deploy_ name in its migrations and code" in advice
     # no name of our own making: a plugin that is gone may have left its switches or secrets there
@@ -216,6 +264,9 @@ def test_the_rename_we_advise_works_for_a_plugin_with_tables(tmp_path: Path, db:
     replace(new / "plugin.py", "p_deploy_", "p_my_deploy_")
     registry = load(tmp_path, db)
     assert [i.manifest.id for i in registry.list()] == ["my-deploy"] and registry.left_out == ()
+    ctx = registry.installed["my-deploy"].context
+    table = sys.modules[loader_state.module_name("my-deploy")].TABLE
+    assert ctx is not None and ctx.read.query(f"SELECT id FROM {table}") == []
     assert [r[0] for r in db.query("SELECT id FROM p_deploy_notes")] == ["kept"]
 
 

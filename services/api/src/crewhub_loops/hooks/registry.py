@@ -32,11 +32,6 @@ from crewhub_loops.hooks.jobs import (
 )
 from crewhub_loops.hooks.spec import MARK, HookSpec, ImplMark, Priority, spec_key
 
-# What an SDK 1 plugin declares that is not a callable of a hook, named after the SDK 2 spec it
-# becomes: its `ctx.on_unload` undos. Timers are jobs (`Table.jobs`), routes are `Table.routes`.
-DECLARATION_SPEC: dict[str, str | None] = {"on_unload": "on_unload"}
-DECLARATION_KINDS = frozenset(DECLARATION_SPEC)
-
 # CL-858: what the hook API says it is NOT. A route is a FastAPI route of the plugin's own guarded
 # router: the web framework calls it with a request, the dispatcher never does, so a hook for it
 # would be one nothing dispatches. Routes are listed as `routes` in `describe_installed()` instead.
@@ -48,15 +43,6 @@ NOT_HOOKS: tuple[tuple[str, str], ...] = (
         " in its own report",
     ),
 )
-
-
-@dataclass(frozen=True)
-class Declaration:
-    """Something a feature already contributes that is not a callable of a hook: an SDK 1 plugin's
-    undo, written down for observation. Plain data; nothing here is ever called."""
-
-    kind: str  # one of DECLARATION_KINDS
-    name: str  # unique within the feature and kind
 
 
 @dataclass(frozen=True)
@@ -79,7 +65,6 @@ class Registration:
     impls: tuple[Callable[..., object], ...] = ()
     rank: int = 0
     core: bool = False
-    declared: tuple[Declaration, ...] = ()
     routes: tuple[Route, ...] = ()  # CL-858: the routes this feature mounts (not hooks: NOT_HOOKS)
     commands: tuple[str, ...] = ()  # the commands of `hooks.commands` this feature may ask for
     # the host tasks `host_task.ask` may ask for. For an SDK 2 plugin the loader (step 13) must pass
@@ -119,21 +104,17 @@ class Table:
     """The live, immutable registry: implementations by hook, already in dispatch order."""
 
     impls: Mapping[str, tuple[Impl, ...]] = field(default_factory=lambda: MappingProxyType({}))
-    declared: tuple[tuple[str, Declaration], ...] = ()  # (feature ID, declaration), sorted
     routes: tuple[tuple[str, Route], ...] = ()  # (feature ID, route), sorted
     capabilities: Mapping[str, Capabilities] = field(
         default_factory=lambda: MappingProxyType({})
     )  # only the features that declared a command
-    # S6: by (rank, feature ID, job ID): the start list. The loader starts SDK 1 timers by plugin
-    # and registration order; this order is deliberately not that one (the comparison is of the
-    # set), and the scheduler of step 16 decides its own.
+    # Compare timer starts as a set, independently of registration order.
     jobs: tuple[JobEntry, ...] = ()
 
 
 def check_routes(feature_id: str, routes: tuple[Route, ...]) -> tuple[Route, ...]:
     """A feature's routes as a tuple of `Route`, each with a method and a path that are text.
-    The registry applies it at publication (strict, for an SDK 2 feature); the loader applies it
-    to an SDK 1 plugin's routes where a refusal must not stop a start that worked before."""
+    The registry validates this inventory at publication."""
     if not isinstance(routes, tuple) or not all(
         isinstance(r, Route)
         and isinstance(r.method, str)
@@ -171,7 +152,6 @@ class Registry:
         nothing when anything is wrong."""
         regs = tuple(registrations)
         built: dict[str, list[Impl]] = {}
-        declared: list[tuple[str, Declaration]] = []
         routes: list[tuple[str, Route]] = []
         capabilities: dict[str, Capabilities] = {}
         jobs: list[tuple[int, JobEntry]] = []
@@ -188,7 +168,6 @@ class Registry:
                 if type(reg.rank) is not int or reg.rank < 0:
                     raise HookRegistrationError(f"feature {reg.feature_id}: the rank is 0 or more")
                 routes.extend((reg.feature_id, r) for r in check_routes(reg.feature_id, reg.routes))
-                declared.extend((reg.feature_id, d) for d in _declarations(reg))
                 caps = check_capabilities(reg.feature_id, reg.commands, reg.host_tasks)
                 if caps.commands:
                     capabilities[reg.feature_id] = caps
@@ -222,7 +201,6 @@ class Registry:
             impls=MappingProxyType(
                 {k: tuple(sorted(v, key=_sort_key)) for k, v in sorted(built.items())}
             ),
-            declared=tuple(sorted(declared, key=lambda p: (p[0], p[1].kind, p[1].name))),
             routes=tuple(sorted(routes, key=lambda p: (p[0], p[1].method, p[1].path))),
             capabilities=MappingProxyType(dict(sorted(capabilities.items()))),
             jobs=tuple(e for _, e in sorted(jobs, key=lambda p: (p[0], p[1].feature_id, p[1].id))),
@@ -304,7 +282,7 @@ class Registry:
     def describe_installed(self) -> dict[str, Any]:
         """What THIS installation registered, as plain, sorted data (for the observation and for
         operations; it changes with every plugin installed). `routes` is the inventory of what
-        every plugin mounts (routes are not hooks); `declared` holds only the SDK 1 undos."""
+        every plugin mounts. The former declarations list stays empty for older readers."""
         return {
             "impls": [
                 {
@@ -320,15 +298,7 @@ class Registry:
                 for impls in self._table.impls.values()
                 for i in impls
             ],
-            "declared": [
-                {
-                    "feature": fid,
-                    "kind": d.kind,
-                    "name": d.name,
-                    "spec": DECLARATION_SPEC.get(d.kind),
-                }
-                for fid, d in self._table.declared
-            ],
+            "declared": [],
             "routes": [
                 {"feature": fid, "method": r.method, "path": r.path}
                 for fid, r in self._table.routes
@@ -419,19 +389,7 @@ def check_capabilities(
     return Capabilities(frozenset(commands), frozenset(host_tasks))
 
 
-def _declarations(reg: Registration) -> tuple[Declaration, ...]:
-    seen: set[tuple[str, str]] = set()
-    for d in reg.declared:
-        if d.kind not in DECLARATION_KINDS:
-            raise HookRegistrationError(f"feature {reg.feature_id}: {d.kind!r} is not declarable")
-        if (d.kind, d.name) in seen:
-            raise HookRegistrationError(f"feature {reg.feature_id}: {d.kind} {d.name} twice")
-        seen.add((d.kind, d.name))
-    return reg.declared
-
-
 __all__ = [
-    "Declaration",
     "Impl",
     "JobEntry",
     "Registration",

@@ -60,7 +60,8 @@ def table_of(plugin_id: str) -> str:
 def add(directory: Path, plugin_id: str, tables: bool) -> None:
     folder = directory / plugin_id
     folder.mkdir(parents=True)
-    manifest = {"id": plugin_id, "version": "0.1.0", "title": plugin_id, "sdk": 1}
+    manifest = {"id": plugin_id, "version": "0.1.0", "title": plugin_id, "sdk": 2}
+    manifest["requires"] = {"hooks": ">=2.0.0 <3.0.0"}
     (folder / "plugin.json").write_text(json.dumps(manifest))
     (folder / "plugin.py").write_text("def register(ctx):\n    pass\n")
     if tables:

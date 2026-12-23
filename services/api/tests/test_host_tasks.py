@@ -48,7 +48,16 @@ SECRET_MARK = "Zq9-marker-never-echoed"
 def make_plugin(directory: Path, plugin_id: str, manifest: dict[str, object]) -> None:
     folder = directory / plugin_id
     folder.mkdir(parents=True)
-    body = {"id": plugin_id, "version": "0.1.0", "title": plugin_id, "sdk": 1, **manifest}
+    body = {
+        "id": plugin_id,
+        "version": "0.1.0",
+        "title": plugin_id,
+        "sdk": 2,
+        "requires": {"hooks": ">=2.0.0 <3.0.0"},
+        **manifest,
+    }
+    if manifest.get("hostTasks"):
+        body["commands"] = ["host_task.ask"]
     (folder / "plugin.json").write_text(json.dumps(body))
     (folder / "plugin.py").write_text("def register(ctx):\n    pass\n")
 

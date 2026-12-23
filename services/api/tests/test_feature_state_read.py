@@ -23,7 +23,7 @@ def _world(db: Any) -> PluginRegistry:
     features.set_feature(db, None, "alpha", "releases", True, revision=0, actor_id="ada")
     plugin_service.set_enabled(switch_app(db), "alpha", "hello", True, revision=0, principal=ADA)
     automations.put_settings(db, None, principal=ADA, slug="alpha", enabled=True, version=0)
-    manifest = PluginManifest(id="hello", version="0.1.0", title="Hello", sdk=1)
+    manifest = PluginManifest(id="hello", version="0.1.0", title="Hello", sdk=2)
     return PluginRegistry(installed={"hello": Installed(manifest, Path("."))})
 
 

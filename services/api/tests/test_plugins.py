@@ -57,7 +57,13 @@ def register(ctx):
 def make_plugin(directory: Path, plugin_id: str, sql: str, code: str = DEMO_PLUGIN) -> Path:
     folder = directory / plugin_id
     (folder / "migrations").mkdir(parents=True)
-    manifest = {"id": plugin_id, "version": "0.1.0", "title": plugin_id.title(), "sdk": 1}
+    manifest = {
+        "id": plugin_id,
+        "version": "0.1.0",
+        "title": plugin_id.title(),
+        "sdk": 2,
+        "requires": {"hooks": ">=2.0.0 <3.0.0"},
+    }
     (folder / "plugin.json").write_text(json.dumps(manifest))
     (folder / "plugin.py").write_text(code)
     (folder / "migrations" / "001_init.sql").write_text(sql)
@@ -121,7 +127,7 @@ def test_a_table_outside_the_plugins_own_name_stops_the_start(tmp_path: Path) ->
     with pytest.raises(PluginError, match="not a table of its own"):
         with TestClient(app_for(tmp_path, plugins)):
             pass
-    # sdk 1: no trigger either, even one named like its own on a core table
+    # No trigger either, even one named like its own on a core table
     trig = "CREATE TRIGGER p_demo_x AFTER INSERT ON tickets BEGIN SELECT 1; END;"
     with pytest.raises(PluginError, match="may not CREATE TRIGGER"):
         migrations.check_statement("demo", trig)

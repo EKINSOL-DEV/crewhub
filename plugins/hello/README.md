@@ -8,7 +8,7 @@ host. It is the example the plugin skill is written from.
 
 | file | what it is |
 |---|---|
-| `plugin.json` | who it is: `id` (= the folder name), `version`, `title`, `sdk` 2 with `requires.hooks` and its one command `comment.create`, what it contributes, its secrets and hosts (none) |
+| `plugin.json` | who it is: `id` (= the folder name), `version`, `title`, `sdk` 2 with `requires.hooks` and its one command `comment.create`, what it contributes |
 | `plugin.py` | `register(ctx)`: its routes under `/api/plugins/hello/...` |
 | `migrations/001_greetings.sql` | its own tables, numbered 1..n by itself; every name starts with `p_hello_` |
 | `web/index.tsx`, `i18n/en.json` | its screens and words (the web part: added with the web PR) |

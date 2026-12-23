@@ -138,6 +138,8 @@ If the port is occupied by another application, stop CrewHub, change `port` in
 A failed download or build exits with an error. Re-run the installer with the
 same `--dir` to retry; it reuses the checkout and keeps configuration and data.
 An incomplete Git clone must be moved aside at `<directory>/source` first.
+If the disk was full during the first installation, `config.json` can stay behind empty, and the
+installer then refuses. Remove that empty file and run the installer again.
 On macOS the current checkout checks for a loaded service, an active smoke
 lock and a multiply linked service log before replacing dependencies, web
 assets or the launcher. Older checkouts run their original stopped check.
@@ -150,15 +152,27 @@ before retrying. Keep the installer and source revision together.
 An installation interrupted by a power failure may leave `.install-lock`:
 remove that **empty directory only after checking no installer is running**.
 
-Re-running does **not** update Git or switch versions. For an intentional
-update, stop the app and back up as below. On the default `develop` branch,
-run `git -C ~/.local/share/crewhub-source/source pull --ff-only` and then
-`bash ~/.local/share/crewhub-source/source/scripts/install-source.sh`. An installation pinned with `--commit` uses a detached checkout.
-Fetch and check out the new reviewed commit explicitly, then rerun the installer
-with its full SHA. Schema migrations may prevent downgrades. To roll back,
-restore a matching backup and source version together, and first
-[copy the uploaded files](#when-an-update-stops-halfway): an older version removes
-attachments that the older database does not know.
+**Each run of the installer makes the program again.** A package that you put into CrewHub's own
+Python environment by hand, a changed file in the built web app and a change in the start file
+`crewhub` are then gone. Your data, `config.json` and `source/plugins` stay.
+
+Re-running does **not** update Git or switch versions. For an intentional update, stop the app and
+back up as below. On a Mac with the background service, the installer refuses while the service is
+loaded, also after a half update and a new login: run `~/.local/share/crewhub-source/crewhub service
+stop` first, and give the installer `--service`.
+
+On the default `develop` branch, get the new version and run its installer:
+
+```sh
+git -C ~/.local/share/crewhub-source/source pull --ff-only
+bash ~/.local/share/crewhub-source/source/scripts/install-source.sh
+```
+
+An installation pinned with `--commit` uses a detached checkout. Fetch and check out the new
+reviewed commit explicitly, then rerun the installer with its full SHA. Schema migrations may
+prevent downgrades. To roll back, restore a matching backup and source version together, and first
+[copy the uploaded files](#when-an-update-stops-halfway): an older version removes attachments that
+the older database does not know.
 
 **Before it changes anything, the installer checks the plugins in `source/plugins`.**
 If one does not fit the new version, it stops and names it. The installed program and
@@ -202,9 +216,9 @@ time. The copy is then called `damaged-before-...`. CrewHub never removes such a
 yourself when you no longer need it.
 
 **If the first start still refuses,** because the disk filled up after the check or because a
-migration failed, the new program is already installed. With the macOS service, first run
-`crewhub service stop`: otherwise it tries again and again. Then make room and start again, or go
-back:
+migration failed, the new program is already installed. With the macOS service, first run `crewhub
+service stop`: otherwise it tries again and again, and writes to its log each time. Then make room
+and start again, or go back:
 
 ```sh
 git -C ~/.local/share/crewhub-source/source checkout COMMIT

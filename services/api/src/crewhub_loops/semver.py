@@ -31,6 +31,10 @@ _BODY = (
 VERSION_PATTERN = rf"^{_BODY}$"
 # what a plugin manifest may say: SemVer, or what the manifest allowed before CL-848
 MANIFEST_VERSION_PATTERN = rf"^(?:{_BODY}|\d+\.\d+\.\d+)$"
+# a range for the published schema of plugin.json, where only a pattern can say it; `validate_range`
+# is what the server asks
+_BOUND = rf"(?:>=|<=|>|<|=)?{_BODY}"
+RANGE_PATTERN = rf"^ *{_BOUND}(?: +{_BOUND})* *$"
 _VERSION = re.compile(_BODY)
 _LEGACY = re.compile(r"\d+\.\d+\.\d+")
 _COMPARATOR = re.compile(r"(>=|<=|>|<|=)?(.+)")
