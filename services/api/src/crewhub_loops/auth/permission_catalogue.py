@@ -1247,6 +1247,7 @@ READ_ONLY: dict[tuple[str, str], str] = {
     ("POST", "/api/projects/{slug}/access/{principal_id}/roles/preview"): "read_only_preview",
     ("POST", "/api/projects/{slug}/access/contents/preview"): "read_only_preview",
     ("POST", "/api/projects/{slug}/access/first-version/preview"): "read_only_preview",
+    ("POST", "/api/write-boundary/before-on"): "read_only_preview",
 }
 
 # Core write routes that are no ticket, comment, project or settings action: one exact method and

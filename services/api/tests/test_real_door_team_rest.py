@@ -207,9 +207,14 @@ def test_in_boundary_mode_on_these_routes_answer_as_before(real_door) -> None:  
     crewhub_lead = door.key("x", "lead", scope="admin")
     _agent(owner, o, "gone-on")
     seen = owner.get("/api/features/global/agent_write_boundary").json()["feature"]["revision"]
+    shown = owner.post("/api/write-boundary/before-on", headers=o).json()
     on = owner.put(
         "/api/features/global/agent_write_boundary",
-        json={"value": "on", "revision": seen},
+        json={
+            "value": "on",
+            "revision": seen,
+            "list": {"since": shown["since"], "mark": shown["mark"]},
+        },
         headers=o,
     )
     assert on.status_code == 200

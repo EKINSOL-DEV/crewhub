@@ -22,7 +22,7 @@ from typing import Any, Literal
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import delegations, request_ends, settings_store
+from crewhub_loops.domain import boundary_list, delegations, request_ends, settings_store
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.delegations import delegated_write
 from crewhub_loops.domain.projects import get_project, require_active_project
@@ -598,6 +598,7 @@ def set_global_feature(
     revision: int,
     actor_id: str,
     owner_user_id: str,
+    shown: boundary_list.Shown | None = None,
 ) -> FeatureState:
     """The owner sets one flag. Compare-and-swap on `revision` like `set_feature` (the seeded flags
     are at revision 1); the audit entry is written in the same transaction. A write that changes
@@ -605,7 +606,10 @@ def set_global_feature(
 
     CL-724: a write that CHANGES the value emits `feature.updated` without a project (key and
     revision, never the value; an admin-only type) in the same transaction, so a second admin's
-    open screen refreshes. An unchanged value emits none, though its revision still moves."""
+    open screen refreshes. An unchanged value emits none, though its revision still moves.
+
+    CL-315: the write boundary goes to `on` only with the list of agents that the owner was
+    `shown`. `off` and `log` never look at it, nor does any other flag."""
     from crewhub_loops.domain import audit  # as in `global_feature_enabled`: the import cycle
     from crewhub_loops.domain.agent_access import require_owner
 
@@ -617,9 +621,14 @@ def set_global_feature(
             "Nudge needs the held lane transport, which is not installed yet",
             {"field": "value", "reason": "transport_absent"},
         )
+    check = None
+    if key == AGENT_WRITE_BOUNDARY and value == "on":
+        check = boundary_list.before_on(db, shown)  # the long read, outside the write
     now = now_iso()
     with write_tx(db, bus) as tx:
         require_owner(tx, actor_id, owner_user_id)
+        if check is not None:
+            check.in_write(tx)
         before = _global_state(feature, _global_row(tx, key))
         settings_store.cas_write(
             tx,

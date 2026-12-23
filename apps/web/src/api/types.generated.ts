@@ -249,6 +249,7 @@ export type ApiErrorCode =
   | 'not_desktop'
   | 'not_held'
   | 'not_in_progress'
+  | 'not_a_member'
   | 'not_mac'
   | 'not_ready'
   | 'not_requested'
@@ -672,10 +673,79 @@ export interface GlobalFeatureResponse {
   feature: FeatureOut
 }
 
+/** Of the list of agents that the owner saw before turning the write boundary on. */
+export interface BoundaryListShown {
+  since: string
+  mark: string
+}
+
 /** `revision` is the one the caller saw. */
 export interface PutGlobalFeatureRequest {
   value: boolean | string | number | null
   revision: number
+  /** only looked at when the write boundary goes to `on` */
+  list?: BoundaryListShown | null
+}
+
+export interface BoundaryListRow {
+  agentId: string
+  agentName: string
+  projectSlug: string
+  projectName: string
+  comments: number
+  /** new ones */
+  tickets: number
+  otherChanges: number
+  /** of these writes, how many while the agent was the lead there */
+  asLead: number
+  last: string
+}
+
+/** Nobody writes there now; the boundary counts for them too when they come back. */
+export interface BoundaryListApart {
+  agentId: string
+  agentName: string
+  projectSlug: string
+  projectName: string
+  comments: number
+  tickets: number
+  otherChanges: number
+  asLead: number
+  last: string
+  why: 'agent_off' | 'agent_removed' | 'project_archived'
+}
+
+export interface BoundaryRefusedRow {
+  agentId: string
+  agentName: string
+  projectSlug: string
+  projectName: string
+  refusals: number
+  last: string
+  /** it would still be refused there: making it a member helps */
+  canJoin: boolean
+}
+
+/** What the write boundary refused since it went on, from its own record. */
+export interface BoundaryRefused {
+  since: string
+  rows: BoundaryRefusedRow[]
+  /** refusals over the cap of the record: counted, without an agent or a project */
+  more: number
+  /** False: the record could not be read, or is not written now */
+  complete: boolean
+}
+
+/** The agents that wrote in a project they are not a member of (CL-315). */
+export interface BoundaryListResponse {
+  since: string
+  until: string
+  days: number
+  mark: string
+  rows: BoundaryListRow[]
+  apart: BoundaryListApart[]
+  /** only while the boundary is on */
+  refused: BoundaryRefused | null
 }
 
 export interface RoleFlagRequest {

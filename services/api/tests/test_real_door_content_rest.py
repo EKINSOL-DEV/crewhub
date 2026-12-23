@@ -200,9 +200,14 @@ def test_in_boundary_mode_on_the_exempt_routes_judge_the_agent_as_before(real_do
         f"/api/tickets/{one['key']}/links", json={"type": "ticket", "ref": two["key"]}, headers=o
     ).json()["link"]["id"]
     seen = owner.get("/api/features/global/agent_write_boundary").json()["feature"]["revision"]
+    shown = owner.post("/api/write-boundary/before-on", headers=o).json()
     on = owner.put(
         "/api/features/global/agent_write_boundary",
-        json={"value": "on", "revision": seen},
+        json={
+            "value": "on",
+            "revision": seen,
+            "list": {"since": shown["since"], "mark": shown["mark"]},
+        },
         headers=o,
     )
     assert on.status_code == 200

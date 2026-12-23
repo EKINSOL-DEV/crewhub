@@ -15,7 +15,12 @@ from fastapi import APIRouter, Depends, Request
 from crewhub_loops.api.body_cap import parse_capped
 from crewhub_loops.api.state import StateDep
 from crewhub_loops.auth.authorize import require_admin_or_lead
-from crewhub_loops.auth.deps import Principal, require_admin, require_user
+from crewhub_loops.auth.deps import (
+    Principal,
+    require_admin,
+    require_owner_session,
+    require_user,
+)
 from crewhub_loops.contracts.agents import (
     AgentLane,
     AgentProfileOut,
@@ -39,6 +44,7 @@ from crewhub_loops.contracts.projects import FeatureOut
 from crewhub_loops.domain import account_checks, agent_validation
 from crewhub_loops.domain import agents as agent_service
 from crewhub_loops.domain import features as feature_service
+from crewhub_loops.domain.boundary_list import Shown
 from crewhub_loops.timeutil import now_iso
 
 MOUNT_ORDER = 230  # CL-592.1: where create_app mounts this router (today's order)
@@ -310,6 +316,8 @@ async def put_global_feature(
 ) -> GlobalFeatureResponse:
     """The owner sets a flag. Compare-and-swap on `revision` (409 `version_conflict`)."""
     body = await parse_capped(request, PutGlobalFeatureRequest, MAX_BODY_BYTES)
+    if key == feature_service.AGENT_WRITE_BOUNDARY and body.value == "on":
+        require_owner_session(request, principal)  # CL-315: from the page with the list only
     feature = await state.db.workers.run_in_threadpool(
         feature_service.set_global_feature,
         state.db,
@@ -319,5 +327,6 @@ async def put_global_feature(
         revision=body.revision,
         actor_id=principal.id,
         owner_user_id=state.settings.owner_user_id,
+        shown=None if body.list is None else Shown(body.list.since, body.list.mark),
     )
     return GlobalFeatureResponse(feature=_feature_out(feature))

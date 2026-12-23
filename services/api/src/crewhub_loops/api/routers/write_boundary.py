@@ -1,16 +1,25 @@
 """CL-315: the list of what the membership rule judged as outside (recorded in `log` and `on`).
 
 One read for an operator (a human admin or an agent with the operator flag): who wrote where
-outside both legs of the rule, per road and leg, with counts. Nothing here writes."""
+outside both legs of the rule, per road and leg, with counts. And one for the owner alone, before
+the boundary goes to `on`: the agents that wrote in 60 days where they are no member
+(`domain/boundary_list.py`). Nothing here writes."""
 
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
 
 from crewhub_loops.api.state import StateDep
-from crewhub_loops.auth.deps import Principal, require_operator
+from crewhub_loops.auth.deps import (
+    Principal,
+    require_admin,
+    require_operator,
+    require_owner_session,
+)
 from crewhub_loops.auth.write_boundary import recorder_of, report
 from crewhub_loops.auth.write_boundary_record import FILE_NAME
+from crewhub_loops.contracts.agents import BoundaryListResponse
+from crewhub_loops.domain import boundary_list
 from crewhub_loops.domain.features import AGENT_WRITE_BOUNDARY, global_feature_mode
 from crewhub_loops.timeutil import iso_after
 
@@ -30,3 +39,23 @@ def write_boundary_record(
     return report(
         state.settings.state_dir / FILE_NAME, iso_after(-days * 86400), mode, recorder_of(state)
     )
+
+
+@router.post("/write-boundary/before-on", dependencies=[Depends(require_admin)])
+def write_boundary_before_on(
+    _: Annotated[Principal, Depends(require_owner_session)],
+    state: StateDep,
+) -> BoundaryListResponse:
+    """The list that the owner sees before the boundary goes to `on`, with the mark that `PUT
+    /features/global/agent_write_boundary` wants; while it is on also what it refused. A POST: only
+    that carries the Origin. It writes nothing."""
+    counted = boundary_list.read(state.db)
+    recorder = recorder_of(state)
+    refused = boundary_list.refused(
+        state.db,
+        counted.now,
+        owner_user_id=state.settings.owner_user_id,
+        path=state.settings.state_dir / FILE_NAME,
+        recording=recorder is not None and recorder.health()["state"] == "ok",
+    )
+    return BoundaryListResponse.model_validate({**counted.body(), "refused": refused})

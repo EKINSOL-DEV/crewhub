@@ -1107,4 +1107,6 @@ POST	/api/users/{user_id}/restriction/preview	write-boundary	person-only	all
 GET	/api/watchdog	guard	api.routers.watchdog.require_admin_or_agent, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
 GET	/api/watchdog	viewer-read	-	all
 GET	/api/whats-new	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+POST	/api/write-boundary/before-on	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.require_owner_session, auth.deps.scoped_principal	all
+POST	/api/write-boundary/before-on	write-boundary	person-only	all
 GET	/api/write-boundary/record	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_operator, auth.deps.scoped_principal	all

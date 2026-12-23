@@ -175,6 +175,7 @@ STATUS_BY_CODE: dict[str, int] = {
     "not_desktop": 404,
     "not_held": 409,
     "not_in_progress": 409,
+    "not_a_member": 404,  # CL-315: the write boundary, to an agent that can read the thing
     "not_mac": 409,
     "not_ready": 409,
     "not_requested": 409,

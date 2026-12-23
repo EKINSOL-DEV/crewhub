@@ -24,6 +24,7 @@ NEEDS_PLUGINS: frozenset[str] = frozenset(
         "test_service_profile_routes",  # `iter_api_routes(app)`: the desktop-style routes of a service install, by route
         "test_probe_reads",  # `assert_plain_inclusions(app)` on today's app, plugin routers included
         "test_route_kinds",  # CL-615: today's app in its three settings through the lifespan, its 3 plugins loaded, every router's route lists frozen
+        "test_write_boundary",  # CL-315: every way to name a target is a mounted GET route of the app
     }
 )
 # Modules that read like a walk but do not walk an app that loads plugins (why each is exempt):

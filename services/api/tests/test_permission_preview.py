@@ -14,13 +14,19 @@ from crewhub_loops.api.security import HostOriginGuard
 from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import features
+from crewhub_loops.domain import boundary_list, features
 from crewhub_loops.domain import project_access_preview as model
 from crewhub_loops.settings import Settings
 
 OWNER = Principal("ada", "user", "", "session", role="admin")
 URL = "/api/permissions/preview"
 ORIGIN = {"Origin": "http://testserver"}
+
+
+def _shown(db: Database) -> boundary_list.Shown:
+    """What the owner's page has on it now."""
+    body = boundary_list.read(db).body()
+    return boundary_list.Shown(body["since"], body["mark"])
 
 
 def client(db: Database, principal: Principal = OWNER) -> TestClient:
@@ -172,6 +178,7 @@ def test_boundary_change_and_return_to_original_mode_both_stale_the_preview(
             revision=revision,
             actor_id=OWNER.id,
             owner_user_id=OWNER.id,
+            shown=_shown(project_db),
         )
         stale = own.post(URL, headers=ORIGIN, json=after)
         assert stale.status_code == 409 and stale.json()["error"]["code"] == "stale"

@@ -22,7 +22,7 @@ def add_blocker(
     """400 self, 404 unknown ticket, 409 `relation_exists`, `relation_cycle` or
     `ticket_archived`."""
     # CL-315: the OTHER ticket changes too (version, history, events): judged as a target of its own
-    note_other_ticket(state, principal, "POST", "/api/tickets/{ref}/blockers", body.by.strip())
+    note_other_ticket(state, request, principal, "/api/tickets/{ref}/blockers", body.by.strip())
     row = relations.add_block(
         state.db, state.bus, ref, blocker_ref=body.by.strip(), actor_id=principal.id
     )
@@ -30,7 +30,9 @@ def add_blocker(
 
 
 @router.delete("/tickets/{ref}/blockers/{other}", status_code=204)
-def remove_blocker(ref: str, other: str, principal: PrincipalDep, state: StateDep) -> Response:
-    note_other_ticket(state, principal, "DELETE", "/api/tickets/{ref}/blockers/{other}", other)
+def remove_blocker(
+    ref: str, other: str, principal: PrincipalDep, state: StateDep, request: Request
+) -> Response:
+    note_other_ticket(state, request, principal, "/api/tickets/{ref}/blockers/{other}", other)
     relations.remove_block(state.db, state.bus, ref, blocker_ref=other, actor_id=principal.id)
     return Response(status_code=204)

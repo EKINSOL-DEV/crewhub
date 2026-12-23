@@ -6,7 +6,14 @@ inventory, membership and the flags of the installation.
 
 from typing import Annotated, Literal
 
-from pydantic import Field, JsonValue, StrictBool
+from pydantic import (
+    Field,
+    JsonValue,
+    StrictBool,
+    ValidationError,
+    ValidatorFunctionWrapHandler,
+    field_validator,
+)
 
 from crewhub_loops.contracts.auth import AgentOut
 from crewhub_loops.contracts.common import PrincipalId, ProjectRef, Request, Response
@@ -238,11 +245,81 @@ class GlobalFeatureResponse(Response):
     feature: FeatureOut
 
 
+class BoundaryListShown(Request):
+    """Of the list of agents that the owner saw before turning the write boundary on."""
+
+    since: Annotated[str, Field(max_length=40)]
+    mark: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
 class PutGlobalFeatureRequest(Request):
     """`revision` is the one the caller saw."""
 
     value: JsonValue
     revision: Annotated[int, Field(ge=0)]
+    # only looked at when the write boundary goes to `on`
+    list: BoundaryListShown | None = None
+
+    @field_validator("list", mode="wrap")
+    @classmethod
+    def _a_bad_list_is_no_list(
+        cls, value: object, handler: ValidatorFunctionWrapHandler
+    ) -> BoundaryListShown | None:
+        """It may never stop turning off: `on` then says that it wants the list."""
+        try:
+            shown: BoundaryListShown | None = handler(value)
+        except ValidationError:
+            return None
+        return shown
+
+
+class BoundaryListRow(Response):
+    agent_id: str
+    agent_name: str
+    project_slug: str
+    project_name: str
+    comments: int
+    tickets: int  # new ones
+    other_changes: int
+    as_lead: int  # of these writes, how many while the agent was the lead there
+    last: str
+
+
+class BoundaryListApart(BoundaryListRow):
+    """Nobody writes there now; the boundary counts for them too when they come back."""
+
+    why: Literal["agent_off", "agent_removed", "project_archived"]
+
+
+class BoundaryRefusedRow(Response):
+    agent_id: str
+    agent_name: str
+    project_slug: str
+    project_name: str
+    refusals: int
+    last: str
+    can_join: bool  # it would still be refused there: making it a member helps
+
+
+class BoundaryRefused(Response):
+    """What the write boundary refused since it went on, from its own record."""
+
+    since: str
+    rows: list[BoundaryRefusedRow]
+    more: int  # refusals over the cap of the record: counted, without an agent or a project
+    complete: bool  # False: the record could not be read, or is not written now
+
+
+class BoundaryListResponse(Response):
+    """The agents that wrote in a project they are not a member of (CL-315)."""
+
+    since: str
+    until: str
+    days: int
+    mark: str
+    rows: list[BoundaryListRow]
+    apart: list[BoundaryListApart]
+    refused: BoundaryRefused | None = None  # only while the boundary is on
 
 
 class RoleFlagRequest(Request):

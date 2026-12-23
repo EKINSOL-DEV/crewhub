@@ -10,6 +10,7 @@ import pytest
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.hosts import HostKeys, host_key_digest
+from crewhub_loops.domain import boundary_list
 from crewhub_loops.domain.features import get_global_feature, set_global_feature
 from crewhub_loops.domain.hook_commands import COMMANDS, TxContext
 from crewhub_loops.domain.tickets import create_ticket_in_tx
@@ -34,6 +35,12 @@ VALUES = {"workspace": "ws", "repo": "repo"}
 GH = {"owner": "o", "repo": "r", "branch": "main", "page": "1"}
 PROJECT = "pr_1"  # the project of the `project_db` fixture
 AUDIT = {"target_id": PROJECT, "outcome": "ok", "command": "x"}
+
+
+def _shown(db: Any) -> boundary_list.Shown:
+    """What the owner's page has on it now."""
+    body = boundary_list.read(db).body()
+    return boundary_list.Shown(body["since"], body["mark"])
 
 
 def dispatcher(*regs: Registration, table: Any = COMMANDS) -> Dispatcher:
@@ -199,6 +206,7 @@ def test_comment_create_is_the_comment_route_for_the_actor_in_this_project_only(
         revision=flag.revision,
         actor_id="ada",
         owner_user_id="ada",
+        shown=_shown(project_db),
     )
     with write_tx(project_db, None) as tx:
         for owner, code in (("ada", "not_found"), (None, "unavailable")):

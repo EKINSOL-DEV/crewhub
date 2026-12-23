@@ -327,7 +327,7 @@ crewhub ticket body-history REF [--id N]           # the previous descriptions: 
 
 ### Membership and writes: recording only (CL-315, slice 1)
 
-A write an agent key makes on a ticket, a comment, a milestone's tickets or a release is **judged** against one rule: the agent is a
+A write an agent key makes on a ticket, a comment, a report, a milestone's tickets or a release is **judged** against one rule: the agent is a
 member of the project (`agent_projects`) or its lead; the operator flag passes anywhere; on one ticket the assignee may write, and an
 agent that waits on it or was mentioned on it (by `@handle` in the ticket or a comment) may comment while it is open. A name inside a quote, or in a
 comment that an automation posted, gives nobody that right. Nor does what an agent did itself: a ticket it
@@ -339,9 +339,14 @@ more than that an older mention may not count: mention the agent again. **In the
 content) in a small file of its own, `write-boundary.db` in the data folder, written by a background worker and never inside your
 request; at most 100 rows per agent per clock hour, above that only a count; rows older than 30 days are removed. If the file cannot be
 written the record is dropped and counted, your write is not delayed. The mode is the owner's `agent_write_boundary` feature (`log` by
-default, `off` records nothing, `on` refuses). In `on` a write outside the rule is refused with the **same 404 a missing project, ticket,
-comment, milestone or release gets** (nothing says the target exists) and is still recorded. A person switches `on`, after the leads that
-need it are members; until you are told, keep writing as you do. An operator reads the list: `crewhub write-boundary [--days N]`
+default, `off` records nothing, `on` refuses). In `on` a write outside the rule is refused with a 404 and is still
+recorded. **When you can read the thing, the answer says why**: `not_a_member`, "You can read this, but you cannot make this change: you are
+not a member of the project ...". Ask the lead of that project to do the work, or ask to become a member; do not try it by another road.
+When you cannot read it, the answer is the one of a missing project, ticket, comment, milestone or release (nothing says that it exists). A person switches `on`, after the leads that
+need it are members; until you are told, keep writing as you do. It goes to `on` only on the page (Settings, Features), from the owner's own web session:
+the page first shows the agents that wrote in 60 days in a project they are not a member of (`POST /api/write-boundary/before-on`, for the owner alone), and the
+server takes `on` only with the mark of that list. `off` and `log` never ask for it. While it is `on` the
+owner sees there what it refused since, per agent and project (`refused` in the same answer). An operator reads the list: `crewhub write-boundary [--days N]`
 (`GET /api/write-boundary/record`). Ask the other project's lead for work in a project you are not a member of.
 
 When an agent is **removed from a project**, its open tickets there go to the project's lead (or are unassigned) and its unstarted deliveries there end `obsolete` (`agent_removed`), in the same transaction as the removal and in the same audit entry. When the project's **lead is replaced**, the old lead's unstarted report-comment deliveries that it got *as the lead* (a person's comment on a report another agent wrote) go to the new lead, once per comment (`reportCommentsHanded` in the `projects.lead` audit entry); the ones it got as a report's author or by a mention stay with it (CL-502).

@@ -14,9 +14,10 @@ from crewhub_loops.api.errors import ApiError, install_error_handlers
 from crewhub_loops.api.intake_application import application_routes
 from crewhub_loops.api.state import AppState
 from crewhub_loops.auth import permission_catalogue as cat
-from crewhub_loops.auth.deps import Principal, require_agent, require_human
-from crewhub_loops.auth.write_boundary import write_boundary
+from crewhub_loops.auth.deps import Principal, current_principal, require_agent, require_human
+from crewhub_loops.auth.write_boundary import _mode, write_boundary
 from crewhub_loops.domain import plugin_receipts
+from crewhub_loops.domain.features import AGENT_WRITE_BOUNDARY, set_global_feature
 from crewhub_loops.domain.intake_desk import LeadDesk
 from crewhub_loops.domain.intake_navigation import directory
 from crewhub_loops.domain.intake_service import Intake
@@ -280,3 +281,52 @@ def test_the_roads_of_the_lead_refuse_everybody_else(app: AppState, answer: str)
     assert post(LEAD, f"/runs/{run}").status_code == 403  # the role went away meanwhile
     with write_tx(app.db) as tx:
         assert len(Intake(tx, TRIAGER, PROJECT, host).triage("r1").classes) == 0
+
+
+def test_with_the_boundary_off_the_roads_of_the_lead_still_ask_for_the_lead(app: AppState) -> None:
+    """The page of the write boundary says so. `helper` is an agent with the very role of the lead
+    here; only that it is not the project's lead refuses it."""
+    host, _ = mount(app, intake_package.validate, ours=intake_package.MANIFEST)
+    helper = replace(LEAD, id="helper")
+    with write_tx(app.db, app.bus) as tx:
+        for request in ("r1", "r2"):
+            Intake(tx, REQUESTER, PROJECT, host).submit(request, "Title", "Text")
+        tx.execute(
+            "INSERT INTO principals (id, kind, display_name, created_at)"
+            " VALUES ('helper', 'agent', 'Helper', 't')"
+        )
+        tx.execute(
+            "INSERT INTO agents (principal_id, herdr_session, role) VALUES ('helper', 's', 'lead')"
+        )
+        for who in (LEAD, helper):
+            change_roles(tx, who.id, "lead_triage")
+    web = FastAPI()
+    web.state.chl = app
+    install_error_handlers(web)
+    web.include_router(application_routes(host, desk=LeadDesk(LeadRuns(host))))
+    client = TestClient(web, raise_server_exceptions=False)
+    owner = app.settings.owner_user_id
+    set_global_feature(
+        app.db, None, AGENT_WRITE_BOUNDARY, "off", revision=0, actor_id=owner, owner_user_id=owner
+    )
+    assert _mode(app) == "off"
+
+    def post(actor: Principal, path: str) -> tuple[int, Any]:
+        for who in (require_agent, current_principal):
+            web.dependency_overrides[who] = lambda: actor
+        body = {"result": "escalate"} if "runs" in path else None
+        got = client.post(ROOT.format(project_id=PROJECT) + "/lead" + path, json=body)
+        return got.status_code, got.json()
+
+    not_the_lead = {"code": "forbidden", "message": "Current project lead required", "detail": None}
+    assert post(helper, "/next") == (403, {"error": not_the_lead})
+    first, second = (post(LEAD, "/next")[1]["run"]["runId"] for _ in range(2))
+    # Somebody else's run is no run of theirs; the same answer of the lead is saved.
+    status, said = post(helper, f"/runs/{first}")
+    assert (status, said["error"]["code"]) == (409, "conflict")
+    assert post(LEAD, f"/runs/{first}") == (200, {"saved": True})
+    with write_tx(app.db) as tx:  # whoever holds a run and is the lead no more
+        tx.execute("UPDATE projects SET lead_id = 'helper' WHERE id = ?", (PROJECT,))
+    assert post(LEAD, f"/runs/{second}") == (403, {"error": not_the_lead})
+    assert post(LEAD, "/next") == (403, {"error": not_the_lead})
+    assert post(helper, "/next")[0] == 200

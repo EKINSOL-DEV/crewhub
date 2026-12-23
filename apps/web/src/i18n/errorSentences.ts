@@ -69,6 +69,7 @@ export const USES_SERVER_SENTENCE = [
   "no_trust_needed",
   "not_a_crewhub_file",
   "not_desktop",
+  "not_a_member",
   "not_mac",
   "not_ready",
   "not_untrusted",

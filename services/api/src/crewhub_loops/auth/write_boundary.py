@@ -9,8 +9,9 @@ its own name. This is the ONE place that rule lives. A hit is recorded (in its o
 `write_boundary_record.py`, capped) in the modes `log` and `on`, and in no other. `log` (the
 default) goes on with the request; `on` (slice 2, the owner's setting `agent_write_boundary`)
 REFUSES it with the very 404 the road gives for a missing ticket, comment, milestone, release or
-project (same status, code and sentence: nothing says the target exists). `off` records nothing and
-refuses nothing.
+project (same status, code and sentence: nothing says the target exists), unless the agent can read
+that very thing with this key: then it is told why (`NOT_A_MEMBER`, `api/ordinary_read.py`). `off`
+records nothing and refuses nothing.
 
 DEFAULT-DENY shape: the dependency `write_boundary` sits on the router families that carry ticket,
 comment, milestone-member and release writes (the pattern `COVERED`), and
@@ -438,6 +439,14 @@ def _not_found(how: str) -> ApiError:
     return ApiError("not_found", _MISSING[how])
 
 
+# Only for an agent that can read the thing anyway (`api/ordinary_read.py`). A 404 like the other
+# answer: the record of the permissions counts a 403 as a guard that is stricter than its catalogue.
+NOT_A_MEMBER = (
+    "You can read this, but you cannot make this change: you are not a member of the project"
+    " {project}. Ask its lead to do it, or ask to become a member."
+)
+
+
 def _judge_and_submit(
     state: Any,
     principal: Principal,
@@ -478,20 +487,23 @@ def _enforce(
     template: str,
     how: str,
     locate: Callable[[], tuple[str, str, sqlite3.Row | None] | None],
+    request: Request | None = None,
 ) -> None:
     """The one place a write is held to the boundary: the mode, the target, the verdict.
 
     TIMING (CL-464, accepted while reads are open): a refused target costs a few more reads than a
     missing one (the standing queries, on a comment road the bounded mention scan, the recorder's
-    queue put), so the two can be told apart by time. The answers are identical, and an agent can
-    read every project's tickets today, so nothing new is revealed. If reads are ever limited by
-    membership, equalise this first (the same reads for a missing target).
+    queue put, the question whether the agent can read it), so the two can be told apart by time. An
+    agent can read every project's tickets today, so nothing new is revealed. If reads are ever
+    limited by membership, equalise this first (the same reads for a missing target).
 
     `off`: nothing. `log`: judge and record, never raise. `on`: a write outside the boundary AND a
     target that is not there are refused with the very same 404 (the road's own sentence for a
-    missing target), so the answer does not depend on whether the target exists and comes before
-    the road's own validation and rights checks; a mode that cannot be read, or a write that could
-    not be judged, is refused with a fixed 503 (fail closed). The refusal is recorded like a hit."""
+    missing target), before the road's own validation and rights checks, so the answer does not
+    depend on whether the target exists. Only who can read the target is told the reason
+    (`request`: whose reading is asked; without one the answer stays the 404). A mode that cannot be
+    read, or a write that could not be judged, is refused with a fixed 503 (fail closed). The
+    refusal is recorded like a hit."""
     mode: str | None = None  # None: not read yet / unreadable
     try:
         mode = _mode(state)
@@ -508,8 +520,10 @@ def _enforce(
                 raise _RefusedError(how)
             return  # `log`: the road answers its own 404
         if not _judge_and_submit(state, principal, method, template, found) and mode == "on":
-            raise _RefusedError(how)
+            raise _RefusedError(how, _readable(request, state, principal, how, found))
     except _RefusedError as refused:
+        if refused.project is not None:
+            raise ApiError("not_a_member", NOT_A_MEMBER.format(project=refused.project)) from None
         raise _not_found(refused.how) from None
     except Exception:  # noqa: BLE001 - `log` never fails a request; `on` and an unreadable mode do
         log.warning("write boundary: could not judge %s %s", method, template, exc_info=True)
@@ -517,12 +531,29 @@ def _enforce(
             raise _unavailable() from None
 
 
+def _readable(
+    request: Request | None,
+    state: Any,
+    principal: Principal,
+    how: str,
+    found: tuple[str, str, sqlite3.Row | None],
+) -> str | None:
+    """The short name of the target's project, only when this caller can read the target."""
+    from crewhub_loops.api.ordinary_read import can_read
+
+    _, slug, ticket = found
+    if request is None or not can_read(request, state.db, principal, how, slug, ticket):
+        return None
+    return slug
+
+
 def enforce_comment_write(
     reader: Any, principal: Principal, ticket: sqlite3.Row, owner_user_id: str | None
 ) -> None:
     """The comment route's own boundary for a write made OUTSIDE a request (a feature's
     `comment.create` command): the same `_enforce`, the same mode, verdict and refusal (the road's
-    404 in `on`), on the caller's `reader` (a transaction sees its own uncommitted rows). A person
+    404 in `on`, without the reason: there is no request whose reading can be asked), on the
+    caller's `reader` (a transaction sees its own uncommitted rows). A person
     is not held to it, as on the route. The record of hits is the request path's: none here."""
     if principal.kind != "agent":
         return
@@ -554,16 +585,23 @@ def write_boundary(request: Request, principal: PrincipalDep) -> None:
         return
     state = request.app.state.chl
     _enforce(
-        state, principal, request.method, template, how, lambda: _target(request, state.db, how)
+        state,
+        principal,
+        request.method,
+        template,
+        how,
+        lambda: _target(request, state.db, how),
+        request,
     )
 
 
 class _RefusedError(Exception):
     """Inside this module only: the predicate said no and the mode is `on`."""
 
-    def __init__(self, how: str) -> None:
+    def __init__(self, how: str, project: str | None = None) -> None:
         super().__init__(how)
         self.how = how
+        self.project = project  # its short name: the caller can read the target and is told why
 
 
 def judged_in_route(function: Any) -> Any:
@@ -572,7 +610,7 @@ def judged_in_route(function: Any) -> Any:
     return function
 
 
-def note_create(state: Any, principal: Principal, project_slug: str) -> None:
+def note_create(state: Any, request: Request, principal: Principal, project_slug: str) -> None:
     """`POST /api/tickets`: judged from the route's OWN parsed model (no second read of the raw
     body), after it parsed and before it writes. Same contract as the dependency."""
     if principal.kind != "agent":
@@ -582,15 +620,15 @@ def note_create(state: Any, principal: Principal, project_slug: str) -> None:
         row = state.db.query_one("SELECT id, slug FROM projects WHERE slug = ?", (project_slug,))
         return None if row is None else (str(row["id"]), str(row["slug"]), None)
 
-    _enforce(state, principal, "POST", "/api/tickets", "body_project", locate)
+    _enforce(state, principal, "POST", "/api/tickets", "body_project", locate, request)
 
 
 def note_other_ticket(
-    state: Any, principal: Principal, method: str, template: str, ref: str
+    state: Any, request: Request, principal: Principal, template: str, ref: str
 ) -> None:
     """A write that names a SECOND ticket (a blocker: the other ticket's version, history and
     events change too) judges that ticket as a target of its own, before anything is written: the
-    same verdict, the same 404, the same record. A road that names another ticket calls this; the
+    same verdict, the same answer, the same record. A road that names another ticket calls this; the
     other roads' second names are checked inside their own project. The fixed second-ticket effects
     of a relationship are listed in `FIXED_SECOND_TICKET_EFFECTS`."""
     if principal.kind != "agent":
@@ -607,7 +645,7 @@ def note_other_ticket(
             None if project is None else (str(ticket["project_id"]), str(project["slug"]), ticket)
         )
 
-    _enforce(state, principal, method, template, "ticket", locate)
+    _enforce(state, principal, request.method, template, "ticket", locate, request)
 
 
 def report(path: Any, since_iso: str, mode: str, recorder: Recorder | None) -> dict[str, Any]:

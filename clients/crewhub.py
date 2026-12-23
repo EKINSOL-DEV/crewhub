@@ -1480,9 +1480,11 @@ def cmd_queue(api: Api, args: argparse.Namespace) -> int:
 
 
 def cmd_write_boundary(api: Api, args: argparse.Namespace) -> int:
-    """CL-315 slice 1: what the membership rule WOULD have refused (record-only): an operator's read."""
+    """CL-315: what the membership rule refuses (mode on) or would have refused (mode log): an operator's read."""
     data = api.request("GET", f"/api/write-boundary/record?days={int(args.days)}")
-    lines = [f"mode {data.get('mode')}  (recording only; nothing is refused)  cap {data.get('capPerActorHour')} rows per actor per hour, {data.get('cappedHits')} hits counted over the cap"]
+    # an unknown mode says so: this line never promises that nothing is refused without knowing it
+    says = {"on": "these writes are refused", "log": "recording only; nothing is refused", "off": "nothing is checked or recorded"}.get(str(data.get("mode")), "what it does is not known here")
+    lines = [f"mode {data.get('mode')}  ({says})  cap {data.get('capPerActorHour')} rows per actor per hour, {data.get('cappedHits')} hits counted over the cap"]
     lines += [
         f"{r.get('hits'):>4}  {r.get('actor')}  {r.get('project')}  {r.get('method')} {r.get('road')}  {r.get('leg')}  {str(r.get('first'))[:16]} .. {str(r.get('last'))[:16]}"
         for r in data.get("rows", [])
@@ -14878,7 +14880,7 @@ def build_parser() -> argparse.ArgumentParser:
     queue = sub.add_parser("queue", parents=[common], help="my deliveries and tickets")
     queue.add_argument("--line", type=int, metavar="N", help="only the comments that the line `[ev N]` counted, per ticket")
     queue.set_defaults(run=cmd_queue)
-    boundary = sub.add_parser("write-boundary", parents=[common], help="what the membership rule would have refused (recording only; operators)")
+    boundary = sub.add_parser("write-boundary", parents=[common], help="what the membership rule refuses, or would refuse while it only records (operators)")
     boundary.add_argument("--days", type=int, default=7, help="how many days back (1 to 90, default 7)")
     boundary.set_defaults(run=cmd_write_boundary)
 

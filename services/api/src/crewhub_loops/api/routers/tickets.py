@@ -178,6 +178,7 @@ def create_ticket(
     body: CreateTicketRequest,
     principal: PrincipalDep,
     state: StateDep,
+    request: Request,
     background: BackgroundTasks,
 ) -> TicketResponse:
     if body.rule_overrides is not None and not principal.is_human:
@@ -186,7 +187,7 @@ def create_ticket(
             "overrides_people_only", "Only a person can override the rules of a ticket", status=403
         )
     note_create(
-        state, principal, body.project
+        state, request, principal, body.project
     )  # CL-315: judged from the parsed model (recorded; refused in `on`)
     svc = get_service(state)
     targets = resolve_links(svc, body.links)

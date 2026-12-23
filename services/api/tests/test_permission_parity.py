@@ -2629,11 +2629,16 @@ MODE_CASES = [
 
 
 def set_mode(w: World, mode: str) -> None:
+    shown = w.admin("POST", "/api/write-boundary/before-on").json()
     got = w.admin("GET", "/api/features/global/agent_write_boundary").json()["feature"]
     done = w.admin(
         "PUT",
         "/api/features/global/agent_write_boundary",
-        json={"value": mode, "revision": got["revision"]},
+        json={
+            "value": mode,
+            "revision": got["revision"],
+            "list": {"since": shown["since"], "mark": shown["mark"]},
+        },
     )
     assert done.status_code == 200, done.text
     w.mode = mode
@@ -2664,7 +2669,7 @@ def test_an_agent_open_row_under_a_boundary_mode(
     finally:
         set_mode(world, "log")
     # `off` and `log` refuse nothing for standing; `on` asks for standing in EVERY project the request names (the
-    # boundary's own 404 of a missing target, on a target that exists); a role the row denies is the row's own 403.
+    # boundary's own 404; each of these agents can read the target, so it says why); a role the row denies is the row's own 403.
     # The designation is the one of PROJECT (the target project), not of any project.
     answer = permission_check.decide(
         action_id,
@@ -2672,7 +2677,7 @@ def test_an_agent_open_row_under_a_boundary_mode(
     )
     lacks = mode == "on" and not all(has_standing(world, principal, slug) for slug in slugs)
     if lacks:
-        expected = (404, "not_found")
+        expected = (404, "not_a_member")
     elif answer.outcome == "deny":
         expected = (403, "forbidden")
     else:
