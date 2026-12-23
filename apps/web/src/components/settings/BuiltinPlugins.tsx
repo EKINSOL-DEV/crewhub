@@ -2,13 +2,14 @@
    goes or comes back at the next start of the server, and the row says so. A project's own switch is not touched. Made of primitives only. */
 import { useState } from "react";
 import { ApiError, faultOf } from "../../api/client";
-import { usePlugins, useSetBuiltinRemoved } from "../../api/plugins";
+import { usePlugins, useSetBuiltinRemoved, useTryBuiltinAgain } from "../../api/plugins";
 import { usePrincipals } from "../../api/principals";
 import type { PluginsResponse } from "../../api/types";
 import { useT } from "../../i18n";
 import { formatDay } from "../../lib/time";
 import { AgentDialog } from "../agents/ActionDialog";
 import { Button, Card, Chip, Field } from "../primitives";
+import { useToast } from "../Toast";
 
 type Builtin = PluginsResponse["builtins"][number];
 const STATE = { ok: "done", removed: "idle", unavailable: "maybe", left_out: "maybe" } as const;
@@ -80,13 +81,25 @@ export function HandOver() {
 export function WhoDecides() {
   const { t } = useT();
   const list = usePlugins().data?.decides;
+  const { toast, toastError } = useToast();
+  const again = useTryBuiltinAgain();
   if (!list) return null;
+  const retry = (id: string) =>
+    again.mutate(id, {
+      onSuccess: () => toast(t("settings.decides.retried", { name: t(`settings.decides.${id}`) })),
+      onError: toastError,
+    });
   return (
     <Card as="section" aria-labelledby="settings-who-decides-title" data-testid="settings-who-decides">
       <Card.Header title={t("settings.decides.title")} titleId="settings-who-decides-title" />
       <Card.Body className="stack">
         <p className="subtle">{t("settings.decides.intro")}</p>
-        {list.map((one) => <p key={one.id}>{t(`settings.decides.${one.id}`)}: {t(`settings.decides.by.${one.by}`)}</p>)}
+        {list.map((one) => (
+          <div key={one.id} className="cluster">
+            <span id={`decides-${one.id}`}>{t(`settings.decides.${one.id}`)}: {t(`settings.decides.by.${one.by}`)}</span>
+            {one.by === "too_late" || one.by === "slow" ? <Button id={`retry-${one.id}`} aria-labelledby={`retry-${one.id} decides-${one.id}`} disabled={again.isPending} onClick={() => retry(one.id)}>{t("settings.decides.retry")}</Button> : null}
+          </div>
+        ))}
       </Card.Body>
     </Card>
   );

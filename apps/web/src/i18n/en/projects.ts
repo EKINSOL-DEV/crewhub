@@ -241,6 +241,7 @@ const projects: Record<string, string> = {
   "project.features.reason.watchdog_off": "Switched on, but the watchdog is off on this installation, so nothing runs scheduled tasks.",
   "project.features.reason.dispatch_closed": "Switched on, but sending is closed on this installation, so nothing is run or sent.",
   "project.features.reason.incompatible": "Switched on, but this version does not fit this crewhub.",
+  "project.features.reason.package_slow": "Slow: the lists of this package take too long. New nudges still go out.",
   "project.features.reason.package_unavailable": "Switched on, but its package did not start or answers too late on this installation. New work is paused; history stays readable.",
   "project.features.reason.dependency_unavailable": "Switched on, but it needs {needs}, which is not available at an accepted version.",
   "project.features.reason.dependency_off": "Switched on, but it needs {needs}, which is off or not working.",

@@ -21,6 +21,7 @@ from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 
+from crewhub_loops.domain.ask_times import AskTimes
 from crewhub_loops.timeutil import now_iso
 
 log = logging.getLogger(__name__)
@@ -79,12 +80,13 @@ class Beside:
         self._most = most
         self._clock = clock
         self._cond = threading.Condition()
-        self._waiting: deque[tuple[str, Question]] = deque()  # (day, question)
+        self._waiting: deque[tuple[str, Question, float]] = deque()  # (day, question, when)
         self._since: float | None = None  # when the question in hand was asked
         self._in_hand = ""  # and its day
         self._running = self._closed = False
         self._spoiled: set[str] = set()  # the days that were said not to count
-        self._reported = clock()
+        self._reported = self._free = clock()  # `_free`: when the last question was over
+        self.times = AskTimes(name)
 
     @property
     def used(self) -> bool:
@@ -119,7 +121,7 @@ class Beside:
                 self.lost += 1
                 trouble[day] = "a question fell away"
             else:
-                self._waiting.append((day, question))
+                self._waiting.append((day, question, self._clock()))
             if self._since is not None and self._clock() - self._since >= HANGS_S:
                 trouble.setdefault(self._in_hand, "a question got no answer")
         for which, why in trouble.items():
@@ -157,7 +159,7 @@ class Beside:
                     self._running = False
                     self._cond.notify_all()
                     return
-                day, question = self._waiting.popleft()
+                day, question, put = self._waiting.popleft()
                 self._in_hand = day
                 self._since = self._clock()
             kind, core = question.kind, question.core
@@ -169,6 +171,9 @@ class Beside:
             except BaseException:  # noqa: BLE001 - nor is one that fails, however it fails
                 same, said = False, (core, "no_answer:failed")
             del question
+            # from the hand-over, so with the way to this thread: a write that waits has that too
+            now = self._clock()
+            took, self._free = now - max(put, self._free), now
             with self._cond:
                 self._since = None
                 if self._closed:  # it was counted as fallen away, and the last line is written
@@ -178,6 +183,7 @@ class Beside:
                 self.asked += 1
                 self.differed += not same
                 asked, differed = self.asked, self.differed
+            self.times.add(day, took)  # outside the lock: it can write to the log
             if not same:
                 _say(
                     logging.WARNING,
@@ -204,6 +210,7 @@ class Beside:
             self.differed,
             self.lost,
         )
+        self.times.say()
 
     def close(self) -> None:
         """At the stop: the last line, with what still waited as fallen away. It waits for nothing.
@@ -217,7 +224,7 @@ class Beside:
             return
         try:
             self._closed = True
-            days = {day for day, _ in self._waiting}
+            days = {day for day, _, _ in self._waiting}
             self.lost += len(self._waiting)
             self._waiting.clear()
             if self._since is not None:
@@ -227,6 +234,7 @@ class Beside:
             self._spoiled |= days
         finally:
             self._cond.release()
+        self.times.say()
         for day in sorted(days):
             self._say_spoiled(day, "a question still waited at the stop")
         _say(

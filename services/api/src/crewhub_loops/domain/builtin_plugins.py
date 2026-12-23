@@ -4,14 +4,23 @@ The loader says it once, at the start (`registry.builtins`, `registry.left_out`)
 recorded since then is read from the database, because it counts at once for what the feature sends
 and writes. The package itself comes or goes at the next start: `pending` says so."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal
-from crewhub_loops.domain import audit, plugin_answers, plugin_permissions
+from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import (
+    audit,
+    automation_decider,
+    lifecycle,
+    plugin_answers,
+    plugin_permissions,
+)
 from crewhub_loops.domain.agent_access import require_human_admin
 from crewhub_loops.domain.common import Reader
+from crewhub_loops.domain.in_time import InTime
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.ids import new_id
 from crewhub_loops.plugins import bundled
@@ -156,3 +165,54 @@ def set_removed(
             evidence={"plugin": plugin_id, "revision": current},
             outcome="removed" if removed else "restored",
         )
+
+
+def places(services: Mapping[str, object], db: Database, plugin_id: str) -> tuple[InTime, ...]:
+    """Where a built-in that decides is asked (`in_time.py`), the writes first; empty for one that
+    does not decide."""
+    if plugin_id in plugin_answers.FEATURES:
+        return plugin_answers.places(plugin_id)
+    judge: object = None
+    if plugin_id == "automations":
+        judge = automation_decider.of(db)
+    elif plugin_id == "scheduled-tasks":
+        judge = services.get("scheduled_decider")
+    else:
+        judge = next((lifecycle.of(db, f) for f in lifecycle.FEATURES if f == plugin_id), None)
+    place = getattr(judge, "in_time", None)
+    return (place,) if isinstance(place, InTime) and getattr(judge, "decides", False) else ()
+
+
+def try_again(
+    app: AppState, registry: PluginRegistry, plugin_id: str, *, principal: Principal
+) -> None:
+    """An admin, signed in here, lets a built-in be asked again that stays closed because it was too
+    late three times. Never a key and never an agent; audited. Only the closing is undone: one that
+    is off, removed or did not start is refused. The plugin is not asked by this."""
+    opened: list[InTime] = []
+    try:
+        with write_tx(app.db, app.bus) as tx:
+            plugin_permissions.require_session(tx, principal)
+            require_human_admin(tx, principal.id)
+            found = builtins(tx, registry).get(plugin_id)
+            if found is not None and found.state == "ok":
+                asked = places(app.services, app.db, plugin_id)
+                opened += [place for place in asked if place.reopen()]
+            if not opened:
+                raise ApiError(
+                    "conflict",
+                    "This plugin is not paused for late answers",
+                    {"reason": "not_paused"},
+                )
+            audit.record(
+                tx,
+                actor_id=principal.id,
+                action="plugins.builtin.retry",
+                target_id=plugin_id,
+                evidence={"plugin": plugin_id},
+                outcome="reopened",
+            )
+    except BaseException:
+        for place in opened:  # no line in the audit: it stays closed
+            place.shut = True
+        raise

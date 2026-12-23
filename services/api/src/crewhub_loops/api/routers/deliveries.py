@@ -9,7 +9,7 @@ the next request of anyone who asks, without a background task.
 
 import logging
 from collections import Counter
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query
 from fastapi import Response as HttpResponse
@@ -49,7 +49,13 @@ from crewhub_loops.contracts.deliveries import (
     UnroutableRequest,
 )
 from crewhub_loops.domain import deliveries as delivery_service
-from crewhub_loops.domain import delivery_wait, lane_health, late_deliveries, notification_lines
+from crewhub_loops.domain import (
+    delivery_wait,
+    lane_health,
+    late_deliveries,
+    notification_lines,
+    plugin_answers,
+)
 from crewhub_loops.domain import tickets as ticket_service
 from crewhub_loops.domain.watchdog import WatchdogConfig
 from crewhub_loops.timeutil import utcnow
@@ -375,8 +381,30 @@ def list_notifications(
     _sweep(state)
     _lane_watch_notice(state)
     _late_notice(state)
-    rows = delivery_service.list_notifications(state.db, due=bool(due), limit=limit, kinds=kinds)
-    now = utcnow()
+    now, page = utcnow(), plugin_answers.Page(state.db)
+    rows: list[tuple[dict[str, Any], str | None]] = []
+    last: dict[str, tuple[dict[str, Any], str | None]] = {}  # by recipient, one each
+    # Who asks for all of them (`due` off) is no sender: nothing is left out, so it reads no more.
+    for r in delivery_service.list_notifications(
+        state.db, due=bool(due), limit=None if due else limit, kinds=kinds
+    ):
+        if len(rows) == limit:
+            break
+        waited = bool(due) and delivery_service.goes_last(r, now)
+        if waited and r["recipient_id"] in last:
+            continue
+        # A notice whose words are not there yet is not in the list: the sender closes a notice
+        # without a line, and this one is still due. It never hides what comes behind it.
+        try:
+            line = notification_lines.line_for(page, r, now)
+        except plugin_answers.NotYetError:
+            if due:
+                continue
+            line = None
+        if waited and line is not None:
+            last[r["recipient_id"]] = (r, line)
+        else:
+            rows.append((r, line))
     return NotificationDetails(
         notifications=[
             NotificationDetail(
@@ -392,10 +420,10 @@ def list_notifications(
                 last_error=r["last_error"],
                 delivery_reason=r["delivery_reason"],
                 dm_message_id=r["dm_message_id"],
-                line=notification_lines.line_for(state.db, r, now),
+                line=line,
                 recipient_session=notification_lines.recipient_session(state.db, r["recipient_id"]),
             )
-            for r in rows
+            for r, line in [*rows, *last.values()][:limit]
         ]
     )
 
@@ -405,6 +433,15 @@ def notification_claim(notification_id: str, _: RouterDep, state: StateDep) -> N
     """Exclusive right to prompt the coordinator for this notification (409 for every other
     drain)."""
     _sweep(state)
+    page, line = plugin_answers.Page(state.db), None
+    asks = plugin_answers.decides(plugin_answers.NUDGES) and notification_lines.plugins_words(
+        page, notification_id
+    )
+    if asks:  # before the claim: once claimed, a notice without a line is closed
+        try:
+            line = notification_lines.claimed_line(page, notification_id, utcnow())
+        except plugin_answers.NotYetError:
+            raise ApiError("conflict", "The nudge has no text now") from None
     claim_id = delivery_service.claim_notification(
         state.db, notification_id, WatchdogConfig.from_settings(state.settings)
     )
@@ -418,7 +455,7 @@ def notification_claim(notification_id: str, _: RouterDep, state: StateDep) -> N
         recipient_session=(
             None if recipient is None else notification_lines.recipient_session(state.db, recipient)
         ),
-        line=notification_lines.claimed_line(state.db, notification_id, utcnow()),
+        line=line if asks else notification_lines.claimed_line(state.db, notification_id, utcnow()),
     )
 
 

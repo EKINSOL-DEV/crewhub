@@ -16,6 +16,7 @@ from typing import Any
 from crewhub_loops.domain import (
     delivery_wait,
     late_deliveries,
+    nudge_switch,
     nudge_text,
     plugin_answers,
     shadow_tap,
@@ -209,25 +210,37 @@ def _seen() -> dict[str, Any] | None:
 
 
 def _said(
-    kind: str, row: Mapping[str, Any], now: datetime, out: str | None, seen: dict[str, Any] | None
+    reader: Reader,
+    kind: str,
+    row: Mapping[str, Any],
+    now: datetime,
+    out: str | None,
+    seen: dict[str, Any] | None,
 ) -> str | None:
-    """Core's line `out`, or the plugin's once it decides (CL-859). No answer: no line."""
+    """Core's line `out`, or the plugin's once it decides (CL-859). No answer: `NotYetError`."""
     if seen is None:
         return out
     if shadow_tap.armed():
         shadow_tap.offer(lambda: _compose_of(kind, row, now, out, seen), "compose_nudge", kind)
-    if not plugin_answers.decides(plugin_answers.NUDGES):
-        return out
+    if out is None or not plugin_answers.decides(plugin_answers.NUDGES):
+        return out  # None: there is nothing to say, whoever makes the words
     answer = plugin_answers.ask(
-        plugin_answers.NUDGES, lambda: _compose_of(kind, row, now, out, seen)
+        plugin_answers.NUDGES, lambda: _compose_of(kind, row, now, out, seen), reader
     )
-    return answer if isinstance(answer, str) else None
+    if isinstance(answer, str):
+        return answer
+    project = reader.query_one(
+        "SELECT project_id FROM tickets WHERE key = ?", (row.get("ticket_key"),)
+    )
+    if project is not None and not nudge_switch.intervenes(reader, str(project["project_id"])):
+        return None  # a person switched nudges off: the claim withdraws it
+    raise plugin_answers.NotYetError
 
 
 def _attention(reader: Reader, row: Mapping[str, Any], now: datetime) -> str | None:
     seen = _seen()
     out = _attention_text(reader, row, now, seen)
-    return _said("attention", row, now, out, seen)
+    return _said(reader, "attention", row, now, out, seen)
 
 
 def _attention_text(
@@ -256,7 +269,7 @@ def _attention_text(
 def _unanswered(reader: Reader, row: Mapping[str, Any], now: datetime) -> str | None:
     seen = _seen()
     out = _unanswered_text(reader, row, now, seen)
-    return _said("unanswered", row, now, out, seen)
+    return _said(reader, "unanswered", row, now, out, seen)
 
 
 def _unanswered_text(
@@ -311,7 +324,7 @@ def _nudge_alert(reader: Reader, row: Mapping[str, Any], now: datetime) -> str |
     numbers as the escalation line, from the nudge event."""
     seen = _seen()
     out = _nudge_alert_text(reader, row, now, seen)
-    return _said("alert", row, now, out, seen)
+    return _said(reader, "alert", row, now, out, seen)
 
 
 def _nudge_alert_text(
@@ -357,7 +370,7 @@ def _planned(reader: Reader, row: Mapping[str, Any], now: datetime) -> str | Non
     seen = _seen()
     out = _planned_text(reader, row, seen)
     kind = "planned_agent" if row["code"] == "planned_stale" else "planned_coordinator"
-    return _said(kind, row, now, out, seen)
+    return _said(reader, kind, row, now, out, seen)
 
 
 def _planned_text(
@@ -492,9 +505,16 @@ def _lane_blocked(reader: Reader, row: Mapping[str, Any], now: datetime) -> str 
     )
 
 
+def plugins_words(reader: Reader, notification_id: str) -> bool:
+    """A plugin may make the words that the claim of this notice hands to the drain."""
+    found = reader.query_one("SELECT code FROM notifications WHERE id = ?", (notification_id,))
+    return found is not None and found["code"] in ("planned_stale", "planned_stale_late")
+
+
 def claimed_line(reader: Reader, notification_id: str, now: datetime) -> str | None:
     """The line of a Planned notice (CL-102) as it is true now, for the claim to hand to the drain;
-    `None` for any other notice (the drain keeps the line it listed) and when nothing is left."""
+    `None` for any other notice (the drain keeps the line it listed) and when nothing is left.
+    `NotYetError`: do not claim it now."""
     found = reader.query_one(
         "SELECT n.*, NULL AS delivery_reason FROM notifications n WHERE n.id = ?",
         (notification_id,),
@@ -505,7 +525,8 @@ def claimed_line(reader: Reader, notification_id: str, now: datetime) -> str | N
 
 
 def line_for(reader: Reader, row: Mapping[str, Any], now: datetime) -> str | None:
-    """The line of a watchdog notification, `None` for any other code or when it cannot be said."""
+    """The line of a watchdog notification, `None` for any other code or when it cannot be said.
+    `NotYetError`: leave this one out now."""
     if row["code"] in (late_deliveries.CODE, delivery_wait.GIVEN_UP_CODE):
         return str(row["subject"])  # CL-925: finished when it was made
     if row["code"] == "agent_limit_exceeded":

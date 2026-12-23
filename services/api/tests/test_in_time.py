@@ -299,7 +299,7 @@ def test_a_plugin_that_stays_closed_is_shown_and_its_reason_is_true(project_db):
         assert refused.value.message == (
             "Deploy answered too late three times within an hour, so new work is paused."
             " History stays readable and clearing up still works."
-            " Ask the person who runs this server."
+            " An admin can try again under Settings, Features."
         )
 
 

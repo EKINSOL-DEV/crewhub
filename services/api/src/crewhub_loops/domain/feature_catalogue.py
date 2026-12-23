@@ -427,10 +427,11 @@ def project_catalogue(
         for b in known.values()
         if b.state == "removed" and b.removed_by
     }
-    waiting = {  # its plugin decides, and is not there to be asked
+    waiting = {  # its plugin decides, and is not there to be asked, or was too late too often
         i
         for i in plugin_answers.FEATURES
-        if plugin_answers.decides(i) and (i not in known or known[i].state != "ok")
+        if plugin_answers.decides(i)
+        and (i not in known or known[i].state != "ok" or plugin_answers.shut(i))
     }
     stops = _Stops(
         archived=archived,
@@ -448,6 +449,12 @@ def project_catalogue(
         if e.kind == "switch" and e.system != "plugins" and (e.id in left or e.id in gone)
         else e
         for e in _with_reasons(rows, stops)
+    ]
+    rows = [  # it works, so it is not in `_with_reasons`: nothing that needs it stops
+        e.model_copy(update={"reason": "package_slow"})
+        if e.value is True and e.reason is None and plugin_answers.slow(e.id)
+        else e
+        for e in rows
     ]
     return sorted(rows, key=_position)
 

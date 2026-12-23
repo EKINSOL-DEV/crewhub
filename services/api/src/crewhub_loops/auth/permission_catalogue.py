@@ -757,6 +757,14 @@ ACTIONS: tuple[Action, ...] = (
         scope=INSTALLATION,
         note="a human admin's own session, audited (domain/builtin_plugins.py)",
     ),
+    _a(
+        "plugin.retry",
+        "settings",
+        "Ask a built-in plugin again that was closed for answering too late",
+        "-Y-------",
+        scope=INSTALLATION,
+        note="a human admin's own session, audited (domain/builtin_plugins.py)",
+    ),
     # -- settings ---------------------------------------------------------------------------------
     _a(
         "settings.global_feature",
@@ -1237,6 +1245,7 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("PUT", "/api/plugins/{plugin_id}/secrets/{name}"): ("plugin.secrets",),
     ("DELETE", "/api/plugins/{plugin_id}/secrets/{name}"): ("plugin.secrets",),
     ("PUT", "/api/builtin-plugins/{plugin_id}/removal"): ("plugin.remove",),
+    ("PUT", "/api/builtin-plugins/{plugin_id}/retry"): ("plugin.retry",),
 }
 
 # Read-only POSTs (a validator, a preview): they write no domain data, so they are no action.

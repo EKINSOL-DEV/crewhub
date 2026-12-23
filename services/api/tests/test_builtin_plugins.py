@@ -1,5 +1,6 @@
 """CL-859: a built-in plugin that is not running is seen with its reason, and an admin removes and restores one."""
 
+import threading
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,12 +16,14 @@ from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.feature_catalogue import PutFeatureStateRequest
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import automation_decider, features, lifecycle, plugin_answers, reports
-from crewhub_loops.domain.builtin_plugins import builtins, set_removed
+from crewhub_loops.domain.builtin_plugins import builtins, set_removed, try_again
 from crewhub_loops.domain.feature_catalogue import project_catalogue
+from crewhub_loops.domain.in_time import MOST_LATE, InTime
 from crewhub_loops.domain.nudge_switch import intervenes, intervening_projects
 from crewhub_loops.plugins import bundled, fit
 from crewhub_loops.plugins.bundled import BuiltinState
 from crewhub_loops.plugins.loader import PluginRegistry, setup_plugins
+from crewhub_loops.plugins.who_decides import who_decides
 from crewhub_loops.watchdog import scheduled_setup
 from crewhub_loops.watchdog.shadow_setup import wire_builtins
 from lifecycle_world import hand_over_row
@@ -75,6 +78,128 @@ def test_an_admin_removes_and_restores_a_built_in(project_db: Database) -> None:
         "plugins.builtin.remove",
         "plugins.builtin.restore",
     ]
+
+
+def decides_and_is_shut(
+    app: Any, monkeypatch: pytest.MonkeyPatch, name: str, **how: Any
+) -> tuple[InTime, ...]:
+    """This built-in decides and stays closed; `decides=False`: it only runs along."""
+    two = name in plugin_answers.FEATURES
+    asked = tuple(InTime(name) for _ in range(1 + two))
+    judge: Any = SimpleNamespace(**{"decides": True, "available": True, "in_time": asked[0]} | how)
+    app.services = {"scheduled_decider": judge} if name == "scheduled-tasks" else {}
+    if two:
+        monkeypatch.setattr(plugin_answers, "_armed", ({name: asked}, None, None))
+    elif name == "automations":
+        automation_decider.use(app.db, judge)
+    else:
+        lifecycle.use(app.db, {name: judge})  # type: ignore[dict-item]
+    for place in asked:
+        for _ in range(MOST_LATE):
+            place._was_late()
+        assert place.shut
+    return asked
+
+
+SEVEN = sorted({*lifecycle.FEATURES, *plugin_answers.FEATURES, "automations", "scheduled-tasks"})
+
+
+@pytest.mark.parametrize("name", SEVEN)
+def test_an_admin_lets_a_plugin_be_asked_again_and_two_clicks_open_once(
+    project_db: Database, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    app, registry = app_of(project_db, BuiltinState(name, "ok"))
+    asked = decides_and_is_shut(app, monkeypatch, name)
+    for who in (
+        replace(ADA, via="api_key"),
+        replace(ADA, id="bob", role="member"),
+        Principal("bot", "agent", "Bot", via="api_key"),
+    ):
+        with pytest.raises(ApiError) as refused:
+            try_again(app, registry, name, principal=who)
+        assert refused.value.code == "forbidden" and all(place.shut for place in asked)
+    both, heard = threading.Barrier(2), []
+
+    def click() -> None:
+        both.wait(5)
+        try:
+            try_again(app, registry, name, principal=ADA)
+            heard.append("open")
+        except ApiError as exc:
+            heard.append(exc.message)
+
+    clicks = [threading.Thread(target=click) for _ in range(2)]
+    for one in clicks:
+        one.start()
+    for one in clicks:
+        one.join(5)
+    assert sorted(heard) == ["This plugin is not paused for late answers", "open"]
+    done = project_db.query("SELECT actor_id, action, target_id, outcome FROM audit_entries")
+    assert [tuple(r) for r in done] == [("ada", "plugins.builtin.retry", name, "reopened")]
+    for place in asked:
+        assert not place.closed and not place.busy  # and nobody was asked by the click
+        for late in range(MOST_LATE):
+            assert not place.shut, late
+            place._was_late()
+        assert place.shut
+
+
+def test_the_row_that_says_slow_can_be_opened_only_while_the_lists_are_closed(
+    project_db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, registry = app_of(project_db, BuiltinState("watchdog-nudge", "ok"))
+    writes, lists = decides_and_is_shut(app, monkeypatch, "watchdog-nudge")
+
+    def said() -> str:
+        return who_decides(app.services, project_db, builtins(project_db, registry))[
+            "watchdog-nudge"
+        ]
+
+    assert said() == "too_late"
+    writes.reopen()
+    assert said() == "slow"  # only now the row says so, and has the button
+    try_again(app, registry, "watchdog-nudge", principal=ADA)
+    assert not lists.shut and said() == "plugin"
+    lists._was_late()  # late once: closed for a minute by itself, that is no closing to undo
+    assert lists.closed and said() == "plugin"
+    with pytest.raises(ApiError, match="is not paused for late answers"):
+        try_again(app, registry, "watchdog-nudge", principal=ADA)
+    assert lists.closed
+
+
+@pytest.mark.parametrize("why", ["runs along", "removed", "taken out now", "did not start", "gone"])
+def test_a_plugin_that_is_stopped_for_another_reason_is_not_opened(
+    project_db: Database, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    name = "watchdog-nudge" if "out" in why else "deploy"
+    state = {"removed": "removed", "did not start": "unavailable"}.get(why, "ok")
+    app, registry = app_of(project_db, *([] if why == "gone" else [BuiltinState(name, state)]))
+    asked = decides_and_is_shut(app, monkeypatch, name, decides=why != "runs along")
+    if why == "taken out now":
+        set_removed(app, name, True, reason="x", revision=0, principal=ADA)
+    with pytest.raises(ApiError, match="is not paused for late answers") as refused:
+        try_again(app, registry, name, principal=ADA)
+    assert (refused.value.code, refused.value.detail) == ("conflict", {"reason": "not_paused"})
+    assert all(place.shut for place in asked)
+    said = project_db.query("SELECT 1 FROM audit_entries WHERE action = 'plugins.builtin.retry'")
+    assert said == []
+
+
+def test_without_a_line_in_the_audit_a_plugin_stays_closed(
+    project_db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, registry = app_of(project_db, BuiltinState("deploy", "ok"))
+    (place,) = decides_and_is_shut(app, monkeypatch, "deploy")
+
+    def full(*_: Any, **__: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("crewhub_loops.domain.builtin_plugins.audit.record", full)
+    with pytest.raises(OSError, match="disk full"):
+        try_again(app, registry, "deploy", principal=ADA)
+    assert place.shut
+    place._was_late()  # a question that began while it was open for a moment
+    assert place.shut
 
 
 def test_a_package_that_cannot_start_is_not_restored(
@@ -250,7 +375,7 @@ SETTING = DECIDES | {
 def new_work_waits(app: Any, name: str) -> bool:
     """What the feature's own code asks before it begins something new."""
     if name in DECIDES:  # no answer: no nudge goes and a report stays due
-        return plugin_answers.decides(name) and plugin_answers.ask(name, object) is None
+        return plugin_answers.decides(name) and plugin_answers.ask(name, object, app.db) is None
     if name == "automations":  # its events wait
         return automation_decider.paused(app.db)
     if name == "scheduled-tasks":  # no slot is judged, so none is written

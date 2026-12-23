@@ -16,7 +16,7 @@ const LEFT_OUT_WAITS = "project.features.leftOut.waits";
 export function leftOutKey(entry: Pick<CatalogueEntryOut, "leftOut" | "value" | "reason">): string | null {
   if (entry.leftOut == null) return null;
   if (entry.value !== true) return "project.features.leftOut.folder";
-  if (entry.reason == null) return "project.features.leftOut.works";
+  if (entry.reason == null || entry.reason === "package_slow") return "project.features.leftOut.works";
   return entry.reason === "package_unavailable" ? LEFT_OUT_WAITS : "project.features.leftOut.folder";
 }
 
@@ -27,8 +27,8 @@ function FeatureStateRow({ slug, entry, labels, readOnly }: { slug: string; entr
   /* A value that is not a boolean is never shown as off: the row says it is unavailable and its switch stays disabled. */
   const known = typeof entry.value === "boolean";
   const on = entry.value === true;
-  /* The server says whether an ON switch works (`reason`); any reason makes the chip "On, not working" and the hint names the blocking features, when there are any. */
-  const inactive = on && entry.reason != null;
+  /* The server says whether an ON switch works (`reason`); any reason but `package_slow` makes the chip "On, not working" and the hint names the blocking features, when there are any. */
+  const inactive = on && entry.reason != null && entry.reason !== "package_slow";
   const needs = (entry.blockedBy ?? []).map((id) => labels.get(id) ?? id).join(", ");
   const reasonKey = `project.features.reason.${entry.reason}`;
   const reasonText = entry.reason == null ? null : t(reasonKey, { needs }) !== reasonKey ? t(reasonKey, { needs }) : t("project.features.reason.other");
@@ -49,7 +49,7 @@ function FeatureStateRow({ slug, entry, labels, readOnly }: { slug: string; entr
     <tr data-feature={entry.id}>
       <td data-label={t("project.features.col.feature")}>
         {entry.label}
-        {inactive && reasonText && leftOut !== LEFT_OUT_WAITS ? <p className="hint">{reasonText}</p> : null}
+        {on && reasonText && leftOut !== LEFT_OUT_WAITS ? <p className="hint">{reasonText}</p> : null}
         {entry.removed ? <p className="hint">{t("project.features.removed", { date: formatDay(entry.removed.removedAt), reason: entry.removed.reason })}</p> : null}
         {leftOut ? <p className="hint">{t(leftOut, { id: entry.id })}</p> : null}
       </td>

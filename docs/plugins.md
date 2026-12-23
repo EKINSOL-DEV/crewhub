@@ -435,8 +435,10 @@ A package only answers. The server still does every write and every delivery, an
 **A package that decides and is not in the program does not stop the server.** It starts, the log and an admin's pages say what waits, and the server does not take over. When the package is back, after the next start:
 
 - **Automations:** each waiting event runs once, the oldest first, if its ticket and the rules that are on did not change. An event waits seven days at most; an older one is listed as missed and never runs.
-- **Watchdog nudges:** what was queued is dropped, not sent late. A ticket that still stands still then gets one nudge, within the usual limits per round and per hour.
+- **Watchdog nudges:** what was queued is still there, and each nudge is checked again before it goes. A ticket that still stands still gets one nudge.
 - **Release reports:** the report of each release is written then, one after the other. A release published more than seven days before gets none any more.
+
+**Nudges.** A nudge that is queued waits while the package gives no answer, and **Settings, Features** shows the feature as paused. When the answers come back, each nudge is checked again: one about a ticket that is finished in the meantime is dropped, a ticket gets at most one, and they go at most one a minute, after everything that is new. Switch nudges off in the project and the waiting ones are dropped. They do not come back when you switch nudges on again.
 
 **Scheduled tasks.** The server owns the clock, the emergency brake, the limits, the delivery and the history. For a due slot it gathers the facts (is the agent there and free, is a run still open, how many runs were made) and decides whether the slot runs or is skipped. `CHL_SCHEDULED_DECIDER` says who decides:
 

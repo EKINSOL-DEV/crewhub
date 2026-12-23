@@ -55,9 +55,11 @@ from crewhub_loops.auth.deps import (
 from crewhub_loops.auth.service import SESSION_COOKIE, token_hash
 from crewhub_loops.domain import (
     features,
+    plugin_answers,
     plugins,
     roles_open,
 )
+from crewhub_loops.domain.in_time import InTime
 from crewhub_loops.plugins.hook_load import HOOKS_SERVICE_KEY
 from owner_id import OWNER_ID
 from permission_parity_world import (
@@ -1939,6 +1941,18 @@ def _plugin_removal(w: World, who: Any, state: str | None) -> Any:
             "revision": now["revision"],
         },
     )
+
+
+@probe("plugin.retry", roads=(("PUT", "/api/builtin-plugins/{plugin_id}/retry"),))
+def _plugin_retry(w: World, who: Any, state: str | None) -> Any:
+    place = InTime("release-report")
+    place.shut = True  # it decides, and stays closed
+    before = plugin_answers._armed
+    plugin_answers._armed = ({"release-report": (place, place)}, lambda *_: None, w)
+    try:
+        return w.send(who, "PUT", "/api/builtin-plugins/release-report/retry")
+    finally:
+        plugin_answers._armed = before
 
 
 @probe("plugin.switch", roads=(("PUT", "/api/projects/{slug}/plugins/{plugin_id}"),))

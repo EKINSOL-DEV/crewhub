@@ -214,7 +214,7 @@ def require_available(feature: Feature, blocked: Blocked) -> None:
             "unavailable",
             f"{_NAMES[feature]} answered too late three times within an hour, so new work is"
             " paused. History stays readable and clearing up still works."
-            " Ask the person who runs this server.",
+            " An admin can try again under Settings, Features.",
             {"feature": feature},
             status=503,
         )

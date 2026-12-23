@@ -30,6 +30,7 @@ CatalogueReason = Literal[
     "plugin_removed",  # an admin removed its built-in plugin (CL-859): nothing is sent or written
     "incompatible",
     "package_unavailable",  # its own package is missing or did not start: no new work
+    "package_slow",  # it works; only its lists take too long, so they are not asked any more
     "dependency_unavailable",  # a dependency is missing or at a version that is not accepted
     "dependency_off",  # a dependency is off, or is itself on but not working
 ]

@@ -307,7 +307,7 @@ type BoundaryMode = 'off' | 'log' | 'on'
 
 type CatalogueKind = 'switch' | 'setting' | 'fact'
 
-type CatalogueReason = 'project_archived' | 'installation_paused' | 'dispatch_closed' | 'watchdog_off' | 'watchdog_not_nudging' | 'plugin_removed' | 'incompatible' | 'package_unavailable' | 'dependency_unavailable' | 'dependency_off'
+type CatalogueReason = 'project_archived' | 'installation_paused' | 'dispatch_closed' | 'watchdog_off' | 'watchdog_not_nudging' | 'plugin_removed' | 'incompatible' | 'package_unavailable' | 'package_slow' | 'dependency_unavailable' | 'dependency_off'
 
 type CatalogueScope = 'installation' | 'project'
 
@@ -3652,7 +3652,7 @@ interface HandOverOut {
 /** Who really decides for one built-in feature now (`plugins/who_decides.py`). */
 interface DecidesOut {
   id: 'automations' | 'scheduled-tasks' | 'deploy' | 'releases' | 'milestones' | 'watchdog-nudge' | 'release-report'
-  by: 'server' | 'compare' | 'not_compared' | 'plugin' | 'paused' | 'removed'
+  by: 'server' | 'compare' | 'not_compared' | 'plugin' | 'slow' | 'too_late' | 'paused' | 'removed'
 }
 
 export interface PluginsResponse {

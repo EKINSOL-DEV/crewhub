@@ -12,10 +12,10 @@ Ask inside a write where you can: there is one write at a time, so nobody finds 
 Outside a write a question waits for one that is running and not late, within its own second.
 
 A plugin that was too late is closed for `CLOSED_S`: refused at once, nobody waits. After
-`MOST_LATE` times within `WITHIN_S` it stays closed (`shut`) until the next start; one that never
-comes back counts again every `CLOSED_S`. Only its own running time counts: a hop to another thread
-takes tens of milliseconds in a server that is computing, and that is not the plugin's fault. For
-the same reason a caller with many questions asks them together.
+`MOST_LATE` times within `WITHIN_S` it stays closed (`shut`) until the next start or `reopen`; one
+that never comes back counts again every `CLOSED_S`. Only its own running time counts: a hop to
+another thread takes tens of milliseconds in a server that is computing, and that is not the
+plugin's fault. For the same reason a caller with many questions asks them together.
 
 What this cannot do: a plugin inside one long call of C code holds the whole process."""
 
@@ -42,6 +42,7 @@ class Waited:
 
     seconds: float = 0.0
     ran: "dict[InTime, float]" = field(default_factory=dict)
+    page: bool = False  # many small questions: then only the longest one counts, not their sum
 
 
 class Write(Protocol):
@@ -87,6 +88,22 @@ class InTime:
         with self._cond:
             return self._is_closed()
 
+    def reopen(self) -> bool:
+        """Undo that it stays closed; False when it was not. Asks the plugin nothing. Three times
+        too late from now on, and it stays closed again."""
+        with self._cond:
+            if not self.shut:
+                return False
+            self.shut = False
+            self._late.clear()
+            self._closed_until = float("-inf")
+            return True
+
+    @property
+    def busy(self) -> bool:
+        """A question is running."""
+        return self._box is not None
+
     def _is_closed(self) -> bool:
         if self.shut or self._clock() < self._closed_until:
             return True
@@ -129,7 +146,8 @@ class InTime:
                 self._box = None  # its thread got no turn: `_run` will ask nothing
             ran = box.ran if box.done or box.began is None else self._clock() - box.began
             waited.seconds += took
-            waited.ran[self] = waited.ran.get(self, 0.0) + ran
+            before = waited.ran.get(self, 0.0)
+            waited.ran[self] = max(before, ran) if waited.page else before + ran
         if not in_time:
             slowest = max(waited.ran, key=lambda plugin: waited.ran[plugin])
             if waited.ran[slowest] >= self._limit / 2:
@@ -172,7 +190,7 @@ class InTime:
             while now - self._late[0] >= WITHIN_S:
                 self._late.popleft()
             times = len(self._late)
-            self.shut = times >= MOST_LATE
+            self.shut = self.shut or times >= MOST_LATE  # only `reopen` opens
         if self.shut:
             log.error("%s: the plugin was too late %d times and stays closed", self.name, times)
         else:

@@ -20,8 +20,9 @@ from typing import Any, Final
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import plugin_answers, reports, shadow_tap
 from crewhub_loops.domain import shadow_evidence as ev
+from crewhub_loops.domain.ask_times import AskTimes
 from crewhub_loops.domain.delivery_text import one_line
-from crewhub_loops.domain.feature_enablement import ReaderContext
+from crewhub_loops.domain.feature_enablement import Graph, KnownContext, ReaderContext
 from crewhub_loops.domain.report_input import ReportInput, ReportSample
 from crewhub_loops.domain.shadow_evidence import PLANNED_KINDS
 from crewhub_loops.domain.shadow_tap import ShadowCompose, ShadowDelivery, ShadowLost
@@ -59,11 +60,14 @@ SESSION_MAX_AGE_S = (
 )
 
 
-def reader_session(dispatcher: Dispatcher, state: Any, graph: Any) -> Session:
+def reader_session(
+    dispatcher: Dispatcher, state: Any, graph: Any, known: KnownContext | None = None
+) -> Session:
     """The shadow's unit of work: a READER (`ReaderContext`: it reads the effective features and
     has no transaction, no savepoint and no write scope), so a session of it refuses every
-    command and every write. The guard in `test_hooks_dispatcher.py` pins this."""
-    return dispatcher.session(ReaderContext(state.db, state.feature_states, graph))
+    command and every write. The guard in `test_hooks_dispatcher.py` pins this. `known`: the same
+    without a reader, for a question in another thread."""
+    return dispatcher.session(known or ReaderContext(state.db, state.feature_states, graph))
 
 
 _REPORT = "release-report"
@@ -92,18 +96,25 @@ def _ask(session: Session, question: Item | ReportSample) -> Targeted:
     return session.run_targeted(hook, owner, project_id=question.project_id, **facts)
 
 
-def evaluator(session: Callable[[], Session]) -> Callable[[Item], Any]:
+def evaluator(
+    session: Callable[[], Session], times: AskTimes | None = None
+) -> Callable[[Item], Any]:
     """The watchdog worker asks only for watchdog items."""
 
     def evaluate(item: Item) -> Any:
         if not isinstance(item, Item):
             raise TypeError("Expected a watchdog item")
-        return _ask(session(), item)
+        start = time.monotonic()  # with the session: the second it gets later covers that too
+        try:
+            return _ask(session(), item)
+        finally:
+            if times is not None:
+                times.add(ev.today(), time.monotonic() - start)
 
     return evaluate
 
 
-def _compare_report(state: Any, sample: ReportSample) -> ev.Result:
+def _compare_report(state: Any, sample: ReportSample, times: AskTimes) -> ev.Result:
     """Ask with the committed preview and compare only the branch the writer saved."""
     kind = "keys_only" if sample.keys_only else "full"
     day, start = ev.today(), time.monotonic()
@@ -123,8 +134,12 @@ def _compare_report(state: Any, sample: ReportSample) -> ev.Result:
             outcome, digest = "missing", ""
         else:
             # A new reader per publication, even for the same project in one batch.
-            with reader_session(dispatcher, state, dispatcher.enablement_graph) as session:
-                answer = _ask(session, sample)
+            asked = time.monotonic()
+            try:
+                with reader_session(dispatcher, state, dispatcher.enablement_graph) as session:
+                    answer = _ask(session, sample)
+            finally:
+                times.add(day, time.monotonic() - asked)
             outcome, digest = compare(sample.saved, answer, fields)
     except Exception:  # noqa: BLE001 - a bad view or unavailable reader costs one comparison
         outcome, digest = "error", ""
@@ -151,6 +166,7 @@ class _ReportComparison:
         self._state = state
         self._db: Database = state.db
         self._source = source
+        self.times = AskTimes(_REPORT)
         self._lock = threading.Lock()
         self._tainted = False
         # Only known commits advance the baseline. Once lost, no batch on this boot
@@ -182,7 +198,7 @@ class _ReportComparison:
                 if time.monotonic() >= min(deadline, self._source.deadline):
                     cause = "budget"
                     break
-                result = _compare_report(self._state, sample)
+                result = _compare_report(self._state, sample, self.times)
                 if result.outcome in ("missing", "error"):
                     self._taints.add(("worker_failed", result.day))
                 self._results.append(result)
@@ -374,7 +390,9 @@ def make_shadow(state: Any, settings: Settings) -> Shadow | None:
             held["at"] = now
         return held["session"]  # type: ignore[no-any-return]
 
-    shadow = Shadow(state.db, evaluator(session))
+    times = AskTimes(FEATURE)
+    shadow = Shadow(state.db, evaluator(session, times))
+    shadow.times = times
     if not shadow.start():  # nothing runs: say so on the shutdown line, arm nothing
         dispatcher.shadow_report = ("failed", 0, 1)
         return None
@@ -420,6 +438,9 @@ def end_shadow(
     except Exception:  # noqa: BLE001 - the shutdown goes on
         log.warning("watchdog shadow: the stop failed")
         report = None
+    times = getattr(shadow, "times", None)
+    if times is not None:
+        times.say()
     shadow_tap.disarm(shadow)
     dispatcher = state.services.get(SERVICE_KEY)
     if isinstance(dispatcher, Dispatcher):
@@ -789,7 +810,7 @@ def _in_cores_words(question: object, answer: object) -> object | None:
             keys_only=answer.keys_only,
         )
     if isinstance(question, ShadowDelivery):
-        return True if type(answer) is v.Allow else None
+        return {v.Allow: True, v.Deny: False}.get(type(answer))
     if isinstance(question, ShadowCompose) and type(answer) is v.Composition:
         return _one_message(answer, question)
     if isinstance(question, ShadowPlanned) and type(answer) is v.Eligibility:
@@ -799,11 +820,12 @@ def _in_cores_words(question: object, answer: object) -> object | None:
     return None
 
 
-def _decider(state: Any, cfg: WatchdogConfig) -> Callable[[object], object | None]:
-    """Ask the plugin a question of `domain/`, on a reader of its own: the answer is a value and
-    nothing the plugin can do writes."""
+def _decider(state: Any, cfg: WatchdogConfig) -> plugin_answers.Ask:
+    """Ask the plugin a question of `domain/`. It is asked in a thread of its own, so what is
+    enabled is read here and no reader goes along: the answer is a value and nothing it can do
+    writes."""
 
-    def ask(raw: object) -> object | None:
+    def ask(raw: object, in_its_time: plugin_answers.InItsTime) -> object | None:
         question: Item | ReportSample
         if isinstance(raw, reports.Publication):
             question = ReportSample(
@@ -820,10 +842,21 @@ def _decider(state: Any, cfg: WatchdogConfig) -> Callable[[object], object | Non
         else:
             return None
         dispatcher = state.services.get(SERVICE_KEY)
-        if not isinstance(dispatcher, Dispatcher) or dispatcher.enablement_graph is None:
+        if not isinstance(dispatcher, Dispatcher):
             return None
-        with reader_session(dispatcher, state, dispatcher.enablement_graph) as session:
-            answer = _ask(session, question)
+        graph = dispatcher.enablement_graph
+        if not isinstance(graph, Graph):
+            return None
+        project_id = question.project_id
+        reader = ReaderContext(state.db, state.feature_states, graph)
+        enabled = () if project_id is None else reader.enabled(project_id)
+        unit = KnownContext(project_id or "", enabled)
+
+        def put() -> Targeted:
+            with reader_session(dispatcher, None, None, unit) as session:
+                return _ask(session, question)
+
+        answer: Targeted = in_its_time(put)
         return _in_cores_words(raw, answer.value) if answer.status == "ok" else None
 
     return ask
@@ -844,7 +877,11 @@ class Builtins:
         self.decide = frozenset(feature for feature, how in by_plugin.items() if how == "on")
         if self.decide:
             ask = _decider(state, WatchdogConfig.from_settings(settings))
-            plugin_answers.arm(self.decide, lambda raw: None if self._closed else ask(raw), self)
+            plugin_answers.arm(
+                self.decide,
+                lambda raw, in_its_time: None if self._closed else ask(raw, in_its_time),
+                self,
+            )
             log.info("built-in plugins that decide: %s", ", ".join(sorted(self.decide)))
         if settings.builtin_report_shadow == "on":
             self._compare_reports(state)
@@ -878,6 +915,7 @@ class Builtins:
             plugin_answers.disarm(self)
         if self._comparison is None or self._finished:
             return
+        self._comparison.times.say()
         self._finished = stopped  # a later call can still finish what a running thread held up
         try:
             clean = stopped and self._comparison.finish(deadline=deadline)

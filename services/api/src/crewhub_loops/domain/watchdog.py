@@ -947,6 +947,15 @@ class Decision:
 NONE = Decision()
 
 
+def _last_nudge_at(w: sqlite3.Row | None, waited: sqlite3.Row | None) -> datetime | None:
+    """`waited`: the delivery of a nudge that can have waited for the plugin that decides. The time
+    to the next one then starts when it went, not when it was made."""
+    made = _opt(None if w is None else w["last_nudge_at"])
+    if made is None or waited is None or waited["state"] not in ("forwarded", "uncertain"):
+        return made
+    return max(made, _opt(waited["updated_at"]) or made)
+
+
 def _may_nudge(f: Facts) -> bool:
     return nudge_policy.may_nudge(
         mode=f.cfg.mode,
@@ -1249,7 +1258,9 @@ def _shadow_observation(
         sink.append(ShadowLost("on_observation", shadow_observation_kind(facts, decision.action)))
 
 
-def _plugins_step(t: Any, facts: Facts, decision: Decision, gate: dict[str, Any]) -> Decision:
+def _plugins_step(
+    tx: Tx, t: Any, facts: Facts, decision: Decision, gate: dict[str, Any]
+) -> Decision:
     """CL-859: what the plugin does about this stall, once it decides. Core has found the stall
     and still opens and closes its state; only rules 7 (does the nudge go at once), 8 and 9 are
     the plugin's. No answer: nothing is sent, the state stays."""
@@ -1260,6 +1271,7 @@ def _plugins_step(t: Any, facts: Facts, decision: Decision, gate: dict[str, Any]
     answer = plugin_answers.ask(
         plugin_answers.NUDGES,
         lambda: ShadowRaw(str(t["key"]), str(t["project_id"]), facts, decision, dict(gate)),
+        tx,
     )
     if onset:
         return replace(decision, nudge=answer == "nudge")
@@ -1492,7 +1504,7 @@ def _tick(
             unattended_since=since,
             detected_at=_opt(None if w is None else w["detected_at"]),
             nudges=0 if w is None else int(w["nudges"]),
-            last_nudge_at=_opt(None if w is None else w["last_nudge_at"]),
+            last_nudge_at=_last_nudge_at(w, delivery if plugins_turn else None),
             nudge_delivery_state=None if delivery is None else str(delivery["state"]),
             nudge_delivery_updated_at=None if delivery is None else _opt(delivery["updated_at"]),
             escalated=w is not None and w["escalated_at"] is not None,
@@ -1506,7 +1518,7 @@ def _tick(
             # applied, but nothing opens and nothing is sent while the restart holds it.
             continue
         if plugins_turn and gate is not None:
-            decision = _plugins_step(t, facts, decision, gate)
+            decision = _plugins_step(tx, t, facts, decision, gate)
         episode = 0 if w is None else int(w["episode"])
         ctx = _Ctx(tx, t, w, group, episode, activity[ticket_id], now, cfg)
         if decision.action == "resume" and decision.resolution is not None:
@@ -1868,7 +1880,7 @@ def _planned_by_plugin(
             made=frozenset(),
         )
 
-    answer = plugin_answers.ask(plugin_answers.NUDGES, question)
+    answer = plugin_answers.ask(plugin_answers.NUDGES, question, tx)
     picked = answer if isinstance(answer, frozenset) else frozenset()
     made = {"agent": 0, "coordinator": 0}
     for level, code, who, items in groups:

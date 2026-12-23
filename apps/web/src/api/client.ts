@@ -38,10 +38,12 @@ export function intakeRefusal(error: unknown): string | null {
 export const signedOutNotSaved = (error: unknown): boolean =>
   error instanceof ApiError && error.code === "unavailable" && (error.detail as { reason?: unknown } | null)?.reason === "signed_out_not_saved";
 
-/** CL-731: the server's own sentence when a lead start was refused because no computer can ever claim it (`conflict`, reason
-    `no_claiming_host` only: every other 409 keeps its toast; the sentence names the project and what to change), else `null`. */
+/** The server's own sentence for two reasons of a `conflict`, else `null` (every other 409 keeps its toast). `no_claiming_host`
+    (CL-731): a lead start that no computer can ever claim; the sentence names the project and what to change. `not_paused`
+    (CL-862): "Try again" for a plugin that is asked already, because somebody else was first. */
 export function noClaimingHostRefusal(error: unknown): string | null {
-  return error instanceof ApiError && error.code === "conflict" && (error.detail as { reason?: unknown } | null)?.reason === "no_claiming_host" ? error.message : null;
+  const reason = error instanceof ApiError && error.code === "conflict" ? (error.detail as { reason?: unknown } | null)?.reason : null;
+  return reason === "no_claiming_host" || reason === "not_paused" ? (error as ApiError).message : null;
 }
 
 /** CL-624 step 3: the server's own sentence when a TYPED text was refused (`text_key_like`: it names the kind and the place, never the

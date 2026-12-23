@@ -10,7 +10,7 @@ from typing import Literal
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import automation_decider, lifecycle, plugin_answers
 from crewhub_loops.domain.beside import Beside
-from crewhub_loops.domain.builtin_plugins import Builtin
+from crewhub_loops.domain.builtin_plugins import Builtin, places
 from crewhub_loops.settings import PLUGIN_SWITCHES, Settings
 
 log = logging.getLogger(__name__)
@@ -20,7 +20,7 @@ log = logging.getLogger(__name__)
 # `paused`: the package should decide and cannot be asked, or was too late too often (`in_time.py`),
 # so new work waits. `removed`: an admin
 # took it out, and the feature does nothing
-By = Literal["server", "compare", "not_compared", "plugin", "paused", "removed"]
+By = Literal["server", "compare", "not_compared", "plugin", "slow", "too_late", "paused", "removed"]
 
 
 def log_switches(settings: Settings) -> None:
@@ -71,13 +71,19 @@ def who_decides(
         (plugin_answers.REPORTS, "report_input"),
     ):
         found = builtins.get(package)
-        there = found is not None and found.state == "ok"
+        there = found is not None and found.state == "ok" and not plugin_answers.shut(package)
         decides = plugin_answers.decides(package)
         # one that was put back works again at once; its package comes at the next start
         if found is not None and found.state == "removed" and found.pending != "restore":
             out[package] = "removed"
         elif decides or services.get(comparison) is not None:
-            out[package] = _by(decides, there)
+            slow = decides and there and plugin_answers.slow(package)
+            out[package] = "slow" if slow else _by(decides, there)
         else:
             out[package] = "server"
+    for name, by in out.items():
+        asked = places(services, db, name)
+        if by == "paused" and asked and asked[0].shut:  # it is there: `try_again` can undo this
+            found = builtins.get(name)
+            out[name] = "too_late" if found is not None and found.state == "ok" else by
     return out

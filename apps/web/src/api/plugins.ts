@@ -75,6 +75,18 @@ export function useSetBuiltinRemoved() {
   });
 }
 
+/** A human admin lets a built-in plugin be asked again that is paused because it answered too late three times. */
+export function useTryBuiltinAgain() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.put<void>(`/api/builtin-plugins/${id}/retry`, {}),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: featureStateKeys.all });
+      return qc.invalidateQueries({ queryKey: pluginKeys.all });
+    },
+  });
+}
+
 /** The api helper of one plugin, bound to /api/plugins/<id>. */
 export function pluginApi(id: string): PluginApi {
   const base = `/api/plugins/${id}`;

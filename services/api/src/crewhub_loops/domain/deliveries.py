@@ -18,7 +18,7 @@ import json
 import logging
 import sqlite3
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
@@ -459,13 +459,12 @@ def stall_send_check(
     # A grouped delivery (CL-76) carries several tickets. It goes out while at least one of them
     # still has a reason (`ok`), waits while the rest can only be told later (`defer`) and is
     # obsolete when none is left. For one ticket this is the old rule.
-    quiet = [
-        m
-        for m in stall_live_members(reader, row, now, cfg)
-        if nudging_allowed(reader, str(m["id"]), cfg)
+    members = [
+        (m, may_nudge(reader, str(m["id"]), cfg)) for m in stall_live_members(reader, row, now, cfg)
     ]
+    quiet = [m for m, may in members if may == "yes"]
     if not quiet:
-        return "obsolete"
+        return "defer" if any(may == "later" for _, may in members) else "obsolete"
     group = observe_groups(reader, [lead], now=now, cfg=cfg or WatchdogConfig())[lead]
     keys = open_ticket_keys(reader, [lead])[lead]
     now_cfg = cfg or WatchdogConfig()
@@ -502,23 +501,31 @@ def _shadow_delivery(
 def nudging_allowed(
     reader: Reader, ticket_id: str, cfg: "WatchdogConfig | None", reason: str = "stalled"
 ) -> bool:
+    """`may_nudge` where only a yes counts."""
+    return may_nudge(reader, ticket_id, cfg, reason) == "yes"
+
+
+def may_nudge(
+    reader: Reader, ticket_id: str, cfg: "WatchdogConfig | None", reason: str = "stalled"
+) -> Literal["yes", "no", "later"]:
     """The server runs in mode `nudge` AND the ticket's project switched `watchdog_nudge` on.
     Without a config the answer is no: an unconfigured caller must never send.
 
-    `reason`: what is being revalidated (a delivery reason or notification code), for the shadow."""
+    `reason`: what is being revalidated (a delivery reason or notification code), for the shadow.
+    `later`: the plugin that decides gave no usable answer, so what is queued stays queued."""
     from crewhub_loops.domain.nudge_switch import intervenes
 
     mode = None if cfg is None else cfg.mode  # read ONCE: the branch and the shadow's copy
     if mode != "nudge":
         if shadow_tap.armed():
             _shadow_delivery(reader, ticket_id, reason, mode, False)
-        return False
+        return "no"
     ticket = reader.query_one("SELECT project_id FROM tickets WHERE id = ?", (ticket_id,))
     allowed = ticket is not None and intervenes(reader, str(ticket["project_id"]))
     # a project that switched it off is core's own refusal: the built-in is not asked
     if allowed and shadow_tap.armed():
         _shadow_delivery(reader, ticket_id, reason, mode, True)
-    if allowed and plugin_answers.decides(plugin_answers.NUDGES):  # CL-859: anything but yes is no
+    if allowed and plugin_answers.decides(plugin_answers.NUDGES):  # CL-859
 
         def question() -> ShadowDelivery:
             found = reader.query_one(
@@ -528,20 +535,88 @@ def nudging_allowed(
             key, project_id = str(found["key"]), str(found["project_id"])
             return ShadowDelivery(reason, key, project_id, utcnow(), "nudge", True)
 
-        return plugin_answers.ask(plugin_answers.NUDGES, question) is True
-    return allowed
+        answer = plugin_answers.ask(plugin_answers.NUDGES, question, reader)
+        return "later" if answer is None else "yes" if answer else "no"
+    return "yes" if allowed else "no"
 
 
 WATCHDOG_ALERT_CODES = frozenset({"attention", "stalled_unanswered"})
 PLANNED_CODES = frozenset({"planned_stale", "planned_stale_late"})  # CL-102: their own claim check
 
 
-def _is_nudge_notification(row: sqlite3.Row) -> bool:
+def _is_nudge_notification(row: sqlite3.Row | Mapping[str, Any]) -> bool:
     """A notification that exists because the watchdog nudges: its attention and escalation
     notices, and the uncertain/unroutable alerts of a nudge's own delivery. (Unsent-input reports
     are not: they do not depend on nudging.)"""
     return str(row["code"]) in WATCHDOG_ALERT_CODES or (
         str(row["code"]) in ("uncertain", "unroutable") and row["delivery_reason"] == "stalled"
+    )
+
+
+WAITED_LONG = timedelta(minutes=10)  # after this a nudge goes alone: one a minute
+
+
+def _waited_long(row: sqlite3.Row | Mapping[str, Any], now: datetime) -> bool:
+    return (
+        plugin_answers.decides(plugin_answers.NUDGES)
+        and parse_iso(str(row["created_at"])) <= now - WAITED_LONG
+    )
+
+
+def goes_last(row: sqlite3.Row | Mapping[str, Any], now: datetime) -> bool:
+    """A notice of the watchdog that waited long for the plugin: what is new goes before it."""
+    nudge = _is_nudge_notification(row) or str(row["code"]) in PLANNED_CODES
+    return nudge and _waited_long(row, now)
+
+
+def _others_first(reader: Reader, row: sqlite3.Row, now: datetime) -> bool:
+    """A nudge that waited long lets everything else that is due for its agent go first."""
+    return (
+        _waited_long(row, now)
+        and reader.query_one(
+            "SELECT 1 FROM deliveries WHERE recipient_id = :recipient AND id != :id"  # noqa: S608
+            " AND reason != 'lane' AND (reason != 'stalled' OR created_at > :long)"
+            f" AND {_due_sql()}",
+            {
+                "recipient": row["recipient_id"],
+                "id": row["id"],
+                "long": to_iso(now - WAITED_LONG),
+                "now": to_iso(now),
+            },
+        )
+        is not None
+    )
+
+
+def _another_just_went(reader: Reader, row: sqlite3.Row, now: datetime) -> bool:
+    """What waited long for the plugin that decides goes one a minute, not all at once."""
+    if not _waited_long(row, now):
+        return False
+    codes = json.dumps(sorted(WATCHDOG_ALERT_CODES | PLANNED_CODES))
+    return (
+        reader.query_one(
+            "SELECT 1 FROM ticket_watch w JOIN deliveries d ON d.id = w.delivery_id"
+            " WHERE d.state IN ('claimed', 'forwarded') AND d.updated_at > :since"
+            " UNION ALL SELECT 1 FROM notifications WHERE claimed_at > :since"
+            " AND code IN (SELECT value FROM json_each(:codes)) LIMIT 1",
+            {"since": to_iso(now - timedelta(minutes=1)), "codes": codes},
+        )
+        is not None
+    )
+
+
+def _about_nothing_open(reader: Reader, row: sqlite3.Row) -> bool:
+    """No ticket of this alert is still open: finished while the alert waited for the plugin."""
+    return (
+        plugin_answers.decides(plugin_answers.NUDGES)
+        and str(row["code"]) in WATCHDOG_ALERT_CODES
+        and reader.query_one(
+            "SELECT 1 FROM ticket_watch w JOIN tickets t ON t.id = w.ticket_id"
+            " WHERE (w.escalation_notification_id = ? OR w.ticket_id = ?) AND w.state IS NOT NULL"
+            " AND t.status = 'in_progress' AND t.archived_at IS NULL LIMIT 1",
+            (row["id"], row["ticket_id"]),
+        )
+        is None
     )
 
 
@@ -942,23 +1017,29 @@ def claim(
             from crewhub_loops.domain import delivery_summary  # noqa: PLC0415 - import cycle
 
             summary = delivery_summary.line(tx, row, attempt_id, session, moment, watchdog_cfg)
-            cur = tx.execute(
-                "UPDATE deliveries SET state = 'claimed', attempt_id = :attempt,"  # noqa: S608
-                f" lease_until = :lease, attempt_started_at = NULL, attempted_session = :session,"
-                f" updated_at = :now"
-                f" WHERE id = :id AND {_due_sql()}",
-                {
-                    "attempt": attempt_id,
-                    "lease": lease_until,
-                    "session": session,
-                    "now": to_iso(moment),
-                    "id": row["id"],
-                },
-            )
-            if cur.rowcount != 1:
-                return None
-            _emit_updated(tx, row, "claimed", actor_id)
-            message = summary or _route_message(tx, row, public_url, moment, watchdog_cfg)
+            try:
+                with tx.savepoint():
+                    cur = tx.execute(
+                        "UPDATE deliveries SET state = 'claimed', attempt_id = :attempt,"  # noqa: S608
+                        f" lease_until = :lease, attempt_started_at = NULL,"
+                        f" attempted_session = :session,"
+                        f" updated_at = :now"
+                        f" WHERE id = :id AND {_due_sql()}",
+                        {
+                            "attempt": attempt_id,
+                            "lease": lease_until,
+                            "session": session,
+                            "now": to_iso(moment),
+                            "id": row["id"],
+                        },
+                    )
+                    if cur.rowcount != 1:
+                        return None
+                    _emit_updated(tx, row, "claimed", actor_id)
+                    message = summary or _route_message(tx, row, public_url, moment, watchdog_cfg)
+            except plugin_answers.NotYetError:
+                _defer(tx, row, moment)  # this nudge has no words now: only this one waits
+                continue
             fresh = get_delivery(tx, str(row["id"]))
             return {
                 "delivery": fresh,
@@ -2004,7 +2085,7 @@ def _note_pending_without_coordinator(reader: Reader) -> None:
 
 
 def list_notifications(
-    reader: Reader, *, due: bool = True, limit: int = 50, kinds: str = "deliveries"
+    reader: Reader, *, due: bool = True, limit: int | None = None, kinds: str = "deliveries"
 ) -> list[dict[str, Any]]:
     """Notifications plus what the CLI needs for its line without further calls: `ticket_key`,
     the delivery `state` and `last_error` (the reason code, kept after `forwarded`) and the
@@ -2016,7 +2097,9 @@ def list_notifications(
 
     A notice addressed to the coordinator (`to_coordinator`) is resolved here, at drain time, to the
     CURRENT coordinator: `recipient_id` of the row returned is that agent. With no coordinator the
-    notice stays pending and unlisted (never closed), and the journal says so."""
+    notice stays pending and unlisted (never closed), and the journal says so.
+
+    ONE read in ONE order, never by pages: a place in this order changes with every notice."""
     coordinator = coordinator_id(reader)
     where = ["n.delivery_id IS NOT NULL"] if kinds != "all" else []
     if due:
@@ -2036,13 +2119,14 @@ def list_notifications(
             " row_number() OVER (PARTITION BY n.recipient_id ORDER BY n.rowid), n.rowid"
         )
     rows = reader.query(
-        "SELECT n.*, t.key AS ticket_key, d.state AS state, d.last_error AS last_error,"  # noqa: S608
+        "SELECT n.*, t.key AS ticket_key, d.state AS state,"  # noqa: S608
+        " d.last_error AS last_error,"
         " d.recipient_id AS delivery_recipient_id, d.reason AS delivery_reason, d.dm_message_id,"
         " d.lane_alert_id"
         " FROM notifications n LEFT JOIN deliveries d ON d.id = n.delivery_id"
         f" LEFT JOIN tickets t ON t.id = COALESCE(d.ticket_id, n.ticket_id){clause}"
         f" ORDER BY {order} LIMIT ?",
-        (limit,),
+        (-1 if limit is None else limit,),
     )
     out: list[dict[str, Any]] = []
     for r in rows:
@@ -2084,6 +2168,17 @@ def _lane_blocked_still_due(reader: Reader, row: sqlite3.Row) -> bool:
     return reminder_still_due(reader, str(row["subject"]))
 
 
+def _withdraw(tx: Tx, notification_id: str) -> None:
+    """A notice that will not be sent goes. One that a ticket's watch still points at is closed
+    instead: `sent_at` without an `outcome`, so it waits nowhere and never counts as sent."""
+    tx.execute(
+        "UPDATE notifications SET sent_at = ?2 WHERE id = ?1"
+        " AND EXISTS (SELECT 1 FROM ticket_watch WHERE escalation_notification_id = ?1)",
+        (notification_id, now_iso()),
+    )
+    tx.execute("DELETE FROM notifications WHERE id = ? AND sent_at IS NULL", (notification_id,))
+
+
 def claim_notification(
     db: Database, notification_id: str, watchdog_cfg: "WatchdogConfig | None" = None
 ) -> str:
@@ -2091,8 +2186,8 @@ def claim_notification(
     409.
 
     A notification that only exists because the watchdog nudges is checked again here: when the
-    mode is no longer `nudge` or the project's `watchdog_nudge` flag is off, the unsent row is
-    deleted and the claim is refused (409), so the drain prompts nobody."""
+    mode is no longer `nudge` or the project's `watchdog_nudge` flag is off, the unsent row goes
+    (`_withdraw`) and the claim is refused (409), so the drain prompts nobody."""
     # ONE write transaction (BEGIN IMMEDIATE): the flag/mode check and the claim cannot be split
     # by an admin switching the flag off: they see it on and claim, or off and withdraw.
     outcome = ""
@@ -2116,16 +2211,24 @@ def claim_notification(
             (row["recipient_id"],),
         ):
             outcome = "alias"  # addressed to the old name of a renamed agent: never claimable
+        elif row["sent_at"] is None and row["claimed_at"] is None and _about_nothing_open(tx, row):
+            _withdraw(tx, notification_id)
+            outcome = "finished"
         elif (
             row["sent_at"] is None
             and row["claimed_at"] is None
             and _is_nudge_notification(row)
-            and not (
-                row["tid"] and nudging_allowed(tx, str(row["tid"]), watchdog_cfg, str(row["code"]))
+            and (
+                may := may_nudge(tx, str(row["tid"]), watchdog_cfg, str(row["code"]))
+                if row["tid"]
+                else "no"
             )
+            != "yes"
         ):
-            tx.execute("DELETE FROM notifications WHERE id = ?", (notification_id,))
-            outcome = "withdrawn"
+            outcome = "no_answer"  # it stays pending
+            if may == "no":
+                _withdraw(tx, notification_id)
+                outcome = "withdrawn"
         elif (
             row["sent_at"] is None
             and row["claimed_at"] is None
@@ -2152,8 +2255,15 @@ def claim_notification(
         ):
             # CL-853 S3 (§2.5): a queued notice to a person marked restricted since is dropped at
             # send (read in this transaction, so a marking that commits first is seen)
-            tx.execute("DELETE FROM notifications WHERE id = ?", (notification_id,))
+            _withdraw(tx, notification_id)
             outcome = "restricted_withdrawn"
+        elif (
+            row["sent_at"] is None
+            and row["claimed_at"] is None
+            and (_is_nudge_notification(row) or str(row["code"]) in PLANNED_CODES)
+            and _another_just_went(tx, row, utcnow())
+        ):
+            outcome = "next_minute"  # it stays pending
         else:
             cur = tx.execute(
                 "UPDATE notifications SET claimed_at = ?, claim_id = ?,"
@@ -2174,8 +2284,16 @@ def claim_notification(
         raise ApiError(
             "agent_renamed", "This notification is addressed to a renamed agent", status=409
         )
+    if outcome == "no_answer":
+        raise ApiError("conflict", "The nudge has no text now")
+    if outcome == "next_minute":
+        raise ApiError("conflict", "Another nudge just went: this one follows")
     if outcome == "withdrawn":  # raised after the commit: the deletion must stay
         raise ApiError("conflict", "Nudging is off for this project: notification withdrawn")
+    if outcome == "finished":  # the same: after the commit
+        raise ApiError(
+            "conflict", "This ticket is no longer in progress, so this nudge is not needed any more"
+        )
     if outcome == "lane_withdrawn":  # the same: after the commit
         raise ApiError("conflict", "The lane no longer waits, or lane wakes are off: withdrawn")
     if outcome == "restricted_withdrawn":  # the same: after the commit

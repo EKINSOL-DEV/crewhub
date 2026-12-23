@@ -1017,12 +1017,12 @@ def _own_text(facts: Publication) -> plugin_answers.ReportText:
     )
 
 
-def _report_text(facts: Publication) -> plugin_answers.ReportText | None:
+def _report_text(tx: Tx, facts: Publication) -> plugin_answers.ReportText | None:
     """Core's own words, or the plugin's once it decides (CL-859). None: the plugin has no usable
     answer, so nothing is written now and the report stays due."""
     if not plugin_answers.decides(plugin_answers.REPORTS):
         return _own_text(facts)
-    answer = plugin_answers.ask(plugin_answers.REPORTS, lambda: facts)
+    answer = plugin_answers.ask(plugin_answers.REPORTS, lambda: facts, tx)
     return answer if isinstance(answer, plugin_answers.ReportText) else None
 
 
@@ -1030,7 +1030,7 @@ def _write_publication(
     tx: Tx, facts: Publication, *, recovered_publication: str | None = None
 ) -> WrittenReport | None:
     release_id = facts.release_id
-    said = _report_text(facts)
+    said = _report_text(tx, facts)
     cause: BaseException | None = None
     for attempt, bullets in enumerate(() if said is None else (said.bullets, said.keys_only)):
         assert said is not None

@@ -5,6 +5,8 @@
     PUT /api/projects/{slug}/plugins/{id}    {enabled, revision}: a human ADMIN only, audited
     PUT /api/builtin-plugins/{id}/removal    {removed, reason, revision}: a human ADMIN's session
         only, audited (CL-859): two built-in plugins can be removed here, and restored
+    PUT /api/builtin-plugins/{id}/retry      a human ADMIN's session only, audited: one that stays
+        closed because it was too late three times is asked again
     PUT, DELETE /api/plugins/{id}/secrets/{name}   a declared secret of a plugin (CL-259 step 3):
         a human ADMIN only, audited WITHOUT the value; no route returns a value or anything
         derived from it. `/secrets/...` under a plugin id is the core's: a plugin cannot take it.
@@ -56,6 +58,8 @@ AUDIT = {  # CL-592.1: audit actions of this router's writes, with their evidenc
     # CL-859: a human admin removes a built-in plugin here, or restores it (target: the plugin)
     "plugins.builtin.remove": {"plugin", "revision"},
     "plugins.builtin.restore": {"plugin", "revision"},
+    # and lets one be asked again that was too late too often
+    "plugins.builtin.retry": {"plugin"},
     "intake.older_copy": set(),  # CL-856: a start found an older copy of the database
     "plugins.review": {"plugin", "channel", "revision"},
     "plugins.disable": {"plugin", "revision"},
@@ -250,6 +254,13 @@ def set_builtin_removed(
     )
     found = next((b for b in _builtins(state, _registry(state)) if b.id == plugin_id), None)
     return found or BuiltinOut(id=plugin_id, state="ok", removable=True)
+
+
+@router.put("/builtin-plugins/{plugin_id}/retry", status_code=204)
+def try_builtin_again(
+    state: StateDep, plugin_id: str, principal: Annotated[Principal, Depends(require_human)]
+) -> None:
+    builtin_plugins.try_again(state, _registry(state), plugin_id, principal=principal)
 
 
 def _declared(state: StateDep, plugin_id: str, name: str) -> Installed:

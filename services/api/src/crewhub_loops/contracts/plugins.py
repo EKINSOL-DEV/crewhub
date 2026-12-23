@@ -242,7 +242,9 @@ class DecidesOut(Response):
         "watchdog-nudge",
         "release-report",
     ]
-    by: Literal["server", "compare", "not_compared", "plugin", "paused", "removed"]
+    by: Literal[
+        "server", "compare", "not_compared", "plugin", "slow", "too_late", "paused", "removed"
+    ]
 
 
 class PluginsResponse(Response):

@@ -232,6 +232,34 @@ def test_the_log_tells_no_difference_from_never_asked(caplog):
     assert "since the start 2 asked, 0 different, 0 fallen away" in caplog.text
 
 
+def test_the_log_tells_per_day_how_long_the_plugin_took(caplog, monkeypatch):
+    caplog.set_level(logging.INFO)
+    now, day = [0.0], ["2026-12-23T10:00:00Z"]
+    monkeypatch.setattr(beside, "now_iso", lambda: day[0])
+    queue = beside.Beside("deploy", clock=lambda: now[0])
+
+    def takes(seconds):
+        def ask():
+            now[0] += seconds
+            return "yes"
+
+        queue.put(question(ask))
+        assert queue.settle(5)
+
+    for seconds in (0.002, 0.001, 0.7, 0.003):
+        takes(seconds)
+    day[0] = "2026-12-24T10:00:00Z"
+    takes(0.004)
+    queue.close()
+    lines = [r.getMessage() for r in caplog.records if "times of" in r.getMessage()]
+    assert lines == [
+        "deploy: times of running along, 2026-12-23: 4 asked, middle 3.0 ms, slowest 700.0 ms,"
+        " 1 took more than half a second",
+        "deploy: times of running along, 2026-12-24 so far: 1 asked, middle 4.0 ms,"
+        " slowest 4.0 ms, 0 took more than half a second",
+    ]
+
+
 def test_the_stop_waits_for_no_plugin_and_writes_the_last_line(world, caplog):
     taken = threading.Event()
     judge, act = world.start(deploy, lambda: taken.set() or world.go.wait(5) or ("running", None))

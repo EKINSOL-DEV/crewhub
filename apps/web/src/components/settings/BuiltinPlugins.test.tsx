@@ -1,5 +1,5 @@
 /* CL-859: a removal needs a reason and sends the revision that was seen; a removed plugin says who, when and why, and can be restored. */
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 
 const send = vi.fn();
@@ -10,10 +10,13 @@ const builtins = [
   { ...base, id: "automations", state: "ok", revision: 0, removable: false },
 ];
 let handOver: { since: string | null; notReady: string[]; paused: string[] } | null = null;
-const decides = [{ id: "deploy", by: "server" }, { id: "automations", by: "paused" }];
-vi.mock("../../api/plugins", () => ({ usePlugins: () => ({ data: { builtins, handOver, decides } }), useSetBuiltinRemoved: () => ({ mutate: send, reset: () => undefined, isPending: false, error: null }) }));
+const decides = [{ id: "deploy", by: "server" }, { id: "automations", by: "paused" }, { id: "releases", by: "too_late" }];
+const again = vi.fn();
+vi.mock("../../api/plugins", () => ({ usePlugins: () => ({ data: { builtins, handOver, decides } }), useSetBuiltinRemoved: () => ({ mutate: send, reset: () => undefined, isPending: false, error: null }), useTryBuiltinAgain: () => ({ mutate: again, isPending: false }) }));
 vi.mock("../../api/principals", () => ({ usePrincipals: () => ({ data: { principals: [{ id: "u1", displayName: "Ada" }] } }) }));
 
+import { ApiError } from "../../api/client";
+import { ToastProvider } from "../Toast";
 import { BuiltinPlugins, HandOver, WhoDecides } from "./BuiltinPlugins";
 
 it("says in red what waits, also for one that cannot be removed", () => {
@@ -63,7 +66,16 @@ it("says in red that the three were not handed over, and what to do", () => {
 });
 
 it("says for each built-in feature who really decides", () => {
-  render(<WhoDecides />);
+  render(<ToastProvider><WhoDecides /></ToastProvider>);
   expect(screen.getByText("Deploy: crewhub")).toBeInTheDocument();
   expect(screen.getByText("Automations: paused, the plugin did not start")).toBeInTheDocument();
+  expect(screen.getByText("Releases: paused, the plugin answered too late three times")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /^Try again Releases: / })); // the only one: a plugin that did not start has none
+  expect(again.mock.calls[0]?.[0]).toBe("releases");
+  const refuse = (detail: unknown) => act(() => again.mock.calls[0]?.[1].onError(new ApiError(409, "conflict", "This plugin is not paused for late answers", detail)));
+  refuse({ reason: "not_paused" });
+  expect(screen.getByText("This plugin is not paused for late answers")).toBeInTheDocument();
+  refuse(null); // any other conflict keeps the general words
+  expect(screen.getByText("That conflicts with the current state. Reload and try again.")).toBeInTheDocument();
+  expect(screen.getAllByText("This plugin is not paused for late answers")).toHaveLength(1);
 });
