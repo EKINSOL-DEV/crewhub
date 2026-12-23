@@ -152,7 +152,8 @@ def _tickets(tx: Tx, project_id: str, agent: str) -> str:
 def membership_lines(tx: Tx, payload: dict[str, Any]) -> Lines:
     agent = str(payload["name"])
     row = tx.query_one(
-        "SELECT id, slug, name, lead_id FROM projects WHERE slug = ?", (payload["slug"],)
+        "SELECT id, slug, name, lead_id, archived_at FROM projects WHERE slug = ?",
+        (payload["slug"],),
     )
     member = row is not None and tx.query_one(
         "SELECT 1 FROM agent_projects WHERE agent_id = ? AND project_id = ?", (agent, row["id"])
@@ -163,6 +164,9 @@ def membership_lines(tx: Tx, payload: dict[str, Any]) -> Lines:
     lines = [("Change", f"REMOVE {_agent(tx, agent)} from {_project(row)}."), now]
     if row is not None and member:
         lines.append(("Its work", _tickets(tx, str(row["id"]), agent)))
+        if row["archived_at"] is not None:
+            counts = "It is archived. The membership counts again as soon as the project is opened."
+            lines.append(("The project", counts))
     if row is not None and row["lead_id"] == agent:
         lines.append(("What it stays", "It stays the lead of this project."))
     if row is not None and tx.query_one(

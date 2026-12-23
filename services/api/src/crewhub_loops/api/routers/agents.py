@@ -202,6 +202,11 @@ def agent_detail_out(
         projects=AgentProjects(
             lead=[_project_ref(p) for p in extras.lead],
             member=[_project_ref(p) for p in extras.member],
+            member_archived=(
+                None
+                if extras.member_archived is None
+                else [_project_ref(p) for p in extras.member_archived]
+            ),
         ),
         lane=None if extras.lane is None else agent_lane(extras.lane),
         rights=(
@@ -812,7 +817,8 @@ def remove_membership(
     service: AuthDep,
     state: StateDep,
 ) -> dict[str, object]:
-    """Admin: the membership ends. "Lead of" is the project's own setting and is not touched."""
+    """Admin: the membership ends. "Lead of" is the project's own setting and is not touched.
+    It works in an archived project too."""
     return _membership(name, slug, principal, service, state, member=False)
 
 

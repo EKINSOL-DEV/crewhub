@@ -33,6 +33,10 @@ export function AgentProjectsDialog({ agent, onClose }: { agent: AgentDetailOut;
     {(projects.data?.projects ?? []).map((project) => {
       const member = changed[project.slug] ?? projectsOf(agent).member.some((p) => p.slug === project.slug);
       return <Field key={project.id} control="checkbox" label={project.name} checked={member} disabled={control.isPending} onChange={() => control.mutate(member ? removeAgentFromProjectWrite(agent.id, project.slug) : addAgentToProjectWrite(agent.id, project.slug), { onSuccess: () => setChanged({ ...changed, [project.slug]: !member }) })} />;
+    })}
+    {projectsOf(agent).memberArchived.map((p) => { // it can only be ended here: a new membership of an archived project is refused
+      const member = changed[p.slug] ?? true;
+      return <Field key={p.slug} control="checkbox" label={p.key} hint={t("agents.members.archivedHint")} checked={member} disabled={control.isPending || !member} onChange={() => control.mutate(removeAgentFromProjectWrite(agent.id, p.slug), { onSuccess: () => setChanged({ ...changed, [p.slug]: false }) })} />;
     })}<ControlError error={projects.error || control.error} />
   </AgentDialog>;
 }

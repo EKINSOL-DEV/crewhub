@@ -492,9 +492,11 @@ export interface AgentLane {
   restarting: boolean
 }
 
+/** `memberArchived`: the archived projects where it is still a member; null for who is no admin. */
 export interface AgentProjects {
   lead: ProjectRef[]
   member: ProjectRef[]
+  memberArchived: ProjectRef[] | null
 }
 
 export interface AgentRightOut {

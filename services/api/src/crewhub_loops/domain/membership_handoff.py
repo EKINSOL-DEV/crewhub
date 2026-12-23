@@ -16,7 +16,8 @@ archived (held ones and subtasks included):
   a person (a delegation, AG6) says so: its events, the parent's and the delivery's, carry
   `onBehalfOf` and `delegationId`, as every event of a delegated write does;
 - an `assigned` delivery to an agent lead for a ticket in progress or in review, and for no other
-  status (nobody waits on a backlog or planned ticket, and a held one wakes nobody);
+  status (nobody waits on a backlog or planned ticket, and a held one wakes nobody); in an archived
+  project (CL-957) the tickets are handed over all the same, and no agent is woken;
 - the deliveries to the removed agent for this project's tickets that nobody started end as
   `obsolete` (`agent_removed`); a started one keeps its own receipt handling;
 - CL-502: its unstarted `report_comment` deliveries on this project's reports end `obsolete`
@@ -147,6 +148,9 @@ def reassign_open_tickets(tx: Tx, actor_id: str, project_id: str, agent_id: str)
     result = Handoff()
     open_tickets, lead_id = open_tickets_of(tx, project_id, agent_id)
     lead = load_party(tx, lead_id)
+    live = tx.query_one(
+        "SELECT 1 FROM projects WHERE id = ? AND archived_at IS NULL", (project_id,)
+    )
     actor = require_party(tx, actor_id)
     grant = delegations.attribution(tx, actor_id)  # a removal an agent made for a person (AG6)
     attribution = {} if grant is None else {"onBehalfOf": grant.user_id, "delegationId": grant.id}
@@ -180,7 +184,7 @@ def reassign_open_tickets(tx: Tx, actor_id: str, project_id: str, agent_id: str)
                 lead_id,
                 attribution=attribution,
             )
-        wakes = ticket["held_at"] is None and ticket["status"] in WAKE_STATUSES
+        wakes = live is not None and ticket["held_at"] is None and ticket["status"] in WAKE_STATUSES
         if lead_id is not None and wakes:
             create_deliveries(tx, seq, ticket_id, route_assignment(actor=actor, new_assignee=lead))
         (result.handed if lead_id is not None else result.unassigned).append(str(ticket["key"]))

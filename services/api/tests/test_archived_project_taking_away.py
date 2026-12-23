@@ -1,13 +1,21 @@
 """Taking away always succeeds, also when it is about an archived project."""
 
 import json
+from collections.abc import Callable
 
 import pytest
 from crewhub import paused_said
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.owner_requests import AgentRemovePayload
-from crewhub_loops.domain import agent_admin, owner_requests, project_access, projects, restriction
+from crewhub_loops.domain import (
+    agent_admin,
+    agents,
+    owner_requests,
+    project_access,
+    projects,
+    restriction,
+)
 from crewhub_loops.domain.agents import remove_agent
 from crewhub_loops.domain.tx import write_tx
 from test_standing_roles import OWNER, World
@@ -32,6 +40,57 @@ def archived(world: World, request: pytest.FixtureRequest) -> World:
 def test_a_right_is_revoked(archived: World) -> None:
     archived.no_right("trusted")
     assert not archived.db.query("SELECT 1 FROM agent_rights WHERE revoked_at IS NULL")
+
+
+def test_a_membership_is_ended_and_does_not_come_back(archived: World) -> None:
+    with archived.db.write() as conn:
+        conn.execute("UPDATE projects SET lead_id = 'trusted' WHERE id = 'pr_1'")
+        conn.execute(
+            "INSERT INTO tickets (id, project_id, number, key, title, kind, status, assignee_id,"
+            " created_by, created_at, updated_at, status_changed_at) VALUES ('t_1', 'pr_1', 1, 'ALP-1', 'T', 'task',"
+            " 'in_progress', 'plain', 'ada', 't', 't', 't')"
+        )
+    archived.member("plain", False)
+    ticket = archived.db.query_one("SELECT assignee_id FROM tickets WHERE id = 't_1'")
+    assert ticket is not None and ticket["assignee_id"] == "trusted"
+    assert not archived.db.query("SELECT 1 FROM deliveries")  # an archived project wakes nobody
+    row = archived.db.query_one(
+        "SELECT actor_id, target_id, evidence FROM audit_entries WHERE action='membership.remove'"
+    )
+    assert row is not None and (row["actor_id"], row["target_id"]) == ("ada", "plain")
+    assert json.loads(row["evidence"])["projectSlug"] == "alpha"
+    _open_again(archived)
+    assert _belongs(archived, "plain")[:2] == (False, False)
+    roles = project_access.live_roles(archived.db, "pr_1")  # with roles on, everybody may read
+    assert {role.role for role in roles if role.principal_id == "plain"} <= {"viewer"}
+
+
+def test_an_admin_sees_the_membership_that_is_left(archived: World) -> None:
+    seen = agents.agent_extras(archived.db, with_rights=True)["plain"]
+    assert [p.slug for p in seen.member_archived or []] == ["alpha"] and not seen.member
+    assert agents.agent_extras(archived.db, with_rights=False)["plain"].member_archived is None
+
+
+def test_nothing_is_given_in_an_archived_project(archived: World) -> None:
+    """A membership, a right, a lead."""
+    archived.agent("other")
+    before = _belongs(archived, "other")  # with roles on, every new agent may read
+    row = archived.db.query_one("SELECT revision, lead_id FROM projects WHERE id = 'pr_1'")
+    assert row is not None
+    gives: list[Callable[[], object]] = [
+        lambda: archived.member("other", True),
+        lambda: archived.right("other", "pr_1"),
+        lambda: projects.update_project(
+            archived.db, None, "alpha", actor_id="ada", owner_user_id="ada",
+            revision=row["revision"], lead_id="other", authorization=OWNER,
+        ),
+    ]  # fmt: skip
+    for give in gives:
+        with pytest.raises(ApiError) as refused:
+            give()
+        assert refused.value.code == "project_archived"
+    assert _belongs(archived, "other") == before
+    assert before[:2] == (False, False)
 
 
 def test_an_account_is_restricted(archived: World) -> None:

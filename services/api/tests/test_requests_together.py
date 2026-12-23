@@ -385,7 +385,7 @@ def test_nothing_is_made_in_an_archived_project_also_when_the_request_could_not_
             request.has_ended()
 
 
-TAKES_AWAY = [("project", "right"), ("agent", "right"), ("agent", "member")]
+TAKES_AWAY = [("project", "right"), ("project", "member"), ("agent", "right"), ("agent", "member")]
 
 
 # What only takes away stands in the product. Everything else gives or changes: also a new action, until somebody chooses,

@@ -52,6 +52,8 @@ Every set and every removal is one audit row (`projects.image`, `agents.image`: 
   is kept (it can no longer take it back), a wait ON the agent is left, and the deliveries to the agent that nobody started end
   as obsolete (`agent_removed`). The audit entry (`membership.remove`) carries the counts and ticket keys. **Not handled:** a
   milestone owner, a release carrier, the agent-action queue. An agent without a membership row is never "removed".
+  It works in an archived project too (CL-957): the tickets are handed over and no agent is woken. Adding a member there stays
+  409 `project_archived`. For an admin `GET /api/agents` names those projects in `projects.memberArchived` (null for others).
 - Lane inventory with kind, desired and observed settings (`GET /api/lanes`) is for admins (see `agents-and-states.md`).
 
 ## People

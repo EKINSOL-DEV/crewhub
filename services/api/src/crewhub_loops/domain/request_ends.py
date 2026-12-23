@@ -173,8 +173,8 @@ def switched_off(tx: Reader, action: str, asked: dict[str, Any]) -> str | None:
     """The agent or the project that is off now, for a request that would give or change something
     there. To switch it on again is the one thing that can be asked for it."""
     what = about(tx, action, asked)
-    if takes_away(action, asked):  # but a membership of an archived project cannot be ended
-        return "project" if what.member and _archived(tx, what.project) else None
+    if takes_away(action, asked):
+        return None
     on_again = action == "agents.patch" and asked["changes"].get("disabled") is False
     if action != "agents.create" and not on_again:
         for name in sorted(what.agents):
@@ -236,10 +236,10 @@ def _still_said(kept: StillThere) -> str:
             f' THE RIGHT IS STILL THERE: "{kept["agent"]}" may manage {where}. The owner can'
             " take it away on the page of that agent, under Rights."
         )
-    first = " open the project again and then" if kept["archived"] else ""
+    again = " It counts again as soon as that project is opened." if kept["archived"] else ""
     return (
-        f' THE MEMBERSHIP IS STILL THERE: "{kept["agent"]}" is a member of {where}. The owner can'
-        f"{first} end it on the page of that agent, under Projects."
+        f' THE MEMBERSHIP IS STILL THERE: "{kept["agent"]}" is a member of {where}.{again} The'
+        " owner can end it on the page of that agent, under Projects."
     )
 
 

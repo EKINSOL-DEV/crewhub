@@ -124,6 +124,7 @@ class AgentExtras:
     successor_id: str | None = None
     lead: list[ProjectLink] = field(default_factory=list)
     member: list[ProjectLink] = field(default_factory=list)
+    member_archived: list[ProjectLink] | None = None  # admins only: it can still be ended there
     lane: LaneView | None = None
     rights: list[RightView] | None = None  # admins only
     external: bool = False  # CL-314: a bot on another machine, no lane
@@ -192,7 +193,8 @@ def list_accounts(reader: Reader) -> list[sqlite3.Row]:
 
 
 def agent_extras(reader: Reader, *, with_rights: bool) -> dict[str, AgentExtras]:
-    """What `GET /api/agents` adds, per agent id. Archived projects are left out, as everywhere.
+    """What `GET /api/agents` adds, per agent id. Archived projects are left out, as everywhere,
+    but an admin sees where a membership is left in one: it counts again when it is opened.
     The reads are separate statements: a row of an agent that arrived after the first one is
     skipped, the next call shows it."""
     extras: dict[str, AgentExtras] = {}
@@ -210,6 +212,7 @@ def agent_extras(reader: Reader, *, with_rights: bool) -> dict[str, AgentExtras]
             protected=bool(r["protected"]),
             successor_id=None if r["successor_id"] is None else str(r["successor_id"]),
             rights=[] if with_rights else None,
+            member_archived=[] if with_rights else None,
             external=bool(r["external"]),
             reader=bool(r["reader"]),
             viewer=bool(r["viewer"]),
@@ -231,13 +234,15 @@ def agent_extras(reader: Reader, *, with_rights: bool) -> dict[str, AgentExtras]
         if found is not None:
             found.lead.append(ProjectLink(str(r["slug"]), str(r["key"])))
     for r in reader.query(
-        "SELECT ap.agent_id, p.slug, p.key FROM agent_projects ap"
-        " JOIN projects p ON p.id = ap.project_id WHERE p.archived_at IS NULL"
-        " ORDER BY p.sort, p.key"
+        "SELECT ap.agent_id, p.slug, p.key, p.archived_at FROM agent_projects ap"
+        " JOIN projects p ON p.id = ap.project_id ORDER BY p.sort, p.key"
     ):
         found = extras.get(str(r["agent_id"]))
-        if found is not None:
-            found.member.append(ProjectLink(str(r["slug"]), str(r["key"])))
+        if found is None:
+            continue
+        into = found.member if r["archived_at"] is None else found.member_archived
+        if into is not None:
+            into.append(ProjectLink(str(r["slug"]), str(r["key"])))
     for r in reader.query(_LANES_SQL + " WHERE l.agent_id IS NOT NULL"):
         found = extras.get(str(r["agent_id"]))
         if found is not None:
@@ -290,7 +295,10 @@ def set_membership(
 
     Who: adding a member grants access, so it is the owner's; ending a membership only takes access
     away, so any enabled human admin may, owner or not (CL-70). The crewhub lead is refused until it
-    can show a delegation (AG6)."""
+    can show a delegation (AG6).
+
+    In an archived project only ending one works (CL-957): it takes access away, and the membership
+    would count again as soon as somebody opens the project. Adding one is 409 there."""
     with write_tx(db, bus) as tx:
         if isinstance(authorization, delegations.PreparedWrite) or tx.query_one(
             "SELECT 1 FROM agents WHERE principal_id = ?", (actor_id,)
@@ -310,7 +318,8 @@ def set_membership(
         _require_agent(tx, name)
         project = get_project(tx, slug)
         project_id = str(project["id"])
-        require_active_project(tx, project_id)
+        if member:
+            require_active_project(tx, project_id)
         found = tx.query_one(
             "SELECT 1 FROM agent_projects WHERE agent_id = ? AND project_id = ?",
             (name, project_id),

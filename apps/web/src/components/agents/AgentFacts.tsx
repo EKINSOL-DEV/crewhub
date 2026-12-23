@@ -79,7 +79,7 @@ export function StatusChips({ lane, agent }: { lane: AgentLane | null; agent?: A
 
 /** The projects an agent leads and belongs to. The server always sends them; an answer without them (an older server, a partial one) reads as none:
  *  the page shows the agent, it never throws (a render error replaces the whole page with the router's error screen). */
-export const projectsOf = (agent: Pick<AgentDetailOut, "projects">) => ({ lead: agent.projects?.lead ?? [], member: agent.projects?.member ?? [] });
+export const projectsOf = (agent: Pick<AgentDetailOut, "projects">) => ({ lead: agent.projects?.lead ?? [], member: agent.projects?.member ?? [], memberArchived: agent.projects?.memberArchived ?? [] });
 
 export function Projects({ agent, compact }: { agent: AgentDetailOut; compact?: boolean }) {
   const { t } = useT();

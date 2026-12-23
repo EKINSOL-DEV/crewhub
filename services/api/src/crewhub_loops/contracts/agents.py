@@ -78,8 +78,12 @@ class AgentLane(Response):
 
 
 class AgentProjects(Response):
+    """`memberArchived`: the archived projects where it is still a member; null for who is no
+    admin."""
+
     lead: list[ProjectRef]
     member: list[ProjectRef]
+    member_archived: list[ProjectRef] | None = None
 
 
 class AgentRightOut(Response):

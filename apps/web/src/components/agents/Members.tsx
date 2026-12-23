@@ -43,8 +43,15 @@ export function Members({ agent }: { agent: AgentDetailOut }) {
               <Button variant="ghost" size="sm" iconOnly icon={<Icon name="x" size="sm" />} aria-label={t("agents.members.remove", { project: p.key })} disabled={busy} onClick={() => control.mutate(removeAgentFromProjectWrite(agent.id, p.slug))} />
             </span>
           ))}
-          {own.lead.length + member.length === 0 ? <span className="subtle">{t("agents.inventory.noProjects")}</span> : null}
+          {own.memberArchived.map((p) => (
+            <span className="cluster" key={`a-${p.slug}`} data-testid="agent-member-archived">
+              <Chip><span>{p.key}</span><span className="chip-meta">{t("agents.members.archived")}</span></Chip>
+              <Button variant="ghost" size="sm" iconOnly icon={<Icon name="x" size="sm" />} aria-label={t("agents.members.remove", { project: p.key })} disabled={busy} onClick={() => control.mutate(removeAgentFromProjectWrite(agent.id, p.slug))} />
+            </span>
+          ))}
+          {own.lead.length + member.length + own.memberArchived.length === 0 ? <span className="subtle">{t("agents.inventory.noProjects")}</span> : null}
         </div>
+        {own.memberArchived.length ? <p className="hint">{t("agents.members.archivedHint")}</p> : null}
         {isOwner && addable.length > 0 ? ( // adding a member grants access: the owner's (the server checks it too)
           <Menu
             name={t("agents.members.add")}

@@ -2,6 +2,7 @@
 Withdraw, and what the lead reads when a request has ended."""
 
 import dataclasses
+import json
 import sqlite3
 from collections.abc import Callable
 from contextlib import closing
@@ -351,21 +352,37 @@ def test_what_an_ended_request_would_have_taken_away_is_said_to_be_there_still(
         assert not db.query("SELECT 1 FROM agent_projects WHERE agent_id = 'second'")
 
 
-def test_a_membership_of_an_archived_project_is_not_shown_as_one_that_can_be_ended() -> None:
+def test_a_membership_of_an_archived_project_is_ended_by_a_request() -> None:
     with closing(_world()) as db:
         given = _request(db, "member second alpha")
         _by_hand(db, given[0], **given[1])
         request = Asked(db, _request(db, "no-member second alpha"))
         _archive(db, "alpha", back=False)
         (card,) = delegations.confirmed_for_owner(db, asked.OWNER)
-        assert card["only_decline"]
-        with pytest.raises(ApiError):
-            request.carry_out()
-        with pytest.raises(ApiError, match="Open it again first"):
-            _call(db, *_request(db, "no-member second alpha"))
+        assert not card["only_decline"]
+        with pytest.raises(ApiError, match="Open it again first"):  # giving stays refused
+            _call(db, *_request(db, "member worker alpha"))
+        request.carry_out()
+        assert not db.query("SELECT 1 FROM agent_projects WHERE agent_id = 'second'")
+        done = db.query_one(
+            "SELECT actor_id, evidence FROM audit_entries WHERE action = 'membership.remove'"
+        )
+        assert done is not None and done["actor_id"] == "ops-lead"
+        assert json.loads(done["evidence"])["projectSlug"] == "alpha"
+
+
+def test_a_membership_that_stays_in_an_archived_project_is_said_to_count_again() -> None:
+    with closing(_world()) as db:
+        given = _request(db, "member second alpha")
+        _by_hand(db, given[0], **given[1])
+        _archive(db, "alpha", back=False)
+        request = Asked(db, _request(db, "no-member second alpha"))  # also asked while archived
+        row = db.query_one("SELECT facts FROM delegations ORDER BY rowid DESC LIMIT 1")
+        assert row is not None and "counts again as soon as the project is opened" in row["facts"]
         _wrote_with(db, "worker")
         _switch(db, "ops-lead", on=False)
-        assert "The owner can open the project again and then end it" in _chat(db, "worker")
+        assert "It counts again as soon as that project is opened. The owner" in _chat(db, "worker")
+        request.has_ended()
 
 
 def test_the_requests_of_a_crewhub_lead_end_when_another_agent_takes_the_role() -> None:

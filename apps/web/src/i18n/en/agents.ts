@@ -53,6 +53,8 @@ export default {
   "agents.members.last.agents.operator.revoked": "Last change: {who} took away its access to every project · {when}",
   "agents.members.last.agents.coordinator.granted": "Last change: {who} made it a coordinator · {when}",
   "agents.members.last.agents.coordinator.revoked": "Last change: {who} ended its coordinator role · {when}",
+  "agents.members.archived": "Member, archived project",
+  "agents.members.archivedHint": "A membership of an archived project counts again as soon as the project is opened.",
   "agents.members.add": "Add to a project",
   "agents.members.remove": "Remove from {project}",
   "agents.members.operator": "Every project",
@@ -173,7 +175,7 @@ export default {
   "agents.controls.stillThere": "A request to take this away has ended with this change. It is still there, until you take it away yourself:",
   "agents.controls.stillRight": "{name} may manage: {scope}. You can end that on the page of {name}, under Rights.",
   "agents.controls.stillMember": "{name} is a member of {scope}. You can end that on the page of {name}, under Projects.",
-  "agents.controls.stillArchived": "{name} is a member of {scope}, which is archived. Open that project again first; then you can end it on the page of {name}, under Projects.",
+  "agents.controls.stillArchived": "{name} is a member of {scope}, which is archived. It counts again as soon as that project is opened. You can end it on the page of {name}, under Projects.",
   "agents.controls.stillOpen": "Open the page of {name}",
 
 
