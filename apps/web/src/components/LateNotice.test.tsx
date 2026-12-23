@@ -1,0 +1,41 @@
+/* CL-925: an admin sees what waits longer than 30 minutes, for whom, since when, why, and whether the coordinator was told; what stands still on purpose is no alarm. */
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import type { LateResponse } from "../api/types";
+
+const state = { admin: true, data: { late: [], apart: [], coordinator: "nobody" } as LateResponse };
+vi.mock("../api/notices", () => ({ useLateDeliveries: (enabled: boolean) => ({ data: enabled ? state.data : undefined }) }));
+vi.mock("../state/session", () => ({ useSession: () => ({ isAdmin: state.admin }) }));
+vi.mock("./Icon", () => ({ Icon: () => null }));
+
+import { LateNotice } from "./LateNotice";
+
+afterEach(cleanup);
+const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+
+it("says how many, for whom, since when, why and whether the coordinator was told, to an admin only", () => {
+  const { rerender } = render(<LateNotice />);
+  expect(screen.queryByTestId("late-deliveries")).toBeNull();
+  const off = { agent: "shop-lead", count: 4, since: ago(300), why: "off" as const };
+  state.data = { late: [], apart: [off], coordinator: "nobody" };
+  rerender(<LateNotice />);
+  expect(screen.queryByRole("alert")).toBeNull(); // on purpose: said, but no alarm
+  expect(screen.getByRole("status")).toHaveTextContent("shop-lead: 4, not delivered because this agent is switched off.");
+  state.data = {
+    late: [
+      { agent: "press-lead", count: 12, since: ago(125), delivered: ago(180), why: "not_picked_up" },
+      { agent: "loop-lead", count: 1, since: ago(40), delivered: null, why: "not_picked_up" },
+    ],
+    apart: [off],
+    coordinator: "not_told",
+  };
+  rerender(<LateNotice />);
+  const notice = screen.getByRole("alert");
+  expect(notice).toHaveTextContent("13 messages for your agents have waited longer than 30 minutes");
+  expect(notice).toHaveTextContent("press-lead: 12, waiting for 2h. The last one reached it 3h ago.");
+  expect(notice).toHaveTextContent("loop-lead: 1, waiting for 40m. None ever reached it.");
+  expect(notice).toHaveTextContent("The coordinator has not been told");
+  state.admin = false;
+  rerender(<LateNotice />);
+  expect(screen.queryByTestId("late-deliveries")).toBeNull();
+});

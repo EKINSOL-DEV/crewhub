@@ -1814,8 +1814,11 @@ def list_notifications(
             _note_pending_without_coordinator(reader)
     clause = f" WHERE {' AND '.join(where)}" if where else ""
     order = "n.rowid"
-    if due:  # CL-925: in turn, as the deliveries: many for one hide no other
-        order = "row_number() OVER (PARTITION BY n.recipient_id ORDER BY n.rowid), n.rowid"
+    if due:  # CL-925: the alarm first, then in turn, as the deliveries: many for one hide no other
+        order = (
+            "n.dedupe_key LIKE 'late:%' DESC,"
+            " row_number() OVER (PARTITION BY n.recipient_id ORDER BY n.rowid), n.rowid"
+        )
     rows = reader.query(
         "SELECT n.*, t.key AS ticket_key, d.state AS state, d.last_error AS last_error,"  # noqa: S608
         " d.recipient_id AS delivery_recipient_id, d.reason AS delivery_reason, d.dm_message_id,"

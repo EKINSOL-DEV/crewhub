@@ -12,6 +12,7 @@ import { useSession } from "../state/session";
 import { useTheme } from "../state/theme";
 import { Icon, type IconName } from "./Icon";
 import { OwnerApproval } from "./ownerlogin/OwnerApproval";
+import { LateNotice } from "./LateNotice";
 import { NeedsLoginNotice } from "./NeedsLoginNotice";
 import { PostmanNotice } from "./PostmanNotice";
 import "./needsLogin.css";
@@ -161,6 +162,7 @@ export function AppShell() {
       <div className="main" id="main" tabIndex={-1}>
         <OwnerApproval />
         <PostmanNotice />
+        <LateNotice />
         <NeedsLoginNotice />
         <Outlet />
       </div>

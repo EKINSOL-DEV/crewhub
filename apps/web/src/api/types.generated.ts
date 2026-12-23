@@ -1230,6 +1230,35 @@ export interface RetryLaterRequest {
   code: 'agent_blocked' | 'session_down' | 'input_obstructed' | 'lead_busy' | 'recipient_busy'
 }
 
+/** CL-925: what is due for one agent for longer than 30 minutes. */
+export interface LateRecipient {
+  agent: string
+  count: number
+  /** since when the oldest of them waits */
+  since: string
+  /** when a ticket notice last reached this agent; null: never */
+  delivered: string | null
+  /** the watcher does not ask for work any more; or it asks, and yet they stay */
+  why: 'watcher_silent' | 'not_picked_up'
+}
+
+/** What waits as long, and stands still on purpose. */
+export interface ApartRecipient {
+  agent: string
+  count: number
+  since: string
+  /** the agent is switched off; all delivery is paused while an agent gets a new name */
+  why: 'off' | 'paused'
+}
+
+export interface LateResponse {
+  /** the longest wait first */
+  late: LateRecipient[]
+  apart: ApartRecipient[]
+  /** did the last line to the coordinator arrive; "nobody": no agent holds that role */
+  coordinator: 'told' | 'not_told' | 'nobody'
+}
+
 export interface LaneDueResponse {
   laneDue: boolean
 }

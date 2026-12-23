@@ -1,8 +1,8 @@
-/* The three small notice routes every signed-in page polls: the hourly ticket check (the consistency router), the postman's state and the expired logins (the needs-login router). */
+/* The four small notice routes every signed-in page polls: the hourly ticket check (the consistency router), the postman's state, the expired logins (the needs-login router) and what waits too long. */
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./client";
 import { noticeKeys } from "./keys";
-import type { PostmanOut } from "./types";
+import type { LateResponse, PostmanOut } from "./types";
 
 /** CL-393: the last hourly ticket check (CL-344): `at` is null before the first run; each finding names a ticket and says in one sentence what differs. */
 export interface ConsistencyReport {
@@ -42,6 +42,17 @@ export function useNeedsLogin(enabled = true) {
   return useQuery({
     queryKey: noticeKeys.needsLogin,
     queryFn: () => api.get<NeedsLoginNotice>("/api/needs-login"),
+    enabled,
+    refetchInterval: 30_000,
+    retry: false,
+  });
+}
+
+/** CL-928: per agent, what is due for longer than 30 minutes, since when and why. The server knows it without the watcher. Polled every 30 s. */
+export function useLateDeliveries(enabled = true) {
+  return useQuery({
+    queryKey: noticeKeys.late,
+    queryFn: () => api.get<LateResponse>("/api/deliveries/late"),
     enabled,
     refetchInterval: 30_000,
     retry: false,
