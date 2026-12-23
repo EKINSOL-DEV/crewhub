@@ -108,8 +108,8 @@ def retain(tx: Tx, event: replay.MissedEvent) -> None:
     _append(tx, event.project, event.sequence, "waiting", event_at=stamp, refs=refs.decode())
 
 
-# A host reservation may precede reconciliation. Both the read-only projection and
-# the writer use the same project, ticket and originally enabled rule IDs. Before
+# A host reservation may precede reconciliation. The read-only projection (`_UNRESERVED`) and the
+# writer (`_RESERVED`) use the same project, ticket and originally enabled rule IDs. Before
 # reconciliation the opening revision is the history cursor. The run time is stable.
 # A rule another version kept in another way is no rule here, and never an error for the rest.
 _RESERVED = (
@@ -128,8 +128,16 @@ _RESERVED = (
     " WHERE more.project_id = a.project_id AND more.event_seq = a.event_seq"
     " AND more.revision > a.revision)"
 )
+# Asked for every open row, so it starts at that row and never reads the others again.
 _UNRESERVED = (
-    " NOT EXISTS (" + _RESERVED + " AND a.event_seq = first.event_seq GROUP BY a.revision)"
+    " (last.result <> 'waiting' OR NOT EXISTS ("
+    "SELECT 1 FROM json_each(first.event_refs, '$.rules') rule"
+    " JOIN automation_runs r ON r.automation_id ="
+    " json_extract(CASE rule.type WHEN 'array' THEN rule.value ELSE '[]' END, '$[0]')"
+    " AND r.event_seq = first.event_seq AND r.project_id = first.project_id"
+    " AND r.ticket_id = json_extract(first.event_refs, '$.ticket')"
+    " WHERE json_extract(CASE rule.type WHEN 'array' THEN rule.value ELSE '[]' END, '$[3]')"
+    " = 'on'))"
 )
 
 _OPEN = (
@@ -149,7 +157,7 @@ def waiting(reader: Reader, project: str, threshold: str) -> tuple[int, str | No
         + _OPEN
         + " AND last.result = 'waiting' AND first.event_at > ? AND "
         + _UNRESERVED,
-        (project, threshold, project),
+        (project, threshold),
     )
     if row is None or row["oldest"] is None:
         return 0, None
@@ -183,7 +191,6 @@ def records(
             missed_by,
             missed_by,
             sequence,
-            project,
             automation_run.MAX_EVENTS,
         ),
     )
@@ -197,6 +204,14 @@ def records(
         )
         for row in rows
     ]
+
+
+def in_turn(reader: Reader, project: str, after: int) -> list[OpenRecord]:
+    """The waiting events whose turn it is: those after `after`, then from the oldest again."""
+    found = records(reader, project, after=after)
+    if after and len(found) < automation_run.MAX_EVENTS:
+        found += [record for record in records(reader, project) if record.sequence <= after]
+    return found[: automation_run.MAX_EVENTS]
 
 
 def _event(project: str, sequence: int, refs: str) -> replay.MissedEvent | None:

@@ -415,6 +415,55 @@ def _check_to(value: Any) -> dict[str, str] | str:
     return {k: value[k] for k in ("kind", "role") if k in value}
 
 
+CHOOSE_FILTERS_AGAIN = (
+    "A filter of this automation cannot be read, so it does not run."
+    " Choose its filters again and save it"
+)
+
+
+CHOOSE_ACTIONS_AGAIN = (
+    "The actions of this automation cannot be read, so it does not run."
+    " Choose its actions again and save it"
+)
+
+
+def unreadable_actions(actions: list[dict[str, Any]]) -> list[int]:
+    """Where the STORED actions stand that are damaged, or that this version does not know."""
+    return [at for at, action in enumerate(actions) if action.get("type") not in ACTION_TYPES]
+
+
+def _damaged_actions_chosen_again(reader: Reader, automation_id: str, actions: Any) -> bool:
+    """Leaving the damaged one out is no choice: nobody would hear that it no longer happens."""
+    row = reader.query_one("SELECT actions_json FROM automations WHERE id = ?", (automation_id,))
+    stored = _stored_actions(row["actions_json"]) if row is not None else []
+    damaged = unreadable_actions(stored)
+    if not damaged:
+        return True
+    left = [action for at, action in enumerate(stored) if at not in damaged]
+    return (
+        isinstance(actions, list)
+        and actions not in ([], left)
+        and all(isinstance(a, dict) for a in actions)
+        and not unreadable_actions(actions)
+    )
+
+
+def _damaged_chosen_again(
+    reader: Reader, automation_id: str, filters: dict[str, Any], when_type: str
+) -> bool:
+    """A damaged filter that is left out makes the automation run for more tickets than it was meant
+    for. So each one that can be chosen has to be chosen; of one that this version does not know,
+    another choice than what is left has to be made."""
+    row = reader.query_one("SELECT filters_json FROM automations WHERE id = ?", (automation_id,))
+    stored = _stored_filters(row["filters_json"]) if row is not None else {}
+    damaged = unreadable_filters(stored)
+    if not damaged:
+        return True
+    names = {*_WORD_FILTERS, "madeBy", *(("to", "by") if when_type == "assigned" else ())}
+    left = {name: value for name, value in stored.items() if name not in damaged}
+    return bool(filters) and filters != left and all(n in filters for n in damaged if n in names)
+
+
 def _check_filters(
     reader: Reader, project_id: str, raw: Any, problems: list[Problem], when_type: str = "created"
 ) -> dict[str, Any]:
@@ -862,7 +911,13 @@ def validate(
     filters = _check_filters(
         reader, project_id, raw.get("filters", {}), problems, str(when.get("type"))
     )
+    if editing and not _damaged_chosen_again(reader, editing, filters, str(when.get("type"))):
+        problems = [p for p in problems if p.path.split(".")[0] != "filters"]
+        problems.append(Problem("filters", "filters_unreadable", CHOOSE_FILTERS_AGAIN))
     actions = _check_actions(reader, project_id, raw.get("actions"), skills_dir, problems)
+    if editing and not _damaged_actions_chosen_again(reader, editing, raw.get("actions")):
+        problems = [p for p in problems if not p.path.startswith("actions")]
+        problems.append(Problem("actions", "actions_unreadable", CHOOSE_ACTIONS_AGAIN))
     stop_after = raw.get("stopAfter", False)
     if not isinstance(stop_after, bool):
         problems.append(Problem("stopAfter", "body_invalid", "stopAfter is true or false"))
@@ -912,6 +967,25 @@ def refusal(problems: list[Problem]) -> ApiError:
 # -- reading -----------------------------------------------------------------------------------
 
 
+def _stored_filters(text: str) -> dict[str, Any]:
+    """What is no object at all is kept as a filter that nobody knows: never as "no filters"."""
+    try:
+        filters = json.loads(text)
+    except ValueError:
+        filters = None
+    return filters if isinstance(filters, dict) else {"unreadable": filters}
+
+
+def _stored_actions(text: str) -> list[dict[str, Any]]:
+    """What is no action at all is kept as one that nobody knows: a run refuses it."""
+    try:
+        actions = json.loads(text)
+    except ValueError:
+        actions = None
+    found = actions if isinstance(actions, list) else [None]
+    return [a if isinstance(a, dict) else {"type": "unreadable"} for a in found]
+
+
 def _body_of(row: sqlite3.Row) -> dict[str, Any]:
     when: dict[str, Any] = {"type": row["when_type"]}
     if row["when_type"] == "moved":
@@ -926,8 +1000,8 @@ def _body_of(row: sqlite3.Row) -> dict[str, Any]:
         "name": row["name"],
         "state": row["state"],
         "when": when,
-        "filters": json.loads(row["filters_json"]),
-        "actions": json.loads(row["actions_json"]),
+        "filters": _stored_filters(row["filters_json"]),
+        "actions": _stored_actions(row["actions_json"]),
         "stopAfter": bool(row["stop_after"]),
         "position": row["position"],
     }
@@ -964,11 +1038,14 @@ def agents_of(shown: dict[str, Any]) -> set[str]:
     """Who an automation names: who gets or does something, and who made or assigned the ticket."""
     filters = shown["filters"]
     named = [a.get("agent") for a in shown["actions"]]
-    named += [filters.get(key, {}).get("id") for key in ("madeBy", "by")]
+    named += [by.get("id") for key in ("madeBy", "by") if isinstance(by := filters.get(key), dict)]
     return {str(name) for name in named if name and name != LEAD}
 
 
 def _with_removed(reader: Reader, shown: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    for one in shown:
+        one["unreadableFilters"] = unreadable_filters(one["filters"])
+        one["unreadableActions"] = unreadable_actions(one["actions"])
     return removed_agents.with_removed(reader, "automation_revisions", shown, agents_of)
 
 
@@ -1114,6 +1191,14 @@ def insert_checked(
     return view(row, slug)
 
 
+def _only_off(before: dict[str, Any], raw: Any) -> bool:
+    """Is this the saved automation as it stands, only switched off?"""
+    if not isinstance(raw, dict) or raw.get("state") != "off":
+        return False
+    sent = {"position": before["position"]} | {k: v for k, v in raw.items() if k in before}
+    return sent == before | {"state": "off"}
+
+
 def update_automation(
     db: Database,
     bus: Bus | None,
@@ -1132,26 +1217,32 @@ def update_automation(
         old = _live(tx, str(project["id"]), automation_id)
         if old["version"] != version:
             raise _stale(old)
-        checked = validate(tx, project, raw, skills_dir, editing=automation_id)
-        if checked.problems:
-            raise refusal(checked.problems)
-        body = checked.body
         before = _body_of(old)
-        position = body.get("position", old["position"])
-        tx.execute(
-            "UPDATE automations SET name = ?, position = ?, state = ?, when_type = ?,"
-            " when_from = ?,"
-            " when_to = ?, filters_json = ?, actions_json = ?, stop_after = ?,"
-            " version = version + 1, updated_by = ?, updated_at = ? WHERE id = ?",
-            (
-                body["name"],
-                position,
-                *_columns(body)[1:],
-                principal.id,
-                now_iso(),
-                automation_id,
-            ),
-        )
+        if _only_off(before, raw):  # it stops something, so it is never refused
+            tx.execute(
+                "UPDATE automations SET state = 'off', version = version + 1, updated_by = ?,"
+                " updated_at = ? WHERE id = ?",
+                (principal.id, now_iso(), automation_id),
+            )
+        else:
+            checked = validate(tx, project, raw, skills_dir, editing=automation_id)
+            if checked.problems:
+                raise refusal(checked.problems)
+            body = checked.body
+            tx.execute(
+                "UPDATE automations SET name = ?, position = ?, state = ?, when_type = ?,"
+                " when_from = ?,"
+                " when_to = ?, filters_json = ?, actions_json = ?, stop_after = ?,"
+                " version = version + 1, updated_by = ?, updated_at = ? WHERE id = ?",
+                (
+                    body["name"],
+                    body.get("position", old["position"]),
+                    *_columns(body)[1:],
+                    principal.id,
+                    now_iso(),
+                    automation_id,
+                ),
+            )
         row = _live(tx, str(project["id"]), automation_id)
         after = _body_of(row)
         changed = [
@@ -1226,10 +1317,13 @@ def naming(tx: Reader, name: str) -> list[sqlite3.Row]:
     return tx.query(
         "SELECT a.*, p.slug FROM automations a JOIN projects p ON p.id = a.project_id"
         " WHERE a.deleted_at IS NULL AND a.state <> 'declined'"
-        " AND (EXISTS (SELECT 1 FROM json_each(a.actions_json) x"
-        " WHERE json_extract(x.value, '$.agent') = ?1)"
-        " OR json_extract(a.filters_json, '$.madeBy.id') = ?1"
-        " OR json_extract(a.filters_json, '$.by.id') = ?1) ORDER BY p.slug, a.name",
+        # what is damaged names nobody
+        " AND (EXISTS (SELECT 1 FROM"
+        " json_each(CASE WHEN json_valid(a.actions_json) THEN a.actions_json ELSE '[]' END) x"
+        " WHERE json_extract(CASE x.type WHEN 'object' THEN x.value ELSE '{}' END, '$.agent') = ?1)"
+        " OR CASE WHEN json_valid(a.filters_json) THEN"
+        " json_extract(a.filters_json, '$.madeBy.id') = ?1"
+        " OR json_extract(a.filters_json, '$.by.id') = ?1 END) ORDER BY p.slug, a.name",
         (name,),
     )
 
@@ -1447,8 +1541,42 @@ def _when_matches(rule: RuleView, event: EventView) -> bool:
     return True
 
 
+FILTER_UNREADABLE = "a filter of this automation cannot be read"
+ACTIONS_UNREADABLE = "the actions of this automation cannot be read"
+
+
+_WORD_FILTERS = ("kind", "priority", "label", "template")
+
+
+def unreadable_filters(filters: dict[str, Any]) -> list[str]:
+    """The names of the STORED filters that are damaged, or that this version does not know. With
+    one of them nobody can say what the rule was meant for, so it may not act. A kind or a priority
+    that is gone just never matches."""
+    found = []
+    for name, value in filters.items():
+        if name == "to":
+            fits = isinstance(_check_to(value), dict)
+        elif name in ("by", "madeBy"):
+            fits = (
+                isinstance(value, dict)
+                and len(value) == 1
+                and (
+                    value.get("kind") in ("user", "agent")
+                    if "kind" in value
+                    else bool(value.get("id")) and isinstance(value["id"], str)
+                )
+            )
+        else:
+            fits = name in _WORD_FILTERS and bool(value) and isinstance(value, str)
+        if not fits:
+            found.append(name)
+    return found
+
+
 def _filter_reason(rule: RuleView, ticket: TicketView, event: EventView) -> str | None:
     """None when every filter matches, else ONE sentence about the first that does not."""
+    if unreadable_filters(rule.filters):
+        return FILTER_UNREADABLE
     f = rule.filters
     words = {"user": "a person", "agent": "an agent"}
     to = f.get("to")
@@ -1788,8 +1916,11 @@ def _project_view(
     named: set[str] = set()
     skills: set[str] = set()
     people: set[str] = set()
+    wanted: set[str] = set()  # labels: a project may have very many, and few rules add one
     for rule in rules:
         for action in rule.actions:
+            if isinstance(label := action.get("label"), str):
+                wanted.add(label)
             if "agent" in action and action["agent"] != LEAD:
                 named.add(action["agent"])
             if action.get("skill"):
@@ -1815,8 +1946,14 @@ def _project_view(
             external=bool(row["external"]),
             in_project=member is not None,
         )
-    labels = reader.query(
-        "SELECT name FROM labels WHERE project_id = ? OR project_id IS NULL", (project_id,)
+    labels = (
+        reader.query(
+            "SELECT name FROM labels WHERE name IN (SELECT value FROM json_each(?))"
+            " AND (project_id = ? OR project_id IS NULL)",
+            (json.dumps(sorted(wanted)), project_id),
+        )
+        if wanted
+        else []
     )
     return ProjectView(
         lead_id=str(project["lead_id"]) if project["lead_id"] else None,

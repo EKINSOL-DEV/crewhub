@@ -69,3 +69,16 @@ it("a draft opened from a lead's proposal says who proposed it, why, and which a
   expect(note).toHaveTextContent("Why: The tone slipped.");
   expect(screen.getByTestId("builder-change")).toHaveTextContent("Would change Brand voice. The old automation stays as it is until you switch it off.");
 });
+
+it("an automation with a damaged filter opens with the filters that can be read, so none of those is lost", async () => {
+  session.isAdmin = true;
+  putOne.mockReset();
+  Object.assign(automation, { filters: { priority: "high", label: 7 }, unreadableFilters: ["label"] });
+  open();
+  expect(screen.getByText(/A filter of this automation cannot be read, so it does not run/)).toBeInTheDocument();
+  await userEvent.type(screen.getByTestId("builder-name"), " v2");
+  await new Promise((r) => setTimeout(r, 450)); // the validator's moment
+  await userEvent.click(await screen.findByTestId("builder-save"));
+  expect(putOne.mock.calls[0][0]).toMatchObject({ body: { filters: { priority: "high" } } });
+  Object.assign(automation, { filters: {}, unreadableFilters: [] });
+});

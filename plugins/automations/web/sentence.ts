@@ -40,9 +40,28 @@ export function actionText(t: T, a: AutomationAction): string {
     : t("automations.action.ask", { agent: agentWord(t, a.agent), instruction: a.instruction });
 }
 
-export function sentenceOf(t: T, a: Pick<AutomationOut, "when" | "filters" | "actions" | "stopAfter">): string {
-  const head = [whenText(t, a.when), ...filterParts(t, a.filters)].join(", ");
-  const tail = a.actions.map((x) => actionText(t, x)).join("; ");
+/** What can be read of its filters; `noticeOf` says that there is more. */
+export const readableFilters = (a: Pick<AutomationOut, "filters"> & { unreadableFilters?: string[] }): AutomationFilters =>
+  a.unreadableFilters?.length ? Object.fromEntries(Object.entries(a.filters).filter(([name]) => !a.unreadableFilters?.includes(name))) : a.filters;
+
+const PARTS: Record<string, Record<string, "" | []>> = {
+  add_label: { label: "" }, ask: { agent: "", instruction: "" }, send_to: { agent: "" },
+  ask_person: { person: "", question: "" }, add_checklist: { items: [] }, write_report: { title: "" },
+};
+
+/** A stored action can miss a part, or hold another kind of thing there: it is empty then, so a page still draws. */
+const whole = (action: AutomationAction): AutomationAction => {
+  const stored = action as unknown as Record<string, unknown>;
+  const wrong = Object.entries(PARTS[action.type] ?? {}).filter(([name, empty]) => Array.isArray(empty) ? !Array.isArray(stored[name]) : typeof stored[name] !== "string");
+  return wrong.length ? { ...action, ...Object.fromEntries(wrong) } as AutomationAction : action;
+};
+
+export const readableActions = (a: Pick<AutomationOut, "actions"> & { unreadableActions?: number[] }): AutomationAction[] =>
+  a.actions.filter((_, at) => !a.unreadableActions?.includes(at)).map(whole);
+
+export function sentenceOf(t: T, a: Pick<AutomationOut, "when" | "filters" | "actions" | "stopAfter"> & { unreadableFilters?: string[]; unreadableActions?: number[] }): string {
+  const head = [whenText(t, a.when), ...filterParts(t, readableFilters(a))].join(", ");
+  const tail = readableActions(a).map((x) => actionText(t, x)).join("; ") || "…";
   return `${t("automations.sentence", { when: head, then: tail })}${a.stopAfter ? ` ${t("automations.stopAfter")}` : ""}`;
 }
 
@@ -52,6 +71,10 @@ export const inMoment = (list: AutomationOut[], moment: AutomationMoment): Autom
 /** CL-952: why this is not on: the agent it names was removed. In the builder also that the name is in use again, because saving a draft there switches it on. */
 export const removedText = (t: T, a: AutomationOut, builder = false) =>
   !a.agentRemoved ? "" : [t("automations.agentRemoved", { name: a.agentRemoved.name }), builder && a.agentRemoved.again ? t("automations.agentRemoved.again") : ""].filter(Boolean).join(". ");
+
+/** Why this automation does nothing now, beside its sentence and on its own page: "" when there is nothing to say. */
+export const noticeOf = (t: T, a: AutomationOut, builder = false) =>
+  [a.unreadableFilters?.length ? t("automations.filterUnreadable") : "", a.unreadableActions?.length ? t("automations.actionsUnreadable") : "", removedText(t, a, builder)].filter(Boolean).join(". ");
 
 /** The question before an automation goes on for a new agent with the name of a removed one. */
 export const switchOnWords = (t: T, a: AutomationOut) =>

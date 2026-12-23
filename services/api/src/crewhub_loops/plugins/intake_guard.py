@@ -6,7 +6,9 @@ routes or enables a project. A damaged store must remain untouched for recovery.
 
 import hashlib
 import logging
+import re
 import sqlite3
+from collections.abc import Collection
 from pathlib import Path
 from typing import Literal, get_args
 
@@ -375,6 +377,86 @@ def prior_use(reader: Reader) -> bool:
     )
 
 
+# A name that somebody else chose goes into the log only when it is plain, and nothing of what they
+# stored ever does
+_PLAIN = re.compile(r"[A-Za-z0-9_-]{1,60}")
+_SHOWN = 5
+
+
+def _named(one: str, many: str, names: Collection[str]) -> str:
+    plain = sorted(n for n in names if _PLAIN.fullmatch(n))
+    if not plain:
+        things = "1 thing" if len(names) == 1 else f"{len(names)} things"
+        return f"{things} with a name that is not shown here"
+    parts = [", ".join(plain[:_SHOWN])]
+    if len(plain) > _SHOWN:
+        parts.append(f"{len(plain) - _SHOWN} more")
+    if strange := len(names) - len(plain):
+        parts.append(f"{strange} with a name that is not shown here")
+    return f"{one if len(names) == 1 else many} {' and '.join(parts)}"
+
+
+def found_before(reader: Reader) -> list[str]:
+    """What another plugin with our name, or one next to it, left here, in words for the log. Empty
+    when nothing can be named: what is damaged of our own is not somebody else's."""
+    found = []
+    switches = [
+        bool(row["on_"])
+        for row in reader.query(
+            "SELECT project_id, max(enabled) AS on_ FROM ("
+            " SELECT project_id, enabled FROM project_plugins WHERE plugin_id='intake' UNION ALL"
+            " SELECT project_id, enabled FROM project_feature_state WHERE feature_id='intake')"
+            " GROUP BY project_id"
+        )
+        if not verified_switch(reader, row["project_id"])
+    ]
+    if switches:
+        on = sum(switches)
+        projects = "project" if on == 1 else "projects"
+        found.append(
+            f"a saved switch of intake, on in {on} {projects} and off in {len(switches) - on}"
+        )
+    records = {
+        str(row["plugin_id"]): str(row["checksum"])
+        for row in reader.query(
+            "SELECT plugin_id, checksum FROM plugin_schema"
+            " WHERE plugin_id='intake' OR plugin_id GLOB 'intake-*'"
+        )
+    }
+    ours = records.get(ID) in {FIRST_PIN, PIN}
+    tables = {
+        str(row["tbl_name"])
+        for row in reader.query(
+            "SELECT DISTINCT tbl_name FROM main.sqlite_schema WHERE lower(name) GLOB 'p_intake_*'"
+        )
+    }
+    if theirs := tables - set(TABLES) if ours else tables:
+        found.append(_named("the table", "the tables", theirs))
+    if others := set(records) - ({ID} if ours else set()):
+        found.append(_named("the record of the plugin", "the records of the plugins", others))
+    return found
+
+
+def _say_why(db: Database) -> None:
+    try:
+        found = found_before(db)
+    except sqlite3.Error:
+        found = []
+    if found:
+        log.error(
+            "Intake remains off. Found here, not made by crewhub's own Intake: %s. Nothing of it"
+            " was changed. Copy the database and the plugin folder first, and ask for help with"
+            " moving it: crewhub does not do that by itself.",
+            "; ".join(found),
+        )
+        return
+    log.error(
+        "Intake remains off because its plugin or storage could not be verified. "
+        "Back up the database and plugin folders, then check for an older intake or "
+        "intake-* plugin and arrange a separate migration before retrying."
+    )
+
+
 def startup(
     db: Database, directory: Path, *, conflicting_package: bool = False
 ) -> Literal["off", "unavailable"]:
@@ -397,11 +479,7 @@ def startup(
     except KeptWordsError:
         return "unavailable"
     except (OSError, sqlite3.Error, PluginError, ValueError):
-        log.error(
-            "Intake remains off because its plugin or storage could not be verified. "
-            "Back up the database and plugin folders, then check for an older intake or "
-            "intake-* plugin and arrange a separate migration before retrying."
-        )
+        _say_why(db)
         return "unavailable"
     mark_storage(db, ID, verified=True)
     return "off"

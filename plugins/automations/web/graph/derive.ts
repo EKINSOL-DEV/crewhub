@@ -2,7 +2,7 @@
    A node exists only while an automation uses it (an empty project is an empty graph). An automation is ONE thing; in the graph it is one arrow per step, and all of its arrows open the same automation.
    Node ids are stable and derived, never random: m:<moment>, w:<who>, l:<label>. They are the keys of the saved layout (server: 1-64 characters of [a-z0-9:_-]). */
 import { type AutomationAction, type AutomationOut } from "@crewhub/plugin-sdk/pages";
-import { whenText } from "../sentence";
+import { readableActions, whenText } from "../sentence";
 
 type T = (key: string, vars?: Record<string, string | number>) => string;
 
@@ -123,7 +123,11 @@ export function deriveGraph(t: T, automations: AutomationOut[], kept: string[] =
       first = false;
     }
     const start = moment(here);
-    a.actions.forEach((act, i) => {
+    if (a.unreadableActions?.length) {
+      arrows.push({ ...base, id: `${a.id}:unreadable`, from: start, to: label("_unreadable", "…", t("automations.actionsUnreadable")), step: first ? "primary" : "secondary", does: "…" });
+      first = false;
+    }
+    readableActions(a).forEach((act, i) => {
       const { to, does } = target(act);
       arrows.push({ ...base, id: `${a.id}:${i}`, from: start, to, step: first ? "primary" : "secondary", does });
       first = false;

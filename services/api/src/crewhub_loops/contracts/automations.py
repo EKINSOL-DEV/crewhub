@@ -41,6 +41,9 @@ class AutomationOut(Response):
     reason: str | None = None
     change_of: str | None = None
     agent_removed: AgentRemovedOut | None = None  # CL-952 (the lists only)
+    # The filters that cannot be read: it never runs until they are chosen again (lists only)
+    unreadable_filters: list[str] = []
+    unreadable_actions: list[int] = []  # the same for its actions: where they stand
 
 
 class AutomationSettingsOut(Response):

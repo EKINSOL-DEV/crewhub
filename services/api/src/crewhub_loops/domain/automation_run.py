@@ -144,7 +144,9 @@ def _refused(action: Any) -> str | None:
     too: the same rules as at save: a reserved label, a non-plain instruction)."""
     if not isinstance(action, dict) or action.get("type") not in rules.ACTION_TYPES:
         kind = action.get("type") if isinstance(action, dict) else None
-        never = rules.NEVER_TYPES.get(str(kind).lower()) if isinstance(kind, str) else None
+        if not isinstance(kind, str) or kind == "unreadable":
+            return f"refused: {rules.ACTIONS_UNREADABLE}"
+        never = rules.NEVER_TYPES.get(kind.lower())
         return (
             f"refused: an automation can never {never}"
             if never
@@ -323,6 +325,8 @@ def _run_event(tx: Tx, candidate: dict[str, Any]) -> None:
         if not rules._when_matches(view, event):
             continue
         bad = next((why for a in view.actions if (why := _refused(a)) is not None), None)
+        if bad is None and rules.unreadable_filters(view.filters):
+            bad = f"refused: {rules.FILTER_UNREADABLE}"
         if bad is None and decider is not None and decider.decides and not decider.accepts(view):
             bad = "refused: the automation plugin cannot read this rule"
         if bad is not None:  # the never list at run time: a failed run, nothing is done

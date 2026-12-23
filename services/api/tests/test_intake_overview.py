@@ -54,6 +54,60 @@ def test_a_triager_finds_closed_requests_again_newest_first(
             other.page(closed=True)
 
 
+def test_the_query_of_the_inbox_leaves_out_exactly_what_the_page_left_out(world: Any) -> None:
+    """Beside the reading it replaced: every request, and then a look at each."""
+    tx, _ = world
+    jo = use(world)
+    asked = {"body": "x", "audience": "ticket"}
+    after = {
+        "nothing": [],
+        "a reply": [("reply", {"body": "x"})],
+        "a reply that was looked at": [("reply", {"body": "x"}), ("ask", asked)],
+        "two replies, one looked at": [
+            ("reply", {"body": "x"}),
+            ("ask", asked),
+            ("reply", {"body": "y"}),
+        ],
+        "a note for the team": [
+            ("reply", {"body": "x"}),
+            ("ask", {**asked, "audience": "internal"}),
+        ],
+    }
+    names = []
+    for end in (None, *store.ENDINGS):
+        for rows in after.values():
+            names.append(name := f"r{len(names)}")
+            use(world, REQUESTER).submit(name, "Spelling", "Fix a heading")
+            history: list[tuple[str, dict[str, Any]]] = [("reply", {"body": "before"})]
+            if end == "accept":  # with its ticket
+                jo.clarify(jo.triage(name).scope, frozenset({"copy"}), "Only a label")
+                jo.accept(jo.triage(name).scope, "backlog")
+                history = []
+            elif end:
+                history.append((end, {"reason": "No", "classes": []}))
+            for kind, payload in history + rows:
+                at = tx.query_one(
+                    "SELECT max(revision) FROM p_intake_history WHERE stream_id=?", (name,)
+                )[0]
+                if kind == "ask":
+                    payload = {**payload, "reply_revision": at}
+                tx.execute(
+                    "INSERT INTO p_intake_history VALUES (?,?,?,?,?,?,?,'2026-12-23T10:00:00.000Z')",
+                    (
+                        PROJECT,
+                        f"{name}-{at}",
+                        name,
+                        at + 1,
+                        kind,
+                        REQUESTER.id,
+                        json.dumps(payload),
+                    ),
+                )
+    every = [jo._triage(name) for name in names]
+    kept = [i for i in every if i.request.view.outcome.status == "intake" or i.waiting_moderation]
+    assert jo.inbox() == tuple(kept) and 0 < len(kept) < len(every)
+
+
 DAMAGE = {  # what its history holds, as (kind, payload)
     "no start": [("reply", {"body": "x"})],
     "no title": [("submit", {})],

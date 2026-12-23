@@ -204,6 +204,7 @@ export const ruleKeys = {
   ticket: (key: string) => ["ticket-rules", key] as const,
 };
 export const scheduledKeys = {
+  all: ["scheduled"] as const,
   project: (slug: string) => ["scheduled", slug] as const,
   runs: (slug: string, id: string) => ["scheduled", slug, "runs", id] as const,
 };

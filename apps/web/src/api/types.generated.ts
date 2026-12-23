@@ -1444,6 +1444,10 @@ export interface AutomationOut {
   changeOf: string | null
   /** CL-952 (the lists only) */
   agentRemoved: AgentRemovedOut | null
+  /** The filters that cannot be read: it never runs until they are chosen again (lists only) */
+  unreadableFilters: string[]
+  /** the same for its actions: where they stand */
+  unreadableActions: number[]
 }
 
 interface AutomationSettingsOut {

@@ -103,3 +103,13 @@ it("an automation that is off because its agent was removed says so, and asks be
   expect(putOne).toHaveBeenCalledTimes(2);
   Object.assign(automation, { state: "on", agentRemoved: null });
 });
+
+it("an automation with a filter that cannot be read says that it does not run, and shows no filter of its own making", () => {
+  session.isAdmin = true;
+  const { filters, actions } = automation;
+  Object.assign(automation, { filters: { priority: "high", by: 5, later: true }, unreadableFilters: ["by", "later"], unreadableActions: [1], actions: [...actions, { type: "unreadable" }] });
+  open();
+  expect(screen.getByText("A filter of this automation cannot be read, so it does not run. Choose its filters again and save it. The actions of this automation cannot be read, so it does not run. Choose its actions again and save it")).toBeInTheDocument();
+  expect(screen.getByText(/moves from In progress to Review.*priority is [Hh]igh.*ask the project's lead/)).toBeInTheDocument();
+  Object.assign(automation, { filters, unreadableFilters: [], actions, unreadableActions: [] });
+});

@@ -1,5 +1,6 @@
 /* The builder's DRAFT (CL-312 S3): what the person is making. It lives in the page; only the person's Save writes it (POST, or PUT with the version). */
 import { type AutomationAction, type AutomationFilters, type AutomationOut, type AutomationWhen } from "@crewhub/plugin-sdk/pages";
+import { readableActions, readableFilters } from "../sentence";
 
 export type SaveState = "on" | "off";
 
@@ -16,7 +17,7 @@ export interface Draft {
 export const emptyDraft = (): Draft => ({ name: "", when: null, filters: {}, actions: [], stopAfter: false, state: "on" });
 
 export const draftOf = (a: AutomationOut): Draft => ({
-  name: a.name, when: a.when, filters: a.filters, actions: a.actions, stopAfter: a.stopAfter, state: a.state === "off" ? "off" : "on",
+  name: a.name, when: a.when, filters: readableFilters(a), actions: readableActions(a), stopAfter: a.stopAfter, state: a.state === "off" ? "off" : "on",
 });
 
 /** The rule as the server's validator reads it (`POST .../validate {automation}`): no id, version or moment. */

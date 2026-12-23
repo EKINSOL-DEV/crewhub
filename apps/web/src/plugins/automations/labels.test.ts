@@ -2,6 +2,9 @@
 import { describe, expect, it } from "vitest";
 import { deriveGraph } from "@plugins/automations/web/graph/derive";
 import { placeLabels } from "@plugins/automations/web/graph/labels";
+import { draftOf } from "@plugins/automations/web/builder/draft";
+import { sentenceOf } from "@plugins/automations/web/sentence";
+import type { AutomationOut } from "@crewhub/plugin-sdk/pages";
 
 describe("placeLabels", () => {
   it("terminates for fractional positions where (y + 26) - y rounds below 26", () => {
@@ -12,5 +15,17 @@ describe("placeLabels", () => {
     const at = (id: string) => ({ "m:a": { x: 0, y: 162.84490881162927 }, "m:b": { x: 0, y: 162.84490881162927 }, "w:x": { x: 600, y: 162.84490881162927 } })[id];
     const spots = placeLabels(graph, at); // before the fix this never returned
     expect(Math.abs(spots.get("a")!.y - spots.get("b")!.y)).toBeGreaterThanOrEqual(26 - 1e-6);
+  });
+});
+
+describe("an action of which a part is missing or of the wrong kind", () => {
+  const t = (key: string, vars?: Record<string, string | number>) => [key, ...Object.values(vars ?? {}).map(String)].join(" ");
+  const types = ["add_label", "ask", "send_to", "ask_person", "add_checklist", "write_report"];
+  const wrong = { label: 5, agent: 5, person: 5, question: 5, instruction: 5, title: null, items: "one" };
+  it.each([...types.flatMap((type) => [{ type }, { type, ...wrong }]), { type: "unreadable" }])("never stops the list, the builder or the graph: %j", (action) => {
+    const a = { id: "au_1", name: "One", state: "on", when: { type: "created" }, filters: {}, actions: [action], stopAfter: false, version: 1, deletedAt: null, unreadableActions: action.type === "unreadable" ? [0] : [] } as unknown as AutomationOut;
+    expect(sentenceOf(t, a)).not.toMatch(/undefined|null/);
+    for (const kept of draftOf(a).actions) if (kept.type === "add_checklist") expect(kept.items.join("")).toBe("");
+    expect(deriveGraph(t, [a]).arrows).toHaveLength(1); // still there to open
   });
 });

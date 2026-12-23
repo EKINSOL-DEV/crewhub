@@ -3,7 +3,7 @@
 import { useQueryClient, type InvalidateQueryFilters, type QueryKey } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { followStream, STREAM_URL, type StreamControl, type StreamStatus } from "../api/stream";
-import { onboardingKey, tutorialKey, deployKeys, activityKeys, archiveKeys, boardKeys, dmKeys, featureKeys, featureStateKeys, healthKeys, keys, labelKeys, milestoneKeys, miscKeys, agentKeys, projectExtraKeys, projectKeys, releaseKeys, repoKeys, reportKeys, ticketKeys, ticketListKeys, waitingKeys } from "../api/keys";
+import { onboardingKey, tutorialKey, deployKeys, activityKeys, archiveKeys, boardKeys, dmKeys, featureKeys, featureStateKeys, healthKeys, keys, labelKeys, milestoneKeys, miscKeys, agentKeys, projectExtraKeys, projectKeys, releaseKeys, repoKeys, reportKeys, scheduledKeys, ticketKeys, ticketListKeys, waitingKeys } from "../api/keys";
 import { pluginKeys } from "../api/plugins";
 import { ticketKeyQuery } from "../api/ticketKeys";
 import type { Envelope } from "../api/types";
@@ -118,7 +118,10 @@ export function invalidationsFor(e: Envelope): QueryKey[] {
   return out;
 }
 
-const POLLED: QueryKey[] = [featureStateKeys.all, dmKeys.messagesAll, dmKeys.threads, featureKeys.global("bubbles"), dmKeys.summaryAll, boardKeys.all, ticketListKeys.all, activityKeys.all, waitingKeys.all, ticketKeys.all, projectKeys.all, archiveKeys.all, releaseKeys.all, labelKeys.all, repoKeys.all, projectExtraKeys.historyAll, healthKeys.watchdog, milestoneKeys.lists, milestoneKeys.progressAll, milestoneKeys.all, milestoneKeys.handoffsAll, reportKeys.all, reportKeys.oneAll, reportKeys.commentsAll, reportKeys.revisionsAll, onboardingKey, tutorialKey, deployKeys.all]; // ["tools"] polls itself (useTools)
+const POLLED: QueryKey[] = [featureStateKeys.all, dmKeys.messagesAll, dmKeys.threads, featureKeys.global("bubbles"), dmKeys.summaryAll, boardKeys.all, ticketListKeys.all, activityKeys.all, waitingKeys.all, ticketKeys.all, projectKeys.all, archiveKeys.all, releaseKeys.all, labelKeys.all, repoKeys.all, projectExtraKeys.historyAll, healthKeys.watchdog, milestoneKeys.lists, milestoneKeys.progressAll, milestoneKeys.all, milestoneKeys.handoffsAll, reportKeys.all, reportKeys.oneAll, reportKeys.commentsAll, reportKeys.revisionsAll, onboardingKey, tutorialKey, deployKeys.all, scheduledKeys.all]; // ["tools"] polls itself (useTools)
+/* What only a start of the server changes, without any event: whether the scheduler is there (the notice on the Scheduled page, the reason in the Features table). A restart takes less
+   time than the poll, so every new connection asks for these again. */
+const AFTER_A_NEW_CONNECTION: QueryKey[] = [scheduledKeys.all, featureStateKeys.all];
 /* The watchdog's own poll, live or not: a probe that went quiet flips `monitoring` without any event. */
 export const WATCHDOG_POLL_MS = 60_000;
 
@@ -143,6 +146,7 @@ export function EventsProvider({ children }: { children: ReactNode }) {
     let current: StreamStatus = "polling";
     let parked = false;
     let catchUp = false;
+    let connected = false; // the first connection finds what was just loaded
     let lastRound = Date.now();
     let roomTimer: ReturnType<typeof setTimeout> | undefined;
     let stream: StreamControl | undefined;
@@ -263,7 +267,11 @@ export function EventsProvider({ children }: { children: ReactNode }) {
         setLive(s);
         coordinator.setLive(s === "live");
         if (s === "limited") catchUp = true;
-        if (s === "live" && catchUp) refresh();
+        if (s === "live") {
+          if (catchUp) refresh();
+          else if (connected) queue(AFTER_A_NEW_CONNECTION);
+          connected = true;
+        }
       },
       onResync: refresh,
       /* CL-853 S3: a 403 on the stream is a person marked restricted since: reload /me, and the shell shows the restricted page */

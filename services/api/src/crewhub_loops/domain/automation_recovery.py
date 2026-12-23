@@ -4,7 +4,9 @@ sees the ones that were missed and dismisses them."""
 import logging
 import sqlite3
 import time
+from dataclasses import dataclass, field
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
@@ -27,26 +29,54 @@ logger = logging.getLogger(__name__)
 BUDGET_S = 1.0  # per tick; the rest waits for the next one
 
 
+@dataclass
+class _Turn:
+    """Where the last round stopped. In memory: after a restart the oldest begin again."""
+
+    project: str = ""  # the last one that had a turn
+    after: dict[str, int] = field(default_factory=dict)  # per project its last event
+
+
+_turns: WeakKeyDictionary[Database, _Turn] = WeakKeyDictionary()
+
+
+def _waiting(db: Database, project: str, after: int) -> list[store.OpenRecord]:
+    try:
+        return store.in_turn(db, project, after)
+    except sqlite3.ProgrammingError:  # the database closed: the server stops
+        raise
+    except Exception:
+        logger.exception("automations: the waiting events of a project could not be read")
+        return []
+
+
 def tick(db: Database, bus: Bus | None) -> None:
     """The watchdog's call. Each event in a transaction of its own, so one that fails holds up no
-    other."""
+    other. The projects go by turns, one event each, and the next round goes on where this one
+    stopped: an event that keeps waiting never keeps the turn of another."""
     decider = automation_decider.of(db)
     if decider is not None:
         decider.report()
     if automation_decider.paused(db):
         return
     until = time.monotonic() + BUDGET_S
-    for project in store.projects(db):
-        try:
-            records = store.records(db, project)
-        except sqlite3.ProgrammingError:  # the database closed: the server stops
-            raise
-        except Exception:
-            logger.exception("automations: the waiting events of a project could not be read")
-            continue
-        for record in records:
+    turn = _turns.setdefault(db, _Turn())
+    projects = store.projects(db)
+    turn.after = {project: turn.after.get(project, 0) for project in projects}
+    at = projects.index(turn.project) + 1 if turn.project in projects else 0
+    going = [
+        (project, iter(_waiting(db, project, turn.after[project])))
+        for project in projects[at:] + projects[:at]
+    ]
+    while going:
+        for one in list(going):
+            project, records = one
+            if (record := next(records, None)) is None:
+                going.remove(one)
+                continue
             if time.monotonic() >= until:
                 return
+            turn.project, turn.after[project] = project, record.sequence
             try:
                 with write_tx(db, bus) as tx:
                     tx.automation_decider = decider

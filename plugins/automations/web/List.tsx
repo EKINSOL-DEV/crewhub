@@ -8,7 +8,7 @@ import {
 } from "@crewhub/plugin-sdk/pages";
 import { useFillHeight } from "./graph/useFillHeight";
 import { RuleTemplate } from "./RuleTemplate";
-import { inMoment, MOMENT_FALLBACK, removedText, sentenceOf, switchOnWords } from "./sentence";
+import { inMoment, MOMENT_FALLBACK, noticeOf, sentenceOf, switchOnWords } from "./sentence";
 import { replaceBody, useAutomationSchema, useAutomations, useDeclineProposal, useDeleteAutomation, useOpenProposal, usePutAutomation, usePutAutomationSettings } from "./api";
 import { RecoveryNotice } from "./RecoveryNotice";
 import AutomationsPhone from "./ListPhone";
@@ -32,7 +32,7 @@ function AutomationCard({ a, slug, canWrite, onConflict }: { a: AutomationOut; s
           <div>
             <p className="automation-name">{a.name}</p>
             <p className="automation-sentence">{sentenceOf(t, a)}</p>
-            {a.agentRemoved ? <p className="automation-meta text-sm" data-testid="automation-agent-removed">{removedText(t, a)}</p> : null}
+            {noticeOf(t, a) ? <p className="automation-meta text-sm" data-testid="automation-agent-removed">{noticeOf(t, a)}</p> : null}
             {canWrite ? null : <p className="automation-meta muted text-sm"><Chip>{state}</Chip></p>}
           </div>
           {canWrite ? (
@@ -75,7 +75,7 @@ function ProposalCard({ p, slug, canWrite, byName, changes, onConflict }: { p: A
             <p className="automation-name">{p.name}</p>
             {p.reason ? <p className="proposal-reason" data-testid="proposal-reason">{t("automations.proposal.reason", { reason: p.reason })}</p> : null}
             <p className="automation-sentence">{sentenceOf(t, p)}</p>
-            {p.agentRemoved ? <p className="automation-meta text-sm">{removedText(t, p)}</p> : null}
+            {noticeOf(t, p) ? <p className="automation-meta text-sm">{noticeOf(t, p)}</p> : null}
             {p.changeOf ? (
               <p className="proposal-change muted text-sm" data-testid="proposal-change">
                 {changes ? t("automations.proposal.change", { name: changes.name }) : t("automations.proposal.change.gone")}. {t("automations.proposal.change.hint")}

@@ -8,7 +8,7 @@ import {
   useSession, useSwitchOn, useT,
 } from "@crewhub/plugin-sdk/pages";
 import { RuleTemplate } from "./RuleTemplate";
-import { inMoment, MOMENT_FALLBACK, removedText, sentenceOf, switchOnWords } from "./sentence";
+import { inMoment, MOMENT_FALLBACK, noticeOf, sentenceOf, switchOnWords } from "./sentence";
 import { replaceBody, useAutomationSchema, useAutomations, useDeclineProposal, useDeleteAutomation, useOpenProposal, usePutAutomation, usePutAutomationSettings } from "./api";
 import { RecoveryNotice } from "./RecoveryNotice";
 
@@ -25,7 +25,7 @@ function AutomationRow({ a, slug, canWrite, onConflict, onMore }: { a: Automatio
       <Link className="row-stack" to={`/p/${slug}/automations/${a.id}/edit`} aria-label={`${a.name}. ${sentenceOf(t, a)}`}>
         <span className="row-stack-title">{a.name}</span>
         <span className="row-stack-meta">{sentenceOf(t, a)}</span>
-        {a.agentRemoved ? <span className="row-stack-meta" data-testid="automation-agent-removed">{removedText(t, a)}</span> : null}
+        {noticeOf(t, a) ? <span className="row-stack-meta" data-testid="automation-agent-removed">{noticeOf(t, a)}</span> : null}
       </Link>
       {canWrite ? (
         <>
@@ -157,7 +157,7 @@ export default function AutomationsPhone() {
           <p className="phone-sheet-text">{proposalSheet.proposedBy ? t("automations.proposal.by", { name: nameOf(proposalSheet.proposedBy) }) : ""}</p>
           {proposalSheet.reason ? <p className="phone-sheet-text" data-testid="proposal-reason">{t("automations.proposal.reason", { reason: proposalSheet.reason })}</p> : null}
           <p className="phone-sheet-text">{sentenceOf(t, proposalSheet)}</p>
-          {proposalSheet.agentRemoved ? <p className="phone-sheet-text">{removedText(t, proposalSheet)}</p> : null}
+          {noticeOf(t, proposalSheet) ? <p className="phone-sheet-text">{noticeOf(t, proposalSheet)}</p> : null}
           {proposalSheet.changeOf ? (
             <p className="phone-sheet-text" data-testid="proposal-change">
               {automations.find((a) => a.id === proposalSheet.changeOf) ? t("automations.proposal.change", { name: automations.find((a) => a.id === proposalSheet.changeOf)?.name ?? "" }) : t("automations.proposal.change.gone")}. {t("automations.proposal.change.hint")}

@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { scheduledKeys } from "../api/keys";
 import { EventsProvider, useLiveStatus, useRetryStream } from "./events";
 import { createCoordinator } from "./notifier";
 
@@ -255,4 +256,29 @@ it.each([false, true])("a window that gets its connection back does not show aga
   expect([2, 3, 4].map(a.isNews)).toEqual([false, false, true]);
   a.close();
   b.close();
+});
+
+it("a Scheduled page that stays open shows and drops that the scheduler is unavailable when the server comes back", async () => {
+  vi.stubGlobal("BroadcastChannel", undefined);
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  restricted = false;
+  let server: ReadableStreamDefaultController | undefined;
+  vi.stubGlobal("fetch", async () => new Response(new ReadableStream({ start(c) { server = c; c.enqueue(beat); } })));
+  let unavailable = false;
+  const client = new QueryClient();
+  const view = renderHook(() => useQuery({ queryKey: scheduledKeys.project("alpha"), queryFn: () => ({ unavailable }) }).data?.unavailable, {
+    wrapper: ({ children }) => <QueryClientProvider client={client}><EventsProvider>{children}</EventsProvider></QueryClientProvider>,
+  });
+  await act(() => vi.advanceTimersByTimeAsync(1_000));
+  for (const now of [true, false]) {
+    unavailable = now;
+    await act(() => vi.advanceTimersByTimeAsync(500));
+    expect(view.result.current).toBe(!now); // nobody told the page yet
+    server?.close();
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(view.result.current).toBe(now);
+  }
+  view.unmount();
+  client.clear();
 });

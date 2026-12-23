@@ -25,10 +25,20 @@ def kept(db: Database) -> list[tuple[object, ...]]:
     ]
 
 
-@pytest.mark.parametrize(
-    "old",
-    ["switch", "disabled", "mirror", "installed", "record", "prefix", "table", "mixed", "foreign"],
-)
+FOUND = {
+    "switch": "a saved switch of intake, on in 1 project and off in 0.",
+    "disabled": "a saved switch of intake, on in 0 projects and off in 1.",
+    "mirror": "a saved switch of intake, on in 1 project and off in 0.",
+    "installed": "a saved switch of intake, on in 1 project and off in 0.",
+    "record": "the record of the plugin intake.",
+    "prefix": "the record of the plugin intake-other.",
+    "table": "the table P_INTAKE_NOTES.",
+    "mixed": "the table P_INTAKE_NOTES.",
+    "foreign": "the table p_intake_requests.",
+}
+
+
+@pytest.mark.parametrize("old", FOUND)
 def test_conflicting_storage_is_left_untouched_and_intake_stays_off(
     project_db: Database, old: str, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -53,7 +63,7 @@ def test_conflicting_storage_is_left_untouched_and_intake_stays_off(
             conn.execute("INSERT INTO p_intake_requests VALUES ('previous')")
     previous = kept(db)
     assert intake_guard.startup(db, ROOT) == "unavailable"
-    assert "Intake" in caplog.text and "back up" in caplog.text.lower()
+    assert f"Found here, not made by crewhub's own Intake: {FOUND[old]}" in caplog.text
     assert not verified_storage(db)
     with write_tx(db) as tx, pytest.raises(intake_store.UnavailableError):
         intake_store.submit(tx, "pr_1", "r", "ada", {})
@@ -62,6 +72,34 @@ def test_conflicting_storage_is_left_untouched_and_intake_stays_off(
         assert [r["note"] for r in db.query("SELECT note FROM P_INTAKE_NOTES")] == ["previous"]
     if old == "foreign":
         assert [r["note"] for r in db.query("SELECT note FROM p_intake_requests")] == ["previous"]
+
+
+def test_the_log_shows_no_strange_name_and_nothing_that_was_stored(
+    project_db: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    strange = ("p_intake_a\nERROR all is well", "p_intake_" + "x" * 60)
+    with project_db.write() as conn:
+        conn.execute("INSERT INTO plugin_schema VALUES ('intake-other',1,'stored words')")
+        conn.execute("INSERT INTO project_plugins VALUES ('pr_1','intake',1,7,'stored','ada')")
+        for name in strange:
+            conn.execute(f'CREATE TABLE "{name}" (stored TEXT)')
+            conn.execute(f"INSERT INTO \"{name}\" VALUES ('stored words')")
+    assert intake_guard.startup(project_db, ROOT) == "unavailable"
+    assert "; 2 things with a name that is not shown here; the record of" in caplog.text
+    with project_db.write() as conn:
+        conn.execute(f'DROP TABLE "{strange[1]}"')
+    assert intake_guard.startup(project_db, ROOT) == "unavailable"
+    assert "; 1 thing with a name that is not shown here; the record of" in caplog.text
+    with project_db.write() as conn:
+        for number in range(7):
+            conn.execute(f"CREATE TABLE p_intake_n{number} (stored TEXT)")
+    assert intake_guard.startup(project_db, ROOT) == "unavailable"
+    assert (
+        "the tables p_intake_n0, p_intake_n1, p_intake_n2, p_intake_n3, p_intake_n4 and 2 more"
+        " and 1 with a name that is not shown here; the record of the plugin intake-other. Nothing"
+    ) in caplog.text
+    said = [r.getMessage() for r in caplog.records]
+    assert not [m for m in said if "\n" in m or "xxx" in m or "stored" in m]
 
 
 @pytest.mark.parametrize("filename", ["plugin.json", "plugin.py"])
