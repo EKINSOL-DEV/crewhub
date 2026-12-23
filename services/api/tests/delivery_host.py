@@ -157,6 +157,10 @@ class World:
         self.now += timedelta(minutes=after)
         watch.check(cli, self, self.nudger, (self.now - START).total_seconds())
 
+    def drain(self) -> None:
+        """The notices alone, by the client this host faked (other tests load a second one)."""
+        cli.drain_notifications(self)
+
     def got(self, agent: str) -> int:
         return sum(who == agent for who, _ in self.typed)
 

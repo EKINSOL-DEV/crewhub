@@ -4,7 +4,6 @@ from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
-import crewhub as cli
 import pytest
 
 from crewhub_loops.auth.deps import Principal
@@ -106,7 +105,7 @@ def test_only_chat_waits_and_an_agent_hears_nothing_of_it(
     chat_among(world, *world.pending())
     world.now += timedelta(minutes=31)
     page = call(world.client, who, "GET", "/api/deliveries/late")
-    cli.drain_notifications(world)  # the alarm alone
+    world.drain()
     assert [(one["agent"], one["count"]) for one in page["late"]] == sees
     if who is AGENT:
         assert page == {"late": [], "apart": [], "coordinator": "nobody"}
@@ -138,7 +137,7 @@ def test_a_full_field_is_said_with_a_name_only_where_it_may_be(world: World, cha
     world.obeys = False
     world.now += timedelta(minutes=31)
     (one,) = call(world.client, OWNER, "GET", "/api/deliveries/late")["late"]
-    cli.drain_notifications(world)  # the alarm alone
+    world.drain()
     assert (one["agent"], one["fieldFull"]) == (LEAD, True)
     said = "9 chat (a receiver's input field is full)"
     named = f"9 for {LEAD} (input field full, last delivered never)"
