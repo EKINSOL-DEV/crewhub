@@ -264,6 +264,9 @@ def test_an_sdk2_manifest_is_read_and_its_hook_range_is_held_to_this_servers_api
         with pytest.raises(PluginError, match=why) as stopped:
             read_manifest(folder)
         assert stopped.value.reason == reason
+    # a range of hooks does not make a plugin of a gone SDK fit
+    old = manifest.model_copy(deep=True, update={"sdk": 1})
+    assert not manifest_meta(old, {}).compatibility.compatible
     incompatible = manifest.model_copy(deep=True)
     incompatible.requires.hooks = ">=3.0.0"
     assert not manifest_meta(incompatible, {}).compatibility.compatible

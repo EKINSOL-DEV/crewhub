@@ -13,7 +13,7 @@ const plugins: Record<string, string> = {
   "plugins.off.chip": "Off",
   "plugins.off": "The {plugin} plugin is off for this project. An admin switches it on in Settings > Plugins.",
   "plugins.leftOut.chip": "Not running",
-  "plugins.leftOut.kept": "Version {version} is installed. Its data and project switches are kept, and it runs again once it fits.",
+  "plugins.leftOut.kept": "Version {version} is installed. Its data, secrets and project switches are kept, and it runs again once it fits.",
   "plugins.leftOut.keptOldName": "Version {version} is installed. Its data stays under the old name.",
   "plugins.leftOut.why.reserved_id": "crewhub now uses the name {id} for a feature of its own.",
   "plugins.leftOut.help.reserved_id": "Rename the plugin to a name that no plugin had here before: its folder, its id, and every {prefix} name in its migrations and code. With only a part of that, crewhub may not start; docs/plugins.md in the repository has the steps. Under such a name it starts with empty tables and is off in every project.",

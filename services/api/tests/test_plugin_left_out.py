@@ -157,6 +157,10 @@ def test_an_sdk1_plugin_is_left_out_with_what_its_maker_must_do_and_keeps_all_it
     assert "made for sdk 1, this server speaks sdk 2. Its maker has to move it to sdk 2" in said
     assert "docs/plugins.md in the crewhub repository, section 12" in said
     assert [[tuple(r) for r in db.query(f"SELECT * FROM {t}")] for t in owned] == before
+    # an old copy of one of ours stops the start, and its maker is us
+    add(tmp_path, "hello", sdk=1)
+    with pytest.raises(PluginError, match="put back the folder of this version"):
+        load(tmp_path, db)
 
 
 def test_a_signed_in_person_reads_what_is_left_out_and_our_own_feature_stays(

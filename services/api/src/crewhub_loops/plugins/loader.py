@@ -65,6 +65,8 @@ _PORT_IT = (
     ". Its maker has to move it to sdk 2, which is more than changing the number:"
     " docs/plugins.md in the crewhub repository, section 12, says how"
 )
+# the same of a plugin crewhub ships: an old copy of it was put back
+_OUR_COPY = ". It comes with crewhub: put back the folder of this version"
 log = logging.getLogger(__name__)
 
 
@@ -179,12 +181,13 @@ def _read_checked(folder: Path) -> tuple[PluginManifest, fit.Misfit | None]:
             plugin=name,
         )
     if manifest.sdk not in SUPPORTED_SDKS:
+        advice = _OUR_COPY if name in fit.SHIPPED_PLUGINS else _PORT_IT
         misfit = fit.Misfit(
             "sdk_version",
             PluginError(
                 f"plugin {name}: it is made for sdk {manifest.sdk},"
                 f" this server speaks sdk {' and '.join(str(v) for v in SUPPORTED_SDKS)}"
-                + (_PORT_IT if manifest.sdk < min(SUPPORTED_SDKS) else ""),
+                + (advice if manifest.sdk < min(SUPPORTED_SDKS) else ""),
                 reason="invalid_manifest",
                 plugin=name,
             ),

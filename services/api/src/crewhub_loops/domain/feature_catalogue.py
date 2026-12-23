@@ -31,7 +31,7 @@ from crewhub_loops.contracts.feature_catalogue import (
     FeatureCompatibility,
     FeatureMeta,
 )
-from crewhub_loops.contracts.plugins import HOOK_API_VERSION, PluginManifest
+from crewhub_loops.contracts.plugins import HOOK_API_VERSION, SUPPORTED_SDKS, PluginManifest
 from crewhub_loops.domain import features
 from crewhub_loops.domain.agent_access import is_human_admin
 from crewhub_loops.domain.common import Reader
@@ -87,7 +87,9 @@ class ProjectView:
 def manifest_meta(manifest: PluginManifest, available: Mapping[str, str]) -> FeatureMeta:
     """Compute SDK 2 hook compatibility and dependencies against the installed versions."""
     hooks = manifest.requires.hooks
-    compatible = hooks is not None and satisfies(HOOK_API_VERSION, hooks)
+    compatible = (
+        manifest.sdk in SUPPORTED_SDKS and hooks is not None and satisfies(HOOK_API_VERSION, hooks)
+    )
     return FeatureMeta(
         version=normalise(manifest.version),  # the plugin list keeps the manifest's own string
         channel=manifest.channel,
