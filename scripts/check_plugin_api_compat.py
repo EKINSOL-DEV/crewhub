@@ -4,6 +4,7 @@
 
     python3 -I scripts/check_plugin_api_compat.py              # compare docs/plugin-api/ with docs/plugin-api/released/ (check.sh)
     python3 -I scripts/check_plugin_api_compat.py --self-test  # every rule must refuse its planted break, on a fixture of its own
+    python3 -I scripts/check_plugin_api_compat.py --release    # for a release: the baseline is made, of exactly these files, and it bites
 
 THE BASELINE is committed in `docs/plugin-api/released/`, because CI checks out one commit without tags. It holds EXACTLY one of:
 - `bootstrap.json` alone, `{"bootstrap": true, "format": 1}`: no release has held docs/plugin-api/ yet; the check says so and passes;
@@ -17,6 +18,9 @@ Once the base holds a release, the head may not go back to the marker, and the h
 or exactly the head's current files (a promotion in this branch); the current files are compared with the BASE's release.
 A release replaces the baseline with `gen_plugin_docs.py --promote`, which checks the exact candidate bytes
 (fresh, under the patterns and the ledger) and compares them with this baseline BEFORE it replaces anything, in one swap.
+A RELEASE WITHOUT ITS BASELINE is refused (CL-905): with `--release`, and by itself in CI on a pull request into main, released/
+must be exactly the current files, never the marker or an older release. That step also takes every published name out of the real
+baseline, one at a time, and each removal must be refused (`unguarded`); `--promote` does the same before it writes anything.
 
 What the check refuses, comparing the current files (kept current by gen_plugin_docs.py) with the baseline:
 - the hook API version went down (a lower major too), or the API changed without a higher version;
@@ -38,13 +42,14 @@ cannot be read gives a fixed sentence. Every file is read strictly (no duplicate
 
 import argparse
 import ast
+import copy
 import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +68,7 @@ WHAT = ("hook", "event", "command", "ctx", "manifest_field", "view", "view_field
 ANNOTATIONS = frozenset({"description", "title"})  # schema KEYWORDS that are prose
 NAME_MAPS = frozenset({"properties", "patternProperties", "$defs", "definitions"})  # their keys are names, not keywords
 _VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+PROMOTE = "run `cd services/api && uv run python ../../scripts/gen_plugin_docs.py --promote` and commit released/"
 END = "the plugin API breaks its 2.x promise (additions only; a removal only after a deprecation that shipped in a full release)"
 
 
@@ -400,6 +406,68 @@ def compare(old: dict[str, Any], new: dict[str, Any]) -> tuple[list[str], str]:
     return breaks, ""
 
 
+def _without_each(files: dict[str, Any]) -> Iterator[tuple[str, str, dict[str, Any]]]:
+    """(what, name as in deprecations.json, the files without it) for every name the promise covers, as a later release would drop it."""
+
+    def later() -> dict[str, Any]:
+        new = copy.deepcopy(files)
+        major, minor, _patch = version(new["hook-api.json"]["version"], "hook-api.json")
+        new["hook-api.json"]["version"] = f"{major}.{minor + 1}.0"
+        return new
+
+    api, schema = files["hook-api.json"], files["plugin-manifest.schema.json"]
+    for what, key, by in (("hook", "specs", "name"), ("event", "events", "type"), ("command", "commands", None), ("ctx", "ctx", None)):
+        for i, entry in enumerate(api[key]):
+            new = later()
+            del new["hook-api.json"][key][i]
+            yield what, entry[by] if by else entry, new
+    for cls, view in api.get("views", {}).items():
+        new = later()
+        del new["hook-api.json"]["views"][cls]
+        yield "view", cls, new
+        for field in view["fields"]:
+            new = later()
+            shape = new["hook-api.json"]["views"][cls]
+            del shape["fields"][field]
+            shape["order"].remove(field)
+            yield "view_field", f"{cls}.{field}", new
+    for d in (None, *schema.get("$defs", {})):
+        for field in (schema if d is None else schema["$defs"][d]).get("properties", {}):
+            new = later()
+            obj = new["plugin-manifest.schema.json"]
+            obj = obj if d is None else obj["$defs"][d]
+            del obj["properties"][field]
+            obj["required"] = [f for f in obj.get("required", []) if f != field]
+            yield "manifest_field", field if d is None else f"{d}.{field}", new
+
+
+def unguarded(baseline: dict[str, Any]) -> tuple[int, list[str]]:
+    """Does this very baseline bite? (names tried, the names whose removal it would let pass). A deprecated name may go: it is not tried."""
+    may_go = {(d["what"], d["name"]) for d in baseline["deprecations.json"]}
+    tried, passed = 0, []
+    for what, name, new in _without_each(baseline):
+        if (what, name) in may_go:
+            continue
+        tried += 1
+        if not compare(baseline, new)[0]:
+            passed.append(f"{what} {_n(name)}: its removal would pass against this baseline")
+    return tried, passed or ([] if tried else ["the baseline holds no name to protect"])
+
+
+def release_issues(head: dict[str, Any] | None, now: dict[str, Any]) -> tuple[int, list[str]]:
+    """What stops a release: no baseline, a baseline that is not exactly the current files, or one that does not bite."""
+    if head is None:
+        return 0, [f"this release has no plugin API baseline yet: {PROMOTE}"]
+    if json.dumps(head, sort_keys=True) != json.dumps(now, sort_keys=True):
+        return 0, [f"released/ is not the plugin API of this release: {PROMOTE}"]
+    return unguarded(head)
+
+
+def release_wanted(env: Mapping[str, str]) -> bool:
+    """CI on a pull request into main: that is a release (develop goes to main for nothing else)."""
+    return env.get("GITHUB_ACTIONS") == "true" and env.get("GITHUB_BASE_REF") == "main"
+
+
 def load_current(folder: Path) -> dict[str, Any]:
     return {name: read_json(folder / name, name) for name in FILES}
 
@@ -463,12 +531,15 @@ def check(
     top: Path = ROOT,
     base: Callable[[], dict[str, bytes] | None] = base_entries,
     ci: bool | None = None,
+    *,
+    release: bool = False,
 ) -> tuple[int, list[str]]:
     """(exit code, lines). Every line is a fixed sentence, a hash, a count or a validated version.
 
     The trusted previous release is the BASE's released/ (`base`), never only the head's: once the base holds a release, the head
     may not go back to the bootstrap marker, and the head's released/ may only be that release unchanged or exactly the head's
-    current files (a promotion in this branch), which are then compared with the base's release like any change."""
+    current files (a promotion in this branch), which are then compared with the base's release like any change.
+    `release`: the baseline of THIS release must be there too, and bite (`release_issues`)."""
     found = links(current, top)
     if found:
         return 1, [f"plugin API compatibility: refused: {len(found)} symlinks in docs/plugin-api/ (none is followed)"]
@@ -496,6 +567,11 @@ def check(
         if head is not None and head != trusted and head != now:
             refusal = "plugin API compatibility: refused: released/ is neither the base's release nor the current files promoted"
             return 1, [*said, refusal, END]
+        if release:
+            tried, stops = release_issues(head, now)
+            if stops:
+                return 1, [*said, *(f"plugin API compatibility: refused: {s}" for s in stops)]
+            said.append(f"plugin API compatibility: the baseline of this release is made; each of its {tried} names is held")
         if trusted is None:
             issues = deprecation_issues(now["deprecations.json"], now_v, "deprecations.json") + views_issues(now["hook-api.json"], "current")
             if issues:
@@ -724,6 +800,15 @@ def self_test() -> list[str]:
             failures.append(f"self-test: {label}: a refusal printed a name of the file")
     if not views_issues({"views": {"ZzBroken": {}}}, "x") or not views_issues({"views": None}, "x") or views_issues({}, "x"):
         failures.append("self-test: views_issues did not judge a malformed map, a null and an absent key correctly")
+    whole = fixture()
+    names = [(what, name) for what, name, _new in _without_each(whole)]
+    if unguarded(whole) != (len(names), []) or {what for what, _name in names} != set(WHAT):
+        failures.append("self-test: the removal of a name of a whole baseline was not refused, or a kind of name was not tried")
+    if unguarded({**whole, "deprecations.json": [{"what": "hook", "name": "zzhook1", "since": "2.1.0"}]}) != (len(names) - 1, []):
+        failures.append("self-test: a deprecated name was not left out of the tried removals")
+    wanted = {("true", "main"): True, ("true", "develop"): False, ("true", ""): False, ("", "main"): False}
+    if any(release_wanted({"GITHUB_ACTIONS": a, "GITHUB_BASE_REF": b}) != want for (a, b), want in wanted.items()):
+        failures.append("self-test: a pull request into main, and only that, is a release")
     try:
         strict_loads(b'{"a": {"b": 1, "b": 2}}', "x")
         failures.append("self-test: a duplicate nested key was read")
@@ -792,15 +877,22 @@ def _self_test_files() -> list[str]:
             if any("zz" in line.lower() for line in lines):
                 failures.append(f"self-test: {label}: a line printed a text of the files")
 
+        def expect_release(label: str, words: str | None) -> None:
+            got, lines = check(cur, top, lambda: None, False, release=True)
+            if (got == 0) != (words is None) or (words is not None and not any(words in line for line in lines)):
+                failures.append(f"self-test: a release with {label}: expected {words or 'a pass'}")
+
         expect("no released folder", 1)
         _write(rel, {BOOTSTRAP: BOOTSTRAP_DATA})
         expect("the bootstrap marker", 0)
+        expect_release("only the bootstrap marker", "no plugin API baseline yet")
         _write(rel, {BOOTSTRAP: {"bootstrap": True, "format": 2}})
         expect("a changed bootstrap marker", 1)
         (rel / BOOTSTRAP).unlink()
         expect("an empty released folder", 1)
         _write(rel, fixture())
         expect("a complete baseline equal to the current files", 0)
+        expect_release("its baseline made", None)
         _write(rel, {BOOTSTRAP: BOOTSTRAP_DATA})
         expect("a baseline and the bootstrap marker together", 1)
         (rel / BOOTSTRAP).unlink()
@@ -820,6 +912,9 @@ def _self_test_files() -> list[str]:
         api = fixture()["hook-api.json"]
         (cur / "hook-api.json").write_text(json.dumps({**api, "specs": api["specs"][1:], "version": "2.2.0"}), encoding="utf-8")
         expect("a hook removed against the base's release", 1, fixture())
+        got, lines = check(cur, top, lambda: {name: json.dumps(value).encode() for name, value in fixture().items()}, False, release=True)
+        if got == 0 or not any("is not the plugin API of this release" in line for line in lines):
+            failures.append("self-test: a release with the baseline of an older one was not refused")
         (cur / "hook-api.json").write_text(json.dumps(api), encoding="utf-8")
         expect("the base's release, unchanged in the head", 0, fixture())
         expect("the base holds only the bootstrap marker", 0, {BOOTSTRAP: BOOTSTRAP_DATA})
@@ -866,12 +961,13 @@ def _self_test_files() -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--self-test", action="store_true", help="prove every rule on planted breaks (a fixture of its own)")
+    parser.add_argument("--release", action="store_true", help="refuse a release whose own baseline is not made, or does not bite")
     args = parser.parse_args()
     failures = self_test()
     if failures or args.self_test:
         print("\n".join(failures) if failures else "plugin API compatibility: self-test passed")
         return 1 if failures else 0
-    rc, lines = check()
+    rc, lines = check(release=args.release or release_wanted(os.environ))
     print("\n".join(lines))
     return rc
 

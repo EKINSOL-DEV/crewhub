@@ -410,6 +410,10 @@ def promote(blobs: dict[str, bytes]) -> int:
     if issues:
         print("\n".join([*issues, compat.END, "not promoted: released/ is unchanged"]))
         return 1
+    tried, passed = compat.unguarded(parsed)  # this baseline must bite: no name of it may go unseen in a later release
+    if passed:
+        print("\n".join([*passed, "not promoted: released/ is unchanged"]))
+        return 1
     new, old = OUT / "released.new", OUT / "released.old"
     if os.path.lexists(new) or os.path.lexists(old):
         print("not promoted: released.new or released.old of an earlier run is there; read it and remove it by hand")
@@ -429,6 +433,7 @@ def promote(blobs: dict[str, bytes]) -> int:
             (old / name).unlink()
     old.rmdir()
     print(f"docs/plugin-api/released/ is now hook API {'.'.join(map(str, own))}" + (f" ({note})" if note else ""))
+    print(f"each of its {tried} names is held: a later release that drops one is refused")
     return 0
 
 
