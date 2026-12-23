@@ -23,6 +23,7 @@ from crewhub_loops.domain.permission_preview import preview_page
 from crewhub_loops.domain.restriction import write_event
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.settings import Settings
+from first_filling import seed
 
 OWNER = Principal("ada", "user", "", "session", role="admin")
 BOSS = replace(OWNER, id="boss")
@@ -73,7 +74,7 @@ def _project(app: AppState, slug: str, lead: str = "leader") -> str:
 
 def _fill(app: AppState) -> None:
     page = preview_page(app, OWNER, PermissionPreviewRequest())
-    project_access_seed.seed(app, OWNER, expected_version=page.version)
+    seed(app, OWNER, expected_version=page.version)
 
 
 def _beta(app: AppState, monkeypatch: pytest.MonkeyPatch, lead: str = "leader") -> str:

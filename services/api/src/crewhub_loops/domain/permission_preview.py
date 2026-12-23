@@ -4,24 +4,32 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+import logging
+import sqlite3
+from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import permission_catalogue
 from crewhub_loops.contracts.auth import PermissionAction
 from crewhub_loops.contracts.permission_preview import (
+    FillingObstacle,
     PermissionChange,
     PermissionPreviewItem,
     PermissionPreviewRequest,
     PermissionPreviewResponse,
 )
+from crewhub_loops.domain import filling_obstacles
 from crewhub_loops.domain import project_access_standing as standing
+from crewhub_loops.domain.filling_obstacles import Obstacle
 
 if TYPE_CHECKING:
     from crewhub_loops.api.state import AppState
     from crewhub_loops.auth.deps import Principal
     from crewhub_loops.domain.project_access_preview import PrincipalPreview
+
+
+log = logging.getLogger(__name__)
 
 
 def comparison_version(
@@ -139,6 +147,7 @@ class _Compared:
     ordinary: standing.Report
     retained: standing.Report | None
     version: str
+    in_the_way: tuple[Obstacle, ...]  # of the first filling, by this comparison
 
 
 _LAST = "permission_preview"  # in `AppState.services`: the newest comparison, per alternative
@@ -153,17 +162,23 @@ def preview_page(
     kept: dict[bool, _Compared] = app.services.setdefault(_LAST, {})
     retain = request.retain_agent_work
     try:
-        snapshot = standing.stored_snapshot(app, caller)
+        with app.db.reading() as reader:
+            snapshot = standing.owner_snapshot(reader, caller, app.settings.owner_user_id)
+            facts = filling_obstacles.of_installation(reader, caller.id)
         found = kept.get(retain)
         if found is None or found.snapshot != snapshot:
             pair = snapshot.compare() if retain else None
             ordinary = pair.ordinary if pair else snapshot.report(retain_agent_work=False)
             retained = pair.retained if pair else None
             version = comparison_version(ordinary, retained, owner_id=caller.id)
-            found = _Compared(snapshot, ordinary, retained, version)
-    except ValueError:
+            # once the roles are filled in, a change of rights stands in the way of nothing
+            lost = filling_obstacles.of_report(ordinary) if snapshot.state == "unseeded" else ()
+            found = _Compared(snapshot, ordinary, retained, version, lost)
+    except (ValueError, sqlite3.Error):
+        log.exception("The comparison of the project roles could not be made")
         raise ApiError("conflict", "This access comparison is unavailable") from None
-    page = _page(request, found.ordinary, found.retained, found.version)
+    in_the_way = (*facts, *found.in_the_way)
+    page = _page(request, found.ordinary, found.retained, found.version, in_the_way)
     if page.next_offset is None:
         kept.pop(retain, None)
     else:
@@ -179,10 +194,11 @@ def initial_work_page(
         raise ValueError("The offline comparison requires retention")
     try:
         pair = standing.compare_initial_work(app, caller)
-    except ValueError:
+    except (ValueError, sqlite3.Error):
         raise ApiError("conflict", "This access comparison is unavailable") from None
     version = comparison_version(pair.ordinary, pair.retained, owner_id=caller.id)
-    return _page(request, pair.ordinary, pair.retained, version)
+    # only an installation whose roles are filled in gets here
+    return _page(request, pair.ordinary, pair.retained, version, (Obstacle("filled"),))
 
 
 def _page(
@@ -190,6 +206,7 @@ def _page(
     ordinary: standing.Report,
     retained: standing.Report | None,
     version: str,
+    in_the_way: tuple[Obstacle, ...],
 ) -> PermissionPreviewResponse:
     if request.version is not None and request.version != version:
         raise ApiError("stale", "Project access changed. Start the preview again.")
@@ -219,4 +236,7 @@ def _page(
             for a in permission_catalogue.actions(status="by_roles")
         ],
         without_first_version=list(ordinary.missing),
+        filling_obstacles=[
+            FillingObstacle(**{**asdict(o), "projects": list(o.projects)}) for o in in_the_way
+        ],
     )

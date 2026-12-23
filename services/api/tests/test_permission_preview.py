@@ -350,3 +350,4 @@ def test_empty_installation_has_an_empty_first_page(project_db: Database) -> Non
         conn.execute("DELETE FROM projects WHERE id='pr_1'")
     page = client(project_db).post(URL, headers=ORIGIN, json={}).json()
     assert page["items"] == [] and page["nextOffset"] is None and page["total"] == 0
+    assert page["fillingObstacles"] == []

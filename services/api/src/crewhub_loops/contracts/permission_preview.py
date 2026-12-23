@@ -10,6 +10,7 @@ from crewhub_loops.contracts.common import Request, Response
 Outcome = Literal["allow", "conditional", "deny"]
 Delta = Literal["gain", "loss", "same"]
 BoundaryMode = Literal["off", "log", "on"]
+ObstacleKind = Literal["frozen", "filled", "switch", "intake", "record", "mapping", "rights"]
 
 
 class PermissionPreviewRequest(Request):
@@ -51,6 +52,20 @@ class PermissionPreviewItem(Response):
     new_changes: list[PermissionChange]
 
 
+class FillingObstacle(Response):
+    """One thing that stands in the way of the first filling of the roles. `unreadable`: whether it
+    does cannot be read, and that stops the filling too."""
+
+    kind: ObstacleKind
+    unreadable: bool
+    projects: list[str]  # the slugs, for `intake`, `mapping` and `rights`
+    # For `rights`: accounts per project; of those, the ones whose account is off or whose project
+    # is archived
+    changed: int = Field(ge=0)
+    disabled: int = Field(ge=0)
+    archived: int = Field(ge=0)
+
+
 class PermissionPreviewResponse(Response):
     state: Literal["unseeded", "seeded", "active"]
     basis: Literal["mapping", "stored"]
@@ -69,3 +84,5 @@ class PermissionPreviewResponse(Response):
     # The slugs of the projects that have no roles at all: an older version made them. They are not
     # in `items`, and the roles cannot be turned on while there is one.
     without_first_version: list[str]
+    # Everything that stands in the way of the first filling. Empty: nothing does.
+    filling_obstacles: list[FillingObstacle]

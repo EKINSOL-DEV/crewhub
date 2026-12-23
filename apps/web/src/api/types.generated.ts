@@ -349,6 +349,8 @@ type LaneStatus = 'working' | 'idle' | 'done' | 'blocked' | 'unknown'
 
 type LeftOutReason = 'reserved_id' | 'prefix_overlap' | 'hook_version' | 'sdk_version' | 'requires_left_out'
 
+type ObstacleKind = 'frozen' | 'filled' | 'switch' | 'intake' | 'record' | 'mapping' | 'rights'
+
 type Outcome = 'allow' | 'conditional' | 'deny'
 
 type PluginDecision = 'approve' | 'opt_in' | 'withdraw' | 'revoke'
@@ -3537,6 +3539,18 @@ export interface PermissionPreviewItem {
   newChanges: PermissionChange[]
 }
 
+/** One thing that stands in the way of the first filling of the roles. `unreadable`: whether it does cannot be read, and that stops the filling too. */
+export interface FillingObstacle {
+  kind: ObstacleKind
+  unreadable: boolean
+  /** the slugs, for `intake`, `mapping` and `rights` */
+  projects: string[]
+  /** For `rights`: accounts per project; of those, the ones whose account is off or whose project is archived */
+  changed: number
+  disabled: number
+  archived: number
+}
+
 export interface PermissionPreviewResponse {
   state: 'unseeded' | 'seeded' | 'active'
   basis: 'mapping' | 'stored'
@@ -3553,6 +3567,8 @@ export interface PermissionPreviewResponse {
   newActions: PermissionAction[]
   /** The slugs of the projects that have no roles at all: an older version made them. They are not in `items`, and the roles cannot be turned on while there is one. */
   withoutFirstVersion: string[]
+  /** Everything that stands in the way of the first filling. Empty: nothing does. */
+  fillingObstacles: FillingObstacle[]
 }
 
 /** One declared secret: whether it is there, never what it is (no value, length or digest). */

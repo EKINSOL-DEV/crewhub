@@ -20,10 +20,10 @@ from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import project_access, rights
 from crewhub_loops.domain.permission_preview import preview_page
 from crewhub_loops.domain.project_access_preview import _WORK
-from crewhub_loops.domain.project_access_seed import seed
 from crewhub_loops.domain.project_access_standing import Report, owner_snapshot
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.settings import Settings
+from first_filling import seed
 
 OWNER = Principal("ada", "user", "", "session", role="admin")
 # name -> (columns of `agents`, leads a project of its own, member of `pr_1`, right to administer)

@@ -15,7 +15,6 @@ from crewhub_loops.domain import (
     agent_admin,
     first_version,
     plugin_receipts,
-    project_access_seed,
     projects,
     role_changes,
     tutorial,
@@ -23,6 +22,7 @@ from crewhub_loops.domain import (
 from crewhub_loops.domain.held_roles import held_roles
 from crewhub_loops.domain.permission_preview import preview_page
 from crewhub_loops.domain.plugin_permissions import AccessRequest
+from first_filling import seed
 from test_intake_service import ADMIN
 
 app = host.app
@@ -215,7 +215,7 @@ def _not_filled_yet(app: AppState) -> None:
 
 def _fill(app: AppState) -> str:
     page = preview_page(app, ADMIN, PermissionPreviewRequest())
-    return project_access_seed.seed(app, ADMIN, expected_version=page.version)
+    return seed(app, ADMIN, expected_version=page.version)
 
 
 def test_the_first_filling_refuses_while_a_project_has_intake_on(app: AppState) -> None:

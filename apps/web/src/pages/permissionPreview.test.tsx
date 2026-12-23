@@ -12,7 +12,7 @@ it("names a right and a move in words, and says may, may not or that it depends"
   const none = { gains: 0, losses: 0, conditional: 0, retained: 0, remainingLosses: 0 };
   const group = { actions: none, transitions: none };
   const move = { kind: "transition" as const, proposed: "conditional" as const };
-  read.mockResolvedValue({ basis: "stored", state: "seeded", version: "v", agentWriteBoundary: "on", agentWriteBoundaryRevision: 1, retainAgentWork: false, withoutFirstVersion: [], existing: group, planned: group, fresh: group,
+  read.mockResolvedValue({ basis: "stored", state: "seeded", version: "v", agentWriteBoundary: "on", agentWriteBoundaryRevision: 1, retainAgentWork: false, withoutFirstVersion: [], fillingObstacles: [{ kind: "filled", unreadable: false, projects: [], changed: 0, disabled: 0, archived: 0 }], existing: group, planned: group, fresh: group,
     newActions: [{ id: "intake.ask", name: "Ask the requester", summary: "", more: false }],
     items: [{ project: "design", archived: false, principalId: "mira", enabled: true, plannedChanges: [], newChanges: [], changes: [row("ticket.close", "Close a ticket", { more: true }),
       row("move:done>review:plain:omitted:same", "Reopen a ticket", { ...move, rule: "move:done>review:open" }), row("create:planned", "Make a ticket", { ...move, rule: "create:planned" }), row("ready", "Mark as Ready for Deploy", { ...move, rule: "ready" })] }] });

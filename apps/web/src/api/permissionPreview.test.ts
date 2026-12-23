@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InconsistentPreviewError, readPermissionPreview, summarizePermissions } from "./permissionPreview";
-import type { PermissionChange, PermissionPreviewItem, PermissionPreviewResponse } from "./types";
+import type { FillingObstacle, PermissionChange, PermissionPreviewItem, PermissionPreviewResponse } from "./types";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -19,8 +19,9 @@ const item: PermissionPreviewItem = {
 const first: PermissionPreviewResponse = {
   state: "unseeded", basis: "mapping", retainAgentWork: true, verified: false, catalogueCeilingsOnly: true,
   agentWriteBoundary: "on", agentWriteBoundaryRevision: 4, version: "a".repeat(64),
-  total: 2, nextOffset: 1, items: [item], newActions: [{ id: "intake.submit", name: "Ask for something", summary: "Ask for something", more: false }], withoutFirstVersion: [],
+  total: 2, nextOffset: 1, items: [item], newActions: [{ id: "intake.submit", name: "Ask for something", summary: "Ask for something", more: false }], withoutFirstVersion: [], fillingObstacles: [],
 };
+const filled: FillingObstacle = { kind: "filled", unreadable: false, projects: [], changed: 0, disabled: 0, archived: 0 };
 const last: PermissionPreviewResponse = {
   ...first, nextOffset: null,
   items: [{ ...item, project: "beta", archived: true, principalId: "paused", enabled: false, changes: [], plannedChanges: [], newChanges: [] }],
@@ -69,7 +70,7 @@ describe("owner permission comparison", () => {
       { ...loss, id: "ticket.assign", current: "deny", proposed: "allow", delta: "gain", conditional: false, retained: null, remainingDelta: null },
     ];
     const row = { ...item, changes, plannedChanges: [], newChanges: [], standing: "extra" };
-    pages({ ...first, state: "seeded", basis: "stored", retainAgentWork: false, nextOffset: null,
+    pages({ ...first, state: "seeded", basis: "stored", retainAgentWork: false, fillingObstacles: [filled], nextOffset: null,
       items: [row, { ...row, project: "beta" }], extra: "unrelated" });
     const report = await readPermissionPreview(false, new AbortController().signal);
     expect(report.existing.actions).toEqual({ gains: 2, losses: 2, conditional: 2, retained: 0, remainingLosses: 2 });
@@ -79,7 +80,7 @@ describe("owner permission comparison", () => {
 
   it("reports counts only after each validated page of an active stored policy", async () => {
     const active: PermissionPreviewResponse = {
-      ...first, state: "active", basis: "stored", retainAgentWork: false, total: 6, nextOffset: 5,
+      ...first, state: "active", basis: "stored", retainAgentWork: false, fillingObstacles: [filled], total: 6, nextOffset: 5,
       items: Array.from({ length: 5 }, (_, i) => ({
         ...item, principalId: `member-${i}`, changes: [{ ...loss, retained: null, remainingDelta: null }], plannedChanges: [], newChanges: [],
       })),
@@ -186,7 +187,7 @@ describe("owner permission comparison", () => {
 
 it("keeps the projects without a first version apart from the counts, the same on every page", async () => {
   const { signal } = new AbortController();
-  const seeded = { ...first, state: "seeded", basis: "stored", retainAgentWork: false, withoutFirstVersion: ["old-one"], items: [{ ...item, changes: [], plannedChanges: [] }] };
+  const seeded = { ...first, state: "seeded", basis: "stored", retainAgentWork: false, fillingObstacles: [filled], withoutFirstVersion: ["old-one"], items: [{ ...item, changes: [], plannedChanges: [] }] };
   const end = { ...seeded, items: last.items, nextOffset: null };
   pages(seeded, end);
   const report = await readPermissionPreview(false, signal);
@@ -194,4 +195,14 @@ it("keeps the projects without a first version apart from the counts, the same o
   expect(report.items.map((row) => row.project)).toEqual(["alpha", "beta"]);
   pages(seeded, { ...end, withoutFirstVersion: [] });
   await expect(readPermissionPreview(false, signal)).rejects.toBeInstanceOf(InconsistentPreviewError);
+});
+
+it("keeps what stands in the way of the first filling, and starts over when that changed between two pages", async () => {
+  const intake: FillingObstacle = { ...filled, kind: "intake", projects: ["alpha"] };
+  pages({ ...first, fillingObstacles: [intake] }, { ...last, fillingObstacles: [intake] });
+  expect((await readPermissionPreview(true, new AbortController().signal)).fillingObstacles).toEqual([intake]);
+  for (const other of [[], [{ ...intake, unreadable: true }], undefined, [{ ...intake, kind: "other" }], [filled]]) {
+    pages({ ...first, fillingObstacles: [intake] }, { ...last, fillingObstacles: other });
+    await expect(readPermissionPreview(true, new AbortController().signal)).rejects.toThrow(InconsistentPreviewError);
+  }
 });

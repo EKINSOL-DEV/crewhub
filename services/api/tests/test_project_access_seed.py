@@ -2,8 +2,12 @@
 
 import json
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -11,22 +15,31 @@ import pytest
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
+from crewhub_loops.auth import cli_logins
 from crewhub_loops.auth.agents import AgentKeys
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.events import ProjectAccessRevisedPayload
 from crewhub_loops.contracts.permission_preview import PermissionPreviewRequest
 from crewhub_loops.db.connection import Database, WriteDropped, commit_guard
-from crewhub_loops.domain import agents, project_access_seed, projects, restriction, setup_lead
+from crewhub_loops.domain import (
+    agents,
+    audit,
+    project_access_seed,
+    projects,
+    restriction,
+    setup_lead,
+)
 from crewhub_loops.domain import project_access as access
 from crewhub_loops.domain.agent_admin import create_agent_rows
 from crewhub_loops.domain.held_roles import held_roles
 from crewhub_loops.domain.permission_preview import preview_page
-from crewhub_loops.domain.project_access_seed import seed
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.seed import config_loader, importer
 from crewhub_loops.settings import Settings
+from first_filling import REASON, SESSION, seed, sign_in
 
 OWNER = Principal("ada", "user", "", "session", role="admin")
+NOTE = f"First filling, given by the owner: {REASON}"
 
 
 @pytest.fixture
@@ -93,7 +106,7 @@ def test_seed_writes_each_projects_exact_mapping_and_shared_history_once(app: Ap
     expected = _initial_roles("leader")
     for pid in ("pr_1", "pr_2"):
         assert access.revisions(db, pid) == [
-            access.Revision(1, operation, "seed", OWNER.id, marker["seeded_at"], "")
+            access.Revision(1, operation, "seed", OWNER.id, marker["seeded_at"], NOTE)
         ]
         if pid == "pr_2":
             expected.add(access.RoleRow("leader", "project_admin", "legacy", 1))
@@ -111,7 +124,7 @@ def test_seed_writes_each_projects_exact_mapping_and_shared_history_once(app: Ap
     (entry,) = db.query("SELECT * FROM audit_entries")
     assert (entry["actor_id"], entry["target_id"]) == (OWNER.id, operation)
     assert (entry["action"], entry["outcome"]) == ("project-access.seed", "seeded")
-    assert json.loads(entry["evidence"]) == {"projects": 2, "granted": 13}
+    assert json.loads(entry["evidence"]) == {"projects": 2, "granted": 13, "reason": REASON}
 
 
 def test_a_conditional_agent_loss_on_a_later_page_blocks_the_whole_seed(app: AppState) -> None:
@@ -219,7 +232,7 @@ def test_empty_installation_keeps_the_freeze_and_writes_only_the_marker_and_audi
     assert not app.db.query("SELECT 1 FROM project_roles")
     assert not app.db.query("SELECT 1 FROM events")
     (entry,) = app.db.query("SELECT evidence FROM audit_entries")
-    assert json.loads(entry["evidence"]) == {"projects": 0, "granted": 0}
+    assert json.loads(entry["evidence"]) == {"projects": 0, "granted": 0, "reason": REASON}
 
 
 @pytest.mark.parametrize(
@@ -277,6 +290,83 @@ def test_a_silent_commit_guard_rollback_must_not_return_an_operation_id(app: App
         commit_guard.reset(guard)
     assert refused.value.status == 409 and app.bus.version == 0
     _unchanged(app.db)
+
+
+def _fill(app: AppState, *, session: str = SESSION, reason: str = REASON) -> str:
+    version = preview_page(app, OWNER, PermissionPreviewRequest()).version
+    return project_access_seed.seed(
+        app, OWNER, session=session, reason=reason, expected_version=version
+    )
+
+
+@pytest.mark.parametrize("reason", ["", " \n\t ", "x" * 201, "a\x00b"])
+def test_nothing_is_filled_in_without_a_reason(app: AppState, reason: str) -> None:
+    sign_in(app, OWNER.id)
+    with pytest.raises(ApiError, match="Give a reason") as refused:
+        _fill(app, reason=reason)
+    assert refused.value.status == 400
+    _unchanged(app.db)
+
+
+def test_the_longest_reason_fits_in_the_history(app: AppState) -> None:
+    sign_in(app, OWNER.id)
+    _fill(app, reason="x " * 99 + "xx")
+    (first,) = access.revisions(app.db, "pr_1")
+    assert first.note.endswith(": " + "x " * 99 + "xx")
+
+
+def test_only_the_owners_live_session_fills_in_the_roles(app: AppState) -> None:
+    _two_projects(app.db)
+    later, before = "2999-01-01T00:00:00Z", "2000-01-01T00:00:00Z"
+    for who, until in ((None, ""), ("pat", later), (OWNER.id, before)):
+        if who:  # somebody else's, and one that ran out
+            sign_in(app, who, until=until)
+        with pytest.raises(ApiError) as refused:
+            _fill(app)
+        assert refused.value.code == "unauthenticated"
+        _unchanged(app.db)
+
+
+def test_a_session_that_ends_during_the_filling_leaves_nothing(
+    app: AppState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _two_projects(app.db)
+    sign_in(app, OWNER.id, until="2030-01-01T00:00:00Z")
+    monkeypatch.setattr(cli_logins, "utcnow", lambda: datetime(2029, 12, 31, tzinfo=UTC))
+    record = audit.record
+
+    def last_line(*args: Any, **more: Any) -> int:
+        monkeypatch.setattr(cli_logins, "utcnow", lambda: datetime(2030, 1, 1, tzinfo=UTC))
+        return record(*args, **more)
+
+    monkeypatch.setattr(audit, "record", last_line)
+    with pytest.raises(ApiError) as refused:
+        _fill(app)
+    assert refused.value.code == "unauthenticated" and app.bus.version == 0
+    _unchanged(app.db)
+
+
+def test_two_fillings_at_once_give_one(app: AppState) -> None:
+    _two_projects(app.db)
+    sign_in(app, OWNER.id)
+    version = preview_page(app, OWNER, PermissionPreviewRequest()).version
+    start = threading.Barrier(2)
+
+    def one(_: int) -> str:
+        start.wait(5)
+        try:
+            return project_access_seed.seed(
+                app, OWNER, session=SESSION, reason=REASON, expected_version=version
+            )
+        except ApiError as refused:
+            return str(refused)
+
+    with ThreadPoolExecutor(2) as pool:
+        answers = sorted(pool.map(one, range(2)), key=lambda said: "already" in said)
+    assert "already initialized" in answers[1]
+    written = app.db.query("SELECT DISTINCT operation_id FROM project_access_revisions")
+    assert [row["operation_id"] for row in written] == [answers[0]]
+    assert len(app.db.query("SELECT 1 FROM audit_entries")) == 1
 
 
 def _seed_empty(app: AppState) -> str:

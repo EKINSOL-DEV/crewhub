@@ -9,13 +9,14 @@ from typing import Any
 
 import pytest
 
+import first_filling
 import test_delegated_writes_consume as asked
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
 from crewhub_loops.contracts.permission_preview import PermissionPreviewRequest
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import agents, delegations, project_access_seed, projects
+from crewhub_loops.domain import agents, delegations, projects
 from crewhub_loops.domain import project_access as access
 from crewhub_loops.domain.agent_admin import create_agent_rows
 from crewhub_loops.domain.held_roles import held_roles
@@ -262,7 +263,7 @@ def confirmed(change: str, *, seed: bool) -> Confirmed:
         if seed:
             app = AppState(Settings.model_construct(owner_user_id=asked.OWNER), db, Bus())
             page = preview_page(app, asked.OWNER_P, PermissionPreviewRequest())
-            project_access_seed.seed(app, asked.OWNER_P, expected_version=page.version)
+            first_filling.seed(app, asked.OWNER_P, expected_version=page.version)
         pid = asked.project(db)["id"]
         with write_tx(db) as tx:
             create_agent_rows(

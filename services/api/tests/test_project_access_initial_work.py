@@ -15,8 +15,8 @@ from crewhub_loops.domain import project_access_preview as model
 from crewhub_loops.domain import project_access_standing as standing
 from crewhub_loops.domain import projects
 from crewhub_loops.domain.permission_preview import initial_work_page, preview_page
-from crewhub_loops.domain.project_access_seed import seed
 from crewhub_loops.settings import Settings
+from first_filling import seed
 
 OWNER = Principal("ada", "user", "", "session", role="admin")
 REQUEST = PermissionPreviewRequest(retain_agent_work=True)

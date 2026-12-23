@@ -206,6 +206,22 @@ a separate delegation.
   `newChanges` lists changes to new actions separately. Only the project roles decide those,
   from their first day, so there is no earlier rule to compare them with. `newActions` names them
   all, also when nothing else changes.
+- `fillingObstacles` names everything that stands in the way of the first filling of the roles. An
+  empty list means that nothing does. The `kind` of an entry is one of:
+  - `frozen`: the owner's identity is being migrated.
+  - `filled`: the roles are filled in already. It then stands alone, or beside `frozen`.
+  - `switch`: the switch of the roles is not off.
+  - `intake`: Intake is on in `projects`. An archived project does not count.
+  - `record`: a list in which the filling writes, or that it needs while it writes, cannot be read.
+    It is always `unreadable`.
+  - `mapping`: the standard mapping gives an unexpected role in `projects`.
+  - `rights`: somebody would gain or lose something in `projects`. `changed` counts accounts per
+    project; `disabled` and `archived` say how many of those are off or in an archived project.
+
+  With `unreadable: true` it cannot be read whether it stands in the way, and that stops the
+  filling too. The filling looks at the same list again in its own transaction. Nothing is written
+  to work the list out. When the comparison itself cannot be made, the answer is the 409 `conflict`
+  below and there is no list.
 - Each entry gives `kind`, `id`, `current`, `proposed` and `delta`. A gain moves up the
   scale from `deny` through `conditional` to `allow`. A loss moves down. If `conditional`
   is true, at least one result still depends on a check such as ticket authorship.
