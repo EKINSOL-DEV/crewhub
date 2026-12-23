@@ -2293,6 +2293,7 @@ def _strict_write_journal(request: pytest.FixtureRequest) -> "_Iterator[None]":
     yield
     _wj.sandbox_clear()  # after EVERY test: its planted rows and its database are nobody else's
     if not mode:
+        _wj.revive()  # the same without the strict mode, for a file that runs by itself
         return
     rows = _wj.strict_judge_take()
     off = _wj.strict_off_take()
