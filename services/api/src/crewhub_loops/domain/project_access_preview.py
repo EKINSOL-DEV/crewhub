@@ -12,7 +12,7 @@ and the stored union thereafter. An explicitly empty proposal removes all projec
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from typing import TYPE_CHECKING, Literal
 
@@ -188,15 +188,10 @@ def _blocked(actor: Standing, action: catalogue.Action, project: Project, *, own
             or p.agent_role != "lead"
             or not (actor.member or p.id == project.lead_id)
         )
-    # A project admin right may be global or project-specific. Delegation is a
-    # separate route and still depends on the individual request.
-    if (
-        action.id in _ADMIN_RIGHT
-        and p.kind == "agent"
-        and p.key_scope == "agent"
-        and not actor.installation_lead
-    ):
-        return not actor.admin_right
+    # A project admin right may be global or project-specific. It does nothing for the installation
+    # lead: its ordinary key is always refused here, and its admin key needs a confirmed request.
+    if action.id in _ADMIN_RIGHT and p.kind == "agent" and p.key_scope == "agent":
+        return actor.installation_lead or not actor.admin_right
     return False
 
 
@@ -327,6 +322,11 @@ def _principal(
     working_agent = bool(set(kinds) & {"router", "designated_lead", "operator"}) or (
         kinds == ("agent",) and actor.member
     )
+    # Before the first roles exist, an account that is off and an archived project count as if they
+    # were on: what they would miss when they come back is a loss too, and must show now.
+    awake, open_ = actor, project
+    if state == "unseeded":
+        awake, open_ = replace(actor, enabled=True), replace(project, archived=False)
     comparisons = evaluate(
         _Inputs(
             kinds,
@@ -335,7 +335,7 @@ def _principal(
             state == "active",
             p.kind == "user",
             retain_agent_work and working_agent,
-            frozenset(a.id for a in catalogue.ACTIONS if _blocked(actor, a, project, owner=owner)),
+            frozenset(a.id for a in catalogue.ACTIONS if _blocked(awake, a, open_, owner=owner)),
         )
     )
     return PrincipalPreview(

@@ -5,8 +5,10 @@ from pathlib import Path
 import pytest
 
 from crewhub_loops.api.main import create_app
+from crewhub_loops.auth import permission_catalogue as catalogue
 from crewhub_loops.auth import permission_check, permission_roles
 from crewhub_loops.auth import permission_transitions as transitions
+from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.permission_roles import CONTRIBUTOR, TRIAGER
 from crewhub_loops.settings import Settings
 
@@ -68,3 +70,44 @@ def test_the_boot_contract_names_a_positive_letter_no_role_holds(
     without = tuple(r for r in permission_roles.ROLES if r is not permission_roles.LEAD_TRIAGE)
     monkeypatch.setattr(permission_roles, "ROLES", without)
     assert any("intake.lead_delivery" in p for p in permission_check.boot_contract_problems())
+
+
+def test_every_role_is_ordinary_or_only_given_on_purpose(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Red after a new role? Somebody decides first in which group it belongs."""
+    roles = permission_roles
+    assert {r.id for r in roles.ORDINARY_ROLES} == {
+        "viewer", "contributor", "planner", "reviewer", "lead_agent", "kept_agent_work",
+        "project_admin",
+    }  # fmt: skip
+    assert {r.id for r in roles.EXPLICIT_ONLY_ROLES} == {
+        "intake", "triager", "sensitive_reviewer", "lead_triage",
+    }  # fmt: skip
+    made = {value.id for value in vars(roles).values() if isinstance(value, roles.Role)}
+    assert made == {role.id for role in roles.ROLES}  # a role in neither group is forgotten
+    assert roles.preset_problems() == []
+    new = roles.Role("new", "", frozenset())
+    monkeypatch.setattr(roles, "ORDINARY_ROLES", (*roles.ORDINARY_ROLES, new))
+    assert roles.preset_problems() == []
+    monkeypatch.setattr(roles, "EXPLICIT_ONLY_ROLES", (*roles.EXPLICIT_ONLY_ROLES, new))
+    assert roles.preset_problems() == ["new is in both groups"]
+
+
+@pytest.mark.parametrize(
+    "who",
+    [
+        Principal("x", "user", "", "session", role="guest"),  # type: ignore[arg-type]
+        Principal("x", "user", "", "session"),
+        Principal("x", "agent", "", "key", agent_role="helper"),  # type: ignore[arg-type]
+        Principal("x", "agent", "", "key", agent_role="helper", operator=True),  # type: ignore[arg-type]
+        Principal("x", "robot", "", "key"),  # type: ignore[arg-type]
+    ],
+    ids=["person", "person without a word", "agent", "operator", "neither"],
+)
+def test_an_unknown_kind_of_account_gets_nothing(who: Principal) -> None:
+    kinds = permission_check.caller_kinds(who, designated_lead=who.kind == "agent")
+    assert kinds == ("unknown",)
+    every = permission_roles.ROLES
+    for action in catalogue.ACTIONS:
+        assert permission_check.decide(action.id, kinds).outcome == "deny"
+        assert permission_check.decide_by_roles(action.id, kinds, lambda _: every).outcome == "deny"
+    assert permission_roles.roles_for("unknown", member=True, admin_right=True) == ()

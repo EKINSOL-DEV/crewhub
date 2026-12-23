@@ -145,6 +145,21 @@ LEAD_AGENT = _role(
     "release.publish",
     "release.tag",
     "release.app_note",
+    "ticket.reopen",  # ordinary Done, never a rejection: what a lead or an operator may do today
+)
+# Nobody loses anything when roles start to decide: a member agent and a router may do this today.
+# A role of its own, so it can be narrowed later without touching the others.
+KEPT_AGENT_WORK = _role(
+    "kept_agent_work",
+    "What a member agent or a router may do today next to Contributor, kept as it is",
+    "ticket.move_plan",
+    "ticket.reorder",
+    "ticket.reopen",
+    "card.ask",
+    "card.withdraw",
+    "automation.propose",
+    "release.edit",
+    "release.publish",
 )
 PROJECT_ADMIN = _role(
     "project_admin",
@@ -174,6 +189,7 @@ ORDINARY_ROLES: tuple[Role, ...] = (
     PLANNER,
     REVIEWER,
     LEAD_AGENT,
+    KEPT_AGENT_WORK,
     PROJECT_ADMIN,
 )
 EXPLICIT_ONLY_ROLES: tuple[Role, ...] = (INTAKE, TRIAGER, SENSITIVE_REVIEWER, LEAD_TRIAGE)
@@ -196,6 +212,10 @@ def preset_problems() -> list[str]:
     ]
     if VIEWER.actions:
         problems.append("viewer holds a write action")
+    # A role that is only given on purpose must never pass for an ordinary one. That no role is in
+    # neither group is held by a test (`test_permission_roles_s1.py`).
+    ordinary, explicit = ({r.id for r in group} for group in (ORDINARY_ROLES, EXPLICIT_ONLY_ROLES))
+    problems += [f"{name} is in both groups" for name in sorted(ordinary & explicit)]
     return problems
 
 
@@ -208,8 +228,8 @@ _MAPPED: dict[str, tuple[Role, ...]] = {
     "member": (CONTRIBUTOR, PLANNER, REVIEWER),
     "designated_lead": (CONTRIBUTOR, PLANNER, LEAD_AGENT),
     "operator": (CONTRIBUTOR, PLANNER, LEAD_AGENT),
-    "router": (CONTRIBUTOR,),
-    "agent": (CONTRIBUTOR,),  # a member agent; a non-member agent gets Viewer
+    "router": (CONTRIBUTOR, KEPT_AGENT_WORK),
+    "agent": (CONTRIBUTOR, KEPT_AGENT_WORK),  # a member agent; a non-member agent gets Viewer
     "intake_person": (),
 }
 if (_problems := preset_problems()) or set(_MAPPED) != ROLE_KINDS:
@@ -223,9 +243,10 @@ def roles_for(kind: str, *, member: bool, admin_right: bool = False) -> tuple[Ro
     """The proposed mapping from today's standing to the standard roles in ONE project.
 
     A person gets Contributor, Planner and Reviewer (the owner's Q1: A). A designated lead agent or
-    an operator agent gets Contributor, Planner and the lead role. A member agent gets Contributor;
-    an agent that is not a member and not the lead gets Viewer. A router (a delivery agent, its own
-    class) gets Contributor in every project, because delivery must not depend on a membership. An
+    an operator agent gets Contributor, Planner and the lead role. A member agent gets Contributor
+    and the work it keeps; an agent that is not a member and not the lead gets Viewer. A router (a
+    delivery agent, its own class) gets what a member agent gets in every project, because delivery
+    must not depend on a membership. An
     agent that holds a project_admin right for the project also gets Project admin: the right is
     kept. A no-role kind (a human admin, the keys and the services) and an `intake_person` get
     nothing by mapping; an explicit-only role is never mapped."""

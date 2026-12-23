@@ -56,7 +56,8 @@ GOVERNED: dict[str, Governed] = {
             ("position", ("position",)),
             ("wait", ("waiting_on_id", "waiting_asker_id")),
             ("assign", ("assignee_id",)),
-            ("text", ("title", "body_json", "body_text", "kind", "priority", "grill")),
+            ("text", ("title", "body_json", "body_text")),
+            ("fields", ("kind", "priority", "grill")),
             (
                 "park",
                 (

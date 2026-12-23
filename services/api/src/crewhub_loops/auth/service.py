@@ -628,6 +628,7 @@ class AuthService:
         def audit_row(conn: sqlite3.Connection, created: UserRow) -> None:
             from crewhub_loops.domain.agent_validation import validate_new_name
             from crewhub_loops.domain.audit import record
+            from crewhub_loops.domain.restriction import standing_given
             from crewhub_loops.domain.tx import Tx
             from crewhub_loops.ids import OWNER_UNSET
 
@@ -639,6 +640,7 @@ class AuthService:
 
                 write_event(Tx(conn), created.id, "set", new_id("op_"), actor)
                 evidence["restricted"] = True
+            standing_given(Tx(conn), created.id, actor_id=actor)
             record(
                 Tx(conn),
                 actor_id=actor,
@@ -713,8 +715,12 @@ class AuthService:
 
         def audit_row(conn: sqlite3.Connection, before: UserRow, after: UserRow) -> None:
             from crewhub_loops.domain.audit import record
+            from crewhub_loops.domain.restriction import standing_given, standing_taken
             from crewhub_loops.domain.tx import Tx
 
+            if before.role != after.role:
+                follow = standing_given if after.role == "admin" else standing_taken
+                follow(Tx(conn), after.id, actor_id=actor)
             changed = [
                 name
                 for name, given in (

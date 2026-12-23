@@ -45,6 +45,9 @@ _RANK = {"allow": 2, "conditional": 1, "deny": 0}
 _OUTCOME = {"Y": "allow", "C": "conditional", "O": "conditional", "-": "deny"}
 
 
+UNKNOWN = "unknown"
+
+
 def caller_kinds(principal: Principal, *, designated_lead: bool = False) -> tuple[str, ...]:
     """The catalogue kinds a principal is. An agent can be the designated lead and an operator at
     once, so this is a tuple; every other principal is exactly one kind. `designated_lead` is
@@ -52,13 +55,16 @@ def caller_kinds(principal: Principal, *, designated_lead: bool = False) -> tupl
     project row, this module reads no database). A RESTRICTED person (CL-853 S3, read with the
     user row on every request) is `intake_person`, whatever their role: the request boundary
     refuses them every route but the restricted allowlist, and the database refuses an admin
-    restricted (migration 117)."""
+    restricted (migration 117). A word this function does not know is `UNKNOWN`, which no ceiling,
+    role or set of kinds names: it gets nothing."""
     if principal.kind == "user" and principal.restricted:
         return ("intake_person",)
     if principal.kind == "user":
-        return ("admin",) if principal.role == "admin" else ("member",)
+        return (principal.role,) if principal.role in ("admin", "member") else (UNKNOWN,)
+    if principal.kind in ("host", "pairing"):
+        return ("service",)
     if principal.kind != "agent":
-        return ("service",)  # a host and a pairing login
+        return (UNKNOWN,)
     if principal.key_scope == "admin":
         return ("admin_key",)
     if principal.builder_reader:
@@ -69,6 +75,8 @@ def caller_kinds(principal: Principal, *, designated_lead: bool = False) -> tupl
         return ("service",)
     if principal.agent_role == "router":
         return ("router",)
+    if principal.agent_role != "lead":
+        return (UNKNOWN,)
     kinds = []
     if designated_lead:
         kinds.append("designated_lead")

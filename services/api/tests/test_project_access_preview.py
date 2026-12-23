@@ -48,12 +48,11 @@ def test_hello_follows_comment_access_for_people_only_in_each_project() -> None:
     )
     archived = replace(team, project_id="archived", archived=True)
     closed, active = preview("unseeded", (team, archived), owner_id=None, retain_agent_work=True)
-    for actor in closed.principals:
-        result = rows(actor)[hello]
-        assert result.current == result.proposed == "deny"
-    for actor in active.principals:
+    for actor in (*closed.principals, *active.principals):
         result, direct = rows(actor)[hello], rows(actor)[comment]
-        expected = "allow" if actor.principal_id in {"admin", "person"} else "deny"
+        # Before the first roles exist, who is off and an archived project count as if on.
+        may = actor.principal_id in {"admin", "person", "disabled"}
+        expected = "allow" if may else "deny"
         assert result.current == result.proposed == expected
         assert hello not in actor.retained_actions
         if actor.principal_id == AGENT.id:
@@ -198,7 +197,7 @@ def test_lead_triage_preserves_explicit_source_and_cannot_automate_a_different_r
         preview("active", (wrong_role,), owner_id=None)
 
 
-def test_archived_projects_and_disabled_people_remain_visible_without_new_writes() -> None:
+def test_who_is_off_and_an_archived_project_count_as_on_only_before_the_first_roles() -> None:
     team = project(
         standing(ADMIN),
         standing(replace(ADMIN, id="owner")),
@@ -210,10 +209,30 @@ def test_archived_projects_and_disabled_people_remain_visible_without_new_writes
     assert not admin.owner and owner.owner
     assert rows(admin)["deploy.manage"].current == "deny"
     assert rows(owner)["deploy.manage"].current == "conditional"
-    assert all(r.current == r.proposed == "deny" for r in disabled.actions)
-    assert old.archived and rows(old.principals[1])["ticket.create"].proposed == "deny"
+    assert not disabled.enabled and rows(disabled)["ticket.create"].current == "allow"
+    assert old.archived and rows(old.principals[1])["ticket.create"].proposed == "allow"
     assert rows(old.principals[1])["project.create_archive"].proposed == "allow"
     assert rows(old.principals[1])["project.reports_export"].proposed == "allow"
+    stored = tuple(replace(p, live_roles=()) for p in (team, archived))
+    old, active = preview("seeded", stored, owner_id="owner")
+    assert all(r.current == r.proposed == "deny" for r in active.principals[2].actions)
+    assert rows(old.principals[1])["ticket.create"].proposed == "deny"
+
+
+def test_a_loss_that_shows_only_later_is_in_the_comparison_before_the_first_roles() -> None:
+    """An agent that is no member keeps only Viewer. Off, or in an archived project, it would miss
+    its work the day it comes back."""
+    team = project(standing(AGENT))
+    asleep = replace(team, standings=(replace(standing(AGENT), enabled=False),))
+    lost = {
+        r.id
+        for r in preview("unseeded", (team,), owner_id=None)[0].principals[0].actions
+        if r.delta == "loss"
+    }
+    assert "ticket.create" in lost
+    for one in (asleep, replace(team, archived=True)):
+        (view,) = preview("unseeded", (one,), owner_id=None)[0].principals
+        assert {r.id for r in view.actions if r.delta == "loss"} == lost
 
 
 def test_missing_or_inconsistent_facts_are_reported_instead_of_guessing_access() -> None:
@@ -243,7 +262,7 @@ def test_missing_or_inconsistent_facts_are_reported_instead_of_guessing_access()
 
 
 @pytest.mark.parametrize("right", [True, False])
-def test_agent_retention_preserves_existing_work_only_with_its_conditions(right: bool) -> None:
+def test_the_mapping_preserves_existing_work_only_with_its_conditions(right: bool) -> None:
     team = replace(
         project(
             standing(replace(AGENT, id="designated"), right=right),
@@ -264,9 +283,7 @@ def test_agent_retention_preserves_existing_work_only_with_its_conditions(right:
         if new.principal_id == "outside":
             assert new == old and after["ticket.create"].delta == "loss"
             continue
-        assert new.retained_actions == tuple(
-            r.id for r in old.actions if not r.planned and r.delta == "loss"
-        )
+        assert not new.retained_actions and rows(old) == after  # nothing is left to retain
         assert all(r.delta == "same" for r in after.values() if not r.planned)
         assert after["ticket.reopen"].proposed == "conditional"
         assert after["move:done>review:rejected:omitted:same"].proposed == "deny"
@@ -305,7 +322,7 @@ def test_an_external_member_cannot_propose_an_automation() -> None:
     assert "automation.propose" not in worker.retained_actions
 
 
-def test_installation_lead_preserves_raw_right_without_substituting_it_for_delegation() -> None:
+def test_a_right_to_administer_gives_the_installation_lead_nothing() -> None:
     lead = replace(AGENT, operator=True)
     without = replace(standing(lead), installation_lead=True)
     with_right = replace(without, admin_right=True)
@@ -318,8 +335,8 @@ def test_installation_lead_preserves_raw_right_without_substituting_it_for_deleg
     assert first.proposed == second.proposed
     assert "project_admin" not in {g.role for g in second.proposed}
     assert rows(first)["project.configure"] == rows(second)["project.configure"]
-    assert rows(second)["project.configure"].current == "conditional"
-    assert "project.configure" not in second.retained_actions
+    # Its ordinary key is always refused (tried in `test_mapping_keeps_work.py`): nothing to lose.
+    assert rows(second)["project.configure"].current == "deny"
 
 
 def test_standing_and_explicit_grants_remain_local_to_each_project_and_snapshot() -> None:
@@ -332,7 +349,7 @@ def test_standing_and_explicit_grants_remain_local_to_each_project_and_snapshot(
     assert {g.principal_id for g in other.proposed} == {"second"}
     assert {g.principal_id for g in member.proposed} == {"worker"}
     assert rows(member)["ticket.create"].proposed == "allow"
-    assert rows(two.principals[0])["ticket.create"].proposed == "deny"
+    assert {g.principal_id for g in two.principals[0].proposed} == {"worker"}
     cleared = replace(alpha, proposal=(Grant("second", "contributor", "admin"),))
     new = preview("unseeded", (cleared,), owner_id=None)[0]
     assert rows(new.principals[0])["ticket.create"].proposed == "allow"

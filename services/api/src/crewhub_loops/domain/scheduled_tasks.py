@@ -750,6 +750,54 @@ def delete_task(
         return view(row, slug)
 
 
+def pause_for_removed_agent(tx: Tx, name: str, *, actor_id: str) -> tuple[list[str], list[str]]:
+    """The removal of an agent, in its transaction: each scheduled task of it that is `on` goes
+    `off`, and its runs say why; a person chooses who takes it over. The names of these tasks, each
+    with its project; and those of the tasks that were not on (off, a draft, a proposal): nothing
+    changes there, but they still name the agent."""
+    waiting = tx.query(
+        "SELECT t.name, p.slug FROM scheduled_tasks t JOIN projects p ON p.id = t.project_id"
+        " WHERE t.agent = ? AND t.state IN ('off', 'draft', 'proposed') AND t.deleted_at IS NULL"
+        " ORDER BY p.slug, t.name",
+        (name,),
+    )
+    paused = []
+    for old in tx.query(
+        "SELECT t.*, p.slug FROM scheduled_tasks t JOIN projects p ON p.id = t.project_id"
+        " WHERE t.agent = ? AND t.state = 'on' AND t.deleted_at IS NULL ORDER BY p.slug, t.name",
+        (name,),
+    ):
+        task_id, now = str(old["id"]), utcnow()
+        tx.execute(
+            "UPDATE scheduled_tasks SET state = 'off', next_run_at = NULL, version = version + 1,"
+            " updated_by = ?, updated_at = ? WHERE id = ?",
+            (actor_id, to_iso(now), task_id),
+        )
+        row = tx.query_one("SELECT * FROM scheduled_tasks WHERE id = ?", (task_id,))
+        assert row is not None
+        slug = str(old["slug"])
+        _revision(tx, task_id, row["version"], actor_id, view(old, slug), view(row, slug))
+        why = f"{name} was removed. Choose who takes this over and switch the task on"
+        _write_slot(tx, row, now, "agent_unknown", why, None, now)
+        audit.record(
+            tx,
+            actor_id=actor_id,
+            action="scheduled_tasks.update",
+            target_id=task_id,
+            evidence={
+                "taskId": task_id,
+                "name": old["name"],
+                "changed": ["state"],
+                "before": {"state": "on"},
+                "after": {"state": "off"},
+                "version": row["version"],
+            },
+            outcome="updated",
+        )
+        paused.append(f"{old['name']} ({slug})")
+    return paused, [f"{t['name']} ({t['slug']})" for t in waiting]
+
+
 def put_settings(
     db: Database, bus: Bus | None, *, principal: Principal, slug: str, enabled: bool, version: int
 ) -> dict[str, Any]:

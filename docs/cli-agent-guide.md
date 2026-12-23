@@ -96,7 +96,7 @@ When your project's lead is running and leads other live projects, the owner's c
 | `no_key` | a key file is missing or not 0400 and yours; an admin command without its admin key; a revoked key (only the owner replaces it) |
 | `folder_untrusted` | open the program once in the folder and accept the trust question; nothing was started |
 | `name_taken` | that name already runs in the session: another name, or stop it |
-| `in_use` | `agent remove` was refused; the detail says why (live key, running lane, leads or belongs to a project, has history: disable it instead) |
+| `in_use` | `agent remove` was refused; the detail says why (live key, running lane, leads or belongs to a live project, has history: disable it instead) |
 | `pane_busy` | the pane holds an agent, or the agent did not leave in 30 s, or (`agent stop`) its input box holds text that was never sent: nothing was typed; the sentence says which |
 | `not_your_team` | not allowed: workers need a lead; lead agents need the crewhub lead's admin key; a new agent needs the owner's line |
 | `start_unproven` | no `crewhub me` as itself in 60 s: it stays where it is; look at its pane and decide |

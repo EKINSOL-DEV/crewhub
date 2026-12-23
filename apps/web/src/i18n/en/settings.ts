@@ -160,6 +160,7 @@ const settings: Record<string, string> = {
   "accessRole.planner": "Planner",
   "accessRole.reviewer": "Reviewer",
   "accessRole.lead_agent": "Lead agent",
+  "accessRole.kept_agent_work": "Member agent",
   "accessRole.project_admin": "Project admin",
   "accessRole.intake": "Intake",
   "accessRole.triager": "Triager",

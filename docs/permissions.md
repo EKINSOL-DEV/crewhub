@@ -17,8 +17,8 @@ catalogue entries match the actual guards.
   open-ended family: a core route under `/api/plugins/` (a plugin's secrets) is declared like any other. A core write route that is in none of these **stops the start**, so a new road names its action (or its reason) when it
   is added. A road that only people can reach may map only to actions that every agent kind is refused: the start checks that against the
   write boundary's own classification.
-- **The proposed standard roles** (`auth/permission_roles.py`, ONE file): viewer, contributor, planner, reviewer, lead agent and
-  project admin, and four explicit-only roles that only an explicit grant gives (intake, triager, sensitive reviewer, lead triage).
+- **The proposed standard roles** (`auth/permission_roles.py`, ONE file): viewer, contributor, planner, reviewer, lead agent, kept
+  agent work and project admin, and four explicit-only roles that only an explicit grant gives (intake, triager, sensitive reviewer, lead triage).
   **They are proposed**; nothing enforces them. A role never widens a credential: what a role gives is cut to the caller
   kind's ceiling.
 - Human admins can read the catalogue, routes and proposed roles with `GET /api/permissions/catalogue`.
@@ -29,8 +29,34 @@ catalogue entries match the actual guards.
 From the owner's own same-origin browser session, send `{}` to `POST /api/permissions/preview`
 for the first page. The endpoint requires an enabled, unrestricted owner with admin access.
 It checks ownership again in the same read as the project data. The POST requires the usual
-Origin check. CrewHub stores no report and returns `Cache-Control: no-store`. This operation
-cannot grant roles, edit policy or activate enforcement.
+Origin check. CrewHub stores no report and returns `Cache-Control: no-store`. Between two pages
+the server keeps the newest comparison in memory. It uses that again only while every fact is
+the same. This operation cannot grant roles, edit policy or activate enforcement.
+
+Removing an agent ends its roles in every project, so a new agent with that name starts without
+them. When that cannot be written the agent is still removed, and its name stays taken.
+An account that nobody can use, such as a removed agent, is left out of the comparison. An
+account with both a user and an agent record, or with the record of the other kind, makes the
+comparison unavailable until it is repaired.
+
+A stored role alone allows nothing. `domain/held_roles.py` is the only place that says which roles
+an account may use: the account must be active, and its membership, its place as the lead or its
+own standing must still carry the role. At any doubt it answers with no roles.
+
+Another lead or a changed membership writes the project roles in the same transaction. When the
+roles of a new lead or member cannot be written, the change does not go through; a lead that must
+go at once is disabled. Ending a membership always goes through. A role that an admin gave by hand
+stays while the agent is a member or the lead of the project, or an operator or a router.
+
+The same goes for every other change of what an account is: a new agent or person, an operator, the
+installation lead, a right to administer a project, and an admin role that is given or taken. After a
+fault while access was taken away, an account can be left without roles it should still have: give it
+the membership, the lead or the admin role again.
+
+An action the owner confirmed keeps its own road, and roles do not decide about it. Two things can
+carry one: the installation lead's admin key (`domain/delegations.py`) and the owner's own terminal
+login (`domain/owner_requests.py`), which acts as the owner. Each road checks for itself that the
+action runs once, with the content that was asked, and that the right to do it is still there.
 
 Every response has `catalogueCeilingsOnly: true` and `verified: false`. The comparison
 shows upper bounds on access. The existing guards decide each actual request.
@@ -41,7 +67,9 @@ or on the specific ticket. The comparison does not simulate that check. A report
 can include work the write boundary already prevents.
 
 In the `unseeded` state the preview compares catalogue ceilings with the standard role
-mapping (`basis: mapping`).
+mapping (`basis: mapping`). An account that is off and an archived project then count as if they
+were on: what they would miss on the day they come back shows as a loss now, and the first save of
+project roles refuses it, with the number of accounts per project.
 After seeding it uses stored roles (`basis: stored`). In the `active` state stored roles form
 both sides of the comparison. The preview never attempts an action as the subject or tests
 a separate delegation.
@@ -197,7 +225,8 @@ This is a copy at CL-850 (the `lead` kind is split in two); the live list is the
 - `contributor`: Creates Backlog work, edits permitted fields, comments, works through In Progress and Review. Holds: `attachment.delete`, `card.answer`, `comment.create`, `comment.delete`, `comment.edit_own`, `milestone.members`, `plugin.hello.say_hello`, `project.report_comment_edit`, `project.reports`, `project.reports_change`, `project.reports_export`, `ticket.assign`, `ticket.checklist`, `ticket.create`, `ticket.create_override_rules`, `ticket.edit_text`, `ticket.link`, `ticket.milestone`, `ticket.move_work`, `ticket.park`, `ticket.progress`, `ticket.quick_ask`, `ticket.set_fields`, `ticket.set_wait`, `ticket.subtask`, `ticket.unpark`, `ticket.withdraw_wait`.
 - `planner`: Contributor's work, and schedules, returns work to Backlog, reorders, organises milestones. Holds: `attachment.delete`, `card.answer`, `comment.create`, `comment.delete`, `comment.edit_own`, `milestone.admin`, `milestone.members`, `plugin.hello.say_hello`, `project.report_comment_edit`, `project.reports`, `project.reports_change`, `project.reports_export`, `ticket.assign`, `ticket.checklist`, `ticket.create`, `ticket.create_override_rules`, `ticket.edit_text`, `ticket.link`, `ticket.milestone`, `ticket.move_plan`, `ticket.move_work`, `ticket.park`, `ticket.progress`, `ticket.quick_ask`, `ticket.release_held`, `ticket.reorder`, `ticket.set_fields`, `ticket.set_wait`, `ticket.subtask`, `ticket.unpark`, `ticket.withdraw_wait`.
 - `reviewer`: Closes, rejects, reopens and archives; marks Ready for Deploy; drafts and publishes releases. Holds: `deploy.manage`, `milestone.delete`, `milestone.handoff`, `release.app_note`, `release.delete`, `release.draft`, `release.edit`, `release.publish`, `release.tag`, `ticket.archive`, `ticket.close`, `ticket.create_done`, `ticket.mark_ready`, `ticket.reject`, `ticket.reopen`, `ticket.unarchive`.
-- `lead_agent`: A designated lead agent: asks cards, proposes automations, keeps the lead-only actions. Holds: `automation.propose`, `card.ask`, `card.withdraw`, `project.links`, `release.app_note`, `release.edit`, `release.publish`, `release.tag`, `ticket.mark_ready`, `ticket.unarchive`.
+- `lead_agent`: A designated lead agent: asks cards, proposes automations, keeps the lead-only actions. Holds: `automation.propose`, `card.ask`, `card.withdraw`, `project.links`, `release.app_note`, `release.edit`, `release.publish`, `release.tag`, `ticket.mark_ready`, `ticket.reopen`, `ticket.unarchive`.
+- `kept_agent_work`: What a member agent or a router may do today next to Contributor, kept as it is. Holds: `automation.propose`, `card.ask`, `card.withdraw`, `release.edit`, `release.publish`, `ticket.move_plan`, `ticket.reopen`, `ticket.reorder`.
 - `project_admin`: Project configuration, repositories, labels, features, rules, automations, milestones, membership and lead. Holds: `milestone.admin`, `project.admin_fields`, `project.automations`, `project.configure`, `project.feature_switch`, `project.features`, `project.image`, `project.labels`, `project.lead`, `project.members_add`, `project.members_remove`, `project.repo_admin`, `project.reports_bulk`, `project.repos`, `project.rules`, `ticket.override_rules`.
 
 **Explicit-only roles** (CL-853): no mapping gives them, a human admin included; only an explicit grant in a project does.
@@ -209,7 +238,8 @@ This is a copy at CL-850 (the `lead` kind is split in two); the live list is the
 
 Mapping (proposed; CL-853, the owner's decision Q1: A): a person holds contributor, planner and reviewer in every project, and a person
 added later gets the same; Quick Ask comes with contributor. A designated lead agent or an operator agent holds contributor, planner and
-lead agent; an agent that is a member of the project holds contributor; a router holds contributor in every project; an agent that is not a
+lead agent; an agent that is a member of the project holds contributor and kept agent work, so it loses nothing it may do today; a router
+holds the same two in every project; an agent that is not a
 member of the project, and not its lead, holds viewer. An agent that holds a project-admin right for a project also holds project admin
 there. Planner is stored flattened (contributor's actions plus its own), and the start checks that it includes contributor.
 

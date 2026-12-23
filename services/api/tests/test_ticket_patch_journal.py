@@ -10,14 +10,14 @@ import pytest
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import features, milestone_members, milestones
+from crewhub_loops.domain import features, milestone_members, milestones, release_actions
 from crewhub_loops.domain import write_journal as wj
 from crewhub_loops.domain.labels import AWAITING_DEPLOY_ID as READY
 from crewhub_loops.domain.labels import ticket_label_rows
 from crewhub_loops.domain.ticket_write import change_ticket
 from crewhub_loops.domain.tickets import create_ticket, get_ticket, update_ticket
-from crewhub_loops.domain.tx import Tx
-from test_park_kept_every_writer import history, world
+from crewhub_loops.domain.tx import Tx, write_tx
+from test_park_kept_every_writer import draft_release, history, world
 
 
 @pytest.fixture
@@ -63,7 +63,7 @@ def patch(db: Database, ticket: sqlite3.Row, actor: str = "nick", **changes: Any
     )
 
 
-def test_text_and_priority_share_one_column_group_but_require_both_actions(
+def test_text_and_priority_in_one_edit_require_both_actions(
     db: Database, updates: list[wj.Scope | None]
 ) -> None:
     ticket = create_ticket(db, None, actor_id="nick", project="demo", title="Original")
@@ -71,8 +71,10 @@ def test_text_and_priority_share_one_column_group_but_require_both_actions(
     assert changed["version"] == ticket["version"] + 1
     assert changed["title"] == "Edited" and changed["priority"] == "high"
     actions = ("ticket.edit_text", "ticket.set_fields")
-    assert updates == [expected(ticket, group, *actions) for group in ("text", "bookkeeping")]
-    for scope, group in zip(tuple(updates), ("text", "bookkeeping"), strict=True):
+    assert updates == [
+        expected(ticket, group, *actions) for group in ("text fields", "bookkeeping")
+    ]
+    for scope, group in zip(tuple(updates), ("text,fields", "bookkeeping"), strict=True):
         assert scope is not None
         for action in actions:
             assert not wj._covered(
@@ -94,8 +96,65 @@ def test_only_changed_fields_count_and_an_identical_patch_writes_nothing(
     again = patch(db, changed, title="Same", priority="high")
     assert again["version"] == ticket["version"] + 1
     assert updates == [
-        expected(ticket, group, "ticket.set_fields") for group in ("text", "bookkeeping")
+        expected(ticket, group, "ticket.set_fields") for group in ("fields", "bookkeeping")
     ]
+
+
+FIVE = {
+    "title": "T",
+    "body_json": "{}",
+    "body_text": "B",
+    "kind": "bug",
+    "grill": 1,
+    "priority": "high",
+}
+TEXT, FIELDS = {"title", "body_json", "body_text"}, {"kind", "grill", "priority"}
+
+
+@pytest.mark.parametrize(
+    ("edit", "may"),
+    [
+        ("release", TEXT),
+        ({"title": "Edited"}, TEXT),
+        ({"priority": "high"}, FIELDS),
+        ({"title": "Edited", "priority": "high"}, TEXT | FIELDS),
+    ],
+    ids=["release.edit", "ticket.edit_text", "ticket.set_fields", "both"],
+)
+def test_each_action_covers_its_own_fields_and_not_one_more(
+    db: Database, updates: list[wj.Scope | None], edit: Any, may: set[str]
+) -> None:
+    """The approval of the real edit, with a planted writer inside it: it writes what the action
+    may, or that and one field too many."""
+    if edit == "release":
+        made, ticket_id = draft_release(db)
+        updates.clear()
+        release_actions.patch_release(
+            db, None, made["id"], actor_id="nick", is_admin=True, revision=made["revision"],
+            title="Edited",
+        )  # fmt: skip
+    else:
+        ticket_id = create_ticket(db, None, actor_id="nick", project="demo", title="First")["id"]
+        patch(db, get_ticket(db, ticket_id), **edit)
+    scope = updates[0]
+    assert scope is not None
+    wj.sandbox(db)  # The planted writer is on purpose.
+    for extra in (set(), *({name} for name in FIVE.keys() - may)):
+        columns = sorted(may | extra)
+        with write_tx(db) as tx:
+            tx.execute(
+                "UPDATE tickets SET title='Old', body_json='[]', body_text='', kind='task',"
+                " grill=0, priority='low' WHERE id=?",
+                (ticket_id,),
+            )
+        updates.clear()
+        with write_tx(db) as tx, wj.authorize(tx, scope.actions, scope.footprint):
+            tx.execute(
+                f"UPDATE tickets SET {', '.join(f'{name}=?' for name in columns)} WHERE id=?",
+                (*(FIVE[name] for name in columns), ticket_id),
+            )
+        assert updates == [None if extra else scope], extra
+    wj.sandbox_take()  # leave nothing of it for a later test
 
 
 @pytest.mark.parametrize(

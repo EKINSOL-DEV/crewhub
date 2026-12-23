@@ -563,6 +563,8 @@ def apply_project_update(
     marks_seed = bool(release)
     if not sets and not marks_seed:
         return False
+    from crewhub_loops.domain import restriction  # it reaches this module again
+
     now = now_iso()
     assignments = [f"{col} = ?" for col in sets]
     params: list[Any] = [dumps(v) if isinstance(v, list) else v for v in sets.values()]
@@ -576,10 +578,16 @@ def apply_project_update(
             # other edits leave it
             assignments.append("folders_revision = revision + 1")
     params += [now, slug]
+    who, pid = actor_id or "system", str(row["id"])
+    if "lead_id" in sets:
+        restriction.roles_settled(tx, str(sets["lead_id"]), pid, actor_id=who)
     tx.execute(
         f"UPDATE projects SET {', '.join(assignments)}, updated_at = ? WHERE slug = ?",  # noqa: S608
         tuple(params),
     )
+    if "lead_id" in sets:
+        restriction.roles_given(tx, str(sets["lead_id"]), pid, actor_id=who)
+        restriction.roles_taken(tx, str(old["lead_id"]), pid, actor_id=who)
     report_lines = 0
     if "lead_id" in sets:  # CL-502: the old lead's lines of a person's comments on reports move
         from crewhub_loops.domain.membership_handoff import hand_lead_report_comments

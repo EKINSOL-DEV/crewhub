@@ -1209,6 +1209,49 @@ def delete_automation(
         return view(row, slug)
 
 
+def pause_for_removed_agent(tx: Tx, name: str, *, actor_id: str) -> tuple[list[str], list[str]]:
+    """The removal of an agent, in its transaction (CL-952): each automation that names it and is
+    `on` goes `off`; a person chooses who takes it over. The names of these automations, each with
+    its project; and those of the ones that were not on: nothing changes there, but they still name
+    the agent."""
+    found = tx.query(
+        "SELECT a.*, p.slug FROM automations a JOIN projects p ON p.id = a.project_id"
+        " WHERE a.deleted_at IS NULL AND a.state <> 'declined'"
+        " AND (EXISTS (SELECT 1 FROM json_each(a.actions_json) x"
+        " WHERE json_extract(x.value, '$.agent') = ?1)"
+        " OR json_extract(a.filters_json, '$.madeBy.id') = ?1"
+        " OR json_extract(a.filters_json, '$.by.id') = ?1) ORDER BY p.slug, a.name",
+        (name,),
+    )
+    paused = []
+    for old in (row for row in found if row["state"] == "on"):
+        automation_id, slug = str(old["id"]), str(old["slug"])
+        tx.execute(
+            "UPDATE automations SET state = 'off', version = version + 1, updated_by = ?,"
+            " updated_at = ? WHERE id = ?",
+            (actor_id, now_iso(), automation_id),
+        )
+        row = _live(tx, str(old["project_id"]), automation_id)
+        _revision(tx, automation_id, row["version"], actor_id, view(old, slug), view(row, slug))
+        audit.record(
+            tx,
+            actor_id=actor_id,
+            action="automations.update",
+            target_id=automation_id,
+            evidence={
+                "automationId": automation_id,
+                "name": old["name"],
+                "changed": ["state"],
+                "before": {"state": "on"},
+                "after": {"state": "off"},
+                "version": row["version"],
+            },
+            outcome="updated",
+        )
+        paused.append(f"{old['name']} ({slug})")
+    return paused, [f"{row['name']} ({row['slug']})" for row in found if row["state"] != "on"]
+
+
 def put_settings(
     db: Database, bus: Bus | None, *, principal: Principal, slug: str, enabled: bool, version: int
 ) -> dict[str, Any]:

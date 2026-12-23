@@ -56,6 +56,7 @@ from crewhub_loops.domain.agents import (
     PROGRAM_DIR_KIND_CHANGE,
     PROGRAM_DIR_NARROW_ROAD,
     check_agent_removable,
+    ending_memberships,
     register_first_key_in_tx,
     remove_agent_in_tx,
     resolve_account,
@@ -487,6 +488,11 @@ def _agent_stale(tx: Tx, request: sqlite3.Row) -> bool:
         (str(p["id"]), int(p["revision"])) for p in _led_live_projects(tx, request["target"])
     ] != [(a["id"], a["revision"]) for a in expect["archive"]]:
         return True  # CL-550: a live project it leads was added, archived or changed: void
+    # Only a removal's card: it names where a membership ends (one that does not, names none)
+    if "archive" in expect and ending_memberships(tx, request["target"]) != expect.get(
+        "memberships", []
+    ):
+        return True
     if "liveKeys" in expect:
         counted = tx.query_one(
             "SELECT COUNT(*) AS n FROM agent_keys WHERE agent_id = ? AND revoked_at IS NULL",
@@ -638,8 +644,9 @@ def _agent_remove_prepare(
     _need_plain(tx, wanted.name)
     lane = _lane(tx, wanted.name)
     led = _led_live_projects(tx, wanted.name)
+    memberships = ending_memberships(tx, wanted.name)
     # CL-539: every refusal of the removal is said NOW, before the card exists and before any click
-    # (a running agent, a project it leads or belongs to, a protected one, one with history: the
+    # (a running agent, a live project it belongs to, a protected one, one with history: the
     # deletes are tried in a savepoint and rolled back); only the live keys do
     # not refuse: this very confirmation revokes them. Nothing is changed here.
     owner = Principal(id="owner", kind="user", display_name="owner", via="session", role="admin")
@@ -663,6 +670,7 @@ def _agent_remove_prepare(
             {"id": str(p["id"]), "slug": str(p["slug"]), "revision": int(p["revision"])}
             for p in led
         ],  # the plan: a project added or changed since voids the confirm
+        "memberships": memberships,
         "agentStamp": _stamp(tx, wanted.name),
         "laneId": None if lane is None else str(lane["id"]),
         "laneRevision": None if lane is None else int(lane["revision"]),
@@ -688,6 +696,15 @@ def _agent_remove_prepare(
                 f" its history stays) and then removes the agent: {', '.join(slugs)}."
             ]
             if led
+            else []
+        )
+        + (
+            [
+                f"Its membership of the project{'' if len(memberships) == 1 else 's'}"
+                f" {', '.join(memberships)} ends too, and does not come back when a project is"
+                " opened again."
+            ]
+            if memberships
             else []
         )
         + [f"{keys} History keeps it from going."],
@@ -925,14 +942,8 @@ def view(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def _sweep(tx: Tx) -> None:
-    """Close what lapsed, and say so: one `owner_request.expired` audit row per request."""
-    lapsed = tx.query(
-        "SELECT id, login_id, user_id, operation FROM owner_requests"
-        " WHERE state IN ('pending', 'approved') AND expires_at <= ?",
-        (now_iso(),),
-    )
-    for row in lapsed:
+def _expire(tx: Tx, rows: list[sqlite3.Row]) -> None:
+    for row in rows:
         tx.execute(
             "UPDATE owner_requests SET state = 'expired' WHERE id = ?"
             " AND state IN ('pending', 'approved')",
@@ -944,6 +955,33 @@ def _sweep(tx: Tx) -> None:
             evidence={"requestId": row["id"], "loginId": row["login_id"],
                       "operation": row["operation"]},
         )  # fmt: skip
+
+
+def lapse_for_removed_agent(tx: Tx, name: str) -> None:
+    """The removal of an agent, in its transaction (CL-938): the open requests of a terminal login
+    about it end, and the owner's page drops the card. Not the request that removes it now, and not
+    `lead.new`: that one makes an agent and waits for none."""
+    running = approval_context.current(tx)
+    rows = tx.query(
+        "SELECT id, login_id, user_id, operation FROM owner_requests"
+        " WHERE state IN ('pending', 'approved') AND id IS NOT ?"
+        " AND ((operation IN ('lead.key', 'lane.set', 'agent.remove') AND target = ?)"
+        " OR (operation = 'project.lead' AND json_extract(payload, '$.leadId') = ?))",
+        (None if running is None else running.request_id, name, name),
+    )
+    _expire(tx, rows)
+    for row in rows:
+        _announce(tx, str(row["user_id"]), str(row["id"]), "expired")
+
+
+def _sweep(tx: Tx) -> None:
+    """Close what lapsed, and say so: one `owner_request.expired` audit row per request."""
+    lapsed = tx.query(
+        "SELECT id, login_id, user_id, operation FROM owner_requests"
+        " WHERE state IN ('pending', 'approved') AND expires_at <= ?",
+        (now_iso(),),
+    )
+    _expire(tx, lapsed)
     tx.execute(
         "UPDATE owner_requests SET pane_state = 'void' WHERE pane_state = 'open'"
         " AND pane_expires_at <= ?",

@@ -45,17 +45,20 @@ def _confirmed_mapping(
         raise ApiError("conflict", "This access comparison is unavailable") from None
     if expected_version != comparison_version(report, None, owner_id=caller.id):
         raise ApiError("stale", "Project access changed. Start the preview again.")
-    checked: set[int] = set()
+    same: dict[int, bool] = {}
+    changed = disabled = archived = 0
     for project in report.projects:
         for person in project.comparison.principals:
             # Include conditional and author-only losses. Planned Intake actions have no route.
             # The comparison shares immutable tuples for identical standings.
-            for rows in (person.actions, person.transitions):
-                if id(rows) in checked:
-                    continue
-                if any(not row.planned and row.delta != "same" for row in rows):
-                    raise ApiError("conflict", "The mapping would change existing project access")
-                checked.add(id(rows))
+            both = (person.actions, person.transitions)
+            for rows in both:
+                if id(rows) not in same:
+                    same[id(rows)] = all(row.planned or row.delta == "same" for row in rows)
+            if not all(same[id(rows)] for rows in both):
+                changed += 1
+                disabled += not person.enabled
+                archived += project.comparison.archived
             source = "standard" if person.kinds == ("member",) else "legacy"
             for grant in person.proposed:
                 if (
@@ -64,6 +67,14 @@ def _confirmed_mapping(
                     or grant.source != source
                 ):
                     raise ApiError("conflict", "Unexpected role in the standard mapping")
+    if changed:
+        # Each number counts accounts per project. The last two are not at work now: they would
+        # miss it on the day the account or the project comes back.
+        raise ApiError(
+            "conflict",
+            "The mapping would change existing project access",
+            {"changed": changed, "disabled": disabled, "archivedProject": archived},
+        )
     return report
 
 
@@ -120,8 +131,10 @@ def _first_revision(
 
 
 def new_project(tx: Tx, project_id: str, *, actor_id: str, saved: str) -> None:
-    """Record the ordinary mapping in the creating transaction only while dormant."""
-    if project_access.access_state(tx) != "seeded":
+    """Record the ordinary mapping in the creating transaction, once the installation is seeded.
+    Also with the rules on: without a first revision nobody but an admin could work in the project,
+    and nothing can add one later."""
+    if not project_access.writes_access_rows(tx):
         return
     try:
         grants = project_access_standing.new_project_grants(tx, project_id)

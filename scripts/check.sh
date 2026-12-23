@@ -433,6 +433,8 @@ case $mods_rc in
 esac
 
 run "write road: GOVERNED_TABLES, WRITE_INVENTORY and their bites (scripts/check_write_inventory.py)" bash -c "cd $API && $UV run python ../../scripts/check_write_inventory.py"
+run "role readers: only the listed places read the project roles (scripts/check_role_readers.py)" python3 scripts/check_role_readers.py
+run "standing writers: every place that changes a lead, a member or an account's standing is listed (scripts/check_standing_writers.py)" python3 scripts/check_standing_writers.py
 run "write sites: every governed write site is reached by the API test run (scripts/check_write_sites.py, CL-853 B2b)" bash -c "cd $API && $UV run python ../../scripts/check_write_sites.py \"\$TMPDIR/write-sites-seen.json\""
 run "write baselines only shrink: no added line against the merge base of origin/develop (scripts/check_baseline_growth.py, CL-853 B1)" python3 scripts/check_baseline_growth.py
 run "migration review: inventory and classifier cases" python3 -m unittest discover -s scripts -p test_check_migrations.py

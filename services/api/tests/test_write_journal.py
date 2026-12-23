@@ -4,6 +4,7 @@ opens its scope is covered. In memory, the real domain functions."""
 
 import logging
 import sqlite3
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -91,7 +92,7 @@ def test_off_says_so_once_in_the_log(
     ]
 
 
-def test_a_write_outside_a_scope_is_logged_once_per_table_with_no_row_values(
+def test_a_write_outside_a_scope_is_logged_once_with_no_row_values(
     caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, strict_on: None
 ) -> None:
     db, _ = world()
@@ -104,9 +105,52 @@ def test_a_write_outside_a_scope_is_logged_once_per_table_with_no_row_values(
     lines = [r.getMessage() for r in caplog.records]
     assert lines == [
         "write journal: a write the permission table has no row for (ticket creation)",
-        "write journal: table tickets, insert: 1 row(s) outside an authorized scope",
+        "write journal: table tickets, insert, group all, action none:"
+        " 1 row(s) outside an authorized scope",
     ]
     assert wj.counts()[("tickets", "insert", "uncovered")] == 2
+
+
+def test_the_log_names_each_new_group_and_action_once_and_no_value(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    db, _ = world()
+    ticket = str(create_ticket(db, None, actor_id="nick", project="demo", title="First")["id"])
+    wj.sandbox(db)  # Every write below but the first is outside its approval on purpose.
+    wj.reset_process_state()
+    own = (wj.Entry("tickets", "update", ticket, columns=frozenset({"text"})),)
+
+    def write(action: str | None, column: str, value: str) -> None:
+        actions, mine = ((), True) if action == "own" else ((action,), False)
+        with write_tx(db) as tx:
+            with wj.authorize(tx, actions, own, own_state=mine) if action else nullcontext():
+                tx.execute(f"UPDATE tickets SET {column} = ? WHERE id = ?", (value, ticket))
+
+    with caplog.at_level(logging.WARNING, logger=wj.log.name):
+        write("release.edit", "title", "covered")
+        for value in ("high", "low"):  # the second is no new combination
+            write("release.edit", "priority", value)
+        write("ticket.edit_text", "priority", "high")
+        write(None, "priority", "low")
+        write(None, "title", "secret title")
+        write("secret name", "priority", "high")
+        write("send_to", "priority", "low")  # an automation
+        write("own", "priority", "high")
+    line = "write journal: table tickets, update, group {}, action {}: 1 row(s) outside an"
+    assert [r.getMessage() for r in caplog.records] == [
+        line.format(group, action) + " authorized scope"
+        for group, action in (
+            ("fields", "release.edit"),
+            ("fields", "ticket.edit_text"),
+            ("fields", "none"),
+            ("text", "none"),
+            ("fields", "unknown"),
+            ("fields", "send_to"),
+            ("fields", "own"),
+        )
+    ]
+    assert wj.counts()[("tickets", "update", "uncovered")] == 8
+    wj.sandbox_take()  # leave nothing of it for a later test
 
 
 def test_a_move_that_drops_ready_is_covered_by_its_own_footprint() -> None:

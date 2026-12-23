@@ -103,6 +103,9 @@ line, this note and the state file go.
 Like the observer, the write journal only WATCHES. It records which rows of the governed tables (today `tickets` and `ticket_labels`) a write
 changed, and at the end of each write transaction counts the rows that no authorized scope covers. It never refuses a write, and nothing a person
 sees changes. It lives in the connection's TEMP schema, never in the database file.
+The log names each new combination of table, operation, column group and action once per start, never a value, a name or an id:
+`write journal: table tickets, update, group fields, action release.edit: 1 row(s) outside an authorized scope`.
+The action `none` is a write without any approval, `own` the caller's own row, `unknown` a word that is in none of our lists.
 
 **Edit history.** Ticket descriptions, reports, project types and ticket templates keep
 the version replaced by an edit. Automations and scheduled tasks record before and after

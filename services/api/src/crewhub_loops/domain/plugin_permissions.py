@@ -15,11 +15,11 @@ from typing import TYPE_CHECKING
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
 from crewhub_loops.auth import permission_catalogue as catalogue
-from crewhub_loops.auth import permission_check, permission_roles
+from crewhub_loops.auth import permission_check
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.common import STATUSES, Status
 from crewhub_loops.contracts.plugins import Channel
-from crewhub_loops.domain import agent_access, feature_enablement, project_access
+from crewhub_loops.domain import agent_access, feature_enablement, held_roles, project_access
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.projects import require_active_project
 from crewhub_loops.domain.tx import Tx, write_tx
@@ -331,12 +331,9 @@ def _authorize(tx: Tx, actor: Principal, project_id: str, action: str) -> None:
     )
     if row is None or row["role"] != actor.role or project_access.access_state(tx) != "active":
         raise ApiError("forbidden", "Current project access is required")
-    held = {
-        grant.role
-        for grant in project_access.live_roles(tx, project_id)
-        if grant.principal_id == actor.id
-    }
-    roles = tuple(role for role in permission_roles.ROLES if role.id in held)
+    # Only people pass here, so the kinds need no project. A later check for agents must take the
+    # kinds (is it the lead HERE?) and the roles from the same reading in `held_roles`.
+    roles = held_roles.held_roles(tx, actor.id, project_id)
     decision = permission_check.decide_by_roles(
         action, permission_check.caller_kinds(actor), lambda _: roles
     )

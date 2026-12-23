@@ -6,6 +6,7 @@ from unittest.mock import patch
 import pytest
 
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth import permission_roles as roles
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import audit, restriction
 from crewhub_loops.domain import project_access as access
@@ -111,6 +112,27 @@ def test_conversion_ends_intake_and_grants_only_the_previewed_role(requester: Da
     for project in ("pr_1", "pr_2"):
         revision = access.revisions(requester, project)[-1]
         assert (revision.plan_kind, revision.operation_id) == ("conversion", result["operationId"])
+
+
+def test_which_roles_a_person_can_get_after_a_restriction_is_written_out(
+    requester: Database,
+) -> None:
+    """Red after a new role? Somebody decides first whether a person may get it here."""
+    may = {"viewer", "contributor", "planner", "reviewer", "project_admin"}
+    may_not = {
+        "lead_agent", "kept_agent_work", "intake", "triager", "sensitive_reviewer", "lead_triage",
+    }  # fmt: skip
+    assert {role.id for role in roles.ROLES} == may | may_not
+    _seed(requester)
+    accepted = set()
+    for role in roles.ROLES:
+        try:
+            _preview(requester, (restriction.Grant("beta", role.id),))
+        except ApiError as refused:
+            assert refused.code == "validation_error"
+        else:
+            accepted.add(role.id)
+    assert accepted == may
 
 
 def test_a_revision_change_invalidates_confirmation(requester: Database) -> None:

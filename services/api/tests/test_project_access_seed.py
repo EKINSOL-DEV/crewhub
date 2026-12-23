@@ -11,14 +11,18 @@ import pytest
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
+from crewhub_loops.auth.agents import AgentKeys
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.events import ProjectAccessRevisedPayload
 from crewhub_loops.contracts.permission_preview import PermissionPreviewRequest
 from crewhub_loops.db.connection import Database, WriteDropped, commit_guard
+from crewhub_loops.domain import agents, projects, restriction, setup_lead
 from crewhub_loops.domain import project_access as access
-from crewhub_loops.domain import projects, restriction, setup_lead
+from crewhub_loops.domain.agent_admin import create_agent_rows
+from crewhub_loops.domain.held_roles import held_roles
 from crewhub_loops.domain.permission_preview import preview_page
 from crewhub_loops.domain.project_access_seed import seed
+from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.seed import config_loader, importer
 from crewhub_loops.settings import Settings
 
@@ -111,11 +115,18 @@ def test_seed_writes_each_projects_exact_mapping_and_shared_history_once(app: Ap
 
 
 def test_a_conditional_agent_loss_on_a_later_page_blocks_the_whole_seed(app: AppState) -> None:
+    with app.db.write() as conn:  # not a member: what its roles must be is not decided yet
+        conn.execute(
+            "INSERT INTO principals (id,kind,display_name,created_at) VALUES ('out','agent','x','t')"
+        )
+        conn.execute(
+            "INSERT INTO agents (principal_id,herdr_session,role) VALUES ('out','s','lead')"
+        )
     page = preview_page(app, OWNER, PermissionPreviewRequest(limit=1))
     assert not page.items[0].changes and page.next_offset == 1
-    retained = preview_page(app, OWNER, PermissionPreviewRequest(retain_agent_work=True))
-    reopen = next(r for r in retained.items[1].changes if r.id == "ticket.reopen")
-    assert reopen.conditional and reopen.delta == "loss" and reopen.remaining_delta == "same"
+    last = preview_page(app, OWNER, PermissionPreviewRequest()).items[2]
+    reopen = next(r for r in last.changes if r.id == "ticket.reopen")
+    assert reopen.conditional and reopen.delta == "loss"
     with pytest.raises(ApiError, match="would change") as blocked:
         seed(app, OWNER, expected_version=page.version)
     assert blocked.value.status == 409
@@ -276,6 +287,16 @@ def _seed_empty(app: AppState) -> str:
     return seed(app, OWNER, expected_version=version)
 
 
+def _switch(db: Database, state: str) -> None:
+    if state == "active":
+        with db.write() as conn:
+            conn.execute(
+                "INSERT INTO global_features(key,value,updated_at,updated_by)"
+                " VALUES ('roles_enforced','true','t','ada')"
+            )
+    assert access.access_state(db) == state
+
+
 def _create(app: AppState) -> str:
     project = projects.create_project(
         app.db,
@@ -305,15 +326,19 @@ def _direct_revision_event(db: Database, pid: str, first: access.Revision) -> No
     assert ProjectAccessRevisedPayload.model_validate(payload).dump() == payload
 
 
-def test_creation_after_an_empty_seed_preserves_preview_and_conversion(app: AppState) -> None:
+@pytest.mark.parametrize("state", ["seeded", "active"])
+def test_creation_after_an_empty_seed_preserves_preview_and_conversion(
+    app: AppState, state: str
+) -> None:
     operation = _seed_empty(app)
     db = app.db
+    _switch(db, state)
     pid = _create(app)
     page = preview_page(app, OWNER, PermissionPreviewRequest())
-    assert (page.state, page.basis, page.verified) == ("seeded", "stored", False)
+    assert (page.state, page.basis, page.verified) == (state, "stored", False)
     lead = next(i for i in page.items if i.principal_id == "leader")
     assert lead.project == "beta"
-    assert any(r.id == "ticket.reopen" and r.delta == "loss" for r in lead.changes)
+    assert not lead.changes
     (first,) = access.revisions(db, pid)
     assert (first.revision, first.plan_kind, first.saved_by) == (1, "new_project", OWNER.id)
     assert first.operation_id != operation
@@ -338,6 +363,7 @@ def test_creation_after_an_empty_seed_preserves_preview_and_conversion(app: AppS
     }
 
 
+@pytest.mark.parametrize("state", ["seeded", "active"])
 @pytest.mark.parametrize(
     ("table", "condition"),
     [
@@ -347,10 +373,11 @@ def test_creation_after_an_empty_seed_preserves_preview_and_conversion(app: AppS
     ],
 )
 def test_incomplete_access_rolls_back_project_creation(
-    app: AppState, table: str, condition: str
+    app: AppState, table: str, condition: str, state: str
 ) -> None:
     _seed_empty(app)
     db = app.db
+    _switch(db, state)
     before = app.bus.version
     with db.write() as conn:
         conn.execute(
@@ -359,7 +386,7 @@ def test_incomplete_access_rolls_back_project_creation(
         )
     with pytest.raises(ApiError, match="Incomplete"):
         _create(app)
-    assert app.bus.version == before and access.access_state(db) == "seeded"
+    assert app.bus.version == before and access.access_state(db) == state
     assert not db.query("SELECT 1 FROM projects")
     assert not db.query("SELECT 1 FROM project_features")
     assert not db.query("SELECT 1 FROM project_access_revisions")
@@ -367,7 +394,211 @@ def test_incomplete_access_rolls_back_project_creation(
     assert not db.query("SELECT 1 FROM events")
 
 
-def test_unseeded_creation_writes_only_the_normal_project_event(app: AppState) -> None:
+def _two_led_by_temp(app: AppState) -> list[str]:
+    """`temp` leads two projects and loses them again: one to `leader`, one to the archive."""
+    _seed_empty(app)
+    with write_tx(app.db, app.bus) as tx:
+        create_agent_rows(tx, actor_id="ada", name="temp", display_name="T", herdr_session="s")
+    found = []
+    for slug, key in (("beta", "BE"), ("gamma", "GA")):
+        project = projects.create_project(
+            app.db, slug=slug, key=key, name=slug, lead_id="temp", actor_id="ada", strict_lead=True
+        )
+        found.append(str(project["id"]))
+        assert _held(app.db, found[-1]) == {"contributor", "planner", "lead_agent"}
+    with app.db.write() as conn:
+        conn.execute("UPDATE projects SET lead_id='leader' WHERE slug='beta'")
+        conn.execute("UPDATE projects SET archived_at='t', archived_by='ada' WHERE slug='gamma'")
+    return found
+
+
+def _held(db: Database, pid: str) -> set[str]:
+    return {r.role for r in access.live_roles(db, pid) if r.principal_id == "temp"}
+
+
+@pytest.mark.parametrize("state", ["seeded", "active"])
+def test_a_removed_agents_roles_never_reach_a_new_agent_with_its_name(
+    app: AppState, state: str
+) -> None:
+    db = app.db
+    found = _two_led_by_temp(app)
+    if state == "active":
+        with db.write() as conn:
+            conn.execute(
+                "INSERT INTO global_features(key,value,updated_at,updated_by)"
+                " VALUES ('roles_enforced','true','t','ada')"
+            )
+    others = [[r for r in access.live_roles(db, pid) if r.principal_id != "temp"] for pid in found]
+    agents.remove_agent(db, app.bus, actor=OWNER, name="temp")
+    for pid, rest in zip(found, others, strict=True):
+        assert access.live_roles(db, pid) == rest
+        first, last = access.revisions(db, pid)
+        assert (last.plan_kind, last.saved_by) == ("compat", "ada")
+    assert len({access.revisions(db, pid)[1].operation_id for pid in found}) == 1
+    # The archived project keeps the name, so only a free name can be made again.
+    with db.write() as conn:
+        conn.execute("UPDATE projects SET lead_id='leader'")
+        conn.execute("DELETE FROM principals WHERE id='temp'")
+    with write_tx(db, app.bus) as tx:
+        create_agent_rows(tx, actor_id="ada", name="temp", display_name="T", herdr_session="s")
+    assert [_held(db, pid) for pid in found] == [{"viewer"}, {"viewer"}]  # as any new agent
+
+
+def test_switched_off_keeps_the_roles_and_removed_ends_them_for_the_next_with_that_name(
+    app: AppState,
+) -> None:
+    db = app.db
+
+    def new_agent() -> None:
+        with write_tx(db, app.bus) as tx:
+            create_agent_rows(tx, actor_id="ada", name="temp", display_name="T", herdr_session="s")
+
+    def member(yes: bool) -> None:
+        agents.set_membership(
+            db, None, "temp", "alpha", member=yes, actor_id="ada", owner_user_id="ada"
+        )
+
+    def by_hand() -> None:
+        with db.write() as conn:
+            conn.execute(
+                "INSERT INTO project_roles SELECT 'pr_1', 'temp', 'project_admin', 'admin',"
+                " max(revision), NULL FROM project_access_revisions WHERE project_id = 'pr_1'"
+            )
+
+    def counts() -> set[str]:
+        with db.reading() as reader:
+            return {role.id for role in held_roles(reader, "temp", "pr_1")}
+
+    new_agent()
+    member(True)
+    page = preview_page(app, OWNER, PermissionPreviewRequest())
+    seed(app, OWNER, expected_version=page.version)
+    normal = counts()
+    by_hand()
+    before, history = access.live_roles(db, "pr_1"), access.revisions(db, "pr_1")
+    assert counts() == normal | {"project_admin"}
+
+    keys = AgentKeys(db)
+    assert keys.update_agent("temp", disabled=True, herdr_session=None)
+    assert counts() == set()  # off: they do not count, and they are all still there
+    assert (access.live_roles(db, "pr_1"), access.revisions(db, "pr_1")) == (before, history)
+    assert keys.update_agent("temp", disabled=False, herdr_session=None)
+    assert counts() == normal | {"project_admin"}
+
+    member(False)  # a member cannot be removed
+    if "project_admin" not in _held(db, "pr_1"):
+        by_hand()  # the worst case: such a row is still live when the agent goes
+    assert "principal" in agents.remove_agent(db, app.bus, actor=OWNER, name="temp")["removed"]
+    assert _held(db, "pr_1") == set()
+    assert access.revisions(db, "pr_1")[-1].note == "The agent was removed"
+    new_agent()
+    member(True)
+    assert _held(db, "pr_1") == counts() == normal  # as any new member
+
+
+def test_roles_that_cannot_be_ended_never_stop_a_removal_and_keep_the_name_taken(
+    app: AppState,
+) -> None:
+    db = app.db
+    found = _two_led_by_temp(app)
+    with db.write() as conn:  # the event is the last write of a revision: half of it must go too
+        conn.execute(
+            "CREATE TRIGGER no_event BEFORE INSERT ON events WHEN NEW.type ="
+            f" 'project-access.revised' AND NEW.project_id = '{found[0]}'"
+            " BEGIN SELECT RAISE(ABORT, 'full'); END"
+        )
+        conn.execute("UPDATE projects SET lead_id='leader'")  # nothing points at the name
+    done = agents.remove_agent(db, app.bus, actor=OWNER, name="temp")
+    assert done["removed"] == ["agent"]
+    assert db.query_one("SELECT 1 FROM agents WHERE principal_id='temp'") is None
+    assert [len(access.revisions(db, pid)) for pid in found] == [1, 2]
+    assert [len(_held(db, pid)) for pid in found] == [3, 0]
+    with pytest.raises(ApiError, match="already exists"), write_tx(db, app.bus) as tx:
+        create_agent_rows(tx, actor_id="ada", name="temp", display_name="T", herdr_session="s")
+    page = preview_page(app, OWNER, PermissionPreviewRequest())
+    assert "temp" not in {i.principal_id for i in page.items}
+
+
+def test_a_role_that_only_seems_ended_keeps_the_name_taken(app: AppState) -> None:
+    db = app.db
+    found = _two_led_by_temp(app)
+    with db.write() as conn:
+        conn.execute(
+            "CREATE TRIGGER skipped BEFORE UPDATE ON project_roles WHEN OLD.role = 'planner'"
+            " BEGIN SELECT RAISE(IGNORE); END"
+        )
+        conn.execute("UPDATE projects SET lead_id='leader'")
+    assert agents.remove_agent(db, app.bus, actor=OWNER, name="temp")["removed"] == ["agent"]
+    assert [_held(db, pid) for pid in found] == [{"planner"}, {"planner"}]
+
+
+def test_a_removal_is_whole_or_nothing_when_sqlite_ends_the_transaction(app: AppState) -> None:
+    db = app.db
+    found = _two_led_by_temp(app)
+    with db.write() as conn:  # as at a full disk
+        conn.execute(
+            "CREATE TRIGGER full_disk BEFORE INSERT ON project_access_revisions"
+            " BEGIN SELECT RAISE(ROLLBACK, 'full'); END"
+        )
+    with pytest.raises(sqlite3.Error):
+        agents.remove_agent(db, app.bus, actor=OWNER, name="temp")
+    assert db.query_one("SELECT 1 FROM agents WHERE principal_id='temp'") is not None
+    assert [len(_held(db, pid)) for pid in found] == [3, 3]
+    assert not db.query("SELECT 1 FROM audit_entries WHERE action='agents.remove'")
+
+
+def test_other_principals_never_block_a_new_project_or_the_preview_after_a_seed(
+    app: AppState,
+) -> None:
+    db = app.db
+    with db.write() as conn:
+        for name in ("gone", "both"):
+            conn.execute(
+                "INSERT INTO principals (id,kind,display_name,created_at) VALUES (?,'agent','x','t')",
+                (name,),
+            )
+            conn.execute(
+                "INSERT INTO agents (principal_id,herdr_session,role) VALUES (?,?,'lead')",
+                (name, name),
+            )
+    _seed_empty(app)
+    pid = _create(app)
+    assert any(r.principal_id == "gone" for r in access.live_roles(db, pid))
+    with write_tx(db, app.bus) as tx:
+        removed, _keys = agents._delete_agent_rows(tx, "gone", None)
+    assert "principal" in removed
+    page = preview_page(app, OWNER, PermissionPreviewRequest())
+    assert {i.principal_id for i in page.items} == {"ada", "both", "leader", "pat", "requester"}
+    # Somebody with two records gets no role, and only the owner's comparison waits for a repair.
+    with db.write() as conn:
+        conn.execute(
+            "INSERT INTO users (principal_id,role,updated_at) VALUES ('both','member','t')"
+        )
+    second = projects.create_project(
+        db,
+        bus=app.bus,
+        slug="gamma",
+        key="GA",
+        name="Gamma",
+        lead_id="leader",
+        actor_id=OWNER.id,
+        strict_lead=True,
+    )
+    assert set(access.live_roles(db, str(second["id"]))) == _initial_roles("leader")
+    with pytest.raises(ApiError, match="unavailable"):
+        preview_page(app, OWNER, PermissionPreviewRequest())
+
+
+@pytest.mark.parametrize("switch", [False, True])
+def test_unseeded_creation_writes_only_the_normal_project_event(
+    app: AppState, switch: bool
+) -> None:
+    if switch:  # without a seed the switch alone means nothing
+        with app.db.write() as conn:
+            conn.execute(
+                "INSERT INTO global_features(key,value,updated_at,updated_by)"
+                " VALUES ('roles_enforced','true','t','ada')"
+            )
     pid = _create(app)
     assert not access.revisions(app.db, pid) and not access.live_roles(app.db, pid)
     (event,) = app.db.query("SELECT type FROM events")
@@ -403,6 +634,7 @@ def test_import_maps_only_current_project_facts_and_keeps_old_history(app: AppSt
         conn.execute(
             "INSERT INTO agent_rights VALUES ('g','global',NULL,'project_admin','ada','t',NULL,NULL)"
         )
+        conn.execute("INSERT INTO agent_projects SELECT 'global', id, 'ada', 't' FROM projects")
     version = preview_page(app, OWNER, PermissionPreviewRequest()).version
     seed(app, OWNER, expected_version=version)
     old = {p: access.live_roles(db, p) for p in ("pr_1", "pr_2")}
@@ -421,8 +653,10 @@ def test_import_maps_only_current_project_facts_and_keeps_old_history(app: AppSt
         access.RoleRow("global", "viewer", "legacy", 1),
         access.RoleRow("global", "project_admin", "legacy", 1),
     }
-    for existing, rows in old.items():
-        assert access.live_roles(db, existing) == rows and len(access.revisions(db, existing)) == 1
+    for existing, rows in old.items():  # only what any new agent gets, in a revision of its own
+        new = access.RoleRow("third", "viewer", "legacy", 2)
+        assert set(access.live_roles(db, existing)) == {*rows, new}
+        assert [r.plan_kind for r in access.revisions(db, existing)] == ["seed", "compat"]
 
 
 def test_missing_role_rolls_back_import_including_its_new_lead(app: AppState) -> None:

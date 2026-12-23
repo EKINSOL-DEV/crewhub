@@ -211,7 +211,8 @@ def create_comment_in_tx(
     # status and the initiating action, even when a summary has a different author.
     actions = (timestamp_action,)
     stamp: tuple[Entry, ...] = ()
-    if tx.write_journal_on:
+    if tx.write_journal_on and timestamp_action in get_args(CommentAction):
+        # An unknown word approves nothing. The same word on both sides would approve itself.
         stamp = (
             Entry(
                 "tickets",

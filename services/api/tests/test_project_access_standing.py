@@ -105,7 +105,10 @@ def test_membership_lead_operator_and_rights_keep_their_own_scope(project_db: Da
         project.slug: {actor.principal_id: actor for actor in project.comparison.principals}
         for project in alternate.projects
     }
-    assert "ticket.reopen" in by_slug["alpha"]["member"].retained_actions
+    assert {g.role for g in by_slug["alpha"]["member"].proposed} == {
+        "contributor",
+        "kept_agent_work",
+    }
     assert not by_slug["beta"]["member"].retained_actions
     assert not by_slug["alpha"]["readonly"].retained_actions
     assert before == project_db.query_one("SELECT total_changes()")
@@ -165,20 +168,39 @@ def test_empty_seeded_policy_and_latest_restrictions_are_not_replaced_by_default
     assert not people["person"].proposed
 
 
-def test_removed_lead_is_history_only_for_archived_projects(project_db: Database) -> None:
+@pytest.mark.parametrize("archived", ["'t'", "NULL"])
+def test_a_removed_lead_stays_out_also_after_a_restore(project_db: Database, archived: str) -> None:
     app = _state(project_db)
     with project_db.write() as conn:
         conn.execute("DELETE FROM agents WHERE principal_id='leader'")
-    with pytest.raises(ValueError, match="Missing agent record"):
-        preview_stored(app, OWNER)
-    with project_db.write() as conn:
-        conn.execute("UPDATE projects SET archived_at='t', archived_by='ada' WHERE id='pr_1'")
+        conn.execute(f"UPDATE projects SET archived_at={archived} WHERE id='pr_1'")
     (old,) = preview_stored(app, OWNER).projects
-    assert old.comparison.archived and old.retired_lead_id == "leader"
-    assert all(p.principal_id != "leader" for p in old.comparison.principals)
+    assert old.comparison.archived is (archived != "NULL") and old.retired_lead_id == "leader"
+    assert [p.principal_id for p in old.comparison.principals] == ["ada"]
 
 
-def test_only_live_roles_contribute_and_a_missing_principal_is_reported(
+def test_only_a_principal_that_can_act_blocks_the_comparison(project_db: Database) -> None:
+    app = _state(project_db)
+    with project_db.write() as conn:
+        conn.executemany(
+            "INSERT INTO principals (id,kind,display_name,created_at) VALUES (?,?,'x','t')",
+            [("nobody", "user"), ("nothing", "agent")],
+        )
+    (project,) = preview_stored(app, OWNER).projects
+    assert [p.principal_id for p in project.comparison.principals] == ["ada", "leader"]
+    # A session needs only a user record and a key only an agent record, whatever the kind says.
+    for record in (
+        "INSERT INTO users (principal_id,role,updated_at) VALUES ('leader','member','t')",
+        "INSERT INTO users (principal_id,role,updated_at) VALUES ('nothing','admin','t')",
+        "INSERT INTO agents (principal_id,herdr_session,role) VALUES ('nobody','s','lead')",
+    ):
+        with pytest.raises(ValueError, match="Conflicting"), project_db.write() as conn:
+            conn.execute(record)
+            preview_stored(app, OWNER)
+    assert preview_stored(app, OWNER).projects == (project,)
+
+
+def test_only_live_roles_of_principals_that_exist_contribute(
     project_db: Database,
 ) -> None:
     app = _state(project_db)
@@ -224,5 +246,4 @@ def test_only_live_roles_contribute_and_a_missing_principal_is_reported(
     ]
     with project_db.write() as conn:
         conn.execute("INSERT INTO project_roles VALUES ('pr_1','absent','viewer','admin',2,NULL)")
-    with pytest.raises(ValueError, match="Missing principal standing"):
-        preview_stored(app, OWNER)
+    assert preview_stored(app, OWNER).projects == (report, archived)

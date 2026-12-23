@@ -50,7 +50,7 @@ class ComparisonReports:
 
 
 @dataclass(frozen=True)
-class _Snapshot:
+class Snapshot:
     state: access.State
     last_restriction_seq: int
     boundary_mode: BoundaryMode
@@ -65,6 +65,12 @@ class _Snapshot:
         )
         return self.describe(comparisons)
 
+    def compare(self) -> ComparisonReports:
+        """Compare ordinary and retained agent work on exactly the same project facts."""
+        # The model rejects seeded or custom policies before either full report is built.
+        retained = self.report(retain_agent_work=True)
+        return ComparisonReports(self.report(retain_agent_work=False), retained)
+
     def describe(self, comparisons: tuple[model.ProjectPreview, ...]) -> Report:
         return Report(
             self.state,
@@ -75,7 +81,11 @@ class _Snapshot:
         )
 
 
-def _subjects(reader: Reader, historical: set[str]) -> tuple[model.Standing, ...]:
+def _subjects(reader: Reader, *, strict: bool) -> tuple[model.Standing, ...]:
+    """A principal without a user and an agent record cannot act: it is left out, so it never
+    blocks the others. A session looks only for a user record and a key only for an agent record,
+    never at the kind. So one with both records, or with the record of the other kind, can act and
+    the owner's comparison refuses it (`strict`). A new project only gives it no role."""
     restricted = set(access.restricted_ids(reader))
     result = []
     for row in reader.query(
@@ -87,21 +97,19 @@ def _subjects(reader: Reader, historical: set[str]) -> tuple[model.Standing, ...
         " WHERE p.kind IN ('user', 'agent') ORDER BY p.id"
     ):
         name = str(row["id"])
-        if row["kind"] == "user":
-            if row["person_role"] is None or row["agent_role"] is not None:
-                raise ValueError("Missing or inconsistent user record")
+        person_record, agent_record = row["person_role"] is not None, row["agent_role"] is not None
+        if not person_record and not agent_record:
+            continue
+        if person_record == agent_record or person_record != (row["kind"] == "user"):
+            if strict:
+                raise ValueError("Conflicting principal records")
+        elif person_record:
             person = Principal(
                 name, "user", "", "session", role=row["person_role"], restricted=name in restricted
             )
             result.append(
                 model.Standing(person, not row["person_disabled"], member=False, admin_right=False)
             )
-        elif row["person_role"] is not None:
-            raise ValueError("Conflicting principal records")
-        elif row["agent_role"] is None:
-            # Agent removal keeps the principal when only archived projects point to it.
-            if name not in historical:
-                raise ValueError("Missing agent record")
         else:
             agent = Principal(
                 name,
@@ -135,22 +143,23 @@ class _Roster:
     rights: set[tuple[str | None, str]]
 
     def standings(self, pid: str) -> tuple[model.Standing, ...]:
+        """Most people have neither a membership nor a right here: `subjects` says so already."""
+        rights = {who for project, who in self.rights if project in (None, pid)}
+        ours = {who for project, who in self.members if project == pid} | rights
         return tuple(
             replace(
                 actor,
                 member=(pid, actor.principal.id) in self.members,
-                admin_right=(pid, actor.principal.id) in self.rights
-                or (None, actor.principal.id) in self.rights,
+                admin_right=actor.principal.id in rights,
             )
+            if actor.principal.id in ours
+            else actor
             for actor in self.subjects
         )
 
 
-def _roster(reader: Reader, projects: list[sqlite3.Row]) -> _Roster:
-    historical = {p["lead_id"] for p in projects if p["archived"]} - {
-        p["lead_id"] for p in projects if not p["archived"]
-    }
-    subjects = _subjects(reader, historical)
+def _roster(reader: Reader, projects: list[sqlite3.Row], *, strict: bool = True) -> _Roster:
+    subjects = _subjects(reader, strict=strict)
     present = {actor.principal.id for actor in subjects}
     members = {
         (r["project_id"], r["agent_id"])
@@ -163,7 +172,8 @@ def _roster(reader: Reader, projects: list[sqlite3.Row]) -> _Roster:
             " AND revoked_at IS NULL"
         )
     }
-    return _Roster(subjects, historical - present, members, rights)
+    # Agent removal keeps the principal of an archived project's lead, also after a restore.
+    return _Roster(subjects, {p["lead_id"] for p in projects} - present, members, rights)
 
 
 def new_project_grants(reader: Reader, project_id: str) -> tuple[model.Grant, ...]:
@@ -172,7 +182,7 @@ def new_project_grants(reader: Reader, project_id: str) -> tuple[model.Grant, ..
     lead = next(
         (p["lead_id"] for p in projects if p["id"] == project_id and not p["archived"]), None
     )
-    people = _roster(reader, projects).standings(project_id)
+    people = _roster(reader, projects, strict=False).standings(project_id)
     if not any(a.principal.id == lead and a.principal.kind == "agent" for a in people):
         raise ValueError("Missing or inconsistent new project lead")
     return tuple(
@@ -197,16 +207,23 @@ def _projects(
     )
     roster = _roster(reader, projects)
     # Same visibility and per-project order as project_access.live_roles, in one read.
+    # Agent removal leaves the live rows of a removed agent: nobody holds them any more.
+    present = {actor.principal.id for actor in roster.subjects}
     live: dict[str, list[access.RoleRow]] = {}
     for row in reader.query(
         "SELECT project_id, principal_id, role, source, from_rev FROM project_roles"
         " WHERE to_rev IS NULL ORDER BY project_id, principal_id, role, source"
     ):
-        live.setdefault(str(row["project_id"]), []).append(
-            access.RoleRow(
-                str(row["principal_id"]), str(row["role"]), str(row["source"]), int(row["from_rev"])
+        rows = live.setdefault(str(row["project_id"]), [])
+        if row["principal_id"] in present:
+            rows.append(
+                access.RoleRow(
+                    str(row["principal_id"]),
+                    str(row["role"]),
+                    str(row["source"]),
+                    int(row["from_rev"]),
+                )
             )
-        )
 
     inputs = []
     details = {}
@@ -239,7 +256,7 @@ def _projects(
     return tuple(inputs), details
 
 
-def owner_snapshot(reader: Reader, caller: Principal, owner: str) -> _Snapshot:
+def owner_snapshot(reader: Reader, caller: Principal, owner: str) -> Snapshot:
     """Verify ownership and collect all inputs on the caller's read or write transaction."""
     if (
         caller.kind != "user"
@@ -262,25 +279,21 @@ def owner_snapshot(reader: Reader, caller: Principal, owner: str) -> _Snapshot:
     if mode not in get_args(BoundaryMode) or revision < 0:
         raise ValueError("Invalid agent write boundary setting")
     projects, details = _projects(reader, state)
-    return _Snapshot(state, seq, cast(BoundaryMode, mode), revision, owner, projects, details)
+    return Snapshot(state, seq, cast(BoundaryMode, mode), revision, owner, projects, details)
 
 
-def _snapshot(app: AppState, caller: Principal) -> _Snapshot:
+def stored_snapshot(app: AppState, caller: Principal) -> Snapshot:
     with app.db.reading() as reader:
         return owner_snapshot(reader, caller, app.settings.owner_user_id)
 
 
 def preview_stored(app: AppState, caller: Principal, *, retain_agent_work: bool = False) -> Report:
     """Compare the snapshot after releasing the read lock."""
-    return _snapshot(app, caller).report(retain_agent_work=retain_agent_work)
+    return stored_snapshot(app, caller).report(retain_agent_work=retain_agent_work)
 
 
 def compare_stored(app: AppState, caller: Principal) -> ComparisonReports:
-    """Compare ordinary and retained agent work on exactly the same project facts."""
-    snapshot = _snapshot(app, caller)
-    # The model rejects seeded or custom policies before either full report is built.
-    retained = snapshot.report(retain_agent_work=True)
-    return ComparisonReports(snapshot.report(retain_agent_work=False), retained)
+    return stored_snapshot(app, caller).compare()
 
 
 def compare_initial_work(app: AppState, caller: Principal) -> ComparisonReports:

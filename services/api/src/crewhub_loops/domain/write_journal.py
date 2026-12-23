@@ -41,6 +41,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from crewhub_loops.auth import permission_catalogue
 from crewhub_loops.auth.write_catalogue import GOVERNED, Governed
 
 if TYPE_CHECKING:
@@ -51,8 +52,12 @@ log = logging.getLogger(__name__)
 ENV = "CHL_WRITE_JOURNAL"
 INSERT, UPDATE, DELETE = "insert", "update", "delete"
 
+# What an automation does to a ticket: no action of the catalogue.
+SYSTEM_VERBS = frozenset({"add_label", "ask", "ask_person", "send_to"})
+_ACTIONS = SYSTEM_VERBS | {action.id for action in permission_catalogue.ACTIONS}
 _lock = threading.Lock()
-_logged: set[str] = set()  # tables already named in the log, this process (tests clear it)
+# (table, operation, groups, actions) already named in the log, this process (tests clear it)
+_logged: set[tuple[str, str, str, str]] = set()
 # Strict test mode (CL-853 B1), switched on ONLY by the test session (`force_strict`, from pytest's
 # own configuration): the product reads no environment variable for it. Three append-only logs the
 # judge reads through its own cursors, so a test that inspects them or an observation reset can
@@ -505,9 +510,20 @@ def _covered(
     return False
 
 
+def _named(cols: str, scope: Scope | None) -> tuple[str, str]:
+    """The column groups and the actions of a write, for the log. Only words of the code's own
+    lists, never a value: an action they do not have is `unknown`, the caller's own row is `own`,
+    and `none` is a write without any approval."""
+    groups = "all" if cols == "*" else cols.strip(",") or "none"
+    if scope is None or not scope.actions:
+        return groups, "own" if scope is not None and scope.own_state else "none"
+    return groups, ",".join(sorted({a if a in _ACTIONS else "unknown" for a in scope.actions}))
+
+
 def observe(tx: Tx) -> None:
-    """Before COMMIT: count the journal rows no scope covers and log each table once; stop the
-    triggers recording. A journal failure is recoverable while the transaction remains open."""
+    """Before COMMIT: count the journal rows no scope covers and log each combination of table,
+    operation, column groups and actions once per process; stop the triggers recording. A journal
+    failure is recoverable while the transaction remains open."""
     if not tx.write_journal_on:
         return
     try:
@@ -518,7 +534,7 @@ def observe(tx: Tx) -> None:
         _active.discard(id(tx.conn))
         if not rows:
             return
-        bad: Counter[tuple[str, str]] = Counter()
+        bad: Counter[tuple[str, str, str, str]] = Counter()
         strict = strict_on()  # once per transaction: the production path pays nothing per row
         with _lock:
             for table, op, obj, key, cols, val, scope_id, seq in rows:
@@ -532,20 +548,20 @@ def observe(tx: Tx) -> None:
                     _counts[(table, op, "covered")] += 1
                 else:
                     _counts[(table, op, "uncovered")] += 1
-                    bad[(table, op)] += 1
+                    bad[(table, op, *_named(cols, scopes.get(scope_id)))] += 1
                     if strict:
                         _row_log(tx).append((table, op, obj, site))
         _run(tx.conn, "DELETE FROM temp.write_journal")
         _run(tx.conn, "DELETE FROM temp.write_scope_open")
-        for (table, op), n in sorted(bad.items()):
+        for combination, n in sorted(bad.items()):
             with _lock:
-                first = table not in _logged
-                _logged.add(table)
+                first = combination not in _logged
+                _logged.add(combination)
             if first:  # not `_say`: a log that raises switches the journal off (the guard below)
                 log.warning(
-                    "write journal: table %s, %s: %d row(s) outside an authorized scope",
-                    table,
-                    op,
+                    "write journal: table %s, %s, group %s, action %s:"
+                    " %d row(s) outside an authorized scope",
+                    *combination,
                     n,
                 )
     except BaseException as exc:  # noqa: BLE001 - observing never breaks the write it watches

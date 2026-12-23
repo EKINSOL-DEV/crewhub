@@ -24,7 +24,7 @@ from crewhub_loops.auth.agents import DIGEST_RE, fingerprint_of
 from crewhub_loops.contracts.models import ModelOut
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import agent_validation as rules
-from crewhub_loops.domain import audit, delegations, inventory, request_ends
+from crewhub_loops.domain import audit, delegations, inventory, request_ends, restriction
 from crewhub_loops.domain import models as model_list
 from crewhub_loops.domain.agent_access import (
     is_human_admin,
@@ -298,16 +298,19 @@ def set_membership(
         if (found is not None) == member:
             return False
         if member:
+            restriction.roles_settled(tx, name, project_id, actor_id=actor_id)
             tx.execute(
                 "INSERT INTO agent_projects (agent_id, project_id, added_by, added_at)"
                 " VALUES (?, ?, ?, ?)",
                 (name, project_id, actor_id, now_iso()),
             )
+            restriction.roles_given(tx, name, project_id, actor_id=actor_id)
         else:
             tx.execute(
                 "DELETE FROM agent_projects WHERE agent_id = ? AND project_id = ?",
                 (name, project_id),
             )
+            restriction.roles_taken(tx, name, project_id, actor_id=actor_id)
         request_ends.membership_changed(tx, name, project_id, given=member)
         evidence: dict[str, Any] = {"projectId": project_id, "projectSlug": slug}
         if (
@@ -1398,6 +1401,12 @@ def _delete_agent_rows(
     if lane is not None:
         tx.execute("DELETE FROM agent_lanes WHERE agent_id = ?", (name,))
         removed.append("lane")
+    # A live project refused before this (`check_agent_removable`), and would refuse here again
+    tx.execute(
+        "DELETE FROM agent_projects WHERE agent_id = ? AND project_id IN"
+        " (SELECT id FROM projects WHERE archived_at IS NOT NULL)",
+        (name,),
+    )
     # CL-584: the agent's uploaded picture goes with it, in this transaction (its file is
     # removed by the uploads janitor's orphan sweep)
     tx.execute(
@@ -1451,6 +1460,18 @@ def _only_archived_projects_point_at(tx: Tx, name: str) -> bool:
         tx.execute("RELEASE principal_probe")
         tx.execute("PRAGMA defer_foreign_keys = OFF")
     return pointing == {("projects", rowid) for rowid in archived}
+
+
+def ending_memberships(tx: Tx, name: str) -> list[str]:
+    """The projects, by slug, where a membership ends when the agent is removed: the archived ones,
+    and the ones it leads, which the owner's confirmation archives first."""
+    rows = tx.query(
+        "SELECT p.slug FROM agent_projects m JOIN projects p ON p.id = m.project_id"
+        " WHERE m.agent_id = ? AND (p.archived_at IS NOT NULL OR p.lead_id = m.agent_id)"
+        " ORDER BY p.slug",
+        (name,),
+    )
+    return [str(row["slug"]) for row in rows]
 
 
 def check_agent_removable(
@@ -1513,9 +1534,9 @@ def check_agent_removable(
         str(r["slug"])
         for r in tx.query(
             "SELECT p.slug FROM agent_projects m JOIN projects p ON p.id = m.project_id"
-            " WHERE m.agent_id = ? ORDER BY p.slug",
+            " WHERE m.agent_id = ? AND p.archived_at IS NULL ORDER BY p.slug",
             (name,),
-        )
+        )  # an archived project is read-only: a membership there goes with the agent
     ]
     if member:
         raise ApiError(
@@ -1566,16 +1587,33 @@ def remove_agent_in_tx(
 
         revoked = len(revoke_keys_in_conn(tx.conn, name, actor_id=actor.id, tx=tx))
     request_ends.agent_made_or_removed(tx, name, made=False)
+    memberships = ending_memberships(tx, name)
+    ended_there = {"endedMemberships": memberships} if memberships else {}
     try:
         removed, _rows = _delete_agent_rows(tx, name, lane, principal=False)
     except sqlite3.IntegrityError:
         raise ApiError("conflict", _HISTORY_SENTENCE, status=409) from None
+    # A role row has no foreign key to its account. When one could not be ended the principal stays,
+    # without an agent record: nobody can act as it, and no new account can take the name.
+    ended = restriction.end_roles(tx, name, actor_id=actor.id, note="The agent was removed")
+    if not ended and "principal" in removed:
+        removed.remove("principal")
+    from crewhub_loops.domain import assistant, automations, dm, owner_requests, scheduled_tasks
+
+    # What a terminal login asked about it ends (CL-938), its scheduled tasks (CL-938) and
+    # automations (CL-952) are switched off, and it is no pinned chat and no assistant any more
+    # (CL-952), in the transaction of the removal: when this fails, the agent stays.
+    owner_requests.lapse_for_removed_agent(tx, name)
+    paused, waiting = scheduled_tasks.pause_for_removed_agent(tx, name, actor_id=actor.id)
+    stopped, still = automations.pause_for_removed_agent(tx, name, actor_id=actor.id)
+    dm.unpin_removed_agent(tx, name)
+    assistant_now = assistant.forget_removed_agent(tx, name, actor_id=actor.id)
     audit.record(
         tx,
         actor_id=actor.id,
         action="agents.remove",
         target_id=name,
-        evidence={"removed": removed, "revokedKeys": revoked},
+        evidence={"removed": removed, "revokedKeys": revoked, **ended_there},
         outcome="removed",
     )
     if "principal" in removed:  # CL-683: right AFTER the record, so the audit still finds the name
@@ -1586,19 +1624,28 @@ def remove_agent_in_tx(
     delegations.emit(tx, "agent.updated", actor_id=actor.id, payload={"agentId": name})
     if lane is not None:
         delegations.emit(tx, "lane.updated", actor_id=actor.id, payload={"laneId": str(lane["id"])})
-    return {"removed": removed, "revokedKeys": revoked}
+    return {
+        "removed": removed,
+        "revokedKeys": revoked,
+        **ended_there,
+        "pausedTasks": paused,
+        "offTasks": waiting,
+        "pausedAutomations": stopped,
+        "offAutomations": still,
+        **assistant_now,
+    }
 
 
 def remove_agent(db: Database, bus: Bus | None, *, actor: Any, name: str) -> dict[str, Any]:
     """CL-247: take an agent away: its agent row, its lane row, its (revoked) keys, its empty DM
-    thread and, when nothing at all points at it, its principal (so the name is free again). One
-    transaction, one audit entry (`agents.remove`). The owner (a human admin) may do it for any
-    agent that is not protected; an agent caller (the crewhub lead) only for a plain lead that is
-    not itself and not protected (the same rule as its first key and its lane). It REFUSES, in
-    words, an agent that is flagged or protected, leads or belongs to a project, has a live key,
-    or whose lane the probe saw running just now. An agent that was ever used (a ticket, a
-    comment, a delivery, a message, an action, a right: anything with a foreign key to it) cannot
-    be deleted: nothing is changed and the answer says to disable it instead."""
+    thread, its live roles and, when nothing at all points at it, its principal (so the name is
+    free again). One transaction, one audit entry (`agents.remove`). The owner (a human admin) may
+    do it for any agent that is not protected; an agent caller (the crewhub lead) only for a plain
+    lead that is not itself and not protected (the same rule as its first key and its lane). It
+    REFUSES, in words, an agent that is flagged or protected, leads or belongs to a live project,
+    has a live key, or whose lane the probe saw running just now. An agent that was ever used (a
+    ticket, a comment, a delivery, a message, an action, a right: anything with a foreign key to it)
+    cannot be deleted: nothing is changed and the answer says to disable it instead."""
     refuse_pairing(actor)
     with write_tx(db, bus) as tx:
         return remove_agent_in_tx(tx, actor=actor, name=name)

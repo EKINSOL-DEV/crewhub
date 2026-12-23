@@ -671,9 +671,9 @@ _PATCH_FIELDS = {
     "title": ("text", "ticket.edit_text"),
     "body_json": ("text", "ticket.edit_text"),
     "body_text": ("text", "ticket.edit_text"),
-    "kind": ("text", "ticket.set_fields"),
-    "grill": ("text", "ticket.set_fields"),
-    "priority": ("text", "ticket.set_fields"),
+    "kind": ("fields", "ticket.set_fields"),
+    "grill": ("fields", "ticket.set_fields"),
+    "priority": ("fields", "ticket.set_fields"),
     "waiting_on_id": ("wait", "ticket.set_wait"),
     "milestone_id": ("structure", "ticket.milestone"),
     "held_at": ("structure", "ticket.release_held"),
@@ -706,8 +706,8 @@ def _patch_scope(tx: Tx, patch: _Patch, ticket: sqlite3.Row) -> AbstractContextM
 def _patch_effects(
     tx: Tx, ticket: sqlite3.Row, actor_id: str, sets: Mapping[str, Any], *, claimed: bool
 ) -> _Patch | None:
-    """The journal groups title and priority together. Determine every required action from
-    the final SQL columns first. An unknown combination leaves both statements uncovered."""
+    """One statement can write the text and the fields together. Determine every required action
+    from the final SQL columns first. An unknown combination leaves both statements uncovered."""
     if not tx.write_journal_on:
         return None
     actor = _ticket_actor_kind(tx, actor_id)

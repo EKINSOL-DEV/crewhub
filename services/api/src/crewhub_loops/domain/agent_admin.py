@@ -7,7 +7,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit, delegations, request_ends
+from crewhub_loops.domain import audit, delegations, request_ends, restriction
 from crewhub_loops.domain.agent_access import require_owner
 from crewhub_loops.domain.agent_validation import (
     validate_lane_name,
@@ -147,6 +147,7 @@ def create_agent_rows(
         " VALUES (?, ?, ?, ?, ?, ?)",
         (name, role, herdr_session, int(external), int(reader), int(viewer)),
     )
+    restriction.standing_given(tx, name, actor_id=actor_id)
     request_ends.agent_made_or_removed(tx, name, made=True)
     validate_new_name(
         name
@@ -309,10 +310,13 @@ def set_lead(
             )
         if row["revision"] != revision:
             raise ApiError("version_conflict", "Agent revision changed", status=409)
-        before = tx.query(
-            "SELECT principal_id FROM agents WHERE is_crewhub_lead = 1 AND principal_id != ?",
-            (name,),
-        )
+        before = [
+            str(r["principal_id"])
+            for r in tx.query(
+                "SELECT principal_id FROM agents WHERE is_crewhub_lead = 1 AND principal_id != ?",
+                (name,),
+            )
+        ]
         tx.execute(
             "UPDATE agents SET is_crewhub_lead = 0, revision = revision + 1 WHERE"
             " is_crewhub_lead = 1 AND principal_id != ?",
@@ -322,8 +326,12 @@ def set_lead(
             "UPDATE agents SET is_crewhub_lead = 1, revision = revision + 1 WHERE principal_id = ?",
             (name,),
         )
+        # Becoming the installation lead gives no role, it only ends the one of a right to
+        # administer. So no fault in the roles may keep the old installation lead in place.
+        for changed in (name, *before):
+            restriction.standing_taken(tx, changed, actor_id=principal.id)
         for old in before:
-            request_ends.lead_changed(tx, str(old["principal_id"]), appointed=False)
+            request_ends.lead_changed(tx, old, appointed=False)
             request_ends.lead_changed(tx, name, appointed=True)
         audit.record(
             tx,
@@ -393,10 +401,15 @@ def set_agent_flag(
                     actor_id=principal.id,
                     payload={"agentId": old["principal_id"]},
                 )
+        if flag == "is_operator" and value:
+            restriction.standing_settled(tx, name, actor_id=principal.id)
         tx.execute(
             _SET_FLAG[flag],
             (int(value), name),
         )
+        if flag == "is_operator":  # the other two flags carry no project role
+            follow = restriction.standing_given if value else restriction.standing_taken
+            follow(tx, name, actor_id=principal.id)
         audit.record(
             tx,
             actor_id=principal.id,

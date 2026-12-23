@@ -9546,7 +9546,7 @@ def agent_remove(args: argparse.Namespace) -> tuple[str, str, dict[str, Any]]:
         removed = ", ".join(done.get("removed", [])) if isinstance(done, dict) else ""
         keys = done.get("revokedKeys") if isinstance(done, dict) else None
         keys_said = f", its {keys} access key{'s' if keys != 1 else ''} revoked" if isinstance(keys, int) and keys > 0 else ""
-        return "ok", f"{name} removed ({removed}{keys_said}); " + EXPORT_AFTER_REMOVE, {"removed": done.get("removed", []) if isinstance(done, dict) else []}
+        return "ok", f"{name} removed ({removed}{keys_said}); " + paused_said(done) + EXPORT_AFTER_REMOVE, {"removed": done.get("removed", []) if isinstance(done, dict) else []}
     try:
         done = admin_request(api, "DELETE", f"/api/agents/{name}")
     except CliError as exc:
@@ -9556,7 +9556,23 @@ def agent_remove(args: argparse.Namespace) -> tuple[str, str, dict[str, Any]]:
             return "in_use", str(exc).split(": ", 1)[-1], {}
         raise
     removed = ", ".join(done.get("removed", [])) if isinstance(done, dict) else ""
-    return "ok", f"{name} removed ({removed}); " + EXPORT_AFTER_REMOVE, {"removed": done.get("removed", []) if isinstance(done, dict) else []}
+    return "ok", f"{name} removed ({removed}); " + paused_said(done) + EXPORT_AFTER_REMOVE, {"removed": done.get("removed", []) if isinstance(done, dict) else []}
+
+
+def paused_said(done: object) -> str:
+    """The archived projects where its membership ended, the scheduled tasks and the automations that still name the removed agent, for the person to hand over: those that the removal switched off, and those that were not on; and who
+    is the assistant now, when the removed agent was. "" when there is nothing to say (or an older server does not say)."""
+    ended = done.get("endedMemberships") if isinstance(done, dict) else None
+    said = f"its membership ended in: {', '.join(map(str, ended))}; " if isinstance(ended, list) and ended else ""
+    for key, words in (("paused", "switched off, choose who takes over"), ("off", "not on, but still for this name: choose another agent before you switch it on")):
+        for of, what in (("Tasks", "scheduled task"), ("Automations", "automation")):
+            names = done.get(key + of) if isinstance(done, dict) else None
+            if isinstance(names, list) and names:
+                said += f"{words}: {what} {', '.join(map(str, names))}; "
+    if isinstance(done, dict) and "assistantNow" in done:
+        now = done["assistantNow"]
+        said += f"it was the assistant: now that is {now}, the lead of the Inbox; " if now else "it was the assistant: there is none now, choose one in Settings, Features; "
+    return said
 
 
 def cmd_agent_remove(_: Api | None, args: argparse.Namespace) -> int:
@@ -15512,7 +15528,7 @@ COMMAND_HELP = {
         "name is free again. One transaction, one audit entry. It does NOT touch herdr, the key FILE (remove it yourself) or the exported files: it prints the one command for those.",
         "The crewhub lead, with its admin key (this command always uses it, like agent start); only for a plain lead that is not itself. The server lets an owner's web login do the same removal.",
         ("ok", "no_key", "no_api", "not_your_team", "in_use"),
-        notes=("the admin commands use the admin key admin-<name>.key, never an agent key: <name> is CREWHUB_AGENT when it is set (an agent's pane), else CREWHUB_ADMIN (the owner's shell, set by mac.env)", "refused (in_use) for: a live key, a lane that runs, the lead or a member of a project, a role (crewhub lead, coordinator, operator, launcher, a protected name) and an agent with history (a ticket, comment, delivery, message, action or right): disable it instead",
+        notes=("the admin commands use the admin key admin-<name>.key, never an agent key: <name> is CREWHUB_AGENT when it is set (an agent's pane), else CREWHUB_ADMIN (the owner's shell, set by mac.env)", "refused (in_use) for: a live key, a lane that runs, the lead or a member of a live project, a role (crewhub lead, coordinator, operator, launcher, a protected name) and an agent with history (a ticket, comment, delivery, message, action or right): disable it instead",
                "an agent that is not there is ok: nothing to remove"),
     ),
     "agent stop": _command_help(

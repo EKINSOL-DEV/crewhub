@@ -13,7 +13,7 @@ from typing import Any
 
 from crewhub_loops.auth import permission_catalogue as catalogue
 from crewhub_loops.domain.tx import Tx, WriteIdentity
-from crewhub_loops.domain.write_journal import Entry, Scope, authorize
+from crewhub_loops.domain.write_journal import SYSTEM_VERBS, Entry, Scope, authorize
 from crewhub_loops.timeutil import now_iso
 
 # a column name that may be put into the statement: lowercase letters and underscores only
@@ -26,7 +26,7 @@ _PROJECT_ACTIONS = frozenset(
     a.id for a in catalogue.actions(scope=catalogue.PROJECT, status="existing")
 )
 # Only these system verbs update tickets. A patch never borrows a system verb.
-_SINGLE_ACTIONS = _PROJECT_ACTIONS | {"add_label", "ask", "ask_person", "send_to"}
+_SINGLE_ACTIONS = _PROJECT_ACTIONS | SYSTEM_VERBS
 
 
 class TicketChange:

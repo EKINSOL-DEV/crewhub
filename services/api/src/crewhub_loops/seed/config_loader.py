@@ -37,7 +37,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.releases import AppNoteMode, ReleaseRepo, ReleaseScheme
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import delegations, inventory
+from crewhub_loops.domain import delegations, inventory, restriction
 from crewhub_loops.domain.features import RELEASES
 from crewhub_loops.domain.project_rules import validate_project_key, validate_slug
 from crewhub_loops.domain.repos import insert_repo, report_backfill, split_full_name
@@ -327,6 +327,7 @@ def insert_users(conn: sqlite3.Connection, users: list[UserSeed], now: str) -> i
             "INSERT INTO users (principal_id, role, updated_at) VALUES (?, ?, ?)",
             (user.id, user.role, now),
         )
+        restriction.standing_given(Tx(conn), user.id, actor_id="system")
         added += 1
     return added
 
@@ -356,6 +357,7 @@ def insert_agent(conn: sqlite3.Connection, agent: AgentSeed, now: str) -> bool:
             int(agent.crewhub_lead),
         ),
     )
+    restriction.standing_given(Tx(conn), agent.name, actor_id="system")
     return True
 
 

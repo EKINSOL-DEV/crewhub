@@ -219,3 +219,33 @@ def test_a_summary_belongs_to_the_action_that_sent_it_even_when_its_author_is_so
     after = get_ticket(db, tid)
     assert after["waiting_on_id"] == "leader"
     assert after["status"] == ("review" if finish == "withdraw" else "in_progress")
+
+
+@pytest.mark.parametrize(
+    "word", ["comment.create", "card.ask", "card.answer", "card.withdraw", "x"]
+)
+def test_only_the_four_known_words_approve_the_stamp(project_db: Database, word: str) -> None:
+    """An unknown word is counted as a write nobody approved, and the comment is still saved."""
+    db = project_db
+    tid = create_ticket(db, None, actor_id="ada", project="alpha", title="First")["id"]
+    wj.sandbox(db)  # The unknown word is on purpose: it is this test's, not the session judge's.
+    before = wj.counts()
+    body, text = comments.plugin_text_envelope("Hi")
+    with write_tx(db) as tx:
+        row = comments.create_comment_in_tx(
+            tx,
+            tid,
+            timestamp_action=word,  # type: ignore[arg-type]
+            actor_id="ada",
+            body=body,
+            body_text=text,
+        )
+    after = wj.counts()
+    wj.sandbox_take()  # leave nothing of it for a later test
+    added = {
+        verdict: after.get(("tickets", "update", verdict), 0)
+        - before.get(("tickets", "update", verdict), 0)
+        for verdict in ("covered", "uncovered")
+    }
+    assert added == {"covered": int(word != "x"), "uncovered": int(word == "x")}
+    assert get_ticket(db, tid)["updated_at"] == row["created_at"]

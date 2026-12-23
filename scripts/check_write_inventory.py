@@ -18,8 +18,11 @@ the closed automation actions with their declared governed effects, through help
 EDIT_HISTORY verifies the sole history inserts beside edits to live records.
 REFERENCE_TABLES verifies that four foreign-key vocabularies have only their original seed writes.
 FROZEN_TABLES verifies that three legacy tables have no row writers or new schema changes.
-BITES plants misses for GOVERNED_TABLES and WRITE_INVENTORY only. The API tests plant those of the
-other four: `test_write_edit_history.py`, `test_write_reference_tables.py`,
+EVIDENCE (CL-935) refuses a call of the five shared ticket writers without the argument that says
+which action it is. A variable that turns out to be None is left to the strict check at run time, and
+so is a new helper that takes the argument as optional itself: add it to `EVIDENCE`.
+BITES plants misses for GOVERNED_TABLES, WRITE_INVENTORY and EVIDENCE. The API tests plant those of
+the other four: `test_write_edit_history.py`, `test_write_reference_tables.py`,
 `test_write_frozen_tables.py` and `test_write_inventory.py` (SYSTEM_ACTIONS).
 """
 
@@ -49,6 +52,16 @@ PENDING_WRITERS = Path(__file__).resolve().parent / "write-pending-writers.txt"
 SCOPED_WRITERS = Path(__file__).resolve().parent / "write-scoped-writers.txt"
 OTHER_DATABASES = Path(__file__).resolve().parent / "write-other-databases.txt"
 SRC = ROOT / "services" / "api" / "src" / "crewhub_loops"
+
+# CL-935: the ticket writers whose evidence is an optional argument, and that argument.
+EVIDENCE = {
+    "domain/ticket_write.py::change_ticket": "intent",
+    "domain/waits.py::record_asker": "intent",
+    "domain/waits.py::park_on": "intent",
+    "domain/labels.py::clear_awaiting_deploy": "removal",
+    "domain/board.py::_apply_move": "removal",
+}
+EVIDENCE_EXCEPTIONS: frozenset[str] = frozenset()  # callers, as `domain/file.py::function`
 
 
 def build_schema() -> tuple[sqlite3.Connection, set[str], dict[str, str]]:
@@ -821,6 +834,84 @@ def inventory(conn: sqlite3.Connection, scanner: ws.Scanner) -> list[str]:
     )
 
 
+def check_evidence(
+    scanner: ws.Scanner, exceptions: frozenset[str] = EVIDENCE_EXCEPTIONS
+) -> list[str]:
+    """Every call of an `EVIDENCE` writer names its argument, and not as a literal None. The writers
+    are found by their bare name; another name for one, or handing one on, would hide its calls."""
+    wanted = {ident.partition("::")[2]: argument for ident, argument in EVIDENCE.items()}
+    problems = [
+        f"EVIDENCE: {ident} with an argument {argument} no longer exists"
+        for ident, argument in EVIDENCE.items()
+        if not any(
+            isinstance(node, ast.FunctionDef)
+            and any(a.arg == argument for a in node.args.kwonlyargs)
+            for node in (scanner.funcs[ident].nodes if ident in scanner.funcs else ())
+        )
+    ]
+    used = set()
+    for module, tree in sorted(scanner.trees.items()):
+        called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+        for node in ast.walk(tree):
+            why = name = ""
+            if isinstance(node, ast.Call):
+                name = getattr(node.func, "id", None) or getattr(node.func, "attr", "")
+                given = [k.value for k in node.keywords if k.arg == wanted.get(name)]
+                if not given:
+                    why = f"without {wanted.get(name)}="
+                elif isinstance(given[0], ast.Constant) and given[0].value is None:
+                    why = f"with {wanted.get(name)}=None"
+            elif isinstance(node, ast.Name | ast.Attribute) and id(node) not in called:
+                name = node.id if isinstance(node, ast.Name) else node.attr
+                why = "is not called here, so its calls cannot be read"
+            elif isinstance(node, ast.alias) and node.asname not in (None, node.name):
+                name, why = node.name, f"is renamed to {node.asname}, so its calls cannot be read"
+            if name not in wanted or not why:
+                continue
+            rec = scanner.rec_of.get(id(node))
+            if rec is not None and rec.unit.ident in exceptions:
+                used.add(rec.unit.ident)
+                continue
+            problems.append(f"{module}:{node.lineno}: {name} {why}")
+    problems.extend(f"stale evidence exception {ident}" for ident in sorted(exceptions - used))
+    return problems
+
+
+def _evidence_bites() -> list[str]:
+    """One writer module per entry of `EVIDENCE`, and a caller that misses in every known way."""
+    writers: dict[str, str] = {}
+    for ident, argument in EVIDENCE.items():
+        module, _, name = ident.partition("::")
+        key = module.removesuffix(".py")
+        writers[key] = writers.get(key, "") + f"def {name}(tx, *, {argument}=None): ...\n"
+    good = "from crewhub_loops.domain.ticket_write import change_ticket\n"
+    good += "def f(tx, i, kw): "
+    cases = {
+        "change_ticket(tx, intent=i)": "",
+        "change_ticket(tx)": "caller.py:2: change_ticket without intent=",
+        "change_ticket(tx, **kw)": "caller.py:2: change_ticket without intent=",
+        "change_ticket(tx, intent=None)": "caller.py:2: change_ticket with intent=None",
+        "g = change_ticket": "caller.py:2: change_ticket is not called here",
+        "g = m.change_ticket": "caller.py:2: change_ticket is not called here",
+        "from crewhub_loops.domain.ticket_write import change_ticket as g": "is renamed to g",
+    }
+    cases |= {
+        f"m.{ident.partition('::')[2]}(tx)": f"without {argument}="
+        for ident, argument in EVIDENCE.items()
+    }
+    fails = []
+    for body, needle in cases.items():
+        scanner, _ = roads.fixture_scan({**writers, "caller": good + body})
+        found = check_evidence(scanner)
+        if len(found) != bool(needle) or (needle and needle not in found[0]):
+            fails.append(f"evidence, {body}: wanted {needle or 'no problem'!r}, got {found}")
+        if body == "change_ticket(tx)" and check_evidence(scanner, frozenset({"caller.py::f"})):
+            fails.append("evidence: an exception is not used")
+    if "no longer exists" not in str(check_evidence(roads.fixture_scan({})[0])):
+        fails.append("evidence: a writer that is gone is not seen")
+    return fails
+
+
 def main() -> int:
     conn, core, owner = build_schema()
     scanner = ws.scan(SRC)
@@ -832,7 +923,8 @@ def main() -> int:
         "FROZEN_TABLES": check_frozen_tables(conn, scanner)
         + check_frozen_migrations(reference_migrations()),
         "SYSTEM_ACTIONS": check_system_actions(conn, scanner, SYSTEM_ACTIONS, DIRECT_ACTIONS),
-        "BITES": _bites(conn, core, owner) + roads.bites(),
+        "EVIDENCE": check_evidence(scanner),
+        "BITES": _bites(conn, core, owner) + roads.bites() + _evidence_bites(),
     }
     bad = 0
     for name, found in runs.items():

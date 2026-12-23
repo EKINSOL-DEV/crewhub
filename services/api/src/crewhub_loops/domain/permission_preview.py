@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from crewhub_loops.api.errors import ApiError
@@ -117,20 +118,44 @@ def _item(
     return item
 
 
+@dataclass(frozen=True)
+class _Compared:
+    """One finished comparison and the facts it was made from."""
+
+    snapshot: standing.Snapshot
+    ordinary: standing.Report
+    retained: standing.Report | None
+    version: str
+
+
+_LAST = "permission_preview"  # in `AppState.services`: the newest comparison, per alternative
+
+
 def preview_page(
     app: AppState, caller: Principal, request: PermissionPreviewRequest
 ) -> PermissionPreviewResponse:
-    """The owner check and both alternatives use one coherent snapshot per request."""
-    retained = None
+    """The owner check and both alternatives use one coherent snapshot per request. Every page
+    reads the facts again. Only when all of them are the same as on the page before is that page's
+    comparison used again, until the last page has been read."""
+    kept: dict[bool, _Compared] = app.services.setdefault(_LAST, {})
+    retain = request.retain_agent_work
     try:
-        if request.retain_agent_work:
-            pair = standing.compare_stored(app, caller)
-            ordinary, retained = pair.ordinary, pair.retained
-        else:
-            ordinary = standing.preview_stored(app, caller)
+        snapshot = standing.stored_snapshot(app, caller)
+        found = kept.get(retain)
+        if found is None or found.snapshot != snapshot:
+            pair = snapshot.compare() if retain else None
+            ordinary = pair.ordinary if pair else snapshot.report(retain_agent_work=False)
+            retained = pair.retained if pair else None
+            version = comparison_version(ordinary, retained, owner_id=caller.id)
+            found = _Compared(snapshot, ordinary, retained, version)
     except ValueError:
         raise ApiError("conflict", "This access comparison is unavailable") from None
-    return _page(caller.id, request, ordinary, retained)
+    page = _page(request, found.ordinary, found.retained, found.version)
+    if page.next_offset is None:
+        kept.pop(retain, None)
+    else:
+        kept[retain] = found
+    return page
 
 
 def initial_work_page(
@@ -143,16 +168,16 @@ def initial_work_page(
         pair = standing.compare_initial_work(app, caller)
     except ValueError:
         raise ApiError("conflict", "This access comparison is unavailable") from None
-    return _page(caller.id, request, pair.ordinary, pair.retained)
+    version = comparison_version(pair.ordinary, pair.retained, owner_id=caller.id)
+    return _page(request, pair.ordinary, pair.retained, version)
 
 
 def _page(
-    owner_id: str,
     request: PermissionPreviewRequest,
     ordinary: standing.Report,
     retained: standing.Report | None,
+    version: str,
 ) -> PermissionPreviewResponse:
-    version = comparison_version(ordinary, retained, owner_id=owner_id)
     if request.version is not None and request.version != version:
         raise ApiError("stale", "Project access changed. Start the preview again.")
     # Keep projects with no changes and reserve a row even for an empty project.

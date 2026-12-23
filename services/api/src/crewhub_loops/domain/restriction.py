@@ -32,15 +32,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
-from crewhub_loops.auth.permission_roles import LEAD_AGENT, ORDINARY_ROLES
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit, project_access
+from crewhub_loops.domain import audit, delegations, held_roles, project_access
 from crewhub_loops.domain.agent_access import require_human_admin
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.project_access import is_restricted
@@ -48,10 +48,18 @@ from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.ids import new_id
 from crewhub_loops.timeutil import now_iso
 
-Kind = Literal["marking", "conversion"]
+log = logging.getLogger(__name__)
+
+Kind = Literal["marking", "conversion", "compat"]
 INTAKE_ROLE = "intake"
-# the roles a conversion may give a person: the ordinary presets, not the lead agent's (agents only)
-CONVERSION_ROLES: tuple[str, ...] = tuple(r.id for r in ORDINARY_ROLES if r is not LEAD_AGENT)
+# The roles a conversion may give a person, written out: a new role is never in here by itself.
+CONVERSION_ROLES: tuple[str, ...] = (
+    "viewer",
+    "contributor",
+    "planner",
+    "reviewer",
+    "project_admin",
+)
 MARK_AUDIT = "restriction.mark"
 CONVERT_AUDIT = "restriction.convert"
 OUTSTANDING_CAP = 50  # tickets listed per kind of outstanding work (the count is always exact)
@@ -278,6 +286,8 @@ def _revise(
     actor_id: str,
     ending: Sequence[tuple[str, str]],
     granting: Sequence[str],
+    given_as: str = "conversion",
+    note: str = "",
 ) -> int:
     """One new revision of the project: the rows in `ending` end in it, `granting` are born in it.
     Called only for a project with rows to end or give, which exist only once seeded; the check is
@@ -292,8 +302,8 @@ def _revise(
     revision = int(row["latest"]) + 1
     tx.execute(
         "INSERT INTO project_access_revisions (project_id, revision, operation_id, plan_kind,"
-        " saved_by, saved_at) VALUES (?, ?, ?, ?, ?, ?)",
-        (project_id, revision, operation_id, kind, actor_id, now_iso()),
+        " saved_by, saved_at, note) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (project_id, revision, operation_id, kind, actor_id, now_iso(), note),
     )
     for role, source in ending:
         tx.execute(
@@ -304,9 +314,12 @@ def _revise(
     for role in granting:
         tx.execute(
             "INSERT INTO project_roles (project_id, principal_id, role, source, from_rev)"
-            " VALUES (?, ?, ?, 'conversion', ?)",
-            (project_id, principal_id, role, revision),
+            " VALUES (?, ?, ?, ?, ?)",
+            (project_id, principal_id, role, given_as, revision),
         )
+    # Not `delegations.emit`: for a confirmed request that also writes the request's audit row when
+    # there is none yet, and the change these roles follow writes its own, with what it changed.
+    grant = delegations.attribution(tx, actor_id)
     tx.emit(
         "project-access.revised",
         actor_id=actor_id,
@@ -316,9 +329,153 @@ def _revise(
             "revision": revision,
             "planKind": kind,
             "operationId": operation_id,
+            **({"onBehalfOf": grant.user_id, "delegationId": grant.id} if grant else {}),
         },
     )
     return revision
+
+
+def end_roles(
+    tx: Tx, principal_id: str, *, actor_id: str, project_id: str | None = None, note: str = ""
+) -> bool:
+    """The one way out when access is taken away: end every live role of the account, whatever
+    gave it and without any calculation, in the caller's transaction. One new revision per project
+    (archived ones too), or only in `project_id`; `note` is the reason. An ended row is never
+    revived.
+
+    A fault here never stops the taking away: that project keeps its rows, whole, and the answer
+    is False. The caller then makes sure that the rows give nothing: an account that is gone keeps
+    its name taken. Only when SQLite ended the whole transaction is the fault raised, because
+    going on would write outside it."""
+    operation_id = new_id("op_")
+    done = True
+    try:
+        rows = _live_rows(tx, principal_id)
+    except Exception:
+        log.exception("The live roles of %s could not be read", principal_id)
+        rows, done = {}, False
+    for found, ending in rows.items():
+        if project_id not in (None, found):
+            continue
+        try:
+            with tx.savepoint():
+                _revise(
+                    tx, found, principal_id, operation_id, "compat", actor_id, ending, (), note=note
+                )
+        except Exception:
+            if not tx.conn.in_transaction:
+                raise
+            log.exception("The roles of %s in project %s could not be ended", principal_id, found)
+            done = False
+    # "No fault" is not "ended": look at what is really left, a skipped update included.
+    try:
+        left = _live_rows(tx, principal_id)
+    except Exception:
+        log.exception("The live roles of %s could not be read", principal_id)
+        left, done = {}, False
+    if not tx.conn.in_transaction:
+        raise RuntimeError("The transaction has ended")
+    if project_id in left if project_id is not None else left:
+        log.error("The roles of %s are still there after they were ended", principal_id)
+        return False
+    return done
+
+
+def _follow_standing(tx: Tx, principal_id: str, project_id: str, actor_id: str) -> None:
+    """Bring the stored roles of one account in one project in line with what it is there NOW: end
+    each row that no longer counts, give what the mapping gives. Nothing to change writes nothing.
+    A project without a first revision has no roles yet, so nothing is written there either."""
+    if not project_access.writes_access_rows(tx) or not tx.query_one(
+        "SELECT 1 FROM project_access_revisions WHERE project_id = ?", (project_id,)
+    ):
+        return
+    now = held_roles.here(tx, principal_id, project_id)
+    if now is None:
+        raise ApiError("conflict", "The project roles of this account are unavailable")
+    live = _live_rows(tx, principal_id).get(project_id, [])
+    ending = [(role, source) for role, source in live if role not in now.carried[source]]
+    granting = sorted(now.mapped - {role for role, source in live if source == now.source})
+    if ending or granting:
+        _revise(
+            tx,
+            project_id,
+            principal_id,
+            new_id("op_"),
+            "compat",
+            actor_id,
+            ending,
+            granting,
+            now.source,
+        )
+
+
+def roles_settled(tx: Tx, principal_id: str, project_id: str, *, actor_id: str) -> None:
+    """BEFORE a change that gives access: end what is left of an earlier one that could not be
+    ended. Such a row counts for nothing now, but the new standing would carry it again, a role
+    given by hand included. A fault is raised, as in `roles_given`. Mostly there is nothing."""
+    _follow_standing(tx, principal_id, project_id, actor_id)
+
+
+def roles_given(tx: Tx, principal_id: str, project_id: str, *, actor_id: str) -> None:
+    """After a change that GIVES access (a new lead, a new member), in the same transaction. A fault
+    is raised, so the change does not go through without its roles."""
+    _follow_standing(tx, principal_id, project_id, actor_id)
+
+
+def roles_taken(tx: Tx, principal_id: str, project_id: str, *, actor_id: str) -> bool:
+    """After a change that TAKES access (no longer the lead, an ended membership), in the same
+    transaction. A fault never stops the change: then every role of the account here ends
+    (`end_roles`), and when even that fails `held_roles` counts none of the rows that are left
+    without a reason."""
+    try:
+        with tx.savepoint():
+            _follow_standing(tx, principal_id, project_id, actor_id)
+        return True
+    except Exception:
+        if not tx.conn.in_transaction:
+            raise
+        log.exception("The roles of %s in project %s: all of them end", principal_id, project_id)
+        return end_roles(tx, principal_id, actor_id=actor_id, project_id=project_id)
+
+
+def _where(tx: Tx, project_id: str | None) -> list[str]:
+    """That project, or every project (archived ones too) for a standing not bound to one."""
+    if project_id is not None:
+        return [project_id]
+    if not project_access.writes_access_rows(tx):
+        return []
+    return [str(row["id"]) for row in tx.query("SELECT id FROM projects ORDER BY id")]
+
+
+def standing_settled(tx: Tx, principal_id: str, *, actor_id: str) -> None:
+    """`roles_settled` in every project, before a standing that carries roles given by hand."""
+    for found in _where(tx, None):
+        roles_settled(tx, principal_id, found, actor_id=actor_id)
+
+
+def standing_given(
+    tx: Tx, principal_id: str, *, actor_id: str, project_id: str | None = None
+) -> None:
+    """`roles_given` after a change of standing: a new account, an operator, a right to
+    administer, a new admin. In every project, or in the one project of the right."""
+    for found in _where(tx, project_id):
+        roles_given(tx, principal_id, found, actor_id=actor_id)
+
+
+def standing_taken(
+    tx: Tx, principal_id: str, *, actor_id: str, project_id: str | None = None
+) -> bool:
+    """`roles_taken` after a standing was taken away. No fault stops it: when even the projects
+    cannot be read, nothing is written and `held_roles` counts by the standing itself."""
+    try:
+        where = _where(tx, project_id)
+    except Exception:
+        if not tx.conn.in_transaction:
+            raise
+        log.exception("The projects of %s could not be read", principal_id)
+        return False
+    # a list first: each project is tried, also after one that failed
+    return all([roles_taken(tx, principal_id, found, actor_id=actor_id) for found in where])
 
 
 def _confirmed(preview: dict[str, Any], expected_hash: str) -> None:

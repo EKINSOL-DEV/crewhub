@@ -159,7 +159,7 @@ def grant_right(
     right: str = "project_admin",
     authorization: Any = None,
 ) -> sqlite3.Row:
-    from crewhub_loops.domain import audit
+    from crewhub_loops.domain import audit, restriction
 
     with write_tx(db, bus) as tx:
         _owner(tx, actor_id, owner_user_id, authorization)
@@ -184,6 +184,7 @@ def grant_right(
             )
         except sqlite3.IntegrityError:
             raise ApiError("exists", "This agent already holds this right") from None
+        restriction.standing_given(tx, agent_id, actor_id=actor_id, project_id=project_id)
         request_ends.right_changed(tx, agent_id, project_id, given=True)
         evidence = {"rightId": right_id, "right": right, "projectId": project_id}
         audit.record(
@@ -216,7 +217,7 @@ def revoke_right(
     owner_user_id: str,
     authorization: Any = None,
 ) -> sqlite3.Row:
-    from crewhub_loops.domain import audit
+    from crewhub_loops.domain import audit, restriction
 
     with write_tx(db, bus) as tx:
         _owner(tx, actor_id, owner_user_id, authorization, reduce_only=True)
@@ -230,6 +231,9 @@ def revoke_right(
         tx.execute(
             "UPDATE agent_rights SET revoked_at = ?, revoked_by = ? WHERE id = ?",
             (now_iso(), actor_id, right_id),
+        )
+        restriction.standing_taken(
+            tx, str(row["agent_id"]), actor_id=actor_id, project_id=row["project_id"]
         )
         request_ends.right_changed(tx, str(row["agent_id"]), row["project_id"], given=False)
         evidence = {"rightId": right_id, "right": row["right"], "projectId": row["project_id"]}
