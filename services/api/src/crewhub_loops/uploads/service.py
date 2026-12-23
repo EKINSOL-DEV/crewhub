@@ -417,7 +417,13 @@ class UploadService:
                 (attachment_id,),
             )
             if home is not None and home["project_id"] is not None:
-                role_asks.ask(tx, principal.id, "attachment.delete", str(home["project_id"]))
+                role_asks.ask(
+                    tx,
+                    principal.id,
+                    "attachment.delete",
+                    str(home["project_id"]),
+                    on=("attachment", attachment_id),
+                )
             conn.execute(
                 "UPDATE attachments SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL",
                 (now_iso(), attachment_id),

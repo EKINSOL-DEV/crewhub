@@ -449,7 +449,13 @@ def update_report(
         if (
             write_journal.net_changes(tx.conn) != before
         ):  # only now is it known whether a file was new
-            role_asks.ask(tx, actor_id, "project.reports_change", str(report["project_id"]))
+            role_asks.ask(
+                tx,
+                actor_id,
+                "project.reports_change",
+                str(report["project_id"]),
+                on=("report", str(report["id"])),
+            )
         return row
 
 
@@ -461,7 +467,13 @@ def delete_report(
         report = get_report(tx, slug, number)
         require_active_project(tx, str(report["project_id"]))
         _may_change(report, actor_id, is_admin)
-        role_asks.ask(tx, actor_id, "project.reports_change", str(report["project_id"]))
+        role_asks.ask(
+            tx,
+            actor_id,
+            "project.reports_change",
+            str(report["project_id"]),
+            on=("report", str(report["id"])),
+        )
         tx.execute("UPDATE reports SET deleted_at = ? WHERE id = ?", (now_iso(), report["id"]))
         tx.emit(
             "report.deleted",
@@ -611,7 +623,13 @@ def update_comment(
         if (
             write_journal.net_changes(tx.conn) != before
         ):  # only now is it known whether a file was new
-            role_asks.ask(tx, actor_id, "project.report_comment_edit", str(report["project_id"]))
+            role_asks.ask(
+                tx,
+                actor_id,
+                "project.report_comment_edit",
+                str(report["project_id"]),
+                on=("report_comment", comment_id),
+            )
         return updated
 
 
@@ -634,7 +652,13 @@ def delete_comment(
             raise ApiError("forbidden", "Only the author or an admin can delete a comment")
         if row["deleted_at"] is not None:
             return
-        role_asks.ask(tx, actor_id, "project.reports_change", str(report["project_id"]))
+        role_asks.ask(
+            tx,
+            actor_id,
+            "project.reports_change",
+            str(report["project_id"]),
+            on=("report_comment", comment_id),
+        )
         tx.execute(
             "UPDATE report_comments SET deleted_at = ? WHERE id = ?", (now_iso(), comment_id)
         )

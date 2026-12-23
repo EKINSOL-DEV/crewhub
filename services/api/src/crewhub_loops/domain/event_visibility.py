@@ -16,12 +16,14 @@ from crewhub_loops.contracts.events import ADMIN_EVENT_TYPES, EVENT_TYPES
 def sent_payload(row: sqlite3.Row) -> dict[str, Any]:
     """The payload of an `events` row as every reader gets it. The names an edited comment newly
     mentions stay on the server (`notifications.relevance` reads them from the row): they can come
-    from a person's answer, which a viewer key may not read. So do the admins that an event tells
-    (`takes_over`)."""
+    from a person's answer, which a viewer key may not read. So do the agent that left a project
+    (`left_asker`) and the people that are told that a ticket lies there (`takes_over`)."""
     payload: dict[str, Any] = json.loads(row["payload"])
     payload.pop("tells", None)
     if row["type"] == "comment.updated":
         payload.pop("newMentions", None)
+    elif row["type"] == "comment.created":
+        payload.pop("askerLeft", None)
     return payload
 
 

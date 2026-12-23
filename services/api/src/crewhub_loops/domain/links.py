@@ -81,7 +81,9 @@ def add_link(
     with write_tx(db, bus) as tx:
         ticket = get_ticket(tx, ref)
         require_active_project(tx, str(ticket["project_id"]))
-        role_asks.ask(tx, actor_id, "ticket.link", str(ticket["project_id"]))
+        role_asks.ask(
+            tx, actor_id, "ticket.link", str(ticket["project_id"]), on=("ticket", str(ticket["id"]))
+        )
         row = add_link_tx(
             tx,
             ticket,
@@ -102,7 +104,9 @@ def remove_link(db: Database, bus: Bus | None, ref: str, link_id: str, *, actor_
         row = get_link(tx, link_id)
         if row["ticket_id"] != ticket["id"]:
             raise ApiError("not_found", "Link not found")
-        role_asks.ask(tx, actor_id, "ticket.link", str(ticket["project_id"]))
+        role_asks.ask(
+            tx, actor_id, "ticket.link", str(ticket["project_id"]), on=("ticket", str(ticket["id"]))
+        )
         tx.execute("DELETE FROM links WHERE id = ?", (link_id,))
         tx.add_history(str(ticket["id"]), actor_id, "link.removed", _value(row), None)
         tx.emit(

@@ -518,7 +518,8 @@ class ContextBase:
             )
         body, body_text = comments.plugin_text_envelope(text, copied=copied)
         with self._core_write("comment"), write_tx(self._db, self._bus) as tx:
-            project = str(get_ticket(tx, ref)["project_id"])
+            ticket = get_ticket(tx, ref)
+            project, on = str(ticket["project_id"]), ("ticket", str(ticket["id"]))
             if plugin_permissions.reviewed_before(tx, project, self._st.plugin_id):
                 refusal = UnscopedCommentError(self._st.plugin_id)
                 self._st.control.record(refusal)
@@ -534,7 +535,7 @@ class ContextBase:
             if self._st.plugin_id == "hello":  # its button has a right of its own
                 role_asks.ask(tx, actor_id, "plugin.hello.say_hello", project)
             else:
-                role_asks.ask(tx, actor_id, "comment.create", project)
+                role_asks.ask(tx, actor_id, "comment.create", project, on=on)
             return row
 
     def twg_installed(self, host_id: str) -> bool | None:

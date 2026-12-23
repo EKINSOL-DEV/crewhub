@@ -497,10 +497,16 @@ def _mention_routes(client: TestClient, comment_id: str) -> list[str]:
 @pytest.mark.parametrize("quote", ["> earlier words", "> > earlier words\n> words"])
 def test_a_line_right_after_a_quote_reaches_its_reader(client: TestClient, quote: str) -> None:
     key = _press_ticket(client, assignee="catalog-lead")
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    with db.write() as conn:  # only somebody of the project lets an agent in by naming it
+        conn.execute(
+            "INSERT OR IGNORE INTO agent_projects SELECT 'catalog-lead', project_id, ?, created_at"
+            " FROM tickets WHERE key = ?",
+            (PERSON.id, key),
+        )
     as_(client, CATALOG)
     ask = "@loop-lead @member-a @outsider-a QUESTION: can you check this today?"
     comment = _comment(client, key, bodyMarkdown=f"{quote}\n{ask}")
-    db = client.app.state.chl.db  # type: ignore[attr-defined]
     assert "loop-lead" in _mention_routes(client, comment["id"])
     assert has_mention(db, comment["id"], MEMBER.id)
     assert _standing(client, key, "outsider-a") == (True, "mention")

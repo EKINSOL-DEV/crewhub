@@ -94,7 +94,13 @@ def archive_report(
         require_active_project(tx, str(report["project_id"]))
         _may_change(report, actor_id, is_admin)
         if _archive_tx(tx, report, actor_id, None):
-            role_asks.ask(tx, actor_id, "project.reports_change", str(report["project_id"]))
+            role_asks.ask(
+                tx,
+                actor_id,
+                "project.reports_change",
+                str(report["project_id"]),
+                on=("report", str(report["id"])),
+            )
             audit.record(
                 tx,
                 actor_id=actor_id,
@@ -114,7 +120,13 @@ def restore_report(
         require_active_project(tx, str(report["project_id"]))
         _may_change(report, actor_id, is_admin)
         if _restore_tx(tx, report, actor_id):
-            role_asks.ask(tx, actor_id, "project.reports_change", str(report["project_id"]))
+            role_asks.ask(
+                tx,
+                actor_id,
+                "project.reports_change",
+                str(report["project_id"]),
+                on=("report", str(report["id"])),
+            )
             audit.record(
                 tx,
                 actor_id=actor_id,

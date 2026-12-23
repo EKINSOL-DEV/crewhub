@@ -173,7 +173,13 @@ def create_comment(
             route=route,
             when_it_stays=when_it_stays,
         )
-        role_asks.ask(tx, actor_id, "comment.create", _comment_project_id(tx, row))
+        role_asks.ask(
+            tx,
+            actor_id,
+            "comment.create",
+            _comment_project_id(tx, row),
+            on=("ticket", str(row["ticket_id"])),
+        )
         return row
 
 
@@ -339,7 +345,7 @@ def _review_reply(
         or ticket["archived_at"] is not None
     ):
         return None
-    if write_boundary._did_it_itself(tx, actor_id, ticket, "waiting_on"):
+    if write_boundary.given_by(tx, actor_id, ticket, "waiting_on") == "itself":
         try:
             may = status_rules.answer_may_move(tx, actor_id, str(ticket["project_id"]))
         except ApiError:
@@ -417,6 +423,8 @@ def _who_goes_on(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> Stayed:
     lead = takes_over.lead(tx, project_id, besides=actor_id)
     if lead is not None:
         return Stayed(lead.id)
+    if takes_over.quiet(tx, ticket):
+        return Stayed()
     return Stayed(tells=tuple(a for a in takes_over.admins(tx, project_id) if a != actor_id))
 
 
@@ -527,7 +535,13 @@ def update_comment_in_tx(
     if body_text == row["body_text"] and dumps(body) == row["body_json"]:
         return row  # an unchanged body is a true no-op: no timestamp, history, event or hook
     if from_editor:  # an answer to a question asks its own right (`grill.answer`)
-        role_asks.ask(tx, actor_id, "comment.edit_own", _comment_project_id(tx, row))
+        role_asks.ask(
+            tx,
+            actor_id,
+            "comment.edit_own",
+            _comment_project_id(tx, row),
+            on=("comment", comment_id),
+        )
     new_mentions: list[str] = []
     if announce:
         before = comment_mention_handles(row["body_text"], json.loads(row["body_json"]))
@@ -571,7 +585,9 @@ def delete_comment(
             raise ApiError("forbidden", "Only the author or an admin can delete a comment")
         if row["deleted_at"] is not None:
             return
-        role_asks.ask(tx, actor_id, "comment.delete", _comment_project_id(tx, row))
+        role_asks.ask(
+            tx, actor_id, "comment.delete", _comment_project_id(tx, row), on=("comment", comment_id)
+        )
         tx.execute("UPDATE comments SET deleted_at = ? WHERE id = ?", (now_iso(), comment_id))
         tx.add_history(
             str(row["ticket_id"]),

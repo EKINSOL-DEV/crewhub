@@ -108,6 +108,9 @@ class Tx:
         self.automation_decider: Any = None  # who plans the rules, None: core
         # what the automations plugin is asked after the commit, while it is only compared
         self.automation_questions: list[Any] = []
+        # CL-853: what the roles answered (`role_asks`), and how many at each open savepoint
+        self.role_answers: list[Any] = []
+        self._answered: list[tuple[str, int]] = []
         self._savepoints = 0
         # S5: the database's event observer (None: nothing subscribed), set by `write_tx`
         self.observer: Callable[..., None] | None = None
@@ -185,6 +188,8 @@ class Tx:
                     raise
                 with write_journal.set_aside(self, sql, error):
                     cursor = self.conn.execute(sql, params)
+            if sql.startswith(("SAVEPOINT ", "ROLLBACK TO ", "RELEASE ")):
+                self._follow(sql)
             return cursor if fetch is None else fetch(cursor)
         finally:
             if not self.conn.in_transaction:
@@ -193,6 +198,23 @@ class Tx:
                 after = write_journal.last_seq(self.conn)
                 if after > before:
                     self.attrib.append((before, after, _group_site(self.opener)))
+
+    def _follow(self, sql: str) -> None:
+        """A savepoint that is taken back takes the answers of the roles with it: what they were
+        asked about never happened. A refusal did happen, so that one stays."""
+        name = sql.split()[-1].lower()
+        if sql.startswith("SAVEPOINT "):
+            self._answered.append((name, len(self.role_answers)))
+            return
+        at = max((i for i, (opened, _) in enumerate(self._answered) if opened == name), default=-1)
+        if at < 0:  # opened outside this road: a write never fails on it
+            return
+        if sql.startswith("RELEASE "):
+            del self._answered[at:]
+            return
+        before = self._answered[at][1]
+        self.role_answers[before:] = [a for a in self.role_answers[before:] if a.refused]
+        del self._answered[at + 1 :]  # the savepoint itself stays open until its RELEASE
 
     def execute(
         self, sql: str, params: tuple[object, ...] | dict[str, object] = ()

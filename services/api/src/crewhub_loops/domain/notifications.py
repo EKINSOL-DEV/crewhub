@@ -321,6 +321,8 @@ def _matches(
         if comment is not None:
             if mine or waiting:
                 found.add("comment_on_mine")
+            if viewer in (payload.get("tells") or []):
+                found.add("waiting_on_me")  # they have to take the ticket over (`left_asker`)
             if (
                 not comment["generated"]
                 and comment["id"] not in named_last  # that edit tells it

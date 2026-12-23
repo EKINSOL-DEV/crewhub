@@ -473,7 +473,7 @@ def test_a_milestone_or_release_that_is_switched_off_gives_no_reason(
     from crewhub_loops.domain import milestones, releases
 
     monkeypatch.setattr(write_boundary, "_mode", lambda state: "on")
-    row = {"project_id": client.app.state.chl.db.query_one(  # type: ignore[attr-defined]
+    row = {"id": "x", "project_id": client.app.state.chl.db.query_one(  # type: ignore[attr-defined]
         "SELECT id FROM projects WHERE slug = 'crewhub-loops'")["id"]}  # fmt: skip
     as_(client, REACH_LEAD)
     for module, get, active, method, path, noun in (
@@ -936,6 +936,7 @@ def test_an_automation_that_names_an_agent_gives_it_nothing(
         automation_run._comment(tx, rule, ticket, "Look at this, @reach-lead")
     on(monkeypatch)
     assert comment(client, REACH_LEAD, key) == 404
+    assert rows(client)[-1]["note"] == "only_automation"
 
 
 def test_a_title_copied_into_a_release_ticket_names_nobody(
@@ -960,10 +961,68 @@ def test_a_title_copied_into_a_release_ticket_names_nobody(
 def test_a_description_that_others_changed_often_still_names_the_agent(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(write_boundary, "MENTION_BODY_REVISIONS", 2)
     key = new_ticket(client, LOOP_LEAD, bodyMarkdown="Look, @reach-lead")
-    for n in range(4):
+    for n in range(12):
         as_(client, LOOP_LEAD)
         assert patch(client, key, bodyMarkdown=f"Look, @reach-lead: {n}").status_code == 200
     on(monkeypatch)
     assert comment(client, REACH_LEAD, key) == 201
+
+
+def test_a_quote_in_the_description_names_nobody(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent's own words, quoted by somebody else, would let it in."""
+    quoted = new_ticket(client, LOOP_LEAD, bodyMarkdown="It said:\n\n> I am @reach-lead")
+    long = new_ticket(client, LOOP_LEAD, bodyMarkdown="> I am @reach-lead\n\n" + "- x\n" * 1500)
+    both = new_ticket(client, LOOP_LEAD, bodyMarkdown="> I am @reach-lead\n\n@reach-lead, look")
+    monkeypatch.setattr(write_boundary, "MENTION_JSON_MAX", 60)
+    on(monkeypatch)
+    assert comment(client, REACH_LEAD, quoted) == 404
+    assert rows(client)[-1]["note"] == "only_quote"  # counted apart: refused for that alone
+    assert comment(client, REACH_LEAD, long) == 404  # a long text is read as well as a short one
+    assert comment(client, REACH_LEAD, both) == 201
+
+
+@pytest.mark.parametrize("field", ["assignee_id", "waiting_on_id"])
+def test_what_an_automation_gave_an_agent_lets_it_in_nowhere(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    """The agent may have asked for that automation, or have set it off."""
+    key = new_ticket(client, LOOP_LEAD)
+    state = client.app.state.chl  # type: ignore[attr-defined]
+    with state.db.write() as conn:
+        conn.execute(f"UPDATE tickets SET {field} = 'reach-lead' WHERE key = ?", (key,))  # noqa: S608
+        conn.execute(
+            "INSERT INTO ticket_history (ticket_id, actor_id, field, old, new, ts)"
+            " SELECT id, 'system', ?, NULL, '\"reach-lead\"', 't' FROM tickets WHERE key = ?",
+            (field.removesuffix("_id"), key),
+        )
+    on(monkeypatch)
+    assert comment(client, REACH_LEAD, key) == 404
+    assert rows(client)[-1]["note"] == "only_automation"
+
+
+@pytest.mark.parametrize("where", ["comment", "description", "changed description"])
+def test_a_new_agent_does_not_inherit_the_mentions_of_an_earlier_one_with_its_name(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    text = "Look, @reach-lead"
+    key = new_ticket(client, LOOP_LEAD, bodyMarkdown=text if where == "description" else "x")
+    if where == "comment":
+        assert comment(client, LOOP_LEAD, key, text) == 201
+    if where == "changed description":
+        assert patch(client, key, bodyMarkdown=text).status_code == 200
+    on(monkeypatch)
+    assert comment(client, REACH_LEAD, key) == 201
+    state = client.app.state.chl  # type: ignore[attr-defined]
+    later = "2999-01-01T00:00:00.000Z"  # as after a removal and a new agent with the same name
+    with state.db.write() as conn:
+        conn.execute("UPDATE principals SET created_at = ? WHERE id = 'reach-lead'", (later,))
+    got = [comment(client, REACH_LEAD, key)]
+    as_(client, LOOP_LEAD)
+    assert patch(client, key, title="A typo less").status_code == 200
+    got.append(comment(client, REACH_LEAD, key))
+    with state.db.write() as conn:  # the world of the other tests
+        conn.execute("UPDATE principals SET created_at = '2026' WHERE id = 'reach-lead'")
+    assert got == [404, 404]

@@ -41,17 +41,17 @@ def _mapping(project: Project) -> set[tuple[str, str, str]]:
     }
 
 
-def seed_from_the_mapping(app: AppState, owner: Principal) -> None:
+def seed_from_the_mapping(app: AppState, owner: Principal, at: str = "t") -> None:
     """The first revisions as the seed writes them. The seed itself refuses here: with the rules on,
     the mapping would take work from a lead, which is for the owner to settle first."""
     found = {p.project_id: _mapping(p) for p in stored_snapshot(app, owner).projects}
     with app.db.write() as conn:
-        conn.execute("INSERT INTO project_access_seed VALUES (1,'seed1',?,'t')", (owner.id,))
+        conn.execute("INSERT INTO project_access_seed VALUES (1,'seed1',?,?)", (owner.id, at))
         for project_id, roles in found.items():
             conn.execute(
                 "INSERT INTO project_access_revisions (project_id,revision,operation_id,"
-                "plan_kind,saved_by,saved_at) VALUES (?,1,'seed1','seed',?,'t')",
-                (project_id, owner.id),
+                "plan_kind,saved_by,saved_at) VALUES (?,1,'seed1','seed',?,?)",
+                (project_id, owner.id, at),
             )
             conn.executemany(
                 "INSERT INTO project_roles VALUES (?,?,?,?,1,NULL)",

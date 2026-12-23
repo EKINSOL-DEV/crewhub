@@ -450,7 +450,13 @@ def withdraw(tx: Tx, ref: str, actor_id: str) -> sqlite3.Row:
             "Only the one who asked, the project lead, an operator, an admin or the person"
             " asked may take a wait back",
         )
-    role_asks.ask(tx, actor_id, "ticket.withdraw_wait", str(ticket["project_id"]))
+    role_asks.ask(
+        tx,
+        actor_id,
+        "ticket.withdraw_wait",
+        str(ticket["project_id"]),
+        on=("ticket", str(ticket["id"])),
+    )
     return clear_withdrawn(tx, ticket, actor_id, action="ticket.withdraw_wait")
 
 
@@ -656,9 +662,16 @@ def card_is_open(reader: Reader, ticket_id: str) -> bool:
 
 
 def works_on(reader: Reader, agent_id: str, ticket: sqlite3.Row) -> bool:
-    """The assignee, or a member agent or the lead of the project, now. An operator is none of
-    these by its flag alone."""
-    return agent_id == ticket["assignee_id"] or _is_member_agent(reader, agent_id, ticket)
+    """A member agent or the lead of the project, now, or the assignee when that counts
+    (`given_by`): not one that was taken out of the project since. An operator is none of these by
+    its flag alone."""
+    from crewhub_loops.auth import write_boundary  # noqa: PLC0415 - import cycle
+
+    return _is_member_agent(reader, agent_id, ticket) or (
+        agent_id == ticket["assignee_id"]
+        and write_boundary.given_by(reader, agent_id, ticket, "assignee")
+        in write_boundary.GIVEN_COUNTS
+    )
 
 
 def set_wait(

@@ -1,6 +1,7 @@
 """CL-853: a move asks ONE right, the ordinary one or the project's rule in its place. A rule can
 open a move, and never what that kind of account may not do."""
 
+import sqlite3
 from collections.abc import Callable
 from typing import Any
 
@@ -20,6 +21,8 @@ from crewhub_loops.domain import (
     notifications,
     role_asks,
     role_contents,
+    status_rules,
+    stood_then,
 )
 from crewhub_loops.domain import tx as transactions
 from crewhub_loops.domain.comments import create_comment
@@ -112,6 +115,60 @@ def test_an_admin_key_and_an_outsider_get_nothing_from_a_rule(
     monkeypatch.setattr(caller, "by_admin_key", lambda who: who == "mate")
     with pytest.raises(ApiError, match="needs the right to move work"):
         _move(db, "mate", ticket, "planned")
+
+
+def test_a_tie_stands_in_for_the_right_that_the_rule_names_and_opens_nothing_else(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent that is no member and got the ticket from somebody of the project."""
+    monkeypatch.setattr(stood_then, "standing", lambda *_: "another")
+    _in_force(db)
+    save(db, rules={PLAN: "ticket.close"})
+
+    def given(status: str = "backlog", to: str = "far") -> sqlite3.Row:
+        ticket = _make(db, "ada", status)
+        with db.write() as conn:
+            conn.execute("UPDATE tickets SET assignee_id = ? WHERE id = ?", (to, ticket["id"]))
+        return ticket
+
+    _move(db, "far", given("planned"), "in_progress")  # no rule for this one
+    with pytest.raises(ApiError, match="needs the right to close tickets"):
+        _move(db, "far", given(), "planned")
+    save(db, rules={PLAN: "ticket.move_work"})
+    _move(db, "far", given(), "planned")
+    with pytest.raises(ApiError, match="needs the right to move work"):
+        _move(db, "far", given(to="mate"), "planned")
+    save(db, rules={PLAN: role_contents.NOBODY})
+    with pytest.raises(ApiError, match="nobody can"):
+        _move(db, "far", given(), "planned")
+    save(db, rules={CLOSE: "ticket.move_work"})  # no agent closes, whatever its tie allows
+    ticket, close = given("review"), ("review", "done", "plain")
+    with transactions.write_tx(db) as tx:
+        found = status_rules._judge(tx, "far", "pr_1", close, "move", given_in(tx, ticket))
+        assert found is not None and (found.allowed, found.tie) == (False, None)
+
+
+def given_in(tx: transactions.Tx, ticket: sqlite3.Row) -> sqlite3.Row:
+    row = tx.query_one("SELECT * FROM tickets WHERE id = ?", (ticket["id"],))
+    assert row is not None
+    return row
+
+
+@pytest.mark.parametrize("who", ["ada", "far"])
+def test_a_move_that_is_taken_back_takes_its_answer_along_but_never_a_refusal(
+    db: Database, who: str
+) -> None:
+    _in_force(db)
+    ticket = _make(db)
+    with transactions.write_tx(db) as tx:
+        tx.execute("SAVEPOINT part")
+        try:
+            status_rules.require_move(tx, who, ticket, {**dict(ticket), "status": "planned"})  # type: ignore[arg-type]
+        except ApiError:
+            pass
+        assert len(role_asks.answers(tx)) == 1
+        tx.execute("ROLLBACK TO part")
+        assert [a.refused for a in role_asks.answers(tx)] == ([] if who == "ada" else [True])
 
 
 def test_a_rejection_has_no_rule_and_asks_its_ordinary_right(db: Database) -> None:
@@ -388,6 +445,15 @@ def test_when_the_lead_is_off_too_the_human_admins_hear_it_and_nobody_else_sees_
     assert hear == {"boss"}
     assert "boss" in events[0]["payload"]
     assert "boss" not in str(event_visibility.sent_payload(events[0]))
+
+
+def test_a_held_ticket_tells_no_admin_either(db: Database) -> None:
+    held = "UPDATE agents SET disabled = 1 WHERE principal_id = 'leader';"
+    _answered(db, ask=False, then=held + " UPDATE tickets SET held_at = 't'")
+    last = db.query_one(
+        "SELECT payload FROM events WHERE type = 'ticket.updated' ORDER BY seq DESC"
+    )
+    assert last is not None and "tells" not in last["payload"]
 
 
 def test_a_word_beside_an_open_card_does_not_answer_it(db: Database) -> None:

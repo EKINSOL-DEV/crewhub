@@ -211,7 +211,13 @@ def unpark(db: Database, bus: Bus | None, ref: str, *, actor_id: str, version: i
             raise version_conflict(int(ticket["version"]))
         if ticket["parked_until"] is None:
             return ticket
-        role_asks.ask(tx, actor_id, "ticket.unpark", str(ticket["project_id"]))
+        role_asks.ask(
+            tx,
+            actor_id,
+            "ticket.unpark",
+            str(ticket["project_id"]),
+            on=("ticket", str(ticket["id"])),
+        )
         ticket_id = str(ticket["id"])
         fields: dict[str, object] = dict.fromkeys(_CLEAR_COLUMNS)
         intent = _park_intent(tx, ticket_id, "ticket.unpark", fields)

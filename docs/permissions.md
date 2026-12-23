@@ -60,6 +60,59 @@ under all its names. An agent that the installation lead started by hand in a te
 not see. Nor one whose start somebody else had already asked for: crewhub then keeps that first
 request and notes nothing new. So this stops a mistake, not intent (`domain/lead_by_key.py`).
 
+Once the project roles are on, an agent without a role in a project can still work on one thing there
+when somebody asked it to, or when that thing is its own (`domain/ties.py` is the whole list):
+
+- a ticket that somebody else assigned to it: work on that ticket while it is open;
+- a ticket that waits for it, or on which somebody else named it: comment there while it is open;
+- a release that asks for it as its lead: finish and publish that release, while it is a draft;
+- its own comment, report, comment on a report, and file: change or delete it;
+- a milestone that somebody else made it the owner of: put tickets in it, while it is open.
+
+This gives no role and no membership, never more than that kind of account may do, and it ends by
+itself. What an agent gave itself does not count. A name in a quote, in a copied text or in the
+comment of an automation names nobody.
+
+A ticket that an automation assigned counts too, when a person switched that automation on, no agent
+changed it since, and somebody else than the agent set it off (`domain/first_cause.py`). It goes on
+counting when the person who switched the automation on has left the project; an admin who does not
+want that switches the automation off.
+
+Only somebody who can work in the project lets an agent in: a member, its lead, an operator, or a
+person with a working role there who is not restricted. They could when they asked it, and they still
+can (`domain/stood_then.py`). So an agent that is only there because somebody asked it lets no other
+agent in, and neither does a requester. What crewhub cannot tell any more counts as a no.
+
+Something that crewhub does by itself never gives access; only what a person or agent of the project
+does itself. For each field, who counts is whoever did this, at that moment:
+
+- assigning, and waiting on: who chose the agent there, or who made the ticket with it, also for a
+  subticket;
+- a comment: who wrote it, when it was last changed;
+- the description: who put the name in it, or who made the ticket when it was there from the start;
+- a milestone: who chose the agent as its owner, or who handed the milestone over to it;
+- a release: who chose the agent as its lead, or made the release with it, or a person who asks for
+  the publishing;
+- a card: the person who answers it, and only for the agent that asked. What stands on a card names
+  nobody;
+- an automation that assigns: the person who switched it on, and whoever set it off.
+
+Removed is removed. Whatever somebody gave an agent before it was taken out of the project is over:
+an assigned ticket, a name, a wait, a milestone and a release. What it is asked after that counts
+again. A lead that is replaced is out of the project too, unless it is a member or an operator
+besides. An operator that is one no more was taken out of no project: what it was asked by name
+stays. Its own comment, report or file stays its own. Choosing the same agent again changes nothing,
+so it does not count as asking again: take the agent off the ticket first, and then assign it again.
+
+An agent that asked something on a card gets the wait back once a person answered. It may then
+comment on that ticket, for as long as the ticket waits for it. Not when it was taken out of the
+project after it asked and nobody asked it anything since: the answer is no new question. Then the
+ticket waits on nobody, crewhub writes one line about it on the ticket, once each time an agent
+leaves, and the project's lead hears of it, or the human admins of the project when that lead hears
+nothing. When somebody takes the ticket away from the agent after that, it is over. A name in a
+description that was changed before crewhub kept its earlier texts names nobody: it can no longer be
+told who wrote it.
+
 ### Giving a role and taking it away
 
 A human admin does this in their own browser session. A key, a terminal login and an agent are
@@ -156,7 +209,8 @@ rule of the project names in its place. Never both. Making a ticket directly in 
 same as the move there from Backlog, beside the right to make a ticket. Making one in Done and
 accepting a request into Planned have a right of their own; beside it only a rule of the project is
 asked. A request can always be accepted into Backlog. A rejection has no rule. When a rule refuses,
-the answer says that it is a rule of this project.
+the answer says that it is a rule of this project. An agent without that right can still move a
+ticket that somebody assigned to it, when working on that ticket gives it the right that is asked.
 
 What crewhub does itself because of something else goes on: a finished deploy, a published release,
 a milestone that is handed off or taken back. An answer to a question that somebody else

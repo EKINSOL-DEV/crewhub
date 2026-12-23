@@ -3,6 +3,7 @@ The confirmed requests go over the real road (bind, click, verify, consume); the
 
 import ast
 import asyncio
+import contextlib
 import inspect
 import re
 from collections.abc import Callable, Iterator
@@ -475,6 +476,61 @@ def test_an_account_that_is_off_gets_no_yes_an_admin_included(db: Database, who:
             assert answer.allowed == (who == asked.OWNER and not off)
             kinds, roles = held_roles.kinds_and_roles(tx, who, at)
             assert (kinds == ()) == bool(off) and (roles == () or not off)
+
+
+@pytest.mark.parametrize("by_name", [False, True])
+def test_a_part_that_is_taken_back_takes_its_answers_with_it(db: Database, by_name: bool) -> None:
+    """Both roads of a savepoint, one inside the other and with a name that is used twice."""
+    asked.project(db)
+    at = ids(db)["alpha"]
+    switch(db, '"log"')
+
+    def ask(tx: Tx, action: str) -> None:
+        role_asks.ask(tx, "worker", action, at)
+
+    def part(tx: Tx, action: str, inner: str | None, fails: bool) -> None:
+        def body() -> None:
+            ask(tx, action)
+            if inner is not None:
+                part(tx, inner, None, not fails)
+            if fails:
+                raise KeyError(action)
+
+        if not by_name:
+            with contextlib.suppress(KeyError), tx.savepoint():
+                body()
+            return
+        tx.execute("SAVEPOINT same")
+        try:
+            body()
+        except KeyError:
+            tx.execute("ROLLBACK TO SAVEPOINT same")
+        tx.execute("RELEASE SAVEPOINT same")
+
+    with write_tx(db) as tx:
+        ask(tx, "ticket.create")
+        part(tx, "ticket.assign", "ticket.progress", fails=True)  # the inner one was kept: gone too
+        part(tx, "ticket.set_fields", "ticket.link", fails=False)  # only the inner one is gone
+        ask(tx, "comment.create")
+        assert [a.action for a in role_asks.answers(tx)] == [
+            "ticket.create",
+            "ticket.set_fields",
+            "comment.create",
+        ]
+
+
+def test_a_refusal_stays_when_the_part_around_it_is_taken_back(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked.project(db)
+    at = ids(db)["alpha"]
+    monkeypatch.setattr(project_access, "position", lambda _: "on")
+    with write_tx(db) as tx:
+        with pytest.raises(ApiError), tx.savepoint():
+            role_asks.ask(tx, asked.OWNER, "ticket.create", at)
+            role_asks.ask(tx, "worker", "ticket.create", at)
+        (answer,) = role_asks.answers(tx)
+        assert (answer.actor_id, answer.refused) == ("worker", True)
 
 
 def test_a_confirmed_request_belongs_to_its_transaction_and_to_the_part_that_stays(

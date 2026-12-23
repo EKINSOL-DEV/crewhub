@@ -354,7 +354,13 @@ def record_explicit(
         now=now,
     )
     if person is not None or result.row is not None:
-        role_asks.ask(tx, agent_id, "ticket.progress", str(ticket["project_id"]))
+        role_asks.ask(
+            tx,
+            agent_id,
+            "ticket.progress",
+            str(ticket["project_id"]),
+            on=("ticket", str(ticket["id"])),
+        )
     if person is not None:
         # the ask stands even when the status line is rate limited (an agent's `start` a few
         # seconds before its question must not lose the question): the caller commits it and

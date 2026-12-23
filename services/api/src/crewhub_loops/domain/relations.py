@@ -145,7 +145,8 @@ def _record(
     """History rows and events on both tickets; the blocked ticket's version bumps (its detail
     changed), the blocker's too."""
     for project_id in dict.fromkeys(str(row["project_id"]) for row in (blocked, blocker)):
-        role_asks.ask(tx, actor_id, "ticket.link", project_id)
+        both = [str(row["id"]) for row in (blocked, blocker) if row["project_id"] == project_id]
+        role_asks.ask(tx, actor_id, "ticket.link", project_id, on=("ticket", *both))
     now = now_iso()
     op = "added" if added else "removed"
     actions = ("ticket.link",)

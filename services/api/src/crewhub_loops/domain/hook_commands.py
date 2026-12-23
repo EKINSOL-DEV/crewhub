@@ -55,7 +55,9 @@ def comment_create(call: Any, *, ref: str, text: str) -> Any:
     key_scope_refusal(call.actor, "POST", f"/api/tickets/{ticket['key']}/comments")
     write_boundary.enforce_comment_write(call.tx, call.actor, ticket, call.owner_user_id)
     body, body_text = comments.plugin_text_envelope(text)
-    role_asks.ask(call.tx, call.actor.id, "comment.create", call.project_id)
+    role_asks.ask(
+        call.tx, call.actor.id, "comment.create", call.project_id, on=("ticket", str(ticket["id"]))
+    )
     return comments.create_comment_in_tx(
         call.tx,
         ref,

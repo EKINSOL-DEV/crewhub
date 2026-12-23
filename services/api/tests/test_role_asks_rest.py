@@ -14,7 +14,13 @@ import test_permission_parity as parity
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import permission_catalogue as catalogue
-from crewhub_loops.domain import automation_decider, automation_recovery, held_roles, project_access
+from crewhub_loops.domain import (
+    automation_decider,
+    automation_recovery,
+    held_roles,
+    project_access,
+    ties,
+)
 from crewhub_loops.plugins.loader import read_manifest
 from permission_parity_world import ADMIN2
 from sdk2_context import opened_sdk2_context
@@ -256,6 +262,11 @@ def test_a_comment_of_another_plugin_asks_the_ordinary_right(
     with pytest.raises(ApiError) as refused:
         ctx.comment(key, actor_id="lead", text="hello")
     assert refused.value.detail == {"reason": "no_role", "action": "comment.create"}
+    on = ("ticket", db.query_one("SELECT id FROM tickets WHERE key = ?", (key,))["id"])
+    monkeypatch.setattr(held_roles, "kinds", lambda *_: ("agent",))
+    monkeypatch.setattr(held_roles, "roles_or_fault", lambda *_: ())
+    monkeypatch.setattr(ties, "held", lambda *asked: "mention" if asked[-1] == on else None)
+    assert ctx.comment(key, actor_id="lead", text="hello")["ticket_id"] == on[1]
 
 
 def test_what_changes_nothing_asks_nothing(

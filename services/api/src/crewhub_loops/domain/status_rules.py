@@ -59,7 +59,8 @@ def require_move(tx: Tx, actor_id: str, before: sqlite3.Row, after: sqlite3.Row)
         if old == new
         else f"move a ticket from {_STATUS[old]} to {_STATUS[new]}"
     )
-    _require(tx, actor_id, str(after["project_id"]), (old, new, effect), said, "move")
+    move = (old, new, effect)
+    _require(tx, actor_id, str(after["project_id"]), move, said, "move", stood=before)
 
 
 def require_create(tx: Tx, actor_id: str, ticket: sqlite3.Row) -> None:
@@ -104,48 +105,57 @@ def _require(
     said: str,
     door: role_asks.Door,
     instead: str = "",
+    stood: sqlite3.Row | None = None,
 ) -> None:
     role_asks.ask_change(
         tx,
         actor_id,
         project_id,
-        lambda: _judge(tx, actor_id, project_id, move, door),
+        lambda: _judge(tx, actor_id, project_id, move, door, stood),
         lambda answer: _refused(answer, said, instead),
     )
 
 
 def _judge(
-    tx: Tx, actor_id: str, project_id: str, move: tuple[str, str, str], door: role_asks.Door
+    tx: Tx,
+    actor_id: str,
+    project_id: str,
+    move: tuple[str, str, str],
+    door: role_asks.Door,
+    stood: sqlite3.Row | None,
 ) -> role_asks.Answer | None:
-    """The one right this change needs here, and whether the account has it. None: the right that
-    is asked beside it says it all."""
+    """The one right this change needs here, and whether the account has it: from its roles, or from
+    a tie with the ticket as it `stood` before the move (a new ticket has none). None: the right
+    that is asked beside it says it all."""
     change = f"move:{move[0]}>{move[1]}:{move[2]}"
     rules = role_contents.status_rules(tx, project_id)
     if change not in rules and (door == "accept" or (door == "create" and move[1] == "done")):
         return None
     kinds = held_roles.kinds(tx, actor_id, project_id)
-    # A tie with the ticket joins here. The row is already changed: ask for it on `before`.
     found = role_contents.decide_change(
         change, rules, kinds, lambda _: held_roles.roles_or_fault(tx, actor_id, project_id)
     )
     # what is conditional has met its condition: the fixed guards came first
     allowed = found.outcome != "deny" and kinds != ("admin_key",)
-    return role_asks.Answer(
-        rules.get(change, MOVES[move]),
+    needs = rules.get(change, MOVES[move])
+    answer = role_asks.Answer(
+        needs,
         project_id,
         found.kind,
         allowed,
         "role" if allowed else "no role",
+        actor_id,
         change=change,
         door=door,
         own_rule=change in rules,
     )
+    return answer if stood is None else role_asks.or_tie(tx, answer, kinds, MOVES[move], stood)
 
 
 def _refused(answer: role_asks.Answer, said: str, instead: str) -> ApiError:
     needs = answer.action
     if not answer.own_rule:
-        return role_asks.no_role(needs)
+        return role_asks.no_role(needs, answer.almost)
     who = "nobody can" if needs == role_contents.NOBODY else "you cannot"
     why = "" if needs == role_contents.NOBODY else f" That needs the right {_RIGHT[needs]}."
     return ApiError(

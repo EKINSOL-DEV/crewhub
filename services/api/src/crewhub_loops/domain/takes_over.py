@@ -6,10 +6,23 @@ it (`event_visibility.sent_payload`, `notifications`)."""
 
 from __future__ import annotations
 
+import sqlite3
+
 from crewhub_loops.domain import held_roles
 from crewhub_loops.domain.common import load_party
 from crewhub_loops.domain.routing import Party
 from crewhub_loops.domain.tx import Tx
+
+
+def quiet(tx: Tx, ticket: sqlite3.Row) -> bool:
+    """A held ticket, or a subtask of one, tells nobody anything, on any road
+    (`common.create_deliveries`)."""
+    row = tx.query_one(
+        "SELECT t.held_at IS NOT NULL OR p.held_at IS NOT NULL AS held FROM tickets t"
+        " LEFT JOIN tickets p ON p.id = t.parent_id WHERE t.id = ?",
+        (ticket["id"],),
+    )
+    return row is not None and bool(row["held"])
 
 
 def lead(tx: Tx, project_id: str, besides: str) -> Party | None:

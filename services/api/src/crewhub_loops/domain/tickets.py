@@ -703,17 +703,17 @@ def _ask_update(
 ) -> None:
     """The roles, for the fields that really change (`_patch_effects` names the same actions). The
     lead that takes an unassigned ticket by setting a wait assigns nothing."""
-    project_id = str(ticket["project_id"])
+    project_id, on = str(ticket["project_id"]), ("ticket", str(ticket["id"]))
     if changed & {"title", "body"}:
-        role_asks.ask(tx, actor_id, "ticket.edit_text", project_id)
+        role_asks.ask(tx, actor_id, "ticket.edit_text", project_id, on=on)
     if changed & {"kind", "priority", "labels"}:
-        role_asks.ask(tx, actor_id, "ticket.set_fields", project_id)
+        role_asks.ask(tx, actor_id, "ticket.set_fields", project_id, on=on)
     if "assignee_id" in changed and not claimed:
-        role_asks.ask(tx, actor_id, "ticket.assign", project_id)
+        role_asks.ask(tx, actor_id, "ticket.assign", project_id, on=on)
         if subtasks.is_subtask(ticket):
-            role_asks.ask(tx, actor_id, "ticket.subtask", project_id)
+            role_asks.ask(tx, actor_id, "ticket.subtask", project_id, on=on)
     if "waiting_on_id" in changed:
-        role_asks.ask(tx, actor_id, "ticket.set_wait", project_id)
+        role_asks.ask(tx, actor_id, "ticket.set_wait", project_id, on=on)
     if "milestone_id" in changed:
         role_asks.ask(tx, actor_id, "ticket.milestone", project_id)
     if "held_at" in changed:

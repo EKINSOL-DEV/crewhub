@@ -10,7 +10,10 @@ The position of the switch decides what an answer does:
 
 A change that the owner confirmed (`delegations`) needs no role: the agent that carries it holds
 none and gets none. That covers exactly what was confirmed: the action of the fields that were
-asked, on the same thing, in the project where that thing stands now."""
+asked, on the same thing, in the project where that thing stands now.
+
+When the roles say no, an agent may still have a tie with the one thing that the write is about
+(`ties`): somebody asked it, or the thing is its own. The write names that thing with `on`."""
 
 from __future__ import annotations
 
@@ -19,12 +22,11 @@ import sqlite3
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Literal
-from weakref import WeakKeyDictionary
 
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth import caller, permission_check
 from crewhub_loops.auth import permission_catalogue as catalogue
-from crewhub_loops.auth import permission_check
-from crewhub_loops.domain import delegations, held_roles, project_access
+from crewhub_loops.domain import delegations, held_roles, project_access, ties
 from crewhub_loops.domain.tx import Tx
 
 log = logging.getLogger(__name__)
@@ -76,7 +78,17 @@ PATCH_FIELDS: Mapping[str, str] = {
 _EMPTY_CLEARS = frozenset({"color", "icon", "herdr_session", "root_folder", "type"})
 _ABSENT = {"absent": True}  # how `delegated_write` stores a field that was not sent
 
-Why = Literal["role", "confirmed", "no role", "fault"]  # a fault is no answer, only its trace
+# a fault is no answer, only its trace
+Why = Literal["role", "confirmed", "tie", "no role", "fault"]
+# What an agent that lost its tie is told, after what its roles do not allow.
+LOST: Mapping[str | None, str] = {
+    "left": " Whoever asked you to do this can no longer work in this project."
+    " Somebody of the project must ask you again.",
+    "removed": " You were taken out of this project after you were asked to do this."
+    " Somebody of the project must ask you again.",
+    "closed": " This ticket is finished or archived."
+    " Somebody of the project must open it again first.",
+}
 Apart = Literal[
     "ready set",
     "ready taken",
@@ -99,18 +111,18 @@ class Answer:
     allowed: bool
     why: Why
     actor_id: str = ""
+    tie: str | None = None  # the tie that allowed it
+    almost: str | None = None  # refused for this alone (`ties.almost`), counted apart
+    refused: bool = False  # it stopped the write: only when the roles are on
     apart: Apart | None = None  # no question of this write: counted apart, never a refusal
     change: str | None = None  # the status change it is about; `action` is what that needs here
     door: Door | None = None  # how somebody makes that change
     own_rule: bool = False  # what it needs is a rule of the project
 
 
-_answers: WeakKeyDictionary[Tx, list[Answer]] = WeakKeyDictionary()
-
-
 def answers(tx: Tx) -> tuple[Answer, ...]:
-    """What was asked in this transaction."""
-    return tuple(_answers.get(tx, ()))
+    """What was asked in this transaction, without what a savepoint took back."""
+    return tuple(tx.role_answers)
 
 
 def _fields(payload: Mapping[str, Any]) -> frozenset[str]:
@@ -182,15 +194,44 @@ def _by_the_owner(
     return Answer(action_id, project_id, "admin_key", True, "confirmed")
 
 
-def _answer(tx: Tx, actor_id: str, action_id: str, project_id: str) -> Answer:
-    """From the account's standing and its roles, and nothing else."""
+def _answer(
+    tx: Tx, actor_id: str, action_id: str, project_id: str, on: ties.Thing | None
+) -> Answer:
+    """From the account's standing and its roles; after their no, from a tie with this one
+    thing. A tie never goes above the ceiling."""
     kinds = held_roles.kinds(tx, actor_id, project_id)
     said = permission_check.decide_by_roles(  # it reads the roles only when the answer needs one
         action_id, kinds, lambda _: held_roles.roles_or_fault(tx, actor_id, project_id)
     )
     # an admin key may do these things for one reason only: the owner confirmed them
     allowed = said.outcome != "deny" and kinds != ("admin_key",)
-    return Answer(action_id, project_id, said.kind, allowed, "role" if allowed else "no role")
+    if allowed or on is None or kinds in ((), ("admin_key",)):
+        return Answer(action_id, project_id, said.kind, allowed, "role" if allowed else "no role")
+    most = permission_check.decide(action_id, kinds)
+    tie = None
+    if most.outcome != "deny":
+        tie = ties.held(tx, actor_id, action_id, on)
+    if tie is not None:
+        return Answer(action_id, project_id, most.kind, True, "tie", tie=tie)
+    return Answer(action_id, project_id, said.kind, False, "no role")
+
+
+def or_tie(
+    tx: Tx, answer: Answer, kinds: tuple[str, ...], standard: str, stood: sqlite3.Row
+) -> Answer:
+    """The same tie for a change of status: with the ticket as it stood BEFORE the move, for the one
+    right that the change needs here. The ceiling of the standard right holds as well."""
+    if answer.allowed or kinds in ((), ("admin_key",)):
+        return answer
+    for kind in kinds:
+        most = [permission_check.decide(a, (kind,)).outcome for a in (answer.action, standard)]
+        if "deny" not in most:
+            asked = (tx, answer.actor_id, answer.action, ("ticket", stood))
+            tie = ties.held(*asked)
+            if tie is not None:
+                return replace(answer, kind=kind, allowed=True, why="tie", tie=tie)
+            return replace(answer, almost=ties.almost(*asked))
+    return answer
 
 
 def note_ready_label(tx: Tx, actor_id: str, project_id: str, *, on: bool) -> None:
@@ -237,15 +278,31 @@ def note_lead(tx: Tx, actor_id: str, project_id: str, whose: Bond) -> None:
 
 
 def _apart(tx: Tx, actor_id: str, action_id: str, project_id: str, apart: Apart) -> None:
-    answer = _logged(tx, actor_id, action_id, project_id, None)
-    _answers.setdefault(tx, []).append(replace(answer, apart=apart))
+    answer = _logged(tx, actor_id, action_id, project_id, None, None)
+    tx.role_answers.append(replace(answer, apart=apart))
 
 
-def _logged(tx: Tx, actor_id: str, action_id: str, project_id: str, thing: str | None) -> Answer:
+def _almost(tx: Tx, answer: Answer, on: ties.Thing | None) -> str | None:
+    if answer.why != "no role" or on is None:
+        return None
+    if permission_check.decide(answer.action, (answer.kind,)).outcome == "deny":
+        return None
+    return ties.almost(tx, answer.actor_id, answer.action, on)
+
+
+def _logged(
+    tx: Tx,
+    actor_id: str,
+    action_id: str,
+    project_id: str,
+    thing: str | None,
+    on: ties.Thing | None,
+) -> Answer:
     """The answer on `log`: a fault is noted. Only when SQLite ended the transaction is it raised:
     a caller that went on would write outside it."""
     try:
-        return _judged(tx, actor_id, action_id, project_id, thing)
+        answer = _judged(tx, actor_id, action_id, project_id, thing, on)
+        return replace(answer, almost=_almost(tx, answer, on))
     except Exception:
         if not tx.conn.in_transaction:
             raise
@@ -253,7 +310,14 @@ def _logged(tx: Tx, actor_id: str, action_id: str, project_id: str, thing: str |
         return Answer(action_id, project_id, "?", False, "fault", actor_id)
 
 
-def _enforced(tx: Tx, actor_id: str, action_id: str, project_id: str, thing: str | None) -> Answer:
+def _enforced(
+    tx: Tx,
+    actor_id: str,
+    action_id: str,
+    project_id: str,
+    thing: str | None,
+    on: ties.Thing | None,
+) -> Answer:
     """The answer when the roles are on. A fault while the standing or the roles are read refuses
     the write with a sentence of its own, also when SQLite ended the transaction: this raises, so
     nobody goes on outside it. The log keeps the cause and the answer does not. Any other fault is
@@ -262,7 +326,7 @@ def _enforced(tx: Tx, actor_id: str, action_id: str, project_id: str, thing: str
     answer = _by_the_owner(tx, actor_id, action_id, project_id, thing)
     if answer is None:
         try:
-            answer = _answer(tx, actor_id, action_id, project_id)
+            answer = _answer(tx, actor_id, action_id, project_id, on)
         except Exception as fault:
             log.exception("The roles could not be asked about %s", action_id)
             raise _unreadable() from fault
@@ -281,10 +345,17 @@ def _of_a_project(action_id: str) -> None:
         raise ValueError(f"{action_id} is no action of a project")
 
 
-def _judged(tx: Tx, actor_id: str, action_id: str, project_id: str, thing: str | None) -> Answer:
+def _judged(
+    tx: Tx,
+    actor_id: str,
+    action_id: str,
+    project_id: str,
+    thing: str | None,
+    on: ties.Thing | None,
+) -> Answer:
     _of_a_project(action_id)
     answer = _by_the_owner(tx, actor_id, action_id, project_id, thing) or _answer(
-        tx, actor_id, action_id, project_id
+        tx, actor_id, action_id, project_id, on
     )
     return replace(answer, actor_id=actor_id)
 
@@ -299,11 +370,19 @@ def _takes_out(tx: Tx, actor_id: str, action_id: str, project_id: str) -> bool:
 
 
 def ask(
-    tx: Tx, actor_id: str, action_id: str, project_id: str, *, thing: str | None = None
+    tx: Tx,
+    actor_id: str,
+    action_id: str,
+    project_id: str,
+    *,
+    thing: str | None = None,
+    on: ties.Thing | None = None,
 ) -> None:
     """May this account do this in this project? `thing` is the id of the label, repository,
-    milestone or member that it is about; none for the project itself or for something new. Ask
-    BEFORE the change, while the rows still say where the thing stands."""
+    milestone or member that it is about; none for the project itself or for something new. `on` is
+    the ticket, comment, release, report, file or milestone, with its kind, for an agent that has a
+    tie with it; without it only the roles count. Ask BEFORE the change, while the rows still say
+    where the thing stands."""
     if actor_id == SYSTEM:
         return
     try:
@@ -315,18 +394,23 @@ def ask(
     if position == "off":
         return
     judge = _enforced if position == "on" else _logged
-    answer = judge(tx, actor_id, action_id, project_id, thing)
-    _answers.setdefault(tx, []).append(answer)
-    if position == "on" and not answer.allowed:
-        raise no_role(action_id)
+    answer = judge(tx, actor_id, action_id, project_id, thing, on)
+    refused = position == "on" and not answer.allowed
+    if refused:
+        answer = replace(answer, almost=_almost(tx, answer, on))
+    tx.role_answers.append(replace(answer, refused=refused))
+    if refused:
+        if on is not None and on[0] == "ticket":
+            _hide(tx, project_id)
+        raise no_role(action_id, answer.almost)
 
 
-def no_role(action_id: str) -> ApiError:
+def no_role(action_id: str, almost: str | None = None) -> ApiError:
     words = catalogue.action(action_id).name
     return ApiError(
         "forbidden",
         f"Your roles in this project do not allow this: {words[:1].lower()}{words[1:]}."
-        " An admin of the project can change your roles.",
+        + LOST.get(almost, " An admin of the project can change your roles."),
         {"reason": "no_role", "action": action_id},
     )
 
@@ -357,6 +441,18 @@ def ask_change(
         answer = Answer("?", project_id, "?", False, "fault")
     if answer is None:
         return
-    _answers.setdefault(tx, []).append(replace(answer, actor_id=actor_id))
-    if position == "on" and not answer.allowed:
+    stopped = position == "on" and not answer.allowed
+    tx.role_answers.append(replace(answer, actor_id=actor_id, refused=stopped))
+    if stopped:
+        _hide(tx, project_id)
         raise refused(answer)
+
+
+def _hide(tx: Tx, project_id: str) -> None:
+    """Whoever may not read this ticket is told what is said of one that does not exist, and not
+    why it is refused. The rule of reading is the one of every read (`sees_project`)."""
+    from crewhub_loops.auth.builder import sees_project
+
+    who = caller.current.get()
+    if who is not None and not sees_project(tx, who, project_id):
+        raise ApiError("not_found", "Ticket not found")

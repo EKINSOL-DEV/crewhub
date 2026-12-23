@@ -10,7 +10,7 @@ import pytest
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.hosts import HostKeys, host_key_digest
-from crewhub_loops.domain import boundary_list, held_roles, project_access
+from crewhub_loops.domain import boundary_list, held_roles, project_access, ties
 from crewhub_loops.domain.features import get_global_feature, set_global_feature
 from crewhub_loops.domain.hook_commands import COMMANDS, TxContext
 from crewhub_loops.domain.tickets import create_ticket_in_tx
@@ -235,6 +235,13 @@ def test_a_comment_of_a_plugin_asks_the_roles_of_who_acts(
                 "comment.create", ref=key, text="hello"
             )
         assert refused.value.detail == {"reason": "no_role", "action": "comment.create"}
+        on = ("ticket", tx.query_one("SELECT id FROM tickets WHERE key = ?", (key,))["id"])
+        monkeypatch.setattr(held_roles, "kinds", lambda *_: ("agent",))
+        monkeypatch.setattr(held_roles, "roles_or_fault", lambda *_: ())
+        monkeypatch.setattr(ties, "held", lambda *asked: "mention" if asked[-1] == on else None)
+        unit(d, tx, "aa").commands("aa", LEADER, PROJECT).execute(
+            "comment.create", ref=key, text="hello"
+        )
 
 
 def test_host_task_ask_keeps_its_own_refusals_and_a_refusal_leaves_nothing(

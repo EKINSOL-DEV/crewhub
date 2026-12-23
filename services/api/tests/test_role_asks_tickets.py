@@ -11,7 +11,7 @@ import pytest
 from crewhub_loops.api import ordinary_read
 from crewhub_loops.auth import permission_catalogue as catalogue
 from crewhub_loops.auth.permission_roles import Role
-from crewhub_loops.domain import held_roles, project_access, role_asks
+from crewhub_loops.domain import held_roles, project_access, role_asks, ties
 from crewhub_loops.domain.labels import AWAITING_DEPLOY_ID
 from crewhub_loops.domain.tx import Tx
 from test_permission_parity import (
@@ -198,6 +198,7 @@ def test_a_route_asks_its_action_and_without_it_refuses(
     case: Case,
 ) -> None:
     last(world, monkeypatch, asked)
+    monkeypatch.setattr(ties, "TIES", ())  # an agent also has its ties: tests/test_ties.py
     who = WHO[case.who]
     done = case.send(world, who)
     assert done.status_code in (200, 201, 204), done.text

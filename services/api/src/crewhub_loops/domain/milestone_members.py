@@ -292,7 +292,13 @@ def attach_tickets(
             write_change(tx, row, ops, actor_id)
             ops_by_ticket[str(row["id"])] = ops
         if ops_by_ticket:
-            role_asks.ask(tx, actor_id, "milestone.members", str(target["project_id"]))
+            role_asks.ask(
+                tx,
+                actor_id,
+                "milestone.members",
+                str(target["project_id"]),
+                on=("milestone", str(target["id"])),
+            )
         emit_changes(tx, actor_id, ops_by_ticket)
         fresh = {i: tx.query_one("SELECT * FROM tickets WHERE id = ?", (i,)) for i in ops_by_ticket}
     attached = [r for i, r in fresh.items() if r is not None and i not in moved_from]
