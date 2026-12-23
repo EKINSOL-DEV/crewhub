@@ -19,7 +19,7 @@ const item: PermissionPreviewItem = {
 const first: PermissionPreviewResponse = {
   state: "unseeded", basis: "mapping", retainAgentWork: true, verified: false, catalogueCeilingsOnly: true,
   agentWriteBoundary: "on", agentWriteBoundaryRevision: 4, version: "a".repeat(64),
-  total: 2, nextOffset: 1, items: [item], newActions: ["intake.submit"],
+  total: 2, nextOffset: 1, items: [item], newActions: ["intake.submit"], withoutFirstVersion: [],
 };
 const last: PermissionPreviewResponse = {
   ...first, nextOffset: null,
@@ -182,4 +182,16 @@ describe("owner permission comparison", () => {
     });
     await expect(read).rejects.toMatchObject({ name: "AbortError" });
   });
+});
+
+it("keeps the projects without a first version apart from the counts, the same on every page", async () => {
+  const { signal } = new AbortController();
+  const seeded = { ...first, state: "seeded", basis: "stored", retainAgentWork: false, withoutFirstVersion: ["old-one"], items: [{ ...item, changes: [], plannedChanges: [] }] };
+  const end = { ...seeded, items: last.items, nextOffset: null };
+  pages(seeded, end);
+  const report = await readPermissionPreview(false, signal);
+  expect(report.withoutFirstVersion).toEqual(["old-one"]);
+  expect(report.items.map((row) => row.project)).toEqual(["alpha", "beta"]);
+  pages(seeded, { ...end, withoutFirstVersion: [] });
+  await expect(readPermissionPreview(false, signal)).rejects.toBeInstanceOf(InconsistentPreviewError);
 });

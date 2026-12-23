@@ -10,7 +10,13 @@ from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.agents import AgentKeys
 from crewhub_loops.contracts.permission_preview import PermissionPreviewRequest
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import agent_admin, project_access_seed, projects, role_changes
+from crewhub_loops.domain import (
+    agent_admin,
+    first_version,
+    project_access_seed,
+    projects,
+    role_changes,
+)
 from crewhub_loops.domain.held_roles import held_roles
 from crewhub_loops.domain.permission_preview import preview_page
 from test_intake_service import ADMIN
@@ -192,3 +198,26 @@ def test_an_archived_project_with_intake_on_does_not_stop_the_first_filling(app:
         app.db, None, "alpha", revision=int(row["revision"]), actor_id=ADMIN.id, authorization=ADMIN
     )
     assert [r["principal_id"] for r in app.db.query(triage)] == ["leader"]
+
+
+def test_a_project_that_gets_its_first_version_with_intake_on_has_its_triage_lead(
+    app: AppState,
+) -> None:
+    host.mount(app)
+    with app.db.write() as conn:  # as an older version leaves a project: nothing at all
+        for row in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'").fetchall():
+            if row["name"].startswith("trg_project_"):
+                conn.execute(f"DROP TRIGGER {row['name']}")
+        conn.execute("DELETE FROM project_roles")
+        conn.execute("DELETE FROM project_access_revisions")
+        conn.execute(
+            "INSERT INTO sessions (token_hash,user_id,created_at,last_seen_at,expires_at)"
+            " VALUES ('here',?,'t','t','2999-01-01T00:00:00Z')",
+            (ADMIN.id,),
+        )
+    with app.db.reading() as reader:
+        shown = first_version.preview(reader, "alpha", caller=ADMIN, owner_user_id=ADMIN.id)
+    first_version.apply(
+        app, "alpha", caller=ADMIN, session="here", reason="x", expected_hash=shown.body["hash"]
+    )
+    assert _holders(app.db) == {"leader"}

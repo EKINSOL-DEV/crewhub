@@ -11,9 +11,10 @@ never stops the taking away), the leftover rows give nothing. A role with source
 * `auto` (lead triage): only the lead of this project.
 
 A role given by hand must also stand in `BY_HAND` for that kind of account: a person never holds
-one of the two roles for agents. A restricted person can only hold Intake. Doubt or a read error
-means no roles. Whether the new rules are on, and whether the project is archived, stays with the
-caller. `scripts/check_role_readers.py` refuses every other place that reads the roles.
+one of the two roles for agents. A restricted person can only hold Intake. What a role contains is
+the project's own (`role_contents`). Doubt or a read error means no roles. Whether the new rules
+are on, and whether the project is archived, stays with the caller. `scripts/check_role_readers.py`
+refuses every other place that reads the roles.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.permission_check import caller_kinds
 from crewhub_loops.auth.permission_roles import INTAKE, LEAD_TRIAGE, ROLES, Role
 from crewhub_loops.db.reading import ReadTx
-from crewhub_loops.domain import project_access
+from crewhub_loops.domain import project_access, role_contents
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.project_access_preview import Standing, mapped_grants
 from crewhub_loops.domain.tx import Tx
@@ -172,7 +173,22 @@ def _held(reader: Reader, principal_id: str, project_id: str) -> tuple[Role, ...
         held.discard(LEAD_TRIAGE.id)
     if now.restricted:
         held &= {INTAKE.id}
-    return tuple(role for role in ROLES if role.id in held)
+    if held.isdisjoint(role_contents.EDITABLE):  # what these contain is the same everywhere
+        return tuple(role for role in ROLES if role.id in held)
+    return tuple(r for r in role_contents.in_project(reader, project_id).values() if r.id in held)
+
+
+def kinds_and_roles(
+    tx: Tx, principal_id: str, project_id: str
+) -> tuple[tuple[str, ...], tuple[Role, ...]]:
+    """What the account is here and the roles it may use, from the same transaction, for a check
+    that is about agents too: is it the lead HERE? Nothing at all for an account that is none."""
+    found = _standing(tx, principal_id, project_id)
+    if found is None:
+        return (), ()
+    standing, leads = found
+    kinds = caller_kinds(standing.principal, designated_lead=leads)
+    return kinds, held_roles(tx, principal_id, project_id)
 
 
 def _ended(tx: Tx) -> bool:

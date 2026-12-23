@@ -50,7 +50,7 @@ from crewhub_loops.timeutil import now_iso
 
 log = logging.getLogger(__name__)
 
-Kind = Literal["marking", "conversion", "compat", "save", "lead_triage"]
+Kind = Literal["marking", "conversion", "compat", "save", "lead_triage", "definition"]
 INTAKE_ROLE = "intake"
 # The roles a conversion may give a person, written out: a new role is never in here by itself.
 CONVERSION_ROLES: tuple[str, ...] = (
@@ -228,7 +228,7 @@ def preview_conversion(
     # or the project's creation can supply its first revision (migration 115). An older version
     # makes a project without one: nobody holds a role there, and the conversion writes none.
     # A project with half a history is refused, as one with a wrong first revision is.
-    empty = {str(p["id"]) for p in projects if p["initial_kind"] is None and not p["revision"]}
+    empty = project_access.without_history(reader)
     if state != "unseeded" and any(
         p["initial_kind"] not in ("seed", "new_project") and p["id"] not in empty for p in projects
     ):

@@ -89,7 +89,10 @@ def test_default_mapping_keeps_each_projects_standing_and_all_transition_variant
     assert [r.id for r in person.actions] == [a.id for a in permission_catalogue.ACTIONS]
     assert [
         (r.id, r.rule_key) for r in person.transitions if r.id.startswith(("move:", "create:"))
-    ] == [(e.id, e.rule_key) for e in permission_transitions.EDGE_TABLE]
+    ] == [
+        *((e.id, e.rule_key) for e in permission_transitions.EDGE_TABLE),
+        ("create:done", "create:done"),
+    ]
     assert rows(person)["ready"].actions == ("ticket.mark_ready",)
     assert rows(person)["intake:admit_planned"].new
     assert rows(person)["project.manage_access"].proposed == "deny"

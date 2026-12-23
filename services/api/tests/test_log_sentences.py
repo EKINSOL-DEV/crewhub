@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from repo_files import files_in
+
 ROOT = Path(__file__).resolve().parents[3]
 FOLDERS = ("services/api/src", "apps/desktop/sidecar")
 TERMINAL_ATTRIBUTES = (
@@ -283,7 +285,7 @@ def offences(path: Path) -> list[tuple[int, str]]:
 SOURCES = sorted(
     path.relative_to(ROOT).as_posix()
     for folder in FOLDERS
-    for path in (ROOT / folder).rglob("*.py")
+    for path in files_in(ROOT / folder)
     if path.relative_to(ROOT).as_posix() not in TERMINAL_COMMANDS
 )
 

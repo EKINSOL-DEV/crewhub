@@ -3,14 +3,17 @@
    and cannot be taken away here. Primitives only: Card (and its dialog), Chip, Menu, Button. */
 import { useEffect, useId, useState } from "react";
 import { ApiError } from "../../../api/client";
+import { useRoleContents } from "../../../api/roleContents";
 import { useChangeRole, usePreviewRole, useProjectRoles, type RoleChange } from "../../../api/projectRoles";
-import type { HeldRole, RoleAccount, RoleChangePreviewResponse, RoleHistoryChange, RoleHistoryEntry } from "../../../api/types";
+import type { HeldRole, RoleAccount, RoleChangePreviewResponse, RoleContentsHistory, RoleHistoryChange, RoleHistoryEntry } from "../../../api/types";
 import { useT } from "../../../i18n";
 import { Avatar } from "../../Avatar";
 import { Button, Card, Chip, Menu, type MenuItem } from "../../primitives";
 import { useCardDialog } from "../../primitives/useCardDialog";
 import { Time } from "../../Time";
 import { useToast } from "../../Toast";
+import { RoleContents } from "./RoleContents";
+import { useRoleWords } from "./roleWords";
 
 function RoleDialog({ slug, account, change, onClose }: { slug: string; account: RoleAccount; change: RoleChange; onClose: () => void }) {
   const { t } = useT();
@@ -18,6 +21,7 @@ function RoleDialog({ slug, account, change, onClose }: { slug: string; account:
   const titleId = useId();
   const preview = usePreviewRole(slug);
   const confirm = useChangeRole(slug);
+  const words = useRoleWords(useRoleContents(slug).data);
   const dialog = useCardDialog({ onClose, dismiss: !confirm.isPending, initialFocus: "dialog" });
   const [plan, setPlan] = useState<RoleChangePreviewResponse | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -49,7 +53,11 @@ function RoleDialog({ slug, account, change, onClose }: { slug: string; account:
     });
   };
   const changed = new Set(plan ? (give ? plan.gains : plan.loses) : []);
-  const effect = plan?.actions?.filter((a) => changed.has(a.id)) ?? [];
+  /* The actions, and the moves of a ticket that a rule of this project opens or closes for this account. */
+  const effect = [
+    ...(plan?.actions ?? []).map((a) => ({ id: a.id, name: a.name, more: a.more ? a.summary : "", after: a.after })),
+    ...(plan?.transitions ?? []).map((m) => ({ id: m.id, name: words(m.id), more: "", after: m.after })),
+  ].filter((x) => changed.has(x.id));
   return (
     <dialog {...dialog} tabIndex={-1} className="card-dialog" aria-labelledby={titleId} data-testid="role-dialog">
       <Card>
@@ -66,7 +74,7 @@ function RoleDialog({ slug, account, change, onClose }: { slug: string; account:
               {effect.length > 0 ? (
                 <section>
                   <h3 className="help-group-title">{t(give ? "projectRoles.gains" : "projectRoles.loses", names)}</h3>
-                  <ul>{effect.map((x) => <li key={x.id}>{x.after === "conditional" ? t("projectRoles.sometimes", { what: x.summary }) : x.summary}</li>)}</ul>
+                  <ul>{effect.map((x) => <li key={x.id}>{x.after === "conditional" ? t("projectRoles.sometimes", { what: x.name }) : x.name}{x.more ? <div className="hint">{x.more}</div> : null}</li>)}</ul>
                 </section>
               ) : plan.actions === null ? <p>{t("projectRoles.unknown", names)}</p> : !plan.stays ? <p>{t("projectRoles.same", names)}</p> : null}
             </>
@@ -81,13 +89,15 @@ function RoleDialog({ slug, account, change, onClose }: { slug: string; account:
   );
 }
 
-function AccountRow({ account, closed, onChange }: { account: RoleAccount; closed: boolean; onChange: (change: RoleChange) => void }) {
+function AccountRow({ account, inForce, firstVersion, closed, onChange }: { account: RoleAccount; inForce: boolean; firstVersion: boolean; closed: boolean; onChange: (change: RoleChange) => void }) {
   const { t } = useT();
   const label = (role: string) => t(`accessRole.${role}`);
   const byHand = account.roles.filter((r) => r.byHand);
   const lead = account.roles.filter((r) => !r.byHand && r.source === "auto");
   const standing = account.roles.filter((r) => !r.byHand && r.source !== "auto");
   const names = (rows: HeldRole[]) => rows.map((r) => label(r.role)).join(", ");
+  /* Without a role: what that means for this kind of account. An account that is off can do nothing at all, and the first version still gives people and agents their roles. */
+  const without = account.kind === null || account.disabled ? null : account.kind === "admin" || account.kind === "requester" ? account.kind : !firstVersion ? null : inForce ? "now" : "later";
   const pick = (change: "give" | "take", role: string) => () => onChange({ principalId: account.id, role, change });
   /* Giving is closed in an archived project and in one without a first version; taking away always stays possible. */
   const give = closed ? [] : account.mayBeGiven;
@@ -110,7 +120,7 @@ function AccountRow({ account, closed, onChange }: { account: RoleAccount; close
           {byHand.length > 0 ? <span className="cluster">{byHand.map((r) => <Chip key={`${r.role} ${r.source}`}>{r.counts ? label(r.role) : t("projectRoles.idle", { role: label(r.role) })}</Chip>)}</span> : null}
           {standing.length > 0 ? <span className="subtle">{t(account.kind === "agent" ? "projectRoles.from.agent" : "projectRoles.from.user", { roles: names(standing) })}</span> : null}
           {lead.length > 0 ? <span className="subtle">{t("projectRoles.from.lead", { roles: names(lead) })}</span> : null}
-          {account.roles.length === 0 ? <span className="subtle">{t("projectRoles.none")}</span> : null}
+          {account.roles.length === 0 ? <><span>{t("projectRoles.none")}</span>{without ? <span className="subtle">{t(`projectRoles.none.${without}`)}</span> : null}</> : null}
         </span>
       </td>
       <td>{items.length > 0 ? <Menu name={t("projectRoles.change", { name: account.displayName })} trigger={{ label: t("projectRoles.changeShort"), ariaLabel: t("projectRoles.change", { name: account.displayName }) }} items={items} /> : null}</td>
@@ -123,32 +133,44 @@ const CHOSEN = new Set(["save", "conversion"]); /* a person chose these roles */
 const FOLLOWED = new Set(["marking", "compat", "lead_triage"]); /* the roles changed because the account, its projects or the lead did */
 
 /** One saved change. A kind this page does not know shows who, when and the note. */
-function HistoryEntry({ entry }: { entry: RoleHistoryEntry }) {
+function HistoryEntry({ entry, slug }: { entry: RoleHistoryEntry; slug: string }) {
   const { t } = useT();
+  const contents = useRoleContents(slug).data;
+  const words = useRoleWords(contents);
   const by = entry.savedByName;
   const line = (c: RoleHistoryChange) => {
     const key = FOLLOWED.has(entry.kind) ? `followed.${c.change}` : c.change + (c.principalId === entry.savedBy ? "Self" : "");
     return t(`projectRoles.history.${key}`, { by, name: c.displayName, role: t(`accessRole.${c.role}`) });
   };
+  /* What a role contains: what came and what went; null is the standard. For a move: what it needs from then on. */
+  const made = (c: RoleContentsHistory) => {
+    if (c.what === "change") return c.after === null ? t("projectRoles.history.moveBack", { by, move: words(c.name) }) : t("projectRoles.history.move", { by, move: words(c.name), needs: c.after.map(words).join(", ") });
+    const role = t(`accessRole.${c.name}`);
+    if (c.after === null) return t("projectRoles.history.roleBack", { by, role });
+    const standard = contents?.roles.find((r) => r.id === c.name)?.standard ?? [];
+    const before = c.before ?? standard, after = c.after;
+    const came = after.filter((id) => !before.includes(id)).map(words), went = before.filter((id) => !after.includes(id)).map(words);
+    return [t("projectRoles.history.contents", { by, role }), came.length > 0 ? t("projectRoles.history.came", { what: came.join("; ") }) : "", went.length > 0 ? t("projectRoles.history.went", { what: went.join("; ") }) : ""].filter(Boolean).join(" ");
+  };
   /* One role that ended from two sources is one line. */
-  const lines = CHOSEN.has(entry.kind) || FOLLOWED.has(entry.kind) ? [...new Set(entry.changes.map(line))] : [];
+  const lines = CHOSEN.has(entry.kind) || FOLLOWED.has(entry.kind) ? [...new Set(entry.changes.map(line))] : entry.contents.map(made);
   const what = lines.length > 0 ? lines : [t(FIRST.has(entry.kind) ? "projectRoles.history.first" : "projectRoles.history.other", { by })];
   return (
     <li className="event-line">
       <span>
         {what.map((text, i) => <span key={text}>{i > 0 ? <br /> : null}{text}</span>)} · <Time iso={entry.savedAt} />
-        {lines.length === 0 && entry.note ? <><br /><span className="subtle">{entry.note}</span></> : null}
+        {(lines.length === 0 || entry.contents.length > 0) && entry.note ? <><br /><span className="subtle">{entry.note}</span></> : null}
       </span>
     </li>
   );
 }
 
-function RoleHistory({ entries }: { entries: RoleHistoryEntry[] }) {
+function RoleHistory({ entries, slug }: { entries: RoleHistoryEntry[]; slug: string }) {
   const { t } = useT();
   return (
     <Card as="section" aria-labelledby="role-history-title">
       <Card.Header title={t("projectRoles.history")} titleId="role-history-title" />
-      {entries.length === 0 ? <Card.State>{t("projectRoles.history.empty")}</Card.State> : <Card.Body><ol className="thread" aria-labelledby="role-history-title">{entries.map((entry) => <HistoryEntry key={entry.revision} entry={entry} />)}</ol></Card.Body>}
+      {entries.length === 0 ? <Card.State>{t("projectRoles.history.empty")}</Card.State> : <Card.Body><ol className="thread" aria-labelledby="role-history-title">{entries.map((entry) => <HistoryEntry key={entry.revision} entry={entry} slug={slug} />)}</ol></Card.Body>}
     </Card>
   );
 }
@@ -176,13 +198,14 @@ export function Roles({ slug, readOnly }: { slug: string; readOnly: boolean }) {
             <div className="table-wrap">
               <table className="table table-stack roles-table" aria-labelledby="roles-title">
                 <thead><tr><th>{t("projectRoles.colWho")}</th><th>{t("projectRoles.colRoles")}</th><th><span className="sr-only">{t("projectRoles.changeShort")}</span></th></tr></thead>
-                <tbody>{data.accounts.map((a) => <AccountRow key={a.id} account={a} closed={readOnly || data.closed !== null} onChange={setChange} />)}</tbody>
+                <tbody>{data.accounts.map((a) => <AccountRow key={a.id} account={a} inForce={data.inForce} firstVersion={data.firstVersion} closed={readOnly || data.closed !== null} onChange={setChange} />)}</tbody>
               </table>
             </div>
           </>
         ) : null}
       </Card>
-      {data ? <RoleHistory entries={data.history} /> : null}
+      <RoleContents slug={slug} accounts={data?.firstVersion ? data.accounts : undefined} />
+      {data ? <RoleHistory entries={data.history} slug={slug} /> : null}
       {change && account ? <RoleDialog slug={slug} account={account} change={change} onClose={() => setChange(null)} /> : null}
     </>
   );

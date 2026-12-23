@@ -134,7 +134,6 @@ CLEAR = "INSERT INTO restriction_events VALUES (3,'sam','cleared','op3','ada','t
 RESTRICT = "INSERT INTO restriction_events VALUES (2,'{}','set','op2','ada','t')"
 
 
-@pytest.mark.parametrize("change", ["give", "take"])
 @pytest.mark.parametrize(
     ("who", "now"),
     [
@@ -145,18 +144,37 @@ RESTRICT = "INSERT INTO restriction_events VALUES (2,'{}','set','op2','ada','t')
         ("mate", "DELETE FROM agent_projects WHERE agent_id='mate'"),
     ],
 )
-def test_an_account_that_changed_since_the_preview_changes_nothing(
-    db: Database, change: str, who: str, now: str
+def test_an_account_that_changed_since_the_preview_gets_nothing_and_still_loses_the_role(
+    db: Database, who: str, now: str
 ) -> None:
     role = "triager" if who == "sam" else "viewer"
-    if change == "take":
-        _do(db, "give", role, who)
-    shown = _show(db, change, role, who)
+    given = _show(db, "give", role, who)
+    _do(db, "give", role, who)
+    taken = _show(db, "take", role, who)
     with db.write() as conn:
         conn.execute(now)
-    _nothing_written(db, change, role, who, shown)
+    _do(db, "take", role, who, shown=taken)  # the role is still there: an old page is no reason
+    live = access.live_roles(db, "pr_1")
+    assert not [r for r in live if (r.principal_id, r.role, r.source) == (who, role, "admin")]
+    _nothing_written(db, "give", role, who, given)
 
 
+@pytest.mark.parametrize("left", [(), ("standard",)])
+def test_a_role_that_is_gone_or_only_follows_from_the_account_is_not_taken_from_an_older_page(
+    db: Database, left: tuple[str, ...]
+) -> None:
+    _do(db, "give", "triager", "sam")
+    shown = _show(db, "take", "triager", "sam")
+    _do(db, "take", "triager", "sam")
+    with db.write() as conn:
+        for source in left:
+            conn.execute(
+                "INSERT INTO project_roles VALUES ('pr_1','sam','triager',?,3,NULL)", (source,)
+            )
+    _nothing_written(db, "take", "triager", "sam", shown)
+
+
+@pytest.mark.parametrize("change", ["give", "take"])
 @pytest.mark.parametrize(
     "lost",
     [
@@ -168,13 +186,15 @@ def test_an_account_that_changed_since_the_preview_changes_nothing(
     ],
 )
 def test_an_admin_who_lost_their_right_or_session_since_the_preview_changes_nothing(
-    db: Database, lost: str
+    db: Database, change: str, lost: str
 ) -> None:
     """Refused in the transaction itself: the caller here is still the admin of the preview."""
-    shown = _show(db, "give", "triager", "sam", BOSS)
+    if change == "take":
+        _do(db, "give", "triager", "sam")
+    shown = _show(db, change, "triager", "sam", BOSS)
     with db.write() as conn:
         conn.execute(lost)
-    _nothing_written(db, "give", "triager", "sam", shown, BOSS)
+    _nothing_written(db, change, "triager", "sam", shown, BOSS)
 
 
 @pytest.mark.parametrize("change", ["give", "take"])
@@ -374,3 +394,32 @@ def test_the_page_reads_where_a_role_comes_from_and_what_can_be_done(db: Databas
             ],
         )
     ]
+
+
+def test_a_role_is_what_the_project_made_of_it(db: Database) -> None:
+    with db.write() as conn:
+        conn.execute("INSERT INTO project_own_roles VALUES ('pr_1','reviewer',1,NULL)")
+        conn.execute(
+            "INSERT INTO project_own_role_actions VALUES ('pr_1','reviewer','ticket.close',1,NULL)"
+        )
+    with db.reading() as window:
+        held = {role.id: role.actions for role in held_roles(window, "sam", "pr_1")}
+    assert set(held) == PERSON and held["reviewer"] == {"ticket.close"}
+    assert held["planner"] == next(r.actions for r in ROLES if r.id == "planner")
+    _do(db, "give", "viewer", "mate")
+    assert _show(db, "give", "reviewer", "mate")["gains"] == []  # closing stays with people
+
+
+def test_contents_that_cannot_be_read_give_nothing_and_never_stop_taking_away(
+    db: Database,
+) -> None:
+    _do(db, "give", "reviewer", "mate")
+    _do(db, "give", "intake", "sam")
+    with db.write() as conn:
+        conn.execute("DROP TABLE project_own_role_actions")
+        conn.execute("DROP TABLE project_own_roles")
+    assert _held(db, "sam") == _held(db, "mate") == set()
+    assert "unavailable" in _refused(db, "give", "planner", "mate")
+    _do(db, "take", "reviewer", "mate")
+    left = db.query("SELECT role FROM project_roles WHERE principal_id='mate' AND to_rev IS NULL")
+    assert left == []

@@ -28,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import sqlite3
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 
@@ -47,6 +48,7 @@ from crewhub_loops.domain import (
     plugin_permissions,
     project_access,
     restriction,
+    role_contents,
 )
 from crewhub_loops.domain import project_access_preview as model
 from crewhub_loops.domain.common import Reader
@@ -121,6 +123,16 @@ def _counting(
     )
 
 
+_NEVER = ("deny", "deny")
+
+
+def _ruled(contents: role_contents.Contents) -> list[str]:
+    """What a rule of the project decides: its changes, and what is put straight into a status when
+    the move there has a rule."""
+    changes = [change for change, _ in contents.rules]
+    return [*changes, *(way for way, (_, rule) in model.BESIDE.items() if rule in changes)]
+
+
 def _compare(
     standing: model.Standing,
     leads: bool,
@@ -128,9 +140,11 @@ def _compare(
     project_id: str,
     before: tuple[model.Grant, ...],
     after: tuple[model.Grant, ...],
-) -> list[dict[str, str]]:
+    contents: role_contents.Contents,
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     """Per action of a project what the roles allow before and after, cut to the ceiling of the
-    kind of account. An account that is off counts as on, or the loss would not show."""
+    kind of account. And per status change with a rule of its own in this project, because there the
+    actions do not say it. An account that is off counts as on, or the loss would not show."""
     who = standing.principal.id
     seen = model.preview(
         "active",
@@ -142,21 +156,31 @@ def _compare(
                 (replace(standing, enabled=True),),
                 tuple(project_access.RoleRow(g.principal_id, g.role, g.source, 1) for g in before),
                 after,
+                contents,
             ),
         ),
         owner_id=who if owner else None,
     )[0].principals[0]
     named = {action.id: action for action in catalogue.actions(scope=catalogue.PROJECT)}
-    return [
+    ruled = model.status_changes(seen)
+    changes = [
+        {"id": change, "now": ruled[change][0], "after": ruled[change][1]}
+        for change in _ruled(contents)
+        if ruled.get(change, _NEVER) != _NEVER
+    ]
+    actions = [
         {
             "id": row.id,
+            "name": named[row.id].name,
             "summary": named[row.id].summary,
+            "more": named[row.id].more,
             "now": row.current,
             "after": row.proposed,
         }
         for row in seen.actions
         if row.id in named and not row.planned and (row.current, row.proposed) != ("deny", "deny")
     ]
+    return actions, changes
 
 
 @dataclass(frozen=True)
@@ -371,6 +395,7 @@ def _history(reader: Reader, project_id: str, rows: list[_Row]) -> list[dict[str
     ][:HISTORY_CAP]
     if not revisions:
         return []
+    contents = role_contents.history(reader, project_id)
     changes: dict[int, list[dict[str, str]]] = {}
     oldest = revisions[-1].revision
     names = {
@@ -398,6 +423,7 @@ def _history(reader: Reader, project_id: str, rows: list[_Row]) -> list[dict[str
             "savedAt": r.saved_at,
             "note": r.note,
             "changes": changes.get(r.revision, []),
+            "contents": contents.get(r.revision, []),
         }
         for r in revisions
     ]
@@ -430,7 +456,8 @@ def preview(
         if refusal := _not_taken(sources, owners=principal_id == owner_user_id != actor.id):
             raise refusal
     ending = [(have, source) for have, source in live if have == role and source in BY_HAND]
-    actions: list[dict[str, str]] | None = None
+    actions: list[dict[str, Any]] | None = None
+    transitions: list[dict[str, str]] = []
     after: tuple[model.Grant, ...] = ()
     if standing is not None and now is not None:
         before = _counting(standing, now, live, principal_id)
@@ -440,10 +467,16 @@ def preview(
             else tuple(g for g in before if (g.role, g.source) not in ending)
         )
         try:
-            actions = _compare(
-                standing, leads, principal_id == owner_user_id, project_id, before, after
+            actions, transitions = _compare(
+                standing,
+                leads,
+                principal_id == owner_user_id,
+                project_id,
+                before,
+                after,
+                role_contents.read(reader, project_id),
             )
-        except ValueError:
+        except (ValueError, sqlite3.Error):  # taking away goes on without the list
             if change == "give":
                 raise ApiError(
                     "conflict",
@@ -451,6 +484,7 @@ def preview(
                     {"reason": "unavailable"},
                 ) from None
             log.exception("What %s loses in project %s is unavailable", principal_id, project_id)
+    both: list[dict[str, Any]] = [*(actions or ()), *transitions]
     name = reader.query_one("SELECT display_name FROM principals WHERE id = ?", (principal_id,))
     state = project_access.access_state(reader)
     body: dict[str, Any] = {
@@ -468,13 +502,17 @@ def preview(
         # taken away here, the account still has the role, because it also follows from what it is
         "stays": change == "take" and any(g.role == role for g in after),
         "actions": actions,
-        "loses": [a["id"] for a in actions or () if _RANK[a["after"]] < _RANK[a["now"]]],
-        "gains": [a["id"] for a in actions or () if _RANK[a["after"]] > _RANK[a["now"]]],
+        "transitions": transitions,  # only those with a rule of their own here
+        "loses": [a["id"] for a in both if _RANK[a["after"]] < _RANK[a["now"]]],
+        "gains": [a["id"] for a in both if _RANK[a["after"]] > _RANK[a["now"]]],
     }
     last = max(
         (max(r.from_rev, r.to_rev or 0) for r in rows if r.principal_id == principal_id), default=0
     )
-    return {**body, "hash": _hash(reader, body, last, _facts(standing, leads))}
+    return {
+        **body,
+        "hash": _hash(reader, body, last, _facts(standing, leads), _contents(reader, project_id)),
+    }
 
 
 def _facts(standing: model.Standing | None, leads: bool) -> list[object] | None:
@@ -493,12 +531,30 @@ def _facts(standing: model.Standing | None, leads: bool) -> list[object] | None:
     ]
 
 
-def _hash(reader: Reader, body: dict[str, Any], last: int, account: list[object] | None) -> str:
-    """What was shown, what the account is, and the newest change of its roles here and of its
-    restriction: a confirmation from before a whole give and take never applies after it."""
+def _contents(reader: Reader, project_id: str) -> list[object] | None:
+    """What the roles contain here and the status rules, as stored; None when it cannot be read,
+    which never stops taking a role away."""
+    try:
+        found = role_contents.stored(reader, project_id)
+    except sqlite3.Error:
+        return None
+    return [sorted(found.own), sorted(found.actions), sorted(found.rules)]
+
+
+def _hash(
+    reader: Reader,
+    body: dict[str, Any],
+    last: int,
+    account: list[object] | None,
+    contents: list[object] | None,
+) -> str:
+    """What was shown, what the account is, what the roles contain here, and the newest change of
+    its roles here and of its restriction: a confirmation from before a whole give and take never
+    applies after it."""
     hashed = {
         **body,
         "account": account,
+        "contents": contents,
         "lastRevision": last,
         "restrictionSeq": project_access.restriction_seq(reader, body["principalId"]),
     }
@@ -520,7 +576,8 @@ def apply(
     role: str,
     expected_hash: str,
 ) -> dict[str, Any]:
-    """The change, in one transaction, when the preview is still what it was. `session` is the
+    """The change, in one transaction. A role is given only when the preview is still what it was;
+    one that is still there is taken away whatever else changed. `session` is the
     stored hash of the admin's browser session: it must still be alive in the transaction, just
     as their own right (`preview` asks that one again)."""
     operation_id = new_id("op_")
@@ -541,7 +598,7 @@ def apply(
             change=change,
             role=role,
         )
-        if shown["hash"] != expected_hash:
+        if giving and shown["hash"] != expected_hash:
             raise ApiError(
                 "stale",
                 "Something changed since the preview: look at it again",

@@ -32,7 +32,11 @@ def test_owner_session_is_rechecked_before_exposing_any_project_facts(project_db
         conn.execute(
             "INSERT INTO users (principal_id,role,updated_at) VALUES ('other','admin','t')"
         )
-        conn.execute(SEED)  # Deliberately incomplete. Only the owner learns this.
+        conn.execute(SEED)
+        conn.execute(  # Deliberately wrong. Only the owner learns this.
+            "INSERT INTO project_access_revisions (project_id,revision,operation_id,plan_kind,saved_by,saved_at)"
+            " VALUES ('pr_1',1,'odd','conversion','ada','t')"
+        )
     for caller in (
         replace(OWNER, id="other"),
         replace(OWNER, kind="agent", via="key"),
@@ -233,7 +237,10 @@ def test_only_live_roles_of_principals_that_exist_contribute(
         )
     with patch.object(ReadTx, "query", autospec=True, side_effect=ReadTx.query) as reads:
         report, archived = preview_stored(app, OWNER).projects
-    role_reads = [c for c in reads.call_args_list if "from project_roles" in c.args[1].lower()]
+    # the live roles in one read; the other one only asks which projects have nothing at all
+    role_reads = [
+        c for c in reads.call_args_list if c.args[1].startswith("SELECT project_id, principal_id")
+    ]
     assert len(role_reads) == 1
     assert archived.slug == "beta" and archived.comparison.archived
     other = next(p for p in archived.comparison.principals if p.principal_id == "leader")

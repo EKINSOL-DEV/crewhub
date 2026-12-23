@@ -32,6 +32,7 @@ from crewhub_loops.hooks import (
 from crewhub_loops.hooks.dispatch import Outcome, Session
 from crewhub_loops.hooks.errors import HookError, HookRegistrationError
 from crewhub_loops.hooks.registry import Route
+from repo_files import files_in
 
 GUARD = HookSpec("guard", Kind.VETO, args=("log",))
 FIRST = HookSpec("first", Kind.VETO, args=("log",), result=str, firstresult=True)
@@ -796,7 +797,7 @@ def test_only_the_plugin_loaders_helpers_import_the_hooks_package() -> None:
     helper_importers: set[str] = set()
     keyed: set[str] = set()
     for top in (SRC, root / "plugins", root / "clients"):
-        for path in top.rglob("*.py"):
+        for path in files_in(top):
             if HOOKS in path.parents:
                 continue
             data = path.read_bytes()

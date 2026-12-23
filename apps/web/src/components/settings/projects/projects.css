@@ -66,3 +66,11 @@
   .table.features-table td:nth-child(n+6) { color: var(--text-muted); font-size: var(--text-sm); font-family: var(--font-sans); white-space: nowrap; }
   .table.features-table td:nth-child(6)::before, .table.features-table td:nth-child(7)::before { display: inline; content: attr(data-label) " "; margin: 0; font-size: inherit; text-transform: none; letter-spacing: 0; font-weight: var(--weight-regular); color: inherit; }
 }
+
+/* The actions of one role: a plain list of ticks, without the browser's frame. */
+.role-actions { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: var(--space-1); }
+/* A folded role: its name and its mark stay whole, the sentence about it goes under them when there is no room. */
+.contents-row { flex-wrap: wrap; }
+.contents-row > .chip { flex: none; }
+.contents-row > .muted { font-weight: var(--weight-regular); }
+.role-actions > .hint { padding-inline-start: var(--space-6); } /* under the name, not under the box */

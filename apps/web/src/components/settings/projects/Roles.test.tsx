@@ -14,18 +14,24 @@ import { Roles } from "./Roles";
 
 afterEach(() => { cleanup(); post.mockReset(); });
 const mira = { id: "mira", displayName: "Mira", kind: "person" as const, restricted: false, disabled: false, yourself: true, owner: false, roles: [{ role: "contributor", source: "standard", byHand: false, counts: true, canBeTaken: false, whyNot: "It follows from the account" }], mayBeGiven: ["triager"] };
+const contents = {
+  inForce: false, closed: null, unknown: [], ruleActions: [], actions: [{ id: "ticket.edit", name: "Edit a ticket" }, { id: "ticket.comment", name: "Write a comment" }],
+  roles: [{ id: "reviewer", canChange: true, own: true, actions: ["ticket.edit"], locked: [], standard: ["ticket.comment"], mayContain: [] }],
+  transitions: [{ id: "move:planned>review:open", from: "planned", to: "review", effect: "open", standard: "ticket.edit", needs: "none", own: true, canChange: true }],
+};
 const show = (data: Partial<ProjectRolesResponse>, readOnly = false) => {
-  get.mockImplementation(async () => ({ inForce: false, firstVersion: true, closed: null, accounts: [mira], history: [], ...data }));
+  get.mockImplementation((url: string) => url.endsWith("/contents") ? Promise.resolve(contents) : Promise.resolve({ inForce: false, firstVersion: true, closed: null, accounts: [mira], history: [], ...data }));
   return render(<QueryClientProvider client={new QueryClient()}><Roles slug="design" readOnly={readOnly} /></QueryClientProvider>);
 };
 
 it("gives a role only on the preview that was shown", async () => {
-  const plan = (hash: string, summary: string) => ({ displayName: "Mira", yourself: true, inForce: false, stays: false, actions: [{ id: "intake.ask", summary, now: "deny", after: "allow" }], gains: ["intake.ask"], loses: [], hash });
+  const plan = (hash: string, summary: string) => ({ displayName: "Mira", yourself: true, inForce: false, stays: false, actions: [{ id: "intake.ask", name: summary, summary: `${summary}, once`, more: true, now: "deny", after: "allow" }], gains: ["intake.ask"], loses: [], hash });
   post.mockResolvedValueOnce(plan("h1", "Ask the requester")).mockRejectedValueOnce(new ApiError(409, "stale", "changed")).mockResolvedValueOnce(plan("h2", "Ask and decline")).mockResolvedValueOnce({});
   const view = show({});
   fireEvent.click(await screen.findByRole("button", { name: "Change the roles of Mira" }));
   fireEvent.click(screen.getByRole("menuitem", { name: /Triager/ }));
   expect(await screen.findByText("Ask the requester")).toBeInTheDocument();
+  expect(screen.getByText("Ask the requester, once")).toBeInTheDocument();
   expect(screen.getByText(/This is your own account/)).toBeInTheDocument();
   expect(screen.getByText(/counts only once they are active/)).toBeInTheDocument();
   fireEvent.click(screen.getByText("Give the role"));
@@ -39,7 +45,7 @@ it("gives a role only on the preview that was shown", async () => {
 });
 
 it("gives no role in a closed project, says why, and shows an entry of an unknown kind by who, when and its note", async () => {
-  show({ closed: "This project has no first version of its roles yet", history: [{ revision: 4, kind: "definition", savedBy: "mira", savedByName: "Mira", savedAt: "2026-12-23T10:00:00Z", note: "Reviewer may plan", changes: [] }] });
+  show({ closed: "This project has no first version of its roles yet", history: [{ revision: 4, kind: "something_new", savedBy: "mira", savedByName: "Mira", savedAt: "2026-12-23T10:00:00Z", note: "Reviewer may plan", changes: [], contents: [] }] });
   expect(await screen.findByText(/no first version of its roles yet/)).toBeInTheDocument();
   expect(screen.getByText(/Mira changed the roles of this project/)).toBeInTheDocument();
   expect(screen.getByText("Reviewer may plan")).toBeInTheDocument();
@@ -48,7 +54,7 @@ it("gives no role in a closed project, says why, and shows an entry of an unknow
 
 it("says in the history whose role changed, and because of what", async () => {
   const change = (role: string, how: "began" | "ended", source = "standard") => ({ principalId: "bob", displayName: "Bob", role, change: how, source });
-  const entry = (revision: number, kind: string, ...changes: ReturnType<typeof change>[]) => ({ revision, kind, savedBy: "mira", savedByName: "Mira", savedAt: "2026-12-23T10:00:00Z", note: "", changes });
+  const entry = (revision: number, kind: string, ...changes: ReturnType<typeof change>[]) => ({ revision, kind, savedBy: "mira", savedByName: "Mira", savedAt: "2026-12-23T10:00:00Z", note: "", changes, contents: [] });
   show({ history: [entry(5, "compat", change("lead_agent", "ended")), entry(4, "conversion", change("planner", "began", "conversion")), entry(3, "save", change("triager", "ended", "admin"), change("triager", "ended", "conversion"))] as ProjectRolesResponse["history"] });
   expect(await screen.findByText(/The role Lead agent of Bob ended, because an account, its projects or the lead changed/)).toBeInTheDocument();
   expect(screen.getByText(/Mira gave Bob the role Planner/)).toBeInTheDocument();
@@ -65,4 +71,39 @@ it("in an archived project a role can still be taken away, and none given; a los
   await waitFor(() => expect(screen.getByText<HTMLButtonElement>("Take it away").disabled).toBe(false));
   fireEvent.click(screen.getByText("Take it away"));
   expect(await screen.findByRole("alert")).toHaveTextContent("It is not sure whether this was done. Close this and look at the list.");
+});
+
+it("says in the history what a role got and lost, and what a move needs, with the reason", async () => {
+  const entry = { revision: 6, kind: "definition", savedBy: "mira", savedByName: "Mira", savedAt: "2026-12-23T10:00:00Z", note: "Only designers edit", changes: [] };
+  show({ history: [{ ...entry, contents: [{ what: "role", name: "reviewer", before: null, after: ["ticket.edit"] }, { what: "change", name: "move:planned>review:open", before: null, after: ["none"] }] }] });
+  expect(await screen.findByText("Mira changed what Reviewer may do. Added: Edit a ticket. Taken out: Write a comment.")).toBeInTheDocument();
+  expect(screen.getByText("Mira changed what a move needs: Planned to Review needs Nobody")).toBeInTheDocument();
+  expect(screen.getByText("Only designers edit")).toBeInTheDocument();
+});
+
+it("before the first version nobody reads that they can change nothing, and no role is counted", async () => {
+  const bob = { ...mira, id: "bob", displayName: "Bob", yourself: false, roles: [], notGiven: [] };
+  const view = show({ firstVersion: false, closed: "This project has no first version of its roles yet", accounts: [bob] });
+  expect(await screen.findByTestId("role-row-bob")).toBeInTheDocument();
+  await screen.findByTestId("contents-reviewer");
+  expect(screen.queryByText(/change nothing in it/)).toBeNull();
+  expect(screen.queryByText("Nobody here")).toBeNull();
+  view.unmount();
+  show({ accounts: [bob, { ...bob, id: "old", displayName: "Old", disabled: true }] });
+  expect(await screen.findByTestId("role-row-old")).not.toHaveTextContent(/change nothing in it/); /* off: can do nothing at all */
+  expect(screen.getByTestId("role-row-bob")).toHaveTextContent(/change nothing in it/);
+  expect(await screen.findByText("Nobody here")).toBeInTheDocument();
+});
+
+it("a role that only opens a move says which one, never that nothing changes", async () => {
+  post.mockResolvedValueOnce({ displayName: "Mira", yourself: false, inForce: false, stays: false, actions: [], gains: ["move:planned>review:open", "intake:admit_planned"], loses: [], hash: "h1",
+    transitions: [{ id: "move:planned>review:open", now: "deny", after: "allow" }, { id: "intake:admit_planned", now: "deny", after: "conditional" }] });
+  show({});
+  await screen.findByTestId("contents-reviewer");
+  fireEvent.click(screen.getByRole("button", { name: "Change the roles of Mira" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /Triager/ }));
+  const dialog = await screen.findByTestId("role-dialog");
+  await waitFor(() => expect(dialog).toHaveTextContent("Planned to Review"));
+  expect(dialog).toHaveTextContent("Accept a request into Planned");
+  expect(dialog).not.toHaveTextContent(/nothing changes|changes nothing/i);
 });

@@ -13,11 +13,14 @@ from fastapi import APIRouter, Depends, Request
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import StateDep
 from crewhub_loops.api.stream import StreamLimiter
-from crewhub_loops.auth.deps import Principal, require_admin
+from crewhub_loops.auth.deps import Principal, require_admin, require_owner_session
 from crewhub_loops.auth.service import SESSION_COOKIE, token_hash
 from crewhub_loops.contracts.auth import (
     ConversionPreviewRequest,
     ConversionRequest,
+    FirstVersionPreviewResponse,
+    FirstVersionRequest,
+    FirstVersionResponse,
     ProjectRolesResponse,
     RestrictionPreviewResponse,
     RestrictionRequest,
@@ -26,8 +29,20 @@ from crewhub_loops.contracts.auth import (
     RoleChangePreviewResponse,
     RoleChangeRequest,
     RoleChangeResponse,
+    RoleContentsPreviewRequest,
+    RoleContentsPreviewResponse,
+    RoleContentsRequest,
+    RoleContentsResponse,
+    RoleContentsSaved,
 )
-from crewhub_loops.domain import project_access, project_access_seed, restriction, role_changes
+from crewhub_loops.domain import (
+    first_version,
+    project_access,
+    project_access_seed,
+    restriction,
+    role_changes,
+    role_contents_changes,
+)
 from crewhub_loops.domain.projects import get_project
 
 MOUNT_ORDER = 617  # CL-853 S2: after the permission catalogue (615)
@@ -37,11 +52,24 @@ AUDIT = {  # CL-592.1: audit actions of this router's writes, with their evidenc
     restriction.CONVERT_AUDIT: {"operation", "state", "revisions", "granted"},
     # Internal initialization only. Its operation id is the audit target.
     project_access_seed.SEED_AUDIT: {"projects", "granted"},
+    # The owner gives one project its first version. Its operation id is the audit target.
+    first_version.AUDIT: {"projectSlug", "granted", "leftOut", "state"},
     # A role given or taken by hand: which one, where, the revision, and whether it was their own
     **{
         action: {"projectSlug", "role", "revision", "operation", "yourself", "state"}
         for action in (role_changes.GIVE_AUDIT, role_changes.TAKE_AUDIT)
     },
+    # What roles contain and the status rules: which roles, whether the rules, the revision, and
+    # whether something is left that nobody can do
+    role_contents_changes.AUDIT: {
+        "projectSlug",
+        "roles",
+        "rules",
+        "revision",
+        "operation",
+        "nobody",
+        "state",
+    },  # fmt: skip
 }
 router = APIRouter(prefix="/api")
 
@@ -54,6 +82,7 @@ def require_admin_session(principal: Annotated[Principal, Depends(require_admin)
 
 
 _AdminSession = Annotated[Principal, Depends(require_admin_session)]
+_OwnerSession = Annotated[Principal, Depends(require_owner_session)]
 
 
 @router.get("/access/state")
@@ -110,6 +139,32 @@ def project_roles(slug: str, admin: _AdminSession, state: StateDep) -> dict[str,
     return ProjectRolesResponse.model_validate(found).dump()
 
 
+@router.post("/projects/{slug}/access/first-version/preview", dependencies=[Depends(require_admin)])
+def first_version_preview(slug: str, owner: _OwnerSession, state: StateDep) -> dict[str, object]:
+    """The owner looks at the first version of the roles of a project that has none."""
+    with state.db.reading() as reader:
+        shown = first_version.preview(
+            reader, slug, caller=owner, owner_user_id=state.settings.owner_user_id
+        )
+    return FirstVersionPreviewResponse.model_validate(shown.body).dump()
+
+
+@router.post("/projects/{slug}/access/first-version", dependencies=[Depends(require_admin)])
+def first_version_give(
+    slug: str, body: FirstVersionRequest, request: Request, owner: _OwnerSession, state: StateDep
+) -> dict[str, object]:
+    """Write that first version, only when the preview is still what it was."""
+    result = first_version.apply(
+        state,
+        slug,
+        caller=owner,
+        session=token_hash(request.cookies.get(SESSION_COOKIE, "")),
+        reason=body.reason,
+        expected_hash=body.hash,
+    )
+    return FirstVersionResponse.model_validate(result).dump()
+
+
 @router.post("/projects/{slug}/access/{principal_id}/roles/preview")
 def role_change_preview(
     slug: str,
@@ -155,6 +210,49 @@ def role_change(
         expected_hash=body.hash,
     )
     return RoleChangeResponse.model_validate(result).dump()
+
+
+def _wanted(body: RoleContentsPreviewRequest) -> role_contents_changes.Wanted:
+    return role_contents_changes.Wanted(body.roles, body.rules, body.contents_revision)
+
+
+@router.get("/projects/{slug}/access/contents")
+def role_contents(slug: str, admin: _AdminSession, state: StateDep) -> dict[str, object]:
+    """What every role contains in the project, and what every status change needs there."""
+    with state.db.reading() as reader:
+        found = role_contents_changes.overview(reader, slug, actor=admin)
+    return RoleContentsResponse.model_validate(found).dump()
+
+
+@router.post("/projects/{slug}/access/contents/preview")
+def role_contents_preview(
+    slug: str, body: RoleContentsPreviewRequest, admin: _AdminSession, state: StateDep
+) -> dict[str, object]:
+    """Who gains and who loses by new contents or rules, and the hash. Nothing is written."""
+    shown = role_contents_changes.preview(
+        state.db, slug, _wanted(body), actor=admin, owner_user_id=state.settings.owner_user_id
+    )
+    return RoleContentsPreviewResponse.model_validate(shown).dump()
+
+
+@router.post("/projects/{slug}/access/contents")
+def role_contents_save(
+    slug: str, body: RoleContentsRequest, request: Request, admin: _AdminSession, state: StateDep
+) -> dict[str, object]:
+    """Save them, only when the preview is still what it was."""
+    result = role_contents_changes.apply(
+        state.db,
+        state.bus,
+        slug,
+        _wanted(body),
+        actor=admin,
+        session=token_hash(request.cookies.get(SESSION_COOKIE, "")),
+        owner_user_id=state.settings.owner_user_id,
+        reason=body.reason,
+        accept_nobody=body.accept_nobody,
+        expected_hash=body.hash,
+    )
+    return RoleContentsSaved.model_validate(result).dump()
 
 
 def _grants(body: ConversionPreviewRequest) -> list[restriction.Grant]:

@@ -32,6 +32,7 @@ from typing import Any
 
 import write_reach
 import write_scan as ws
+from files_in import files_in
 
 HERE = Path(__file__).resolve().parent
 WORDS = HERE / "write-table-words.txt"
@@ -135,7 +136,7 @@ def plugin_doors(folder: Path) -> dict[str, str]:
     """What the plugins of this repository import from the package: a road for a plugin. It reads
     `from crewhub_loops... import name`; any other import of the package counts for everything."""
     out = {}
-    for file in sorted(folder.glob("*/**/*.py")):
+    for file in files_in(folder, "*/**/*.py"):
         for node in ast.walk(ast.parse(file.read_text(encoding="utf-8"))):
             text = ast.unparse(node) if isinstance(node, ast.Import | ast.ImportFrom) else ""
             if text.startswith(("import crewhub_loops", "from crewhub_loops import")) or (

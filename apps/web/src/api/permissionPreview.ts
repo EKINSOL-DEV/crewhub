@@ -112,13 +112,16 @@ export async function readPermissionPreview(
     check(page.verified === false && page.catalogueCeilingsOnly === true && page.retainAgentWork === retainAgentWork);
     check(state === "unseeded" ? basis === "mapping" : (state === "seeded" || state === "active") && basis === "stored" && !retainAgentWork);
     check(Array.isArray(page.newActions) && page.newActions.every((id) => typeof id === "string" && id.length > 0));
+    const without = page.withoutFirstVersion;
+    check(Array.isArray(without) && without.every((slug) => typeof slug === "string" && slug.length > 0) && (state !== "unseeded" || without.length === 0));
     check(["off", "log", "on"].includes(agentWriteBoundary) && Number.isSafeInteger(agentWriteBoundaryRevision) && agentWriteBoundaryRevision >= 0);
     check(typeof version === "string" && /^[a-f0-9]{64}$/.test(version) && Number.isSafeInteger(total) && total >= 0);
     if (!first) {
-      first = { state, basis, retainAgentWork, agentWriteBoundary, agentWriteBoundaryRevision, version, total, verified: false, catalogueCeilingsOnly: true, newActions: page.newActions };
+      first = { state, basis, retainAgentWork, agentWriteBoundary, agentWriteBoundaryRevision, version, total, verified: false, catalogueCeilingsOnly: true, newActions: page.newActions, withoutFirstVersion: without };
     } else {
       check(first.version === version && first.total === total && first.state === state && first.basis === basis);
       check(first.agentWriteBoundary === agentWriteBoundary && first.agentWriteBoundaryRevision === agentWriteBoundaryRevision);
+      check(first.withoutFirstVersion.join() === without.join());
     }
     const end = items.length + page.items.length;
     check(page.items.length <= limit && (page.items.length > 0 || total === 0));

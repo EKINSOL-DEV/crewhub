@@ -8,7 +8,7 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import intake_store as store
-from crewhub_loops.domain import projects, tickets
+from crewhub_loops.domain import projects, role_contents_changes, tickets
 from crewhub_loops.domain.intake_history import InvalidDecisionError, Scope
 from crewhub_loops.domain.intake_service import Intake
 from crewhub_loops.domain.tx import write_tx
@@ -376,6 +376,56 @@ def test_a_failed_ticket_insert_rolls_back_the_admission_and_preserves_the_numbe
     assert not tx.query("SELECT 1 FROM events WHERE type='ticket.created'")
     assert use(world).accept(scope, "planned") == "AL-1"
     assert len(store.history(tx, PROJECT, "r1")) == 3
+
+
+def test_a_rule_of_the_project_stops_accepting_into_planned_and_leaves_the_request_open(world):
+    tx, _ = world
+    tx.execute(
+        "INSERT INTO project_status_rules (project_id,change,action,from_rev)"
+        " VALUES ('pr_1','move:backlog>planned:open','none',1)"
+    )
+    scope = assess(world, submit(world), "copy")
+
+    def everything():
+        names = [r[0] for r in tx.query("SELECT name FROM sqlite_schema WHERE type='table'")]
+        return {n: [tuple(r) for r in tx.query(f'SELECT * FROM "{n}"')] for n in names}
+
+    before = everything()
+    with pytest.raises(ApiError, match="nobody can accept a request into Planned") as error:
+        use(world).accept(scope, "planned")
+    assert "accept it into Backlog" in error.value.message
+    # the same change as making a ticket directly in Planned
+    assert (error.value.detail or {})["change"] == "move:backlog>planned:open"
+    assert everything() == before  # no ticket, no word to the requester, the request is open
+    assert use(world).accept(scope, "backlog") == "AL-1"
+
+
+@pytest.mark.parametrize("extra", [(), ("reviewer",)])
+def test_accepting_into_planned_is_compared_as_the_server_decides_it(world, extra):
+    """A triager needs the right to accept, and beside it what the project asks for that move."""
+    tx, _ = world
+    rules = (("move:backlog>planned:open", "ticket.close"),)
+    scope = assess(world, submit(world), "copy")
+    for role in extra:
+        tx.execute(
+            "INSERT INTO project_roles VALUES ('pr_1',?,?,'admin',1,NULL)",
+            (use(world).actor.id, role),
+        )
+    admin = replace(ADMIN, via="session")
+    facts = role_contents_changes._facts(tx, "alpha", admin)
+    wanted = role_contents_changes.Wanted({}, dict(rules), facts.contents_revision)
+    shown = role_contents_changes._show(facts, wanted, admin, None)
+    lost = {a["id"]: a["loses"] for a in shown["accounts"]}.get(use(world).actor.id, [])
+    assert ("intake:admit_planned" in lost) is not bool(extra)
+    tx.execute(
+        "INSERT INTO project_status_rules (project_id,change,action,from_rev)"
+        " VALUES ('pr_1',?,?,1)", rules[0],
+    )  # fmt: skip
+    if extra:
+        assert use(world).accept(scope, "planned") == "AL-1"
+    else:
+        with pytest.raises(ApiError, match="needs the right to close tickets"):
+            use(world).accept(scope, "planned")
 
 
 def test_disabled_previous_reviewer_invalidates_the_decision_but_not_the_inbox(world):

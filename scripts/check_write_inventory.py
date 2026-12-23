@@ -47,6 +47,7 @@ import write_scan as ws  # noqa: E402
 import write_tables as tables  # noqa: E402
 from crewhub_loops.auth import write_catalogue as cat  # noqa: E402
 from crewhub_loops.db.migrate import MIGRATIONS_DIR, migrate, statements  # noqa: E402
+from files_in import files_in  # noqa: E402
 
 BASELINE = Path(__file__).resolve().parent / "write-pending-baseline.txt"
 PENDING_WRITERS = Path(__file__).resolve().parent / "write-pending-writers.txt"
@@ -221,7 +222,7 @@ def reference_migrations() -> Iterable[tuple[str, str]]:
     """Qualify plugin paths so only the named core migrations can supply seed statements."""
     for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
         yield path.name, path.read_text(encoding="utf-8")
-    for path in sorted((ROOT / "plugins").glob("*/migrations/*.sql")):
+    for path in files_in(ROOT / "plugins", "*/migrations/*.sql"):
         yield str(path.relative_to(ROOT)), path.read_text(encoding="utf-8")
 
 

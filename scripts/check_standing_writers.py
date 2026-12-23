@@ -22,6 +22,8 @@ import re
 import sys
 from pathlib import Path
 
+from files_in import files_in
+
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "services" / "api" / "src" / "crewhub_loops"
 LISTED = Path(__file__).resolve().parent / "standing-writers.txt"
@@ -201,7 +203,7 @@ def main() -> int:
         return 1
     found: set[tuple[str, str]] = set()
     for base, root in ((SRC, SRC), (ROOT / "plugins", ROOT)):
-        for path in sorted(base.rglob("*.py")):
+        for path in files_in(base):
             parts = path.relative_to(root).parts
             if "tests" not in parts and "node_modules" not in parts:
                 found |= places("/".join(parts), path.read_text(encoding="utf-8"))

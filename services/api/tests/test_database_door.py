@@ -19,6 +19,7 @@ import pytest
 from crewhub_loops.db.connection import Database
 from crewhub_loops.db.reading import ReadWindowError
 from db_fingerprint import PINS, compare, explain, fingerprints, read_sources
+from repo_files import files_in
 
 API = Path(__file__).resolve().parent.parent
 NAME = "_shared_conn"
@@ -774,7 +775,7 @@ def test_no_module_outside_the_database_package_names_the_shared_connection() ->
     db_dir = str(API / "src" / "crewhub_loops" / "db") + "/"
     found = []
     for root in (API / "src", API / "tests"):
-        for p in root.rglob("*.py"):
+        for p in files_in(root):
             path = str(p)
             if path.startswith(db_dir):
                 continue  # the inside of `db/` has its own rule above

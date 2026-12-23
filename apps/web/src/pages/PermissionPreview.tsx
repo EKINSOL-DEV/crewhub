@@ -3,6 +3,7 @@ import { ApiError, isSessionLost, sessionLost } from "../api/client";
 import { InconsistentPreviewError, readPermissionPreview, type PermissionReport } from "../api/permissionPreview";
 import type { PermissionChange } from "../api/types";
 import { Button, Card, Field } from "../components/primitives";
+import { FirstVersionDialog } from "../components/settings/FirstVersionDialog";
 import { useT } from "../i18n";
 
 const outcomes = {
@@ -37,6 +38,27 @@ function Changes({ title, rows, compare }: { title: string; rows: PermissionChan
         </tbody>
       </table>
     </div>
+  );
+}
+
+/** Projects that an older version made. They are in none of the numbers below: they stand apart until the owner gives them a first version. */
+function WithoutFirstVersion({ slugs, onGiven }: { slugs: string[]; onGiven: () => void }) {
+  const { t } = useT();
+  const [open, setOpen] = useState<string | null>(null);
+  return (
+    <section data-testid="without-first-version">
+      <h3 className="help-group-title">{t("firstVersion.list")}</h3>
+      <p>{t("firstVersion.blocks")}</p>
+      <ul className="stack">
+        {slugs.map((slug) => (
+          <li key={slug} className="cluster">
+            <bdi>{slug}</bdi>
+            <Button size="sm" aria-label={t("firstVersion.openFor", { project: slug })} onClick={() => setOpen(slug)}>{t("firstVersion.open")}</Button>
+          </li>
+        ))}
+      </ul>
+      {open ? <FirstVersionDialog slug={open} onClose={() => setOpen(null)} onGiven={() => { setOpen(null); onGiven(); }} /> : null}
+    </section>
   );
 }
 
@@ -163,6 +185,7 @@ export default function PermissionPreview() {
           </>}
         </div>
         {failure && <p role="alert">{t(failure)}</p>}
+        {result && result.withoutFirstVersion.length > 0 && <WithoutFirstVersion slugs={result.withoutFirstVersion} onGiven={() => void run(false)} />}
         {result && <Comparison key={result.version} report={result} />}
       </Card.Body>
     </Card>

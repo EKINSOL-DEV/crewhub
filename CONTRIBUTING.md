@@ -18,6 +18,10 @@ Follow the style of nearby tests. API tests use pytest with isolated
 in-memory SQLite databases and fakes for external services. See the
 [shared fixtures](services/api/tests/conftest.py). Web unit tests use Vitest.
 
+A new check or test that looks through a folder uses `files_in` from
+`scripts/files_in.py` (in an API test: `from repo_files import files_in`).
+It refuses an empty answer, so the check cannot pass by looking at nothing.
+
 ## Local macOS installation check
 
 GitHub runs the repository gate and the Ubuntu source installation. Before

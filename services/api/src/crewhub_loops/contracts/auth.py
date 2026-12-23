@@ -2,7 +2,7 @@
 
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, SerializerFunctionWrapHandler, model_serializer
+from pydantic import Field, SerializerFunctionWrapHandler, StringConstraints, model_serializer
 
 from crewhub_loops.contracts.common import (
     AgentRole,
@@ -232,6 +232,13 @@ class RoleHistoryChange(Response):
     change: Literal["began", "ended"]
 
 
+class RoleContentsHistory(Response):
+    what: Literal["role", "change"]
+    name: str
+    before: list[str] | None  # null: the standard
+    after: list[str] | None
+
+
 class RoleHistoryEntry(Response):
     revision: int
     kind: str
@@ -240,6 +247,66 @@ class RoleHistoryEntry(Response):
     saved_at: str
     note: str
     changes: list[RoleHistoryChange]
+    contents: list[RoleContentsHistory]  # what a role contains, or a status rule
+
+
+class FirstVersionAccount(Response):
+    id: str
+    display_name: str
+    disabled: bool
+
+
+class FirstVersionGetting(FirstVersionAccount):
+    kinds: list[str]  # what the account is in this project: the roles follow from it
+    roles: list[str]
+
+
+class FirstVersionCannot(Response):
+    id: str
+    name: str
+    summary: str
+    more: bool  # the summary says more than the name
+
+
+class FirstVersionLeftOut(FirstVersionAccount):
+    """An account that does not get all that it would get by what it is."""
+
+    reason: Literal["was_restricted", "role_taken"]
+    roles: list[str]  # what it does not get
+    cannot: list[FirstVersionCannot]  # what it therefore cannot do in this project
+    give_back: str
+
+
+class FirstVersionPreviewResponse(Response):
+    """What giving the project the first version of its roles would do. Nothing is written."""
+
+    project_id: str
+    slug: str
+    name: str
+    archived: bool
+    created_at: str
+    older_version: str  # why the project has no roles: a step back that whoever deploys must know
+    state: Literal["seeded", "active"]
+    in_force: bool
+    accounts: list[FirstVersionGetting]
+    left_out: list[FirstVersionLeftOut]
+    restricted: list[FirstVersionAccount]  # restricted now: they get nothing here
+    hash: str
+
+
+class FirstVersionRequest(Request):
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    hash: PreviewHash
+
+
+class FirstVersionResponse(Response):
+    project_id: str
+    slug: str
+    operation_id: str
+    revision: int
+    granted: int
+    left_out: list[str]
+    in_force: bool
 
 
 class ProjectRolesResponse(Response):
@@ -259,7 +326,15 @@ class ProjectRolesResponse(Response):
 
 class RoleActionChange(Response):
     id: str
+    name: str
     summary: str
+    more: bool  # the summary says more than the name
+    now: Literal["deny", "conditional", "allow"]
+    after: Literal["deny", "conditional", "allow"]
+
+
+class RoleContentsChange(Response):
+    id: str
     now: Literal["deny", "conditional", "allow"]
     after: Literal["deny", "conditional", "allow"]
 
@@ -278,6 +353,7 @@ class RoleChangePreviewResponse(Response):
     roles: list[HeldRole]
     stays: bool  # taken away here, the account still has it: it also follows from what it is
     actions: list[RoleActionChange] | None  # null: unavailable, only when taking away
+    transitions: list[RoleContentsChange]  # status changes with a rule of their own here
     loses: list[str]
     gains: list[str]
     hash: str
@@ -287,6 +363,123 @@ class RoleChangeResponse(Response):
     principal_id: str
     role: str
     change: Literal["give", "take"]
+    operation_id: str
+    revision: int
+    in_force: bool
+
+
+_ActionId = Annotated[str, Field(min_length=1, max_length=64)]
+
+
+class RoleContentsPreviewRequest(Request):
+    """New contents for one or more roles, and for the status rules. Null is the standard for a
+    role. The rules are left alone when null, and `{}` puts all of them back to the standard."""
+
+    roles: Annotated[
+        dict[Annotated[str, Field(min_length=1, max_length=40)],
+             Annotated[list[_ActionId], Field(max_length=200)] | None],
+        Field(max_length=20),
+    ] = {}  # fmt: skip
+    rules: Annotated[dict[_ActionId, _ActionId], Field(max_length=40)] | None = None
+    contents_revision: Annotated[int, Field(ge=0, strict=True)]  # of the page it was made on
+
+
+class RoleContentsRequest(RoleContentsPreviewRequest):
+    hash: PreviewHash
+    reason: Annotated[str, Field(min_length=1, max_length=280, pattern=r"\S")]
+    accept_nobody: bool = False
+
+
+class PermissionAction(Response):
+    id: str
+    name: str
+    summary: str
+    more: bool  # the summary says more than the name
+
+
+class RoleContents(Response):
+    id: str
+    summary: str
+    can_change: bool
+    own: bool
+    actions: list[str]
+    locked: list[str]  # always in the role, never changed
+    standard: list[str]
+    may_contain: list[str]
+
+
+class StatusRule(Response):
+    id: str
+    from_: str = Field(alias="from")
+    to: str
+    effect: str
+    standard: str
+    needs: str  # an action, or `none`: nobody
+    own: bool
+    can_change: bool
+
+
+class UnknownContents(Response):
+    what: Literal["change", "change_action", "role", "role_action"]
+    name: str
+    within: str | None
+
+
+class RoleContentsResponse(Response):
+    """What every role contains in one project, and what every status change needs there."""
+
+    project_id: str
+    slug: str
+    state: Literal["unseeded", "seeded", "active"]
+    in_force: bool  # false: the roles allow and refuse nothing yet
+    closed: str | None  # why nothing can be changed here now, except back to the standard
+    contents_revision: int  # goes along with a change that is made on this answer
+    actions: list[PermissionAction]
+    roles: list[RoleContents]
+    transitions: list[StatusRule]
+    rule_actions: list[str]
+    unknown: list[UnknownContents]  # stored, but this version does not count it
+
+
+class RoleContentsAccount(Response):
+    id: str
+    display_name: str
+    kind: Literal["person", "admin", "requester", "agent"] | None
+    disabled: bool
+    yourself: bool
+    actions: list[RoleContentsChange]
+    transitions: list[RoleContentsChange]
+    gains: list[str]
+    loses: list[str]
+
+
+class NobodyAnyMore(Response):
+    actions: list[str]
+    transitions: list[str]
+
+
+class StillHappens(Response):
+    change: str
+    what: str
+
+
+class RoleContentsPreviewResponse(Response):
+    project_id: str
+    slug: str
+    state: Literal["unseeded", "seeded", "active"]
+    in_force: bool  # false: the roles allow and refuse nothing yet
+    roles: dict[str, list[str] | None]
+    rules: dict[str, str] | None
+    # only who gains or loses; null: unavailable, only when all goes back to the standard
+    accounts: list[RoleContentsAccount] | None
+    warning: str | None  # what to say when `accounts` is null
+    unchanged: int | None  # how many other accounts there are
+    nobody: NobodyAnyMore
+    still_happens: list[StillHappens]  # what crewhub itself still does under a new rule
+    hash: str
+
+
+class RoleContentsSaved(Response):
     operation_id: str
     revision: int
     in_force: bool

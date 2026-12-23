@@ -61,3 +61,6 @@ class PermissionPreviewResponse(Response):
     # The project roles decide these from their first day. There is no old rule to compare
     # with, so "nothing changes" says nothing about them
     new_actions: list[str]
+    # The slugs of the projects that have no roles at all: an older version made them. They are not
+    # in `items`, and the roles cannot be put in force while there is one.
+    without_first_version: list[str]

@@ -43,6 +43,7 @@ from crewhub_loops.plugins.source_scan import internal_references
 from crewhub_loops.plugins.window import Window, WindowControl
 from crewhub_loops.settings import Settings
 from owner_id import OWNER_ID
+from repo_files import files_in
 from test_report_system import _world
 from world_db import migrated
 
@@ -456,7 +457,7 @@ def test_a_context_reaches_the_database_only_through_its_one_gate() -> None:
     window = {
         str(path.relative_to(ROOT))
         for base in ("services/api/src", "plugins")
-        for path in (ROOT / base).rglob("*.py")
+        for path in files_in(ROOT / base)
         if window_names(path.read_text())
     }
     src = "services/api/src/crewhub_loops/plugins/"
@@ -950,7 +951,7 @@ def test_plugin_source_may_not_name_ctx_internals_or_the_loaders_table(tmp_path:
     ):
         assert internal_references(bad), bad
     assert not internal_references("def register(ctx):\n    ctx.every(60, lambda: None)\n")
-    for path in sorted((ROOT / "plugins").glob("*/plugin.py")):
+    for path in files_in(ROOT / "plugins", "*/plugin.py"):
         assert not internal_references(path.read_text()), path
     folder = plugin(tmp_path, "peeker", "def register(ctx):\n    ctx._router = None\n")
     manifest = read_manifest(folder)

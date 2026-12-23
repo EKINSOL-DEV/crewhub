@@ -13,6 +13,7 @@ from crewhub_loops.domain import (
     intake_advice,
     intake_notices,
     intake_rules,
+    status_rules,
     tickets,
 )
 from crewhub_loops.domain import intake_files as files_of
@@ -586,6 +587,7 @@ class Intake(Session):
                 creation_road="intake.admit",
                 intake_request=scope.request_id,
             )
+            status_rules.require_accept(self.tx, self.actor.id, ticket)
             self._tell(scope, "accepted")
         return str(ticket["key"])
 

@@ -4,11 +4,13 @@
 api/routers/project_access.py::project_access_read | live_roles | shows the stored roles to an admin, allows nothing
 auth/permission_observer.py::judge | decide_by_roles | compares and counts with the roles of the mapping, allows nothing
 auth/write_catalogue.py::- | project_roles | the name in the list of tables of the write journal
+domain/first_version.py::_taken_by_hand | project_roles | finds the roles that a person took away, so that the owner's step does not give them back, allows nothing
 domain/held_roles.py::_held | live_roles | the shared reader itself
 domain/intake_access.py::Session.require | decide_by_roles | allows a person, with the roles of the shared reader
 domain/intake_lead.py::Lead._checked | decide_by_roles | allows the lead of a run, with the roles of the shared reader
 domain/lead_triage.py::_plan | live_roles | finds what must change in the lead's triage role and writes only that, allows nothing
 domain/plugin_permissions.py::_authorize | decide_by_roles | allows, with the roles of the shared reader
+domain/project_access.py::without_history | project_roles | finds the projects that have nothing at all, allows nothing
 domain/project_access.py::live_roles | project_roles | the one query behind the shared reader
 domain/project_access_preview.py::_decisions | decide_by_roles | the owner's comparison, allows nothing
 domain/project_access_seed.py::_first_revision | project_roles | writes the first roles of a project
@@ -20,3 +22,6 @@ domain/role_changes.py::_stored | project_roles | shows an admin the roles of a 
 domain/restriction.py::end_roles | _live_rows | finds the roles that end when access is taken away
 domain/restriction.py::preview_conversion | _live_rows | shows what a conversion ends, allows nothing
 domain/restriction.py::preview_marking | _live_rows | shows what a marking ends, allows nothing
+domain/role_contents.py::decide_change | decide_by_roles | cuts a status rule to the ceilings, with the roles its caller hands it
+domain/status_rules.py::_require | decide_change | refuses a status change by the project's own rule, with the kinds and roles of the shared reader
+domain/project_access_preview.py::_ruled | decide_change | the owner's comparison, allows nothing

@@ -63,7 +63,8 @@ refused.
 - `POST /api/projects/{slug}/access/{principal_id}/roles/preview` with `change` (`give` or `take`) and
   `role` shows what the account can do now and after, and what it loses. Nothing is written.
 - The same path without `/preview`, with the `hash` of the preview, makes the change. When something
-  changed since, it answers `stale` and changes nothing.
+  changed since, giving answers `stale` and changes nothing. Taking goes on, as long as the role is
+  still there.
 
 The rules:
 
@@ -79,8 +80,72 @@ The rules:
 - Only the owner can take a role of the owner away.
 - Every refusal carries a sentence and `detail.reason`.
 
+### A project without a first version of its roles
+
+A version of before the project roles makes a project without any role. That happens only when an
+installation that has its roles is put back to such a version for a while. Nothing adds the roles
+later, so with the roles in force nobody but an admin could work in that project.
+
+The comparison names such projects apart (`withoutFirstVersion`) and still shows the rest. The roles
+cannot be put in force while there is one. The owner repairs it, one project at a time, in their own
+browser session:
+
+- `POST /api/projects/{slug}/access/first-version/preview` shows who gets which role, that the project
+  comes from an older version, and per left out account what it cannot do and how an admin gives the
+  role back. Nothing is written.
+- The same path without `/preview`, with a `reason` and the `hash` of the preview, writes the first
+  version. When something changed since, it answers `stale` and writes nothing.
+
+The accounts get the same roles as in the first filling, and it refuses in the same way when anybody
+would lose something. Two groups are left out, because a person decided about them: somebody who was
+ever restricted, and somebody whose role was taken away by hand in any project. Only the roles that
+an admin can give by hand are left out this way.
+
+### When the roles count
+
 While the state is not `active`, roles allow and refuse nothing. The answers say so with
 `inForce: false`.
+
+### What a role contains, and who may change a status
+
+A human admin decides this per project, in their own browser session. It hangs on being an admin of
+the installation, never on a role in the project, so nobody can shut themselves out.
+
+- `GET /api/projects/{slug}/access/contents` shows what every role contains here, what every status
+  change needs, what is locked, and what is stored but unknown to this version. Its
+  `contentsRevision` goes along with the two calls below.
+- `POST /api/projects/{slug}/access/contents/preview` shows per account what it gains and loses, and
+  what nobody can do any more. `roles` gives a role its new actions, or `null` for the standard.
+  `rules` is the whole list of status rules: a change and the action it needs, or `none` for nobody.
+  `{}` is the standard. Nothing is written. When somebody changed the contents or the rules after
+  `contentsRevision`, it is refused, and so is a save: these lists are whole, so an older one would
+  undo the change of somebody else.
+- `POST /api/projects/{slug}/access/contents` saves it, with the `hash` of the preview and a `reason`.
+  When something is left that nobody can do, it also asks `acceptNobody`.
+
+The rules:
+
+- Contributor, Planner, Reviewer, Project admin, Lead agent and the work that agents keep can be
+  changed. The other roles cannot.
+- What a kind of account may never do stays closed, whatever a role or a rule says. Closing a ticket
+  stays with people. A status rule comes on top of that limit, never in its place.
+- A status rule says which action a change of status asks for, in place of the standard one. So it
+  can also open a move for somebody whose roles do not allow it now, within the limit above. `none`
+  closes the move for everybody.
+- An action that no holder of the role could use is refused.
+- Back to the standard always works, also in an archived project. It can give people back what was
+  taken away. When the accounts cannot be compared, the preview says so in `warning`.
+- Contents that cannot be read give nobody a role. What this version does not know never counts.
+- A role with contents of its own does not get an action that a later version adds to the standard.
+- Going back to one older version of a role is not built.
+
+A rule for a move is asked when somebody moves a ticket. Making a ticket directly in a status and
+accepting a request into Planned ask the same as the move there from Backlog. A request can always
+be accepted into Backlog. The refusal says that it is a rule of this project.
+
+What crewhub does itself because of something else goes on: a finished deploy, a published release,
+a milestone that is handed off or taken back. An answer to a question that a ticket waits for brings
+it back to In progress. The comparison names what still happens despite the rule (`stillHappens`).
 
 An action the owner confirmed keeps its own road, and roles do not decide about it. Two things can
 carry one: the installation lead's admin key (`domain/delegations.py`) and the owner's own terminal
@@ -156,101 +221,104 @@ what decides it.
 
 This is a copy at CL-850 (the `lead` kind is split in two); the live list is the read above.
 
-| Action | member | admin | agent | router | designated lead | operator | builder | reader | admin_key | service | intake_person | Scope | Status | What |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `ticket.create` | Y | Y | Y | Y | Y | Y | - | - | - | - | - | project | existing | Create a ticket (any status but Done) (the new ticket may already wait on a person or carry the Ready label) |
-| `ticket.create_done` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Create a ticket already in Done (people only) |
-| `ticket.create_override_rules` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Override the project rules while creating a ticket (any person at creation; rides POST /api/tickets) |
-| `ticket.quick_ask` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Quick Ask: a Backlog question for the project lead (human-only route) |
-| `ticket.subtask` | Y | Y | C | C | Y | Y | - | - | - | - | - | project | existing | Create or reassign a subtask (rides POST /api/tickets (parent) and PATCH; an agent: the parent's assignee, the lead or an operator) |
-| `ticket.move_plan` | Y | Y | Y | Y | Y | Y | - | - | - | - | - | project | existing | Move between Backlog and Planned |
-| `ticket.move_work` | Y | Y | Y | Y | Y | Y | - | - | - | - | - | project | existing | Move into and out of In Progress and Review |
-| `ticket.reorder` | Y | Y | C | C | C | C | - | - | - | - | - | project | existing | Reorder inside a column (inside Done only a person reorders (human_only_done, domain/board.py); in any other column an agent may (CL-850 parity)) |
-| `ticket.close` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Move to Done (people only) |
-| `ticket.reject` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Reject (Done, resolution rejected, with a reason) |
-| `ticket.reopen` | Y | Y | C | C | C | C | - | - | - | - | - | project | existing | Reopen Done work (an agent reopens ordinary Done, never a rejection) |
-| `ticket.mark_ready` | Y | Y | - | - | Y | - | - | - | - | - | - | project | existing | Mark Ready for Deploy (the designated lead; the operator flag alone is not enough. The label field at creation and in a generic PATCH follows ticket.create and ticket.set_fields instead) |
-| `ticket.edit_text` | Y | Y | C | C | Y | Y | - | - | - | - | - | project | existing | Edit title and description (an agent: creator, assignee, designated lead or operator) |
-| `ticket.set_fields` | Y | Y | Y | Y | Y | Y | - | - | - | - | - | project | existing | Change kind, priority and labels |
-| `ticket.assign` | Y | Y | Y | Y | Y | Y | - | - | - | - | - | project | existing | Assign, reassign or clear the assignee |
-| `ticket.set_wait` | Y | Y | C | C | Y | Y | - | - | - | - | - | project | existing | Set or change waiting-on (an agent asking a person: assignee, lead or operator) |
-| `ticket.withdraw_wait` | C | Y | C | C | Y | Y | - | - | - | - | - | project | existing | Withdraw a wait (a person only for a wait addressed to them, an admin any; an agent: the assignee, the lead, an operator, or the original asker while still a member of the project (domain/waits.py:303-327)) |
-| `ticket.park` | Y | Y | C | - | C | C | - | - | - | - | - | project | existing | Park Planned or In Progress work (a person, or a lead-role agent that is NOT the ticket's assignee; a router never (domain/park.py:62-82)) |
-| `ticket.unpark` | Y | Y | Y | - | Y | Y | - | - | - | - | - | project | existing | Unpark a parked ticket (a person or any lead-role agent, the assignee included; a router never (domain/park.py:180-191)) |
-| `ticket.archive` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Archive Done tickets, one or in bulk |
-| `ticket.unarchive` | Y | Y | - | - | Y | - | - | - | - | - | - | project | existing | Unarchive (a person or the project's lead, subject to release locks) |
-| `ticket.link` | Y | Y | Y | Y | Y | Y | - | - | - | - | - | project | existing | Add or remove links and blockers (a blocker is judged only by the write boundary: in `on` an agent needs standing on both tickets (so a designated lead can lack it on the other project); in `off` and `log` it passes. Ordinary links and blockers are different roads) |
-| `ticket.milestone` | Y | Y | C | - | Y | C | - | - | - | - | - | project | existing | Set, clear or transfer a ticket's milestone through the ticket (a person, the project's lead agent or the milestone's owner agent; a transfer needs standing on the source AND the target (domain/milestone_members.py:54-79)) |
-| `ticket.release_held` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Release a prepared (held) ticket (a person only (domain/tickets.py:541-545)) |
-| `ticket.checklist` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Tick a checklist item (a person, on an unarchived ticket) |
-| `ticket.override_rules` | - | Y | - | - | - | - | - | - | - | - | - | project | existing | Change the rule overrides of an existing ticket (a human admin (PUT /api/tickets/{ref}/rules)) |
-| `attachment.delete` | O | Y | O | O | O | O | - | - | - | - | - | project | existing | Delete a bound attachment (the uploader or an admin, of a file the caller can see) |
-| `comment.create` | Y | Y | Y | Y | Y | Y | - | - | - | - | - | project | existing | Comment or reply |
-| `plugin.hello.say_hello` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Post a comment through Hello (people only when Hello is enabled in the project and declares comment.create) |
-| `comment.edit_own` | O | O | O | O | O | O | - | - | - | - | - | project | existing | Edit a live normal comment (the author) |
-| `comment.delete` | O | Y | O | O | O | O | - | - | - | - | - | project | existing | Soft-delete a comment (the author or an admin) |
-| `card.ask` | - | - | C | C | Y | Y | - | - | - | - | - | project | existing | Ask a Grill round (an agent that is the ticket's assignee, the project's lead or an operator (an assigned router too); asking a person adds the ask checks (domain/waits.py:68-80)) |
-| `ticket.progress` | - | - | C | - | Y | Y | - | - | - | - | - | project | existing | Post a progress update or a question card as a lead agent (an agent with the role lead only; a router never (api/routers/tickets.py:559). A plain update passes in `off` and `log`; a QUESTION card is refused to an ordinary agent that is not the assignee (domain/waits.py ask_with_card), the lead and an operator pass) |
-| `card.withdraw` | - | Y | C | C | Y | Y | - | - | - | - | - | project | existing | Withdraw one Grill round (the agent that asked the round while still a member of the project or the ticket's assignee, the project's lead, an operator or an admin person; not the assignee for a round it did not ask, not the person asked (domain/waits.py may_withdraw_round, CL-813)) |
-| `card.answer` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Answer or send a Grill card (any enabled person, whoever the question addressed) |
-| `project.configure` | - | Y | C | C | C | C | - | - | C | - | - | project | existing | Edit name, description, colour and icon (a human admin or an agent with a project_admin right; the admin key: a delegation (domain/projects.py:451-458)) |
-| `project.admin_fields` | - | Y | - | - | - | - | - | - | C | - | - | project | existing | Change a project's key, folders, session, type or app-note setting on edit (a human admin, or a delegation; a project_admin right does not reach these (domain/projects.py:459-465). The release target is its own route (project.repo_admin), not a field of this PATCH) |
-| `project.repos` | - | Y | C | C | C | C | - | - | C | - | - | project | existing | Add and edit a project's repositories (a human admin or an agent with a project_admin right; the admin key or another delegated admin credential needs a delegation) |
-| `project.repo_admin` | - | Y | - | - | - | - | - | - | C | - | - | project | existing | Retire or restore a repository, set the release target (a human admin, or the admin key with a delegation (`require_human(admin=True)`, domain/repo_admin.py:341,389,437); an agent's project_admin right does not reach these) |
-| `project.image` | - | C | - | - | - | - | - | - | - | - | - | project | existing | Set or remove the project image (the owner only) |
-| `project.lead` | - | Y | - | - | - | - | - | - | C | - | - | project | existing | Designate or replace a project's lead (a human admin; the crewhub lead's admin key for the lead only (rides POST /api/projects and PATCH /api/projects/{slug})) |
-| `project.members_add` | - | C | - | - | - | - | - | - | C | - | - | project | existing | Add an agent to a project (the owner only (it grants access); the admin key needs a delegation) |
-| `project.members_remove` | - | Y | - | - | - | - | - | - | C | - | - | project | existing | Remove an agent from a project (any human admin (it only takes access away); the admin key needs a delegation) |
-| `project.labels` | - | Y | C | C | C | C | - | - | C | - | - | project | existing | Define and delete labels (project or global) (an agent: a matching project_admin right; the admin key: a delegation) |
-| `project.features` | - | Y | - | - | - | - | - | - | C | - | - | project | existing | Switch project features (the admin key needs an owner-confirmed, single-use delegation; releases and watchdog nudges stay human-only) |
-| `project.feature_switch` | - | Y | - | - | - | - | - | - | - | - | - | project | existing | Switch one feature of a project through the one write route (a human admin; the four writers keep their own checks; a lead keeps `PUT /features` (project.features)) |
-| `project.rules` | - | Y | - | - | - | - | - | - | - | - | - | project | existing | Change the project rules (a human admin) |
-| `project.automations` | - | Y | - | - | - | - | - | - | - | - | - | project | existing | Administer automations and scheduled tasks (create, change, delete, decide a proposal) (a human admin) |
-| `automation.propose` | - | - | C | - | Y | C | - | - | - | - | - | project | existing | Propose an automation or a scheduled task (an enabled internal lead-role agent with its own key that is the project's lead or a member of it (the operator flag alone passes nowhere: an operator that is a member does); a router never) |
-| `project.links` | - | C | - | - | Y | - | - | - | - | - | - | project | existing | Add, edit and remove project overview links (the owner's session or the project's own lead key) |
-| `project.reports` | Y | Y | Y | Y | Y | Y | - | - | - | - | - | project | existing | Write a report and comment on it |
-| `project.reports_export` | Y | Y | C | C | Y | Y | - | - | - | - | - | project | existing | Export reports (an agent: a member, the lead or an operator, whatever the boundary mode) |
-| `project.reports_change` | O | Y | O | O | O | O | - | - | - | - | - | project | existing | Edit, delete, archive or restore a report, or delete a report comment (the author or an admin) |
-| `project.report_comment_edit` | O | O | O | O | O | O | - | - | - | - | - | project | existing | Edit a report comment (the author, even an admin does not edit another's comment) |
-| `project.reports_bulk` | - | Y | - | - | - | - | - | - | - | - | - | project | existing | Archive reports in bulk and undo a batch (a human admin confirms the preview) |
-| `milestone.admin` | Y | Y | C | C | C | C | - | - | C | - | - | project | existing | Create, change, move, archive and restore a milestone (any person; an agent: a project_admin right; the admin key: a delegation) |
-| `milestone.delete` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Delete a milestone (human-only route) |
-| `milestone.handoff` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Hand off and withdraw a milestone handoff (human-only routes) |
-| `milestone.members` | Y | Y | C | - | Y | C | - | - | - | - | - | project | existing | Attach, detach or prepare tickets in a milestone (including creating a held ticket) (a person, the project's lead agent or the milestone's owner agent; a transfer needs standing on the source AND the target (domain/milestone_members.py:54-79; domain/tickets.py:206-214)) |
-| `release.draft` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Draft a release and request or withdraw its publication (human-only routes (require_human)) |
-| `release.delete` | C | Y | - | - | - | - | - | - | - | - | - | project | existing | Delete a release (any person for a draft that is not tagged; a published or tagged release only an admin (domain/releases.py:519,541)) |
-| `release.edit` | C | Y | C | - | C | C | - | - | - | - | - | project | existing | Edit a release (a person (reassigning the lead: an admin); an agent: only the release's requested lead, on a draft, without changing members or the lead) |
-| `release.publish` | - | Y | C | - | C | C | - | - | - | - | - | project | existing | Publish a release (an admin forces it; an agent: only the requested lead, while a publish request is open. The requested lead can differ from the designated lead) |
-| `release.tag` | - | Y | - | - | C | - | - | - | - | - | - | project | existing | Record a release tag (an admin at any time; the DESIGNATED lead agent only while a publish request is open (lead column: conditional)) |
-| `release.app_note` | - | Y | - | - | Y | - | - | - | - | - | - | project | existing | Record that the release note was posted in the project's own app (an admin or the designated lead agent) |
-| `deploy.manage` | - | C | - | - | - | - | - | - | - | - | - | project | existing | Start, cancel and force-release a deploy (the owner only (domain/deploys.py:172,434,489)) |
-| `plugin.switch` | - | Y | - | - | - | - | - | - | - | - | - | installation | existing | Switch a plugin on or off for a project (a human admin, with a revision check and an audit row) |
-| `project.create_archive` | - | Y | - | - | - | - | - | - | C | - | - | installation | existing | Create, archive and restore a project (a human admin or a verified delegation) |
-| `project.create_setup` | - | Y | - | - | - | - | - | - | - | - | - | installation | existing | Install the type's draft rules or start a project from a repo while creating it (a human admin (api/routers/projects.py:205-217)) |
-| `plugin.secrets` | - | Y | - | - | - | - | - | - | - | - | - | installation | existing | Set or remove a plugin's declared secret (a human admin, audited without the value (api/routers/plugins.py:121,135)) |
-| `plugin.remove` | - | Y | - | - | - | - | - | - | - | - | - | installation | existing | Remove a built-in plugin from this installation, or restore it (a human admin's own session, audited (domain/builtin_plugins.py)) |
-| `settings.global_feature` | - | C | - | - | - | - | - | - | - | - | - | installation | existing | Switch a global feature (the owner only) |
-| `settings.templates` | - | Y | - | - | - | - | - | - | - | - | - | installation | existing | Ticket templates and project types (a human admin) |
-| `settings.users` | - | Y | - | - | - | - | - | - | - | - | - | installation | existing | Create and change ordinary people (not admins) (a human admin (domain/user_access.py:38,65-78)) |
-| `settings.users_admin` | - | C | - | - | - | - | - | - | - | - | - | installation | existing | Create an admin, promote to admin, change or disable another admin or the owner (the owner only; an admin changes only their own display name here: an own password change is refused and goes through its own route (domain/user_access.py:58-64)) |
-| `settings.assistant` | - | C | - | - | - | - | - | - | - | - | - | installation | existing | Choose the assistant (the owner only) |
-| `settings.project_order` | - | Y | - | - | - | - | - | - | - | - | - | installation | existing | Order the projects of the installation (a human admin) |
-| `settings.instance_brand` | - | C | - | - | - | - | - | - | - | - | - | installation | existing | Name the installation (subtitle and colour) (the owner's own session) |
-| `project.manage_access` | - | Y | - | - | - | - | - | - | - | - | - | installation | existing | Manage project access: role assignments, role contents and status rules (CL-853 §2.2: a human admin's own authority, from a session; an admin key is refused) |
-| `intake.submit` | Y | Y | - | - | - | - | - | - | - | - | Y | project | planned | Submit an Intake request (decision 5: agents cannot submit at first; held by the Intake role only (CL-853)) |
-| `intake.read_own` | O | O | - | - | - | - | - | - | - | - | O | project | planned | Read one's own Intake requests and their public conversation (their OWN requests only; a member and an admin only with the `intake` role in that project, and only in a web session) |
-| `intake.reply` | O | O | - | - | - | - | - | - | - | - | O | project | by_roles | Reply in one's own Intake request's public conversation (their OWN requests only; a member and an admin only with the `intake` role in that project, and only in a web session) |
-| `intake.answer` | - | - | - | - | - | - | - | - | - | - | O | project | planned | Answer a clarification question on one's own Intake request (CL-853 §2.6: a question addressed to the requester) |
-| `intake.classify` | - | - | - | - | C | - | - | - | - | - | - | project | planned | Record or change a request's classification (CL-853 §2.6: the current designated lead, a named request, a restricted triage run) |
-| `intake.lead_delivery` | - | - | - | - | C | - | - | - | - | - | - | project | planned | Deliver a request to the designated lead for triage (CL-853 §2.6: to the current designated lead, bound to the request and a restricted run) |
-| `intake.ask` | C | C | - | - | C | - | - | - | - | - | - | project | planned | Ask the requester a bounded clarification question (decision 2; CL-853 §2.6: the lead within its request and run; a person, addressed to the requester and bounded) |
-| `intake.escalate` | - | - | - | - | C | - | - | - | - | - | - | project | planned | Escalate a request to a human (decision 2; CL-853 §2.6: the current designated lead, within its request and run) |
-| `intake.reclassify` | C | C | - | - | - | - | - | - | - | - | - | project | planned | Change a request's class between non-sensitive classes (CL-853 §2.6 (was intake.correct): removing a refused or needs_human class also needs intake.sensitive_review by a different human) |
-| `intake.sensitive_review` | C | C | - | - | - | - | - | - | - | - | - | project | planned | Review a needs_human class, or confirm removing a sensitive class (CL-853 §2.6: named people only) |
-| `intake.admit` | C | C | - | - | - | - | - | - | - | - | - | project | planned | Admit a request to Backlog or Planned (decisions 2 and 3; CL-853 §2.6: a current assessment, a passing class policy, sensitive review where required, destination Backlog or Planned) |
-| `intake.decline` | C | C | - | - | - | - | - | - | - | - | - | project | planned | Decline a request with a requester-safe reason (decision 2; CL-853 §2.6: records the policy, the assessment and a requester-safe reason) |
-| `intake.policy_edit` | - | Y | - | - | - | - | - | - | - | - | - | installation | planned | Edit draft guardrails and triage prompts (CL-853 §2.6: human admins) |
-| `intake.policy_publish` | - | Y | - | - | - | - | - | - | - | - | - | installation | planned | Publish guardrails and triage prompts (decision 8: human admins, with version history and owner notifications) |
+| Action | member | admin | agent | router | designated lead | operator | builder | reader | admin_key | service | intake_person | Scope | Status | Name | What |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `ticket.create` | Y | Y | Y | Y | Y | Y | - | - | - | - | - | project | existing | Make a ticket | Create a ticket (any status but Done) (the new ticket may already wait on a person or carry the Ready label) |
+| `ticket.create_done` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Make a ticket that is already done | Create a ticket already in Done (people only) |
+| `ticket.create_override_rules` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Set other rules on a new ticket | Override the project rules while creating a ticket (any person at creation; rides POST /api/tickets) |
+| `ticket.quick_ask` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Ask the project lead a quick question | Quick Ask: a Backlog question for the project lead (human-only route) |
+| `ticket.subtask` | Y | Y | C | C | Y | Y | - | - | - | - | - | project | existing | Make a subtask, or give it to somebody else | Create or reassign a subtask (rides POST /api/tickets (parent) and PATCH; an agent: the parent's assignee, the lead or an operator) |
+| `ticket.move_plan` | Y | Y | Y | Y | Y | Y | - | - | - | - | - | project | existing | Plan a ticket, or put it back in Backlog | Move between Backlog and Planned |
+| `ticket.move_work` | Y | Y | Y | Y | Y | Y | - | - | - | - | - | project | existing | Start work on a ticket and hand it in for review | Move into and out of In Progress and Review |
+| `ticket.reorder` | Y | Y | C | C | C | C | - | - | - | - | - | project | existing | Change the order in a column | Reorder inside a column (inside Done only a person reorders (human_only_done, domain/board.py); in any other column an agent may (CL-850 parity)) |
+| `ticket.close` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Close a ticket | Move to Done (people only) |
+| `ticket.reject` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Reject a ticket | Reject (Done, resolution rejected, with a reason) |
+| `ticket.reopen` | Y | Y | C | C | C | C | - | - | - | - | - | project | existing | Open a closed ticket again | Reopen Done work (an agent reopens ordinary Done, never a rejection) |
+| `ticket.mark_ready` | Y | Y | - | - | Y | - | - | - | - | - | - | project | existing | Mark a ticket as ready for the next deploy | Mark Ready for Deploy (the designated lead; the operator flag alone is not enough. The label field at creation and in a generic PATCH follows ticket.create and ticket.set_fields instead) |
+| `ticket.edit_text` | Y | Y | C | C | Y | Y | - | - | - | - | - | project | existing | Change the title and the description | Edit title and description (an agent: creator, assignee, designated lead or operator) |
+| `ticket.set_fields` | Y | Y | Y | Y | Y | Y | - | - | - | - | - | project | existing | Change the kind, the priority and the labels | Change kind, priority and labels |
+| `ticket.assign` | Y | Y | Y | Y | Y | Y | - | - | - | - | - | project | existing | Choose who works on a ticket | Assign, reassign or clear the assignee |
+| `ticket.set_wait` | Y | Y | C | C | Y | Y | - | - | - | - | - | project | existing | Say who a ticket waits for | Set or change waiting-on (an agent asking a person: assignee, lead or operator) |
+| `ticket.withdraw_wait` | C | Y | C | C | Y | Y | - | - | - | - | - | project | existing | Say that a ticket no longer waits for somebody | Withdraw a wait (a person only for a wait addressed to them, an admin any; an agent: the assignee, the lead, an operator, or the original asker while still a member of the project (domain/waits.py:303-327)) |
+| `ticket.park` | Y | Y | C | - | C | C | - | - | - | - | - | project | existing | Put a ticket on hold | Park Planned or In Progress work (a person, or a lead-role agent that is NOT the ticket's assignee; a router never (domain/park.py:62-82)) |
+| `ticket.unpark` | Y | Y | Y | - | Y | Y | - | - | - | - | - | project | existing | Take a ticket off hold | Unpark a parked ticket (a person or any lead-role agent, the assignee included; a router never (domain/park.py:180-191)) |
+| `ticket.archive` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Archive closed tickets | Archive Done tickets, one or in bulk |
+| `ticket.unarchive` | Y | Y | - | - | Y | - | - | - | - | - | - | project | existing | Bring a ticket back from the archive | Unarchive (a person or the project's lead, subject to release locks) |
+| `ticket.link` | Y | Y | Y | Y | Y | Y | - | - | - | - | - | project | existing | Add or remove links and blocking tickets | Add or remove links and blockers (a blocker is judged only by the write boundary: in `on` an agent needs standing on both tickets (so a designated lead can lack it on the other project); in `off` and `log` it passes. Ordinary links and blockers are different roads) |
+| `ticket.milestone` | Y | Y | C | - | Y | C | - | - | - | - | - | project | existing | Choose the milestone of a ticket | Set, clear or transfer a ticket's milestone through the ticket (a person, the project's lead agent or the milestone's owner agent; a transfer needs standing on the source AND the target (domain/milestone_members.py:54-79)) |
+| `ticket.release_held` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Let work start on a prepared ticket | Release a prepared (held) ticket (a person only (domain/tickets.py:541-545)) |
+| `ticket.checklist` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Tick items on a checklist | Tick a checklist item (a person, on an unarchived ticket) |
+| `ticket.override_rules` | - | Y | - | - | - | - | - | - | - | - | - | project | existing | Set other rules on an existing ticket | Change the rule overrides of an existing ticket (a human admin (PUT /api/tickets/{ref}/rules)) |
+| `attachment.delete` | O | Y | O | O | O | O | - | - | - | - | - | project | existing | Delete your own files from a ticket (an admin of crewhub: everybody's) | Delete a bound attachment (the uploader or an admin, of a file the caller can see) |
+| `comment.create` | Y | Y | Y | Y | Y | Y | - | - | - | - | - | project | existing | Write comments | Comment or reply |
+| `plugin.hello.say_hello` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Say hello with the Hello plugin | Post a comment through Hello (people only when Hello is enabled in the project and declares comment.create) |
+| `comment.edit_own` | O | O | O | O | O | O | - | - | - | - | - | project | existing | Change your own comments | Edit a live normal comment (the author) |
+| `comment.delete` | O | Y | O | O | O | O | - | - | - | - | - | project | existing | Delete your own comments (an admin of crewhub: everybody's) | Soft-delete a comment (the author or an admin) |
+| `card.ask` | - | - | C | C | Y | Y | - | - | - | - | - | project | existing | Ask somebody a round of questions | Ask a Grill round (an agent that is the ticket's assignee, the project's lead or an operator (an assigned router too); asking a person adds the ask checks (domain/waits.py:68-80)) |
+| `ticket.progress` | - | - | C | - | Y | Y | - | - | - | - | - | project | existing | Post an update or a question card as lead agent | Post a progress update or a question card as a lead agent (an agent with the role lead only; a router never (api/routers/tickets.py:559). A plain update passes in `off` and `log`; a QUESTION card is refused to an ordinary agent that is not the assignee (domain/waits.py ask_with_card), the lead and an operator pass) |
+| `card.withdraw` | - | Y | C | C | Y | Y | - | - | - | - | - | project | existing | Take back a round of questions | Withdraw one Grill round (the agent that asked the round while still a member of the project or the ticket's assignee, the project's lead, an operator or an admin person; not the assignee for a round it did not ask, not the person asked (domain/waits.py may_withdraw_round, CL-813)) |
+| `card.answer` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Answer a round of questions | Answer or send a Grill card (any enabled person, whoever the question addressed) |
+| `project.configure` | - | Y | C | C | C | C | - | - | C | - | - | project | existing | Change the name, the description, the colour and the icon | Edit name, description, colour and icon (a human admin or an agent with a project_admin right; the admin key: a delegation (domain/projects.py:451-458)) |
+| `project.admin_fields` | - | Y | - | - | - | - | - | - | C | - | - | project | existing | Change the key, the folders and the type of the project | Change a project's key, folders, session, type or app-note setting on edit (a human admin, or a delegation; a project_admin right does not reach these (domain/projects.py:459-465). The release target is its own route (project.repo_admin), not a field of this PATCH) |
+| `project.repos` | - | Y | C | C | C | C | - | - | C | - | - | project | existing | Add and change repositories | Add and edit a project's repositories (a human admin or an agent with a project_admin right; the admin key or another delegated admin credential needs a delegation) |
+| `project.repo_admin` | - | Y | - | - | - | - | - | - | C | - | - | project | existing | Retire a repository, and choose which one releases | Retire or restore a repository, set the release target (a human admin, or the admin key with a delegation (`require_human(admin=True)`, domain/repo_admin.py:341,389,437); an agent's project_admin right does not reach these) |
+| `project.image` | - | C | - | - | - | - | - | - | - | - | - | project | existing | Change the picture of the project | Set or remove the project image (the owner only) |
+| `project.lead` | - | Y | - | - | - | - | - | - | C | - | - | project | existing | Choose the lead of the project | Designate or replace a project's lead (a human admin; the crewhub lead's admin key for the lead only (rides POST /api/projects and PATCH /api/projects/{slug})) |
+| `project.members_add` | - | C | - | - | - | - | - | - | C | - | - | project | existing | Add an agent | Add an agent to a project (the owner only (it grants access); the admin key needs a delegation) |
+| `project.members_remove` | - | Y | - | - | - | - | - | - | C | - | - | project | existing | Remove an agent | Remove an agent from a project (any human admin (it only takes access away); the admin key needs a delegation) |
+| `project.labels` | - | Y | C | C | C | C | - | - | C | - | - | project | existing | Make and delete labels | Define and delete labels (project or global) (an agent: a matching project_admin right; the admin key: a delegation) |
+| `project.features` | - | Y | - | - | - | - | - | - | C | - | - | project | existing | Switch features on or off | Switch project features (the admin key needs an owner-confirmed, single-use delegation; releases and watchdog nudges stay human-only) |
+| `project.feature_switch` | - | Y | - | - | - | - | - | - | - | - | - | project | existing | Switch one feature on or off | Switch one feature of a project through the one write route (a human admin; the four writers keep their own checks; a lead keeps `PUT /features` (project.features)) |
+| `project.rules` | - | Y | - | - | - | - | - | - | - | - | - | project | existing | Change the rules of the project | Change the project rules (a human admin) |
+| `project.automations` | - | Y | - | - | - | - | - | - | - | - | - | project | existing | Manage automations and scheduled tasks | Administer automations and scheduled tasks (create, change, delete, decide a proposal) (a human admin) |
+| `automation.propose` | - | - | C | - | Y | C | - | - | - | - | - | project | existing | Propose an automation or a scheduled task | Propose an automation or a scheduled task (an enabled internal lead-role agent with its own key that is the project's lead or a member of it (the operator flag alone passes nowhere: an operator that is a member does); a router never) |
+| `project.links` | - | C | - | - | Y | - | - | - | - | - | - | project | existing | Change the links on the project page | Add, edit and remove project overview links (the owner's session or the project's own lead key) |
+| `project.reports` | Y | Y | Y | Y | Y | Y | - | - | - | - | - | project | existing | Write reports and comment on them | Write a report and comment on it |
+| `project.reports_export` | Y | Y | C | C | Y | Y | - | - | - | - | - | project | existing | Export reports | Export reports (an agent: a member, the lead or an operator, whatever the boundary mode) |
+| `project.reports_change` | O | Y | O | O | O | O | - | - | - | - | - | project | existing | Change, archive or delete your own reports (an admin of crewhub: everybody's) | Edit, delete, archive or restore a report, or delete a report comment (the author or an admin) |
+| `project.report_comment_edit` | O | O | O | O | O | O | - | - | - | - | - | project | existing | Change your own comments on a report | Edit a report comment (the author, even an admin does not edit another's comment) |
+| `project.reports_bulk` | - | Y | - | - | - | - | - | - | - | - | - | project | existing | Archive many reports at once | Archive reports in bulk and undo a batch (a human admin confirms the preview) |
+| `milestone.admin` | Y | Y | C | C | C | C | - | - | C | - | - | project | existing | Make, change and archive milestones | Create, change, move, archive and restore a milestone (any person; an agent: a project_admin right; the admin key: a delegation) |
+| `milestone.delete` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Delete a milestone | Delete a milestone (human-only route) |
+| `milestone.handoff` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Hand over a milestone, or take that back | Hand off and withdraw a milestone handoff (human-only routes) |
+| `milestone.members` | Y | Y | C | - | Y | C | - | - | - | - | - | project | existing | Put tickets in a milestone or take them out | Attach, detach or prepare tickets in a milestone (including creating a held ticket) (a person, the project's lead agent or the milestone's owner agent; a transfer needs standing on the source AND the target (domain/milestone_members.py:54-79; domain/tickets.py:206-214)) |
+| `release.draft` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Prepare a release and ask to publish it | Draft a release and request or withdraw its publication (human-only routes (require_human)) |
+| `release.delete` | C | Y | - | - | - | - | - | - | - | - | - | project | existing | Delete a release | Delete a release (any person for a draft that is not tagged; a published or tagged release only an admin (domain/releases.py:519,541)) |
+| `release.edit` | C | Y | C | - | C | C | - | - | - | - | - | project | existing | Change a release | Edit a release; an agent only a release it was asked to lead (a person (reassigning the lead: an admin); an agent: only the release's requested lead, on a draft, without changing members or the lead) |
+| `release.publish` | - | Y | C | - | C | C | - | - | - | - | - | project | existing | Publish a release | Publish a release; an agent only a release it was asked to lead (an admin forces it; an agent: only the requested lead, while a publish request is open. The requested lead can differ from the designated lead) |
+| `release.tag` | - | Y | - | - | C | - | - | - | - | - | - | project | existing | Note the version tag of a release | Record a release tag (an admin at any time; the DESIGNATED lead agent only while a publish request is open (lead column: conditional)) |
+| `release.app_note` | - | Y | - | - | Y | - | - | - | - | - | - | project | existing | Note that the news of a release is in the app | Record that the release note was posted in the project's own app (an admin or the designated lead agent) |
+| `deploy.manage` | - | C | - | - | - | - | - | - | - | - | - | project | existing | Start and stop a deploy | Start, cancel and force-release a deploy (the owner only (domain/deploys.py:172,434,489)) |
+| `plugin.switch` | - | Y | - | - | - | - | - | - | - | - | - | installation | existing | Switch a plugin on or off for a project | Switch a plugin on or off for a project (a human admin, with a revision check and an audit row) |
+| `project.create_archive` | - | Y | - | - | - | - | - | - | C | - | - | installation | existing | Create, archive and restore a project | Create, archive and restore a project (a human admin or a verified delegation) |
+| `project.create_setup` | - | Y | - | - | - | - | - | - | - | - | - | installation | existing | Install the type's draft rules or start a project from a repo while creating it | Install the type's draft rules or start a project from a repo while creating it (a human admin (api/routers/projects.py:205-217)) |
+| `plugin.secrets` | - | Y | - | - | - | - | - | - | - | - | - | installation | existing | Set or remove a plugin's declared secret | Set or remove a plugin's declared secret (a human admin, audited without the value (api/routers/plugins.py:121,135)) |
+| `plugin.remove` | - | Y | - | - | - | - | - | - | - | - | - | installation | existing | Remove a built-in plugin from this installation, or restore it | Remove a built-in plugin from this installation, or restore it (a human admin's own session, audited (domain/builtin_plugins.py)) |
+| `settings.global_feature` | - | C | - | - | - | - | - | - | - | - | - | installation | existing | Switch a global feature | Switch a global feature (the owner only) |
+| `settings.templates` | - | Y | - | - | - | - | - | - | - | - | - | installation | existing | Ticket templates and project types | Ticket templates and project types (a human admin) |
+| `settings.users` | - | Y | - | - | - | - | - | - | - | - | - | installation | existing | Create and change ordinary people (not admins) | Create and change ordinary people (not admins) (a human admin (domain/user_access.py:38,65-78)) |
+| `settings.users_admin` | - | C | - | - | - | - | - | - | - | - | - | installation | existing | Create an admin, promote to admin, change or disable another admin or the owner | Create an admin, promote to admin, change or disable another admin or the owner (the owner only; an admin changes only their own display name here: an own password change is refused and goes through its own route (domain/user_access.py:58-64)) |
+| `settings.assistant` | - | C | - | - | - | - | - | - | - | - | - | installation | existing | Choose the assistant | Choose the assistant (the owner only) |
+| `settings.project_order` | - | Y | - | - | - | - | - | - | - | - | - | installation | existing | Order the projects of the installation | Order the projects of the installation (a human admin) |
+| `settings.instance_brand` | - | C | - | - | - | - | - | - | - | - | - | installation | existing | Name the installation (subtitle and colour) | Name the installation (subtitle and colour) (the owner's own session) |
+| `project.manage_access` | - | Y | - | - | - | - | - | - | - | - | - | installation | existing | Manage project access: role assignments, role contents and status rules | Manage project access: role assignments, role contents and status rules (CL-853 §2.2: a human admin's own authority, from a session; an admin key is refused) |
+| `project.first_roles` | - | C | - | - | - | - | - | - | - | - | - | installation | existing | Give an older project its first roles | Give a project that an older version made the first version of its roles (the owner's own session) |
+| `intake.submit` | Y | Y | - | - | - | - | - | - | - | - | Y | project | planned | Send a request | Submit an Intake request (decision 5: agents cannot submit at first; held by the Intake role only (CL-853)) |
+| `intake.read_own` | O | O | - | - | - | - | - | - | - | - | O | project | planned | Read your own requests | Read one's own Intake requests and their public conversation (their OWN requests only; a member and an admin only with the `intake` role in that project, and only in a web session) |
+| `intake.reply` | O | O | - | - | - | - | - | - | - | - | O | project | by_roles | Reply on your own request | Reply in one's own Intake request's public conversation (their OWN requests only; a member and an admin only with the `intake` role in that project, and only in a web session) |
+| `intake.answer` | - | - | - | - | - | - | - | - | - | - | O | project | planned | Answer a question about your own request | Answer a clarification question on one's own Intake request (CL-853 §2.6: a question addressed to the requester) |
+| `intake.classify` | - | - | - | - | C | - | - | - | - | - | - | project | planned | Name the classes of a request | Record or change a request's classification (CL-853 §2.6: the current designated lead, a named request, a restricted triage run) |
+| `intake.lead_delivery` | - | - | - | - | C | - | - | - | - | - | - | project | planned | Get new requests to look at | Deliver a request to the designated lead for triage (CL-853 §2.6: to the current designated lead, bound to the request and a restricted run) |
+| `intake.ask` | C | C | - | - | C | - | - | - | - | - | - | project | planned | Ask the requester a question, as the lead | Ask the requester a bounded clarification question (decision 2; CL-853 §2.6: the lead within its request and run; a person, addressed to the requester and bounded) |
+| `intake.note` | C | C | - | - | - | - | - | - | - | - | - | project | by_roles | Ask the requester a question and keep notes | Ask the requester, keep an internal note or show a follow-up, as a triager (CL-856: people only; a lead asks with intake.ask, within its run) |
+| `intake.requester_view` | C | C | - | - | - | - | - | - | - | - | - | project | by_roles | Choose what a requester sees after acceptance | Choose what a requester sees of an accepted request (CL-856: the admins of the project, never an agent) |
+| `intake.escalate` | - | - | - | - | C | - | - | - | - | - | - | project | planned | Ask a person to look at a request | Escalate a request to a human (decision 2; CL-853 §2.6: the current designated lead, within its request and run) |
+| `intake.reclassify` | C | C | - | - | - | - | - | - | - | - | - | project | planned | Change the classes of a request | Change a request's class between non-sensitive classes (CL-853 §2.6 (was intake.correct): removing a refused or needs_human class also needs intake.sensitive_review by a different human) |
+| `intake.sensitive_review` | C | C | - | - | - | - | - | - | - | - | - | project | planned | Decide on a request of a sensitive kind | Review a needs_human class, or confirm removing a sensitive class (CL-853 §2.6: named people only) |
+| `intake.admit` | C | C | - | - | - | - | - | - | - | - | - | project | planned | Accept a request | Admit a request to Backlog or Planned (decisions 2 and 3; CL-853 §2.6: a current assessment, a passing class policy, sensitive review where required, destination Backlog or Planned) |
+| `intake.decline` | C | C | - | - | - | - | - | - | - | - | - | project | planned | Decline a request | Decline a request with a requester-safe reason (decision 2; CL-853 §2.6: records the policy, the assessment and a requester-safe reason) |
+| `intake.policy_edit` | - | Y | - | - | - | - | - | - | - | - | - | installation | planned | Edit draft guardrails and triage prompts | Edit draft guardrails and triage prompts (CL-853 §2.6: human admins) |
+| `intake.policy_publish` | - | Y | - | - | - | - | - | - | - | - | - | installation | planned | Publish guardrails and triage prompts | Publish guardrails and triage prompts (decision 8: human admins, with version history and owner notifications) |
 
 ## The proposed roles
 

@@ -218,9 +218,16 @@ def test_incomplete_or_unsupported_policy_returns_a_generic_conflict(project_db:
     own = client(project_db)
     with project_db.write() as conn:
         conn.execute("INSERT INTO project_access_seed VALUES (1,'seed1','ada','t')")
+        conn.execute("DROP TRIGGER trg_project_access_revisions_next")
+        conn.execute("DROP TRIGGER trg_project_access_revisions_del")
+        conn.execute(
+            "INSERT INTO project_access_revisions (project_id,revision,operation_id,plan_kind,saved_by,saved_at)"
+            " VALUES ('pr_1',2,'half','save','ada','t')"
+        )
     incomplete = own.post(URL, headers=ORIGIN, json={})
     assert incomplete.status_code == 409
     with project_db.write() as conn:
+        conn.execute("DELETE FROM project_access_revisions")
         conn.execute(
             "INSERT INTO project_access_revisions (project_id,revision,operation_id,plan_kind,saved_by,saved_at)"
             " VALUES ('pr_1',1,'seed1','seed','ada','t')"

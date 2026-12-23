@@ -26,7 +26,7 @@ from crewhub_loops.plugins import intake_guard
 
 log = logging.getLogger(__name__)
 
-Trigger = Literal["intake", "lead", "agent", "archive"]
+Trigger = Literal["intake", "lead", "agent", "archive", "first_version"]
 
 
 def intake_is_on(reader: Reader, project_id: str) -> bool:

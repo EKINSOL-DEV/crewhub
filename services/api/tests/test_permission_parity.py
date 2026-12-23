@@ -21,6 +21,7 @@ import hashlib
 import inspect
 import io
 import itertools
+import json
 import os
 import re
 import stat
@@ -1811,25 +1812,34 @@ def _project_order(w: World, who: Any, state: str | None) -> Any:
 
 
 @contextlib.contextmanager
-def first_version(w: World) -> Iterator[None]:
-    """The project has the first version of its roles, for this moment only: the other rows of this
-    file count on an installation without one. The rows are append-only, so their own triggers are
-    put aside for the clean-up and put back."""
-    tables = ("project_roles", "project_access_revisions", "project_access_seed")
+def first_version(w: World, *, of_the_project: bool = True) -> Iterator[None]:
+    """The project has the first version of its roles (or only the installation has its roles), for
+    this moment only: the other rows of this file count on an installation without them. The rows
+    are append-only, so their own triggers are put aside for the clean-up and put back."""
+    tables = (
+        "project_own_role_actions",
+        "project_own_roles",
+        "project_status_rules",
+        "project_roles",
+        "project_access_revisions",
+        "project_access_seed",
+    )
     with w.client.app.state.chl.db.write() as conn:
         conn.execute("INSERT INTO project_access_seed VALUES (1,'parity',?,'t')", (OWNER_ID,))
-        conn.execute(
-            "INSERT INTO project_access_revisions SELECT id,1,'parity','seed',?,'t','' FROM projects"
-            " WHERE slug=?",
-            (OWNER_ID, PROJECT),
-        )
+        if of_the_project:
+            conn.execute(
+                "INSERT INTO project_access_revisions SELECT id,1,'parity','seed',?,'t','' FROM"
+                " projects WHERE slug=?",
+                (OWNER_ID, PROJECT),
+            )
     try:
         yield
     finally:
         with w.client.app.state.chl.db.write() as conn:
             triggers = conn.execute(
-                "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND tbl_name IN (?,?,?)",
-                tables,
+                "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND tbl_name IN"
+                " (SELECT value FROM json_each(?))",
+                (json.dumps(tables),),
             ).fetchall()
             for name, _ in triggers:
                 conn.execute(f"DROP TRIGGER {name}")
@@ -1839,7 +1849,23 @@ def first_version(w: World) -> Iterator[None]:
                 conn.execute(sql)
 
 
-@probe("project.manage_access")
+def alive_session(w: World, who: Any) -> None:
+    """The change asks for a session that is alive. The first request of the second admin stores
+    them, so these rows count alone too."""
+    if who.kind == "user":
+        w.send(who, "GET", "/api/projects")
+    with w.client.app.state.chl.db.write() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO sessions (token_hash,user_id,created_at,last_seen_at,"
+            "expires_at) VALUES (?,?,'t','t','2999-01-01T00:00:00Z')",
+            (token_hash("parity"), who.id if who.kind == "user" else OWNER_ID),
+        )
+
+
+@probe(
+    "project.manage_access",
+    roads=(("POST", "/api/projects/{slug}/access/{principal_id}/roles"),),
+)
 def _manage_access(w: World, who: Any, state: str | None) -> Any:
     person = new_person(w)
     url = f"/api/projects/{PROJECT}/access/{person['id']}/roles"
@@ -1847,19 +1873,45 @@ def _manage_access(w: World, who: Any, state: str | None) -> Any:
     with first_version(w):
         shown = w.admin("POST", f"{url}/preview", json=body)
         assert shown.status_code == 200, shown.text
-        with (
-            w.client.app.state.chl.db.write() as conn
-        ):  # the change asks for a session that is alive
-            conn.execute(
-                "INSERT OR REPLACE INTO sessions (token_hash,user_id,created_at,last_seen_at,"
-                "expires_at) VALUES (?,?,'t','t','2999-01-01T00:00:00Z')",
-                (token_hash("parity"), who.id if who.kind == "user" else OWNER_ID),
-            )
+        alive_session(w, who)
         sent = {**body, "hash": shown.json()["hash"]}
         got = w.send(who, "POST", url, json=sent, headers={"cookie": f"{SESSION_COOKIE}=parity"})
         page = w.admin("GET", f"/api/projects/{PROJECT}/access/roles").json()
         held = next(a for a in page["accounts"] if a["id"] == person["id"])["roles"]
         assert [r["role"] for r in held] == (["triager"] if got.status_code == 200 else [])
+    return got
+
+
+@probe("project.first_roles", standing={"admin": "owner"})
+def _first_roles(w: World, who: Any, state: str | None) -> Any:
+    """Nobody may lose anything by it, so for this moment every agent is a member."""
+    url = f"/api/projects/{PROJECT}/access/first-version"
+    db = w.client.app.state.chl.db
+    joined = "added_at='first-roles'"
+    with first_version(w, of_the_project=False):
+        with db.write() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO agent_projects SELECT a.principal_id,p.id,?,'first-roles'"
+                " FROM agents a, projects p WHERE p.slug=?",
+                (OWNER_ID, PROJECT),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO sessions (token_hash,user_id,created_at,last_seen_at,"
+                "expires_at) VALUES (?,?,'t','t','2999-01-01T00:00:00Z')",
+                (token_hash("parity"), OWNER_ID),
+            )
+        try:
+            shown = w.admin("POST", f"{url}/preview")  # the owner
+            assert shown.status_code == 200, shown.text
+            sent = {"reason": "parity", "hash": shown.json()["hash"]}
+            got = w.send(
+                who, "POST", url, json=sent, headers={"cookie": f"{SESSION_COOKIE}=parity"}
+            )
+            wrote = db.query("SELECT 1 FROM project_access_revisions")
+            assert bool(wrote) is (got.status_code == 200)
+        finally:
+            with db.write() as conn:
+                conn.execute(f"DELETE FROM agent_projects WHERE {joined}")
     return got
 
 
@@ -2347,6 +2399,7 @@ CLAUSES: dict[str, tuple[str, ...]] = {
     "project.configure": ("project_admin", "delegation"),
     "project.create_archive": ("delegation",),
     "project.features": ("delegation",),
+    "project.first_roles": ("owner",),
     "project.image": ("owner",),
     "project.lead": ("crewhub_lead",),
     "project.labels": ("project_admin", "delegation"),
@@ -2432,6 +2485,7 @@ CLAUSES_READ: dict[str, str] = {
     "project.configure": "e30afe83f26d",
     "project.create_archive": "50c394d7d88e",
     "project.features": "14cc735bacc4",
+    "project.first_roles": "f74b518016f8",
     "project.image": "7f42aa55681a",
     "project.labels": "13ef806c10f3",
     "project.lead": "854ec0342ab3",
@@ -2777,6 +2831,9 @@ ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
             "/api/projects/{slug}/plugins/{plugin_id}/access/{channel}",
         ): "plugin.switch:review-road",
     },
+    "project.manage_access": {
+        ("POST", "/api/projects/{slug}/access/contents"): "project.manage_access:contents-road",
+    },
     "plugin.secrets": {
         ("DELETE", "/api/plugins/{plugin_id}/secrets/{name}"): "plugin.secrets:delete-road",
     },
@@ -2957,6 +3014,23 @@ def _revoke_plugin_access(w: World, who: Principal, state: str | None, road: Roa
     )
     assert latest["decision"] == ("revoke" if result.status_code == 200 else "approve")
     return result
+
+
+def _role_contents(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    url = road[1].format(slug=PROJECT)
+    with first_version(w):
+        made_from = w.admin("GET", url).json()["contentsRevision"]
+        body = {"roles": {"reviewer": ["ticket.close"]}, "contentsRevision": made_from}
+        shown = w.admin("POST", f"{url}/preview", json=body)
+        assert shown.status_code == 200, shown.text
+        alive_session(w, who)
+        sent = {**body, "hash": shown.json()["hash"], "reason": "Less"}
+        got = w.send(who, "POST", url, json=sent, headers={"cookie": f"{SESSION_COOKIE}=parity"})
+        page = w.admin("GET", url).json()
+        reviewer = next(role for role in page["roles"] if role["id"] == "reviewer")
+        assert reviewer["own"] is (got.status_code == 200)
+        assert (reviewer["actions"] == ["ticket.close"]) is (got.status_code == 200)
+    return got
 
 
 def _remove_plugin_value(w: World, who: Principal, state: str | None, road: Road) -> Any:
@@ -4186,6 +4260,7 @@ VARIANT_PROBES: dict[str, VariantProbe] = {
     "milestone.handoff:handoff-and-withdraw": _withdraw_handoff,
     "milestone.members:held-creation-detach": _milestone_member,
     "milestone.members:transfer-source-check": _transfer,
+    "project.manage_access:contents-road": _role_contents,
     "plugin.secrets:delete-road": _remove_plugin_value,
     "plugin.switch:review-road": _revoke_plugin_access,
     "project.create_archive:archive-and-restore": _archive_or_restore,

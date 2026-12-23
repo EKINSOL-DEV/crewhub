@@ -160,6 +160,14 @@ project.features member | 403 forbidden | Admin only
 project.features operator | 403 forbidden | Admin only
 project.features router | 403 forbidden | Admin only
 project.features service | 403 forbidden | The probe key may only write the team snapshot
+project.first_roles admin | 403 owner_only | Only the owner may do this
+project.first_roles admin_key | 403 forbidden | This route is outside the admin key scope
+project.first_roles agent | 403 forbidden | Admin only
+project.first_roles designated_lead | 403 forbidden | Admin only
+project.first_roles member | 403 forbidden | Admin only
+project.first_roles operator | 403 forbidden | Admin only
+project.first_roles router | 403 forbidden | Admin only
+project.first_roles service | 403 forbidden | The probe key may only write the team snapshot
 project.image admin | 403 owner_only | Only the owner may do this
 project.image admin_key | 403 forbidden | This route is outside the admin key scope
 project.image agent | 403 forbidden | Admin only

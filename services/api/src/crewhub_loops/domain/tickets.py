@@ -14,7 +14,7 @@ from crewhub_loops.api.errors import ApiError, version_conflict
 from crewhub_loops.auth.permission_transitions import INTAKE, actions_for_create
 from crewhub_loops.contracts.common import STATUSES, HistoryField
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import lifecycle, subtasks, table_sort, ticket_kind
+from crewhub_loops.domain import lifecycle, status_rules, subtasks, table_sort, ticket_kind
 from crewhub_loops.domain.common import (
     NOT_DELIVERED,
     CheckTyped,
@@ -656,6 +656,7 @@ def create_ticket(
             rule_overrides=rule_overrides,
             template=template,
         )
+        status_rules.require_create(tx, actor_id, ticket)
         if milestone_id is not None:  # last, and nothing is committed yet
             lifecycle.require_started(db, "milestones")
         return ticket

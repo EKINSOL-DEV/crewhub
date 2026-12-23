@@ -949,6 +949,14 @@ export interface RoleHistoryChange {
   change: 'began' | 'ended'
 }
 
+export interface RoleContentsHistory {
+  what: 'role' | 'change'
+  name: string
+  /** null: the standard */
+  before: string[] | null
+  after: string[] | null
+}
+
 export interface RoleHistoryEntry {
   revision: number
   kind: string
@@ -957,6 +965,77 @@ export interface RoleHistoryEntry {
   savedAt: string
   note: string
   changes: RoleHistoryChange[]
+  /** what a role contains, or a status rule */
+  contents: RoleContentsHistory[]
+}
+
+export interface FirstVersionAccount {
+  id: string
+  displayName: string
+  disabled: boolean
+}
+
+export interface FirstVersionGetting {
+  id: string
+  displayName: string
+  disabled: boolean
+  /** what the account is in this project: the roles follow from it */
+  kinds: string[]
+  roles: string[]
+}
+
+export interface FirstVersionCannot {
+  id: string
+  name: string
+  summary: string
+  /** the summary says more than the name */
+  more: boolean
+}
+
+/** An account that does not get all that it would get by what it is. */
+export interface FirstVersionLeftOut {
+  id: string
+  displayName: string
+  disabled: boolean
+  reason: 'was_restricted' | 'role_taken'
+  /** what it does not get */
+  roles: string[]
+  /** what it therefore cannot do in this project */
+  cannot: FirstVersionCannot[]
+  giveBack: string
+}
+
+/** What giving the project the first version of its roles would do. Nothing is written. */
+export interface FirstVersionPreviewResponse {
+  projectId: string
+  slug: string
+  name: string
+  archived: boolean
+  createdAt: string
+  /** why the project has no roles: a step back that whoever deploys must know */
+  olderVersion: string
+  state: 'seeded' | 'active'
+  inForce: boolean
+  accounts: FirstVersionGetting[]
+  leftOut: FirstVersionLeftOut[]
+  /** restricted now: they get nothing here */
+  restricted: FirstVersionAccount[]
+  hash: string
+}
+
+export interface FirstVersionRequest {
+  reason: string
+  hash: string
+}
+
+export interface FirstVersionResponse {
+  projectId: string
+  slug: string
+  operationId: string
+  revision: number
+  granted: number
+  leftOut: string[]
+  inForce: boolean
 }
 
 /** Every account with its roles in one project, and the newest changes (at most 50). */
@@ -979,7 +1058,16 @@ export interface ProjectRolesResponse {
 
 export interface RoleActionChange {
   id: string
+  name: string
   summary: string
+  /** the summary says more than the name */
+  more: boolean
+  now: 'deny' | 'conditional' | 'allow'
+  after: 'deny' | 'conditional' | 'allow'
+}
+
+export interface RoleContentsChange {
+  id: string
   now: 'deny' | 'conditional' | 'allow'
   after: 'deny' | 'conditional' | 'allow'
 }
@@ -1001,6 +1089,8 @@ export interface RoleChangePreviewResponse {
   stays: boolean
   /** null: unavailable, only when taking away */
   actions: RoleActionChange[] | null
+  /** status changes with a rule of their own here */
+  transitions: RoleContentsChange[]
   loses: string[]
   gains: string[]
   hash: string
@@ -1010,6 +1100,128 @@ export interface RoleChangeResponse {
   principalId: string
   role: string
   change: 'give' | 'take'
+  operationId: string
+  revision: number
+  inForce: boolean
+}
+
+/** New contents for one or more roles, and for the status rules. Null is the standard for a role. The rules are left alone when null, and `{}` puts all of them back to the standard. */
+export interface RoleContentsPreviewRequest {
+  roles?: Record<string, string[] | null>
+  rules?: Record<string, string> | null
+  /** of the page it was made on */
+  contentsRevision: number
+}
+
+export interface RoleContentsRequest {
+  roles?: Record<string, string[] | null>
+  rules?: Record<string, string> | null
+  contentsRevision: number
+  hash: string
+  reason: string
+  acceptNobody?: boolean
+}
+
+export interface PermissionAction {
+  id: string
+  name: string
+  summary: string
+  /** the summary says more than the name */
+  more: boolean
+}
+
+export interface RoleContents {
+  id: string
+  summary: string
+  canChange: boolean
+  own: boolean
+  actions: string[]
+  /** always in the role, never changed */
+  locked: string[]
+  standard: string[]
+  mayContain: string[]
+}
+
+export interface StatusRule {
+  id: string
+  from: string
+  to: string
+  effect: string
+  standard: string
+  /** an action, or `none`: nobody */
+  needs: string
+  own: boolean
+  canChange: boolean
+}
+
+export interface UnknownContents {
+  what: 'change' | 'change_action' | 'role' | 'role_action'
+  name: string
+  within: string | null
+}
+
+/** What every role contains in one project, and what every status change needs there. */
+export interface RoleContentsResponse {
+  projectId: string
+  slug: string
+  state: 'unseeded' | 'seeded' | 'active'
+  /** false: the roles allow and refuse nothing yet */
+  inForce: boolean
+  /** why nothing can be changed here now, except back to the standard */
+  closed: string | null
+  /** goes along with a change that is made on this answer */
+  contentsRevision: number
+  actions: PermissionAction[]
+  roles: RoleContents[]
+  transitions: StatusRule[]
+  ruleActions: string[]
+  /** stored, but this version does not count it */
+  unknown: UnknownContents[]
+}
+
+export interface RoleContentsAccount {
+  id: string
+  displayName: string
+  kind: 'person' | 'admin' | 'requester' | 'agent' | null
+  disabled: boolean
+  yourself: boolean
+  actions: RoleContentsChange[]
+  transitions: RoleContentsChange[]
+  gains: string[]
+  loses: string[]
+}
+
+export interface NobodyAnyMore {
+  actions: string[]
+  transitions: string[]
+}
+
+export interface StillHappens {
+  change: string
+  what: string
+}
+
+export interface RoleContentsPreviewResponse {
+  projectId: string
+  slug: string
+  state: 'unseeded' | 'seeded' | 'active'
+  /** false: the roles allow and refuse nothing yet */
+  inForce: boolean
+  roles: Record<string, string[] | null>
+  rules: Record<string, string> | null
+  /** only who gains or loses; null: unavailable, only when all goes back to the standard */
+  accounts: RoleContentsAccount[] | null
+  /** what to say when `accounts` is null */
+  warning: string | null
+  /** how many other accounts there are */
+  unchanged: number | null
+  nobody: NobodyAnyMore
+  /** what crewhub itself still does under a new rule */
+  stillHappens: StillHappens[]
+  hash: string
+}
+
+export interface RoleContentsSaved {
   operationId: string
   revision: number
   inForce: boolean
@@ -3072,6 +3284,8 @@ export interface PermissionPreviewResponse {
   items: PermissionPreviewItem[]
   /** The project roles decide these from their first day. There is no old rule to compare with, so "nothing changes" says nothing about them */
   newActions: string[]
+  /** The slugs of the projects that have no roles at all: an older version made them. They are not in `items`, and the roles cannot be put in force while there is one. */
+  withoutFirstVersion: string[]
 }
 
 /** One declared secret: whether it is there, never what it is (no value, length or digest). */

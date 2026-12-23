@@ -15,7 +15,7 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.permission_check import caller_kinds
 from crewhub_loops.contracts.permission_preview import BoundaryMode
-from crewhub_loops.domain import agent_access, features
+from crewhub_loops.domain import agent_access, features, role_contents
 from crewhub_loops.domain import project_access as access
 from crewhub_loops.domain import project_access_preview as model
 from crewhub_loops.domain.common import Reader
@@ -41,6 +41,8 @@ class Report:
     boundary_mode: BoundaryMode
     boundary_revision: int
     projects: tuple[ProjectReport, ...]
+    # the slugs of the projects without a first version of their roles: not compared, never in order
+    missing: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -58,6 +60,9 @@ class Snapshot:
     owner: str
     projects: tuple[model.Project, ...]
     details: dict[str, tuple[str, int | None, str | None]]
+    # Projects that have nothing at all although the installation is seeded (`without_history`).
+    # They stand apart, so that the rest stays readable.
+    missing: tuple[model.Project, ...] = ()
 
     def report(self, *, retain_agent_work: bool) -> Report:
         comparisons = model.preview(
@@ -78,6 +83,7 @@ class Snapshot:
             self.boundary_mode,
             self.boundary_revision,
             tuple(ProjectReport(*self.details[p.project_id], p) for p in comparisons),
+            tuple(sorted(self.details[p.project_id][0] for p in self.missing)),
         )
 
 
@@ -194,16 +200,29 @@ def new_project_grants(reader: Reader, project_id: str) -> tuple[model.Grant, ..
     )
 
 
+def one_project(reader: Reader, project_id: str) -> model.Project:
+    """The same facts for one project, so another one that is broken does not count here."""
+    projects, _, missing = _projects(reader, access.access_state(reader), only=project_id)
+    if missing:  # nothing to compare with: said like any other history that is not in order
+        raise ValueError("The project has no first version of its roles")
+    return projects[0]
+
+
 def _projects(
-    reader: Reader, state: access.State
-) -> tuple[tuple[model.Project, ...], dict[str, tuple[str, int | None, str | None]]]:
+    reader: Reader, state: access.State, only: str | None = None
+) -> tuple[
+    tuple[model.Project, ...],
+    dict[str, tuple[str, int | None, str | None]],
+    tuple[model.Project, ...],
+]:
     projects = reader.query(
         "SELECT p.id, p.slug, p.lead_id, p.archived_at IS NOT NULL AS archived,"
         " EXISTS (SELECT 1 FROM principals WHERE id = p.lead_id AND kind = 'agent') AS agent,"
         " max(CASE WHEN r.revision = 1 THEN r.plan_kind END) AS initial_kind,"
         " max(r.revision) AS latest, count(r.revision) AS revisions"
         " FROM projects p LEFT JOIN project_access_revisions r ON r.project_id = p.id"
-        " GROUP BY p.id ORDER BY p.id"
+        " WHERE ? IS NULL OR p.id = ? GROUP BY p.id ORDER BY p.id",
+        (only, only),
     )
     roster = _roster(reader, projects)
     # Same visibility and per-project order as project_access.live_roles, in one read.
@@ -212,7 +231,9 @@ def _projects(
     live: dict[str, list[access.RoleRow]] = {}
     for row in reader.query(
         "SELECT project_id, principal_id, role, source, from_rev FROM project_roles"
-        " WHERE to_rev IS NULL ORDER BY project_id, principal_id, role, source"
+        " WHERE to_rev IS NULL AND (? IS NULL OR project_id = ?)"
+        " ORDER BY project_id, principal_id, role, source",
+        (only, only),
     ):
         rows = live.setdefault(str(row["project_id"]), [])
         if row["principal_id"] in present:
@@ -225,13 +246,15 @@ def _projects(
                 )
             )
 
-    inputs = []
+    inputs: list[model.Project] = []
+    missing: list[model.Project] = []
     details = {}
+    empty = access.without_history(reader) if state != "unseeded" else frozenset()
     for project in projects:
         pid = str(project["id"])
         revision = project["latest"]
         # As in a conversion preview, only the seed or project creation can initialize access.
-        if (
+        if pid not in empty and (
             (revision is None) != (state == "unseeded")
             or (revision or 0) != project["revisions"]
             or (revision is not None and project["initial_kind"] not in ("seed", "new_project"))
@@ -242,18 +265,18 @@ def _projects(
         lead = project["lead_id"]
         retired = lead if lead in roster.retired else None
         details[pid] = (str(project["slug"]), revision, retired)
-        inputs.append(
-            model.Project(
-                pid,
-                bool(project["archived"]),
-                None if retired else lead,
-                roster.standings(pid),
-                tuple(live.pop(pid, [])),
-            )
+        found = model.Project(
+            pid,
+            bool(project["archived"]),
+            None if retired else lead,
+            roster.standings(pid),
+            None if pid in empty else tuple(live.pop(pid, [])),
+            contents=role_contents.read(reader, pid),
         )
+        (missing if pid in empty else inputs).append(found)
     if live:
         raise ValueError("Missing project for live role")
-    return tuple(inputs), details
+    return tuple(inputs), details, tuple(missing)
 
 
 def owner_snapshot(reader: Reader, caller: Principal, owner: str) -> Snapshot:
@@ -278,8 +301,10 @@ def owner_snapshot(reader: Reader, caller: Principal, owner: str) -> Snapshot:
     revision = features.get_global_feature(reader, key).revision
     if mode not in get_args(BoundaryMode) or revision < 0:
         raise ValueError("Invalid agent write boundary setting")
-    projects, details = _projects(reader, state)
-    return Snapshot(state, seq, cast(BoundaryMode, mode), revision, owner, projects, details)
+    projects, details, missing = _projects(reader, state)
+    return Snapshot(
+        state, seq, cast(BoundaryMode, mode), revision, owner, projects, details, missing
+    )
 
 
 def stored_snapshot(app: AppState, caller: Principal) -> Snapshot:
@@ -305,6 +330,8 @@ def compare_initial_work(app: AppState, caller: Principal) -> ComparisonReports:
         )
         if switch is not None and json.loads(str(switch["value"])) is not False:
             raise ValueError("Role enforcement must be off")
+    if snapshot.missing:
+        raise ValueError("A project has no first version of its roles")
     retained = model.initial_work_preview(
         snapshot.state,
         snapshot.projects,

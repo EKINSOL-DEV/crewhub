@@ -16,6 +16,7 @@ from crewhub_loops.db.drain import main as drain_main
 from crewhub_loops.db.migrate import ALLOW_NEWER_ENV, SchemaNewer, discover, guard_schema
 from crewhub_loops.settings import Settings
 from public_copy import IS_PRIVATE_COPY, REPO, private_path
+from repo_files import files_in
 from world_db import migrated
 
 
@@ -119,17 +120,15 @@ def test_a_newer_database_is_refused_before_any_write_by_serve_and_by_every_tool
 
 def test_only_compose_omarchy_passes_the_allowance_into_a_container() -> None:
     named = set()
-    for path in REPO.glob("compose*.yaml"):
+    for path in files_in(REPO, "compose*.yaml"):
         if path.name == "compose.omarchy.yaml":
             path = private_path(path.name)
         if re.search(r"CHL_ALLOW_NEWER_SCHEMA", path.read_text()):
             named.add(path.name)
-    for path in REPO.glob("scripts/install*.sh"):
+    for path in files_in(REPO, "scripts/install*.sh"):
         if path.name != "install-smoke.sh":
             assert "CHL_ALLOW_NEWER_SCHEMA" not in path.read_text(), path.name
-    for path in REPO.glob("infra/**/*"):
-        if not path.is_file():
-            continue
+    for path in files_in(REPO, "infra/**/*"):
         rel = path.relative_to(REPO).as_posix()
         if rel.startswith(("infra/user/", "infra/release-job/")):
             path = private_path(rel)

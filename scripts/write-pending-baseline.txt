@@ -70,10 +70,13 @@ project_access_seed
 project_feature_state
 project_features
 project_links
+project_own_role_actions
+project_own_roles
 project_plugins
 project_repos
 project_roles
 project_starts
+project_status_rules
 project_type_revisions
 project_types_made
 projects

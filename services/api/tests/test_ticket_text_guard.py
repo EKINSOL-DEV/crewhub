@@ -12,6 +12,8 @@ import re
 from collections import Counter
 from pathlib import Path
 
+from repo_files import files_in
+
 COLUMNS = {"body_json", "body_text", "title"}
 REPO = Path(__file__).resolve().parents[3]
 SCANNED = ("services/api/src", "scripts", "plugins")
@@ -251,6 +253,7 @@ def test_every_statement_that_writes_a_ticket_text_is_listed_with_its_reason() -
     # SLOW GUARD (the coordinator, CL-320): about 55 ms, over the 50 ms rule by his exception (at most 300 ms, this one test, the whole set under 30 s). A byte look at each file, a string
     # search near `tickets`, and only then `ast` on the five files that really write: the parse of those five is the floor.
     wanted = {place: counts for place, (counts, _reason) in ALLOWED.items()}
+    assert all(files_in(REPO / place) for place in SCANNED)
     got = scan(REPO)
     assert got == wanted, {
         "new or more": {k: v for k, v in got.items() if wanted.get(k) != v},

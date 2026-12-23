@@ -46,6 +46,7 @@ def comparison_version(
                 report.last_restriction_seq,
                 report.boundary_mode,
                 report.boundary_revision,
+                report.missing,
             )
         )
         for project in report.projects:
@@ -208,4 +209,5 @@ def _page(
         next_offset=end if end < total else None,
         items=items,
         new_actions=[a.id for a in permission_catalogue.actions(status="by_roles")],
+        without_first_version=list(ordinary.missing),
     )

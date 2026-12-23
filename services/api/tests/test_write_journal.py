@@ -26,6 +26,7 @@ from crewhub_loops.domain.board import move_ticket
 from crewhub_loops.domain.ticket_write import TicketChange
 from crewhub_loops.domain.tickets import create_ticket, update_ticket
 from crewhub_loops.domain.tx import Tx, write_tx
+from repo_files import files_in
 from test_park_kept_every_writer import AGENTS, world
 from test_plugin_permissions import ADMIN, OWNER, _install
 from test_plugin_permissions import app as app
@@ -913,7 +914,7 @@ def test_no_statement_of_a_transaction_bypasses_the_one_road() -> None:
     direct = re.compile(r"\.conn\.execute(?:many)?\(")
     found = sorted(
         str(path.relative_to(src))
-        for path in src.rglob("*.py")
+        for path in files_in(src)
         if str(path.relative_to(src)) not in allowed and direct.search(path.read_text())
     )
     assert found == []

@@ -73,6 +73,37 @@ def no_first_version(slug: str) -> ApiError:
     )
 
 
+def without_history(reader: Reader) -> frozenset[str]:
+    """THE one answer to "which projects have nothing at all": no revision and no role row, an
+    ended one included. Once seeded only a program of before the project roles makes one. A history
+    that is half or wrong is not in it: every reader refuses that."""
+    return frozenset(
+        str(row["id"])
+        for row in reader.query(
+            "SELECT id FROM projects p WHERE NOT EXISTS"
+            " (SELECT 1 FROM project_access_revisions WHERE project_id = p.id)"
+            " AND NOT EXISTS (SELECT 1 FROM project_roles WHERE project_id = p.id)"
+        )
+    )
+
+
+def require_first_versions(reader: Reader) -> None:
+    """For whoever puts the roles in force: not while a project has no first version of its roles,
+    because then nobody but an admin could work in it."""
+    missing = without_history(reader)
+    if missing:
+        slugs = [
+            str(row["slug"])
+            for row in reader.query("SELECT id, slug FROM projects ORDER BY slug")
+            if row["id"] in missing
+        ]
+        raise ApiError(
+            "conflict",
+            f"These projects have no first version of their roles yet: {', '.join(slugs)}",
+            {"reason": "no_first_version", "projects": slugs},
+        )
+
+
 def require_seeded(reader: Reader) -> State:
     """The first check of a writer that must REFUSE while unseeded (an admin save, a restore; none
     before S5): refused while the installation is unseeded."""

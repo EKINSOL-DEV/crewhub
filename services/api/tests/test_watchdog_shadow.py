@@ -25,6 +25,7 @@ from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.hooks.nudge_views import Allow, Deny, Eligibility, EligibleItem
 from crewhub_loops.settings import Settings
 from crewhub_loops.watchdog import shadow_setup
+from repo_files import files_in
 from world_db import migrated, on_conn
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "crewhub_loops"
@@ -802,7 +803,7 @@ def test_only_the_wiring_modules_name_the_shadow():
     wired = {"runner.py", "shadow_setup.py"}
     named = {
         path.name
-        for path in SRC.rglob("*.py")
+        for path in files_in(SRC)
         if path.name not in own
         and re.search(
             r"^\s*(from|import) .*(watchdog_shadow|shadow_evidence)", path.read_text(), re.M

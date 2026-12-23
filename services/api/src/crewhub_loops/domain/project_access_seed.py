@@ -65,6 +65,12 @@ def _confirmed_mapping(
         raise ApiError("conflict", "This access comparison is unavailable") from None
     if expected_version != comparison_version(report, None, owner_id=caller.id):
         raise ApiError("stale", "Project access changed. Start the preview again.")
+    require_lossless(report)
+    return report
+
+
+def require_lossless(report: project_access_standing.Report) -> None:
+    """Nobody loses anything and nobody gets an unexpected role, or nothing is written."""
     same: dict[int, bool] = {}
     changed = disabled = archived = 0
     for project in report.projects:
@@ -98,7 +104,6 @@ def _confirmed_mapping(
             "The mapping would change existing project access",
             {"changed": changed, "disabled": disabled, "archivedProject": archived},
         )
-    return report
 
 
 def _require_insert(complete: bool) -> None:
@@ -115,11 +120,12 @@ def _first_revision(
     actor_id: str,
     saved: str,
     grants: Iterable[Grant],
+    note: str = "",
 ) -> int:
     revision = tx.execute(
         "INSERT INTO project_access_revisions (project_id, revision, operation_id,"
-        " plan_kind, saved_by, saved_at) VALUES (?, 1, ?, ?, ?, ?)",
-        (project_id, operation, kind, actor_id, saved),
+        " plan_kind, saved_by, saved_at, note) VALUES (?, 1, ?, ?, ?, ?, ?)",
+        (project_id, operation, kind, actor_id, saved, note),
     )
     _require_insert(revision.rowcount == 1)
     rows = [(project_id, g.principal_id, g.role, g.source) for g in grants]
@@ -155,8 +161,8 @@ def _first_revision(
 
 def new_project(tx: Tx, project_id: str, *, actor_id: str, saved: str) -> None:
     """Record the ordinary mapping in the creating transaction, once the installation is seeded.
-    Also with the rules on: without a first revision nobody but an admin could work in the project,
-    and nothing can add one later."""
+    Also with the rules on: without a first revision nobody but an admin could work in the project
+    until the owner gives it one (`first_version`)."""
     if not project_access.writes_access_rows(tx):
         return
     try:

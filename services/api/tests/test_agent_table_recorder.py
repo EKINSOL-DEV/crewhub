@@ -13,6 +13,7 @@ from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.db.connection import Database
 from crewhub_loops.settings import Settings
+from repo_files import files_in
 
 AGENT = Principal("leader", "agent", "", "key", agent_role="lead")
 PERSON = Principal("ada", "user", "", "session", role="admin")
@@ -73,6 +74,6 @@ def test_every_way_to_begin_a_write_is_read() -> None:
 
 def test_the_package_that_runs_has_no_recorder_and_no_switch_for_one() -> None:
     package = Path(crewhub_loops.__file__).parent
-    source = "".join(p.read_text(encoding="utf-8") for p in package.rglob("*.py"))
+    source = "".join(p.read_text(encoding="utf-8") for p in files_in(package))
     assert "agent_table" not in source and "set_trace_callback" not in source
     assert len(recorder.TABLES) == 24

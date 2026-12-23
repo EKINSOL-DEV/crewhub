@@ -59,6 +59,9 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I leaves it out
+from files_in import files_in  # noqa: E402
+
 REPO = Path(__file__).resolve().parents[1]
 FENCE_LANGUAGES = {"sh", "bash", "zsh", "shell", "console"}
 MARKER = "CHL-DOC-CHECK-SCRIPT-RAN"
@@ -472,7 +475,7 @@ def check(command: Command, zsh: str) -> list[str]:
 
 def default_files() -> list[Path]:
     files = [REPO / "README.md"] if (REPO / "README.md").is_file() else []
-    return files + sorted((REPO / "docs").rglob("*.md"))
+    return files + files_in(REPO / "docs", "**/*.md")
 
 
 def shown(path: Path) -> str:

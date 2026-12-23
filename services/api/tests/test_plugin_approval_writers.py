@@ -15,6 +15,7 @@ from crewhub_loops.domain.plugin_permissions import (
     PluginPolicy,
     checked_write,
 )
+from repo_files import files_in
 from test_plugin_permissions import ADMIN, MEMBER, _install
 from test_plugin_permissions import app as app
 
@@ -55,7 +56,7 @@ def _names_append(node: ast.AST) -> bool:
 def test_only_save_writes_a_plugin_approval() -> None:
     """`_append` opens its own authorization. Only `save` first checks the person in that write."""
     found = set()
-    for path in (*SRC.rglob("*.py"), *PLUGINS.rglob("*.py")):
+    for path in (*files_in(SRC), *files_in(PLUGINS)):
         text = path.read_bytes()
         if b"_append" in text and b"plugin_receipts" in text + path.name.encode():
             for part in ast.parse(text).body:
