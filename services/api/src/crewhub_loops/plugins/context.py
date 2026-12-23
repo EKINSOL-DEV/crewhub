@@ -516,6 +516,8 @@ class ContextBase:
                 f"plugin {reviewed.id}: it does not declare the command comment.create"
                 " in plugin.json",
             )
+        if actor_id == role_asks.SYSTEM:  # nobody asks the roles about crewhub itself
+            raise core_refusal(self._st, f"plugin {reviewed.id}: it cannot write as crewhub itself")
         body, body_text = comments.plugin_text_envelope(text, copied=copied)
         with self._core_write("comment"), write_tx(self._db, self._bus) as tx:
             ticket = get_ticket(tx, ref)

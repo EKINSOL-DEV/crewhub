@@ -16,6 +16,8 @@ from crewhub_loops.timeutil import now_iso
 # The roles with which a person writes comments and works on tickets. A viewer and a requester do
 # not, nor does somebody who holds only a role that comes on top of these.
 _WORKS = ("contributor", "planner")
+# `+project_id` below: a project has far more events than there are changes of a project, so SQLite
+# has to look by type. By project it walks through all of them (80 ms at 500,000 events).
 _ADDED, _REMOVED = "membership.add", "membership.remove"  # `audit` cannot be imported here
 
 
@@ -41,7 +43,7 @@ def removed_since(reader: Reader, agent_id: str, project_id: str, at: str) -> bo
     if removed is not None:
         return True
     replaced = reader.query(
-        "SELECT ts FROM events WHERE type = 'project.updated' AND project_id = ? AND ts >= ?"
+        "SELECT ts FROM events WHERE type = 'project.updated' AND +project_id = ? AND ts >= ?"
         " AND json_extract(payload, '$.old.leadId') = ?"
         " AND json_extract(payload, '$.new.leadId') IS NOT NULL",
         (project_id, at, agent_id),
@@ -144,7 +146,7 @@ def _lead(reader: Reader, account_id: str, project_id: str, at: str) -> bool:
     changes = reader.query(
         "SELECT ts, json_extract(payload, '$.old.leadId') AS old,"
         " json_extract(payload, '$.new.leadId') AS new FROM events"
-        " WHERE type = 'project.updated' AND project_id = ?"
+        " WHERE type = 'project.updated' AND +project_id = ?"
         " AND json_extract(payload, '$.new.leadId') IS NOT NULL ORDER BY seq",
         (project_id,),
     )

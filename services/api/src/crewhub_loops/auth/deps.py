@@ -631,6 +631,8 @@ async def bound_principal(
     from crewhub_loops.db.connection import commit_guard
 
     caller.current.set(principal)  # CL-853: for who has only the id, not the key
+    request.state.seen = caller.Seen()
+    caller.seen.set(request.state.seen)
     commit_guard.set(
         frozen_guard(
             principal.id,

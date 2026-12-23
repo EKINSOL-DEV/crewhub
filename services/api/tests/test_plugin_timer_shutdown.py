@@ -5,6 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from crewhub_loops.api.errors import ApiError
+from crewhub_loops.domain import role_asks
 from crewhub_loops.plugins import loader
 
 
@@ -53,6 +55,26 @@ async def test_failure_logs_just_the_class_and_the_next_tick_still_runs(
     assert delays == [5, 60, 60] and len(runs) == 2 and not worker
     assert timer.inflight is None
     assert caplog.messages == ["plugin example: a timer function failed (RuntimeError)"]
+
+
+@pytest.mark.parametrize(
+    "fault, said",
+    [
+        (role_asks.no_role("comment.create"), "ApiError: no role allows comment.create"),
+        (role_asks.no_role("comment.create", "left"), "ApiError: no role allows comment.create"),
+        (ApiError("forbidden", "private detail", {"reason": "no_role", "action": "x"}), "ApiError"),
+        (ApiError("forbidden", "private detail", {"reason": "no_role"}), "ApiError"),
+        (ApiError("forbidden", "private detail"), "ApiError"),
+    ],
+)
+async def test_a_timer_that_a_role_refuses_says_so_and_never_the_text(worker, caplog, fault, said):
+    def callback():
+        raise fault
+
+    completion = loader._timer_worker(loader._Timer("example", 60, callback))
+    worker.pop()()
+    await completion.future
+    assert caplog.messages == [f"plugin example: a timer function failed ({said})"]
 
 
 @pytest.mark.parametrize("deadline, waits", [(None, [1.0]), (99, [1.0]), (10.25, [0.25]), (10, [])])

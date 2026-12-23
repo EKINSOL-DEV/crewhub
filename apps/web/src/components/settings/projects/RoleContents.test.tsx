@@ -141,3 +141,54 @@ it("does not say that the roles do nothing when it cannot be read whether they a
   expect(await screen.findByText("crewhub cannot read whether the project roles are on.")).toBeInTheDocument();
   expect(screen.queryByText(/do nothing yet/)).toBeNull();
 });
+
+const READY = "This right is about the button. Anyone who may change a ticket's labels can also set this label or take it away, and anyone who may make a ticket can give it this label from the start.";
+const TRIAGER = "A triager can correct the title and the description of an accepted ticket through the roles Contributor and Planner, which every ordinary person has.";
+const OUT = "After this, neither Contributor nor Planner allows changing the title and the description. Triagers can then no longer correct an accepted ticket, unless they are an admin.";
+const TEXT = "ticket.edit_text";
+const named = [[TEXT, "Change the text"], ["note", "Write a comment"], ["ticket.mark_ready", "Mark as ready"]].map(([id, name]) => ({ id, name, summary: name, more: false }));
+const may = { mayContain: [TEXT, "note"] };
+const team = (contributor: string[], planner: string[]) => ({ actions: named, roles: [role("contributor", contributor, { ...may, standard: [TEXT, "note"] }), role("planner", planner, may), role("reviewer", [], { locked: ["ticket.mark_ready"] }), role("triager", [], { canChange: false })] });
+
+it("says beside the button for ready that the label has other ways, and beside Triager where the correcting comes from", async () => {
+  show(team([TEXT, "note"], [TEXT]));
+  expect(within(await screen.findByTestId("contents-reviewer")).getByText(READY)).toBeInTheDocument();
+  expect(screen.getAllByText(READY)).toHaveLength(1);
+  expect(within(screen.getByTestId("contents-triager")).getByText(TRIAGER)).toBeInTheDocument();
+  expect(screen.getAllByText(TRIAGER)).toHaveLength(1);
+  cleanup();
+  show(team(["note"], ["note"])); /* here it would not be true */
+  await screen.findByTestId("contents-triager");
+  expect(screen.queryByText(TRIAGER)).toBeNull();
+});
+
+it.each([
+  ["taken from both", [TEXT, "note"], [TEXT, "note"], "contributor", "Change the text", true, true],
+  ["taken from one, the planner keeps it", [TEXT, "note"], [TEXT, "note"], "contributor", "Change the text", false, false],
+  ["taken from the last one", ["note"], [TEXT, "note"], "planner", "Change the text", null, true],
+  ["given back to one", ["note"], ["note"], "contributor", "Change the text", null, false],
+  ["something else, and it stays in neither", ["note"], ["note"], "planner", "Write a comment", null, true],
+  ["something else, and it stays in both", [TEXT, "note"], [TEXT, "note"], "planner", "Write a comment", null, false],
+])("before saving it says that triagers cannot correct any more, only when neither role has it: %s", async (_, contributor, planner, which, what, both, warns) => {
+  post.mockResolvedValue(plan("h1"));
+  show(team(contributor, planner));
+  const card = within(await screen.findByTestId(`contents-${which}`));
+  fireEvent.click(card.getByLabelText(what));
+  if (both !== null) {
+    const along = card.getByLabelText<HTMLInputElement>("Change the role Planner in the same way");
+    if (along.checked !== both) fireEvent.click(along);
+  }
+  fireEvent.click(card.getByText("See who gains or loses"));
+  await dialog().findByLabelText("Why do you change this?");
+  expect(dialog().queryAllByText(OUT)).toHaveLength(warns ? 1 : 0);
+});
+
+it("back to the standard gives the correcting back, so nothing is said", async () => {
+  post.mockResolvedValue(plan("h1"));
+  const data = team(["note"], ["note"]);
+  data.roles[0].own = true;
+  show(data);
+  fireEvent.click(within(await screen.findByTestId("contents-contributor")).getByText("Back to the standard"));
+  await dialog().findByLabelText("Why do you change this?");
+  expect(dialog().queryByText(OUT)).toBeNull();
+});

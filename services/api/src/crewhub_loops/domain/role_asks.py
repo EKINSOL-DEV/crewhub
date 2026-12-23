@@ -385,6 +385,7 @@ def ask(
     where the thing stands."""
     if actor_id == SYSTEM:
         return
+    tx.asked = True  # wherever the switch stands, so a forgotten question shows before it is on
     try:
         position = project_access.position_for(tx, actor_id)
     except project_access.SwitchUnreadableError:
@@ -427,6 +428,7 @@ def ask_change(
     is treated as in `ask`."""
     if actor_id == SYSTEM:
         return
+    tx.asked = True  # wherever the switch stands, so a forgotten question shows before it is on
     position = project_access.position_for(tx, actor_id)
     if position == "off":
         return
@@ -456,3 +458,53 @@ def _hide(tx: Tx, project_id: str) -> None:
     who = caller.current.get()
     if who is not None and not sees_project(tx, who, project_id):
         raise ApiError("not_found", "Ticket not found")
+
+
+# Roads of a project's action that ask no role: a label for all projects belongs to no project.
+ASK_NOTHING = frozenset(
+    {
+        ("POST", "/api/labels"),
+        ("PATCH", "/api/labels/{label_id}"),
+        ("DELETE", "/api/labels/{label_id}"),
+    }
+)
+# A write inside a request that asks no role, each with its reason (`asks_nothing`).
+SILENT = {
+    "link title": "crewhub fetches the title of a link by itself, after the person's own change.",
+    "loose file": "A file that hangs on no ticket, report or chat belongs to whoever put it there:"
+    " only they may remove it.",
+    "chat file": "A file of a chat belongs to no project: whoever put it there may remove it, and"
+    " so may an admin.",
+}
+strict = False  # the tests set it: a forgotten question is an error there
+_forgotten: set[tuple[str, str]] = set()
+
+
+def asks_nothing(tx: Tx, why: str) -> None:
+    """This transaction asks no role, for a reason that stands in `SILENT`."""
+    if why not in SILENT:
+        raise ValueError(f"no such reason: {why}")
+    tx.asked = True
+
+
+def must_ask(method: str, template: str) -> bool:
+    """Is this a road on which a write has to ask the roles? Only a road of the catalogue is
+    known here (`ROADS`): one that is missing there is not watched, nor is work without a
+    request."""
+    road = (method, template)
+    actions = catalogue.ROADS.get(road, ())
+    return road not in ASK_NOTHING and any(catalogue.action(a).scope == "project" for a in actions)
+
+
+def look_back(method: str, template: str, status: int, seen: object) -> None:
+    """The end of a request. A write that went through without any question is a fault in crewhub:
+    one ERROR line for each road, and it refuses nothing, because the write is done."""
+    if not isinstance(seen, caller.Seen) or not seen.forgot:
+        return
+    if not 200 <= status < 300 or not must_ask(method, template):
+        return
+    if strict:
+        raise AssertionError(f"{method} {template} wrote and asked no role")
+    if (method, template) not in _forgotten:
+        _forgotten.add((method, template))
+        log.error("%s %s wrote something and asked no role", method, template)

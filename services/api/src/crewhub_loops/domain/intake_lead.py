@@ -240,6 +240,7 @@ class Lead:
             or self.host.permits(tx, actor, project, action) is not True
         ):
             raise ApiError("forbidden", "A current restricted triage run is required")
+        tx.asked = True  # this is the question of Intake (`role_asks.look_back`)
         events = store.history(tx, project, scope.request_id)
         if (
             not events

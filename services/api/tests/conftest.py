@@ -34,12 +34,15 @@ import no_plugins  # noqa: E402
 import release_env  # noqa: E402
 from caller_env import clear_caller_environment
 from child_env import set_safe_defaults, unwritable_root
+from crewhub_loops.domain import role_asks as _role_asks  # noqa: E402
 from order_switch import (  # noqa: F401  (CL-631: the --test-order hooks live in tests/order_switch.py; importing them here registers them)
     pytest_addoption,
     pytest_collection_modifyitems,
 )
 from owner_id import OWNER_ID  # CL-491: the owner's id in one name (tests/owner_id.py)
 from world_db import migrated
+
+_role_asks.strict = True  # CL-853: a write of a project that asks no role is an error in every test
 
 # CL-752 and CL-491.2 PR-2d: the repository's root config/ holds no register (users, agents, projects): an install seeds from
 # config/generic. The tests' world is in tests/fixtures: its users (the owner and two members named by role) in seed-users/users.yaml,

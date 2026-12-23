@@ -411,7 +411,8 @@ class UploadService:
                 if archived is not None:
                     raise ApiError("project_archived", "This project is archived")
             home = tx.query_one(  # none: a draft of the caller, or a file of a chat
-                "SELECT COALESCE(t.project_id, r.project_id) AS project_id FROM attachments a"
+                "SELECT COALESCE(t.project_id, r.project_id) AS project_id, a.dm_message_id,"
+                " COALESCE(a.ticket_id, a.report_id) AS hangs_on FROM attachments a"
                 " LEFT JOIN tickets t ON t.id = a.ticket_id LEFT JOIN reports r"
                 " ON r.id = a.report_id WHERE a.id = ? AND a.deleted_at IS NULL",
                 (attachment_id,),
@@ -423,6 +424,10 @@ class UploadService:
                     "attachment.delete",
                     str(home["project_id"]),
                     on=("attachment", attachment_id),
+                )
+            elif home is not None and home["hangs_on"] is None:
+                role_asks.asks_nothing(
+                    tx, "loose file" if home["dm_message_id"] is None else "chat file"
                 )
             conn.execute(
                 "UPDATE attachments SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL",

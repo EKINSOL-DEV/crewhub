@@ -33,6 +33,7 @@ from pydantic import ValidationError
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
+from crewhub_loops.auth import permission_catalogue as catalogue
 from crewhub_loops.auth.deps import Principal, require_human
 from crewhub_loops.contracts.plugins import (
     HOOK_API_VERSION,
@@ -1236,6 +1237,7 @@ class PluginLifecycle:
             )
 
 
+_ACTIONS = frozenset(action.id for action in catalogue.ACTIONS)
 TIMER_FIRST_DELAY_S = 5  # the first run, so a start-up is not held up by a plugin's cycle
 TIMER_STOP_WAIT_S = 1.0  # shared by all callbacks, inside the server's shutdown deadline
 
@@ -1279,6 +1281,17 @@ class _Timer:
     task: "asyncio.Task[None] | None" = None
 
 
+def _what_failed(failure: BaseException) -> str:
+    """For the log: the kind of error, and which action it was when no role allows it. Never the
+    text of the error: that can hold words of a plugin or of a person."""
+    kind, detail = type(failure).__name__, getattr(failure, "detail", None)
+    if isinstance(failure, ApiError) and isinstance(detail, dict):
+        action = detail.get("action")
+        if detail.get("reason") == "no_role" and action in _ACTIONS:
+            return f"{kind}: no role allows {action}"
+    return kind
+
+
 def _timer_worker(timer: _Timer) -> _WorkerCompletion:
     """A stuck callback must not hold up asyncio.run's default executor shutdown."""
     done = _WorkerCompletion()
@@ -1288,7 +1301,7 @@ def _timer_worker(timer: _Timer) -> _WorkerCompletion:
             log.warning(
                 "plugin %s: a timer function failed (%s)",
                 timer.plugin_id,
-                type(done.failure).__name__,
+                _what_failed(done.failure),
             )
 
     def run() -> None:
@@ -1308,7 +1321,7 @@ def _timer_worker(timer: _Timer) -> _WorkerCompletion:
 async def _timer_loop(timer: _Timer) -> None:
     """Wait, run `fn` in a worker thread, wait again. The wait starts when `fn` ends, so a run
     never overlaps itself and a slow `fn` cannot pile runs up. A raising `fn` is logged by plugin
-    id and exception name only (the text of the error stays out) and the timer goes on. The stop
+    id and exception name only (`_what_failed`, by the worker) and the timer goes on. The stop
     flag ends the wait at once and is checked before every run; a run that is in flight is kept in
     `timer.inflight` so the stop can AWAIT it (cancelling the task does not join a thread)."""
     delay = float(min(TIMER_FIRST_DELAY_S, timer.seconds))
@@ -1327,7 +1340,7 @@ async def _timer_loop(timer: _Timer) -> None:
             await asyncio.shield(timer.inflight.future)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:  # noqa: BLE001 - a plugin's own error never stops its timer
+        except Exception as exc:  # noqa: BLE001 - no thread to be had; `report` tells what `fn` raised
             log.warning(
                 "plugin %s: a timer function failed (%s)", timer.plugin_id, type(exc).__name__
             )

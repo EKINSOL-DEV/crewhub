@@ -25,6 +25,7 @@ from weakref import WeakKeyDictionary
 
 import crewhub_loops
 from crewhub_loops.api.bus import Bus
+from crewhub_loops.auth import caller
 from crewhub_loops.contracts.common import HistoryField
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import intake_mark, write_journal
@@ -111,6 +112,8 @@ class Tx:
         # CL-853: what the roles answered (`role_asks`), and how many at each open savepoint
         self.role_answers: list[Any] = []
         self._answered: list[tuple[str, int]] = []
+        self.wrote = False  # CL-853: a row changed in it (set by `write_tx`, before COMMIT)
+        self.asked = False  # CL-853: the roles were asked in it, or it says why not (`role_asks`)
         self._savepoints = 0
         # S5: the database's event observer (None: nothing subscribed), set by `write_tx`
         self.observer: Callable[..., None] | None = None
@@ -639,6 +642,7 @@ def write_tx(
             tx.strict_db = db
             tx.opener = _opener()
         write_journal.begin(tx)  # CL-853 S4: observe mode, off with CHL_WRITE_JOURNAL=off
+        before = write_journal.net_changes(conn)
         try:
             yield tx
             if (
@@ -651,6 +655,7 @@ def write_tx(
 
                 tx.automation_decider = automation_decider.of(db)
                 automation_run.run(tx)
+            tx.wrote = write_journal.net_changes(conn) != before
             write_journal.observe(tx)  # CL-853 S4: only counts and logs, never refuses
             if before_save is not None:
                 written = conn.total_changes
@@ -665,6 +670,9 @@ def write_tx(
     if outcome.get("dropped"):
         return  # rolled back by a commit guard: no after_commit, no bus notification
     # Committed (the block above raised nothing).
+    if tx.wrote and (seen := caller.seen.get()) is not None:
+        seen.wrote = True
+        seen.forgot |= not tx.asked
     for line in tx.warnings:
         logger.warning("%s", line)
     if tx.renew_mark:

@@ -34,6 +34,7 @@ WALK_EXEMPT: dict[str, str] = {
     "test_watchdog_nudge_package": "its start tests build their own state with `plugins_dir=` the program folder or a missing one, and read the ROUTES of the built-in's own context only (CL-859 W3d): this switch's default never touches it",
     "test_bundled_builtins": "its one walk is of an app it builds itself with `plugins_dir=` a temporary program folder (CL-859 R1a): this switch's default never touches it",
     "test_intake_api": "walks the router of Intake itself, not an app's",
+    "test_intake_asks": "walks the router of Intake itself, not an app's",
     "test_intake_desk": "walks the router of Intake itself, not an app's",
     "test_intake_host_endpoints": "walks the router of Intake itself, not an app's",
     "test_intake_host_workflow": "walks the router of Intake itself, not an app's",

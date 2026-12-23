@@ -21,6 +21,7 @@ from crewhub_loops.domain import (
     project_access,
     ties,
 )
+from crewhub_loops.plugins.errors import CoreRefusal
 from crewhub_loops.plugins.loader import read_manifest
 from permission_parity_world import ADMIN2
 from sdk2_context import opened_sdk2_context
@@ -262,6 +263,11 @@ def test_a_comment_of_another_plugin_asks_the_ordinary_right(
     with pytest.raises(ApiError) as refused:
         ctx.comment(key, actor_id="lead", text="hello")
     assert refused.value.detail == {"reason": "no_role", "action": "comment.create"}
+    for position in ("off", "log", "on"):  # no question is asked about crewhub itself
+        monkeypatch.setattr(project_access, "position", lambda _, at=position: at)
+        with pytest.raises(CoreRefusal, match="cannot write as crewhub itself"):
+            ctx.comment(key, actor_id="system", text="hello")
+    assert db.query_one("SELECT count(*) AS n FROM comments")["n"] == 0
     on = ("ticket", db.query_one("SELECT id FROM tickets WHERE key = ?", (key,))["id"])
     monkeypatch.setattr(held_roles, "kinds", lambda *_: ("agent",))
     monkeypatch.setattr(held_roles, "roles_or_fault", lambda *_: ())

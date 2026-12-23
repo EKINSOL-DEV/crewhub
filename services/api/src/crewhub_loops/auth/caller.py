@@ -7,12 +7,25 @@ itself is judged."""
 from __future__ import annotations
 
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from crewhub_loops.auth.deps import Principal
 
 current: ContextVar[Principal | None] = ContextVar("caller", default=None)
+
+
+@dataclass
+class Seen:
+    """What the running request did, so that its end can tell a write that asked no role. Per
+    transaction: a second one that forgot is not hidden by a first one that asked."""
+
+    wrote: bool = False
+    forgot: bool = False
+
+
+seen: ContextVar[Seen | None] = ContextVar("seen", default=None)
 
 
 def by_admin_key(actor_id: str) -> bool:

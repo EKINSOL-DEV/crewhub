@@ -16,7 +16,7 @@ from crewhub_loops.api.errors import ApiError, version_conflict
 from crewhub_loops.auth.permission_transitions import actions_for_move, what_it_does
 from crewhub_loops.contracts.common import STATUSES
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import status_rules, waits
+from crewhub_loops.domain import role_asks, status_rules, waits
 from crewhub_loops.domain.common import (
     Reader,
     auto_assign_lead,
@@ -157,6 +157,8 @@ def move_ticket(
                 "waitingOnId",
             )
             if before["waiting_on_id"] != waiting_on_id:
+                on = ("ticket", str(before["id"]))
+                role_asks.ask(tx, actor_id, "ticket.set_wait", str(before["project_id"]), on=on)
                 record = waits.check_agent_wait_change(tx, actor_id, before, waiting_on_id)
         stood = get_ticket(tx, ref)
         ticket, _ = move_ticket_in_tx(

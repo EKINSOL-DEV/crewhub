@@ -460,3 +460,65 @@ def test_no_road_of_the_postman_asks_the_roles() -> None:
     """So it never meets this refusal: it reports on deliveries, and a delivery is no write in a project."""
     roads = {r for r in [*catalogue.ROADS, *catalogue.EXEMPT] if r[1].startswith("/api/deliveries")}
     assert roads and roads <= set(catalogue.EXEMPT)
+
+
+def test_a_move_that_changes_the_wait_asks_for_that_too(
+    world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    asked: list[tuple[str, str, str]],
+) -> None:
+    last(world, monkeypatch, asked)
+    who, key = WHO["member"], world.ticket()
+
+    def move(status: str, **more: Any) -> Any:
+        version = world.admin("GET", f"{T}/{key}").json()["ticket"]["version"]
+        body = {"version": version, "status": status, "afterId": None, **more}
+        return world.send(who, "POST", f"{T}/{key}/move", json=body)
+
+    person = WHO["admin"].id
+    made(move("planned", waitingOnId=person))
+    assert [a for _, a, _ in asked] == ["ticket.set_wait"]
+    for more in ({"waitingOnId": person}, {}):  # it waits on them already, or nothing is said
+        made(move("in_progress", **more))
+        assert asked == []
+
+    every = frozenset(a.id for a in catalogue.ACTIONS)
+    almost = Role("made-up", "", every - {"ticket.set_wait"})
+    monkeypatch.setattr(held_roles, "kinds", lambda *_: ("member",))
+    monkeypatch.setattr(held_roles, "roles_or_fault", lambda *_: (almost,))
+    monkeypatch.setattr(project_access, "position", lambda _: "on")
+    refused = move("review", waitingOnId=None)
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["error"]["detail"] == {"reason": "no_role", "action": "ticket.set_wait"}
+    ticket = world.admin("GET", f"{T}/{key}").json()["ticket"]
+    assert (ticket["status"], ticket["waitingOn"]["id"]) == ("in_progress", person)
+    made(move("review"))
+
+
+@pytest.mark.parametrize("right", ["ticket.set_fields", "ticket.create"])
+def test_the_ready_label_needs_only_the_right_to_change_labels_or_to_make_a_ticket(
+    world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    right: str,
+) -> None:
+    """The roles page says so in one sentence (`roleContents.readyLabel`). When this turns red, that
+    sentence is not true any more: change both."""
+    who, ready, key = WHO["member"], [AWAITING_DEPLOY_ID], world.ticket()
+    made(world.move(key, "in_progress", WHO["admin"]))  # where the button is there
+    monkeypatch.setattr(held_roles, "kinds", lambda *_: ("member",))
+    monkeypatch.setattr(
+        held_roles, "roles_or_fault", lambda *_: (Role("made-up", "", frozenset({right})),)
+    )
+    monkeypatch.setattr(project_access, "position", lambda _: "on")
+    version = world.admin("GET", f"{T}/{key}").json()["ticket"]["version"]
+    press = {"version": version, "ready": True}
+    button = world.send(who, "POST", f"{T}/{key}/ready-for-deploy", json=press)
+    assert button.status_code == 403, button.text
+    if right == "ticket.create":
+        new = {"project": PROJECT, "title": "P", "labels": ready}
+        ticket = made(world.send(who, "POST", T, json=new))["ticket"]
+        assert [label["id"] for label in ticket["labels"]] == ready
+        return
+    for labels in (ready, []):
+        ticket = made(world.patch(key, who, labels=labels))["ticket"]
+        assert [label["id"] for label in ticket["labels"]] == labels

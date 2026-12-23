@@ -155,7 +155,7 @@ def _milestone_from(reader: Reader, agent_id: str, milestone_id: str) -> str | N
         return None
     for event in reader.query(
         "SELECT type, actor_id, ts, payload FROM events WHERE type IN"
-        " ('milestone.updated', 'milestone.created') AND project_id = ?"
+        " ('milestone.updated', 'milestone.created') AND +project_id = ?"
         " AND json_extract(payload, '$.milestoneId') = ? ORDER BY seq DESC",
         (row["project_id"], milestone_id),
     ):

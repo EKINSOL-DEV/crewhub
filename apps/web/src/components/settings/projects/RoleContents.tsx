@@ -12,6 +12,9 @@ import { ActionNames } from "./ActionNames";
 import { NOBODY, detailOf, useRoleWords } from "./roleWords";
 
 const FEW = 20; /* accounts shown at once in a comparison */
+const EDIT_TEXT = "ticket.edit_text", MARK_READY = "ticket.mark_ready";
+/** A triager corrects an accepted ticket through these two: every ordinary person has them. */
+const FOR_TRIAGERS = ["contributor", "planner"];
 const same = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
 
 /** A choice that is emptied when what it was made on changes, so it does not come back when that is as it was before. The card itself stays: open, and with the focus in it. */
@@ -59,13 +62,24 @@ function Comparison({ plan, unheld, words, details }: { plan: RoleContentsPrevie
   );
 }
 
+/** Does this change of the roles leave the title and the description out of both? */
+function leavesTriagersOut(roles: Contents[], change: RoleContentsPreviewRequest) {
+  const next = change.roles ?? {};
+  if (!FOR_TRIAGERS.some((id) => Object.hasOwn(next, id))) return false;
+  return FOR_TRIAGERS.every((id) => {
+    const role = roles.find((r) => r.id === id);
+    const actions = Object.hasOwn(next, id) ? next[id] ?? role?.standard : role?.actions;
+    return actions !== undefined && !actions.includes(EDIT_TEXT);
+  });
+}
+
 interface Asked { title: string; change: RoleContentsPreviewRequest }
 type Ask = (title: string, change: Omit<RoleContentsPreviewRequest, "contentsRevision">) => void;
 
 /** The server refused it because the contents were changed after the page was read. */
 const isOvertaken = (e: unknown) => e instanceof ApiError && e.code === "stale" && (e.detail as { reason?: string } | null)?.reason === "contents_changed";
 
-function ContentsDialog({ slug, asked, unheld, words, details, onClose, onDone }: { slug: string; asked: Asked; unheld: number; words: Words; details: Details; onClose: () => void; onDone: () => void }) {
+function ContentsDialog({ slug, asked, noTriagers, unheld, words, details, onClose, onDone }: { slug: string; asked: Asked; noTriagers: boolean; unheld: number; words: Words; details: Details; onClose: () => void; onDone: () => void }) {
   const { t } = useT();
   const { toast } = useToast();
   const titleId = useId();
@@ -130,6 +144,7 @@ function ContentsDialog({ slug, asked, unheld, words, details, onClose, onDone }
                   <Field control="checkbox" label={t("roleContents.acceptNobody")} checked={accepted} disabled={save.isPending} onChange={() => setAccepted(!accepted)} />
                 </div>
               ) : null}
+              {noTriagers ? <p><Chip tone="warn" className="chip-wrap">{t("roleContents.triagersOut")}</Chip></p> : null}
               <Comparison plan={plan} unheld={unheld} words={words} details={details} />
               <Field label={t("roleContents.reason")} hint={t("roleContents.reasonHint")} required maxLength={280} value={reason} disabled={save.isPending} onChange={(e) => setReason(e.target.value)} />
             </>
@@ -187,6 +202,7 @@ function RoleCard({ data, role, holders, words, details, onAsk }: { data: RoleCo
       </Card.Summary>
       <Card.Body className="stack">
         {!role.canChange ? <p>{t("roleContents.fixed")}</p> : null}
+        {role.id === "triager" && data.roles.some((r) => FOR_TRIAGERS.includes(r.id) && r.actions.includes(EDIT_TEXT)) ? <p>{t("roleContents.triager")}</p> : null}
         {role.actions.length + role.locked.length === 0 ? <p>{t("roleContents.empty")}</p> : null}
         <ActionNames title={t("roleContents.added")} ids={role.actions.filter((id) => !standard.has(id))} words={words} details={details} />
         <ActionNames title={t("roleContents.left")} ids={role.standard.filter((id) => !has.has(id))} words={words} details={details} />
@@ -262,7 +278,7 @@ export function RoleContents({ slug, accounts }: { slug: string; accounts: RoleA
   const data = q.data;
   const words = useRoleWords(data);
   const known = new Map(data?.actions.map((a) => [a.id, a]));
-  const details: Details = (id) => detailOf(known.get(id));
+  const details: Details = (id) => [detailOf(known.get(id)), id === MARK_READY ? t("roleContents.readyLabel") : null].filter(Boolean).join(" ") || undefined;
   const [asked, setAsked] = useState<Asked | null>(null);
   /* After saving, the button that was pressed is off: the focus goes to the heading of its card. */
   const card = useRef<Element | null>(null);
@@ -309,7 +325,7 @@ export function RoleContents({ slug, accounts }: { slug: string; accounts: RoleA
           </Card.Body>
         </Card>
       ) : null}
-      {asked ? <ContentsDialog slug={slug} asked={asked} unheld={unheld} words={words} details={details} onClose={() => setAsked(null)} onDone={() => { setAsked(null); setDone(done + 1); }} /> : null}
+      {asked ? <ContentsDialog slug={slug} asked={asked} noTriagers={data !== undefined && leavesTriagersOut(data.roles, asked.change)} unheld={unheld} words={words} details={details} onClose={() => setAsked(null)} onDone={() => { setAsked(null); setDone(done + 1); }} /> : null}
     </>
   );
 }

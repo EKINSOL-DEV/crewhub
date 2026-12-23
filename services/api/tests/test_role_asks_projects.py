@@ -356,7 +356,8 @@ def test_an_edit_that_changes_nothing_asks_nothing(
     base = f"/api/projects/{PROJECT}"
     body = {"name": f"Same {next(parity.COUNTER)}", "color": "coral"}
     label = w.admin("POST", f"{base}/labels", json=body).json()["label"]
-    monkeypatch.setattr(role_asks, "ask", lambda *a, **_: asked.append(a[2]))
+    ask = role_asks.ask
+    monkeypatch.setattr(role_asks, "ask", lambda *a, **k: asked.append(a[2]) or ask(*a, **k))
     for url, sent in (
         (
             f"/api/projects/{project['slug']}",

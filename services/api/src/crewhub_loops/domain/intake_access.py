@@ -136,12 +136,14 @@ class Session:
         if (action == "intake.admit") != (destination is not None):
             raise _deny()
         if erasing:
+            tx.asked = True  # the role was asked, and Intake has no say in it
             return
         if (
             self.host is None
             or self.host.permits(tx, actor, project, action, destination=destination) is not True
         ):
             raise _deny()
+        tx.asked = True  # this is the question of Intake (`role_asks.look_back`)
 
     def _frozen(self) -> bool:
         """Intake was on in this project and was switched off. Its storage is whole."""
