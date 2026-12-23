@@ -59,10 +59,13 @@ from zoneinfo import ZoneInfo
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.agents import FREEZE_KEY
+from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import agent_validation as rules
 from crewhub_loops.domain.planned import is_planned
 from crewhub_loops.domain.project_rules import validate_session
+from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import UPDATE, Entry, authorize, one_row
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.textsafe import BAD_CHARS, clean_text
 from crewhub_loops.timeutil import now_iso, parse_iso, to_iso
@@ -960,22 +963,22 @@ class _Undo(Exception):  # noqa: N818 - control flow of the dry run, never seen 
 
 
 @contextmanager
-def _row(conn: sqlite3.Connection, report: Report, file: str, line: int) -> Iterator[None]:
+def _row(tx: Tx, report: Report, file: str, line: int) -> Iterator[None]:
     """One row, one savepoint: what the database refuses is that row's problem, not the run's."""
-    conn.execute("SAVEPOINT inventory_row")
+    tx.execute("SAVEPOINT inventory_row")
     try:
         yield
     except (sqlite3.IntegrityError, sqlite3.DataError, OverflowError):
-        conn.execute("ROLLBACK TO inventory_row")
+        tx.execute("ROLLBACK TO inventory_row")
         report.problems.append(
             Problem(file, line, "refused_by_database", "the database refuses this row")
         )
     finally:
-        conn.execute("RELEASE inventory_row")
+        tx.execute("RELEASE inventory_row")
 
 
 def _write(
-    conn: sqlite3.Connection,
+    tx: Tx,
     table: str,
     key: dict[str, object],
     values: dict[str, object],
@@ -983,15 +986,21 @@ def _write(
     counts: Counts,
     *,
     revision: bool = False,
+    agent: str | None = None,
 ) -> None:
-    """Insert the row, or update what differs. Names come from this module, never from a file."""
+    """Insert the row, or update what differs. Names come from this module, never from a file.
+    `agent` is the agent of a lane: a trigger gives it the session of its lane."""
+    follows: tuple[Entry, ...] = ()
+    if agent is not None:
+        follows = one_row("agents", UPDATE, agent, "herdr_session", "revision")
     if old is None:
         row = {**key, **values}
         marks = ", ".join("?" for _ in row)
-        conn.execute(
-            f"INSERT INTO {table} ({', '.join(row)}) VALUES ({marks})",  # noqa: S608
-            tuple(row.values()),
-        )
+        with authorize(tx, IDENTITY, follows):
+            tx.execute(
+                f"INSERT INTO {table} ({', '.join(row)}) VALUES ({marks})",  # noqa: S608
+                tuple(row.values()),
+            )
         counts.added += 1
         return
     changed = {k: v for k, v in values.items() if old[k] != v}
@@ -999,7 +1008,7 @@ def _write(
     if set(changed) <= {"sort"}:
         # The place in the file is kept, but a row that only moved is the same row: no revision.
         if changed:
-            conn.execute(
+            tx.execute(
                 f"UPDATE {table} SET sort = ? WHERE {where}",  # noqa: S608
                 (changed["sort"], *key.values()),
             )
@@ -1008,10 +1017,11 @@ def _write(
     sets = ", ".join(f"{k} = ?" for k in changed)
     if revision:
         sets += ", revision = revision + 1"
-    conn.execute(
-        f"UPDATE {table} SET {sets} WHERE {where}",  # noqa: S608
-        (*changed.values(), *key.values()),
-    )
+    with authorize(tx, IDENTITY, follows):
+        tx.execute(
+            f"UPDATE {table} SET {sets} WHERE {where}",  # noqa: S608
+            (*changed.values(), *key.values()),
+        )
     counts.changed += 1
 
 
@@ -1021,24 +1031,24 @@ def _members(text: str) -> set[str]:
     return {i.strip() for i in items if rules.LANE_NAME_RE.fullmatch(i.strip())}
 
 
-def _apply_accounts(conn: sqlite3.Connection, accounts: list[Account], report: Report) -> None:
+def _apply_accounts(tx: Tx, accounts: list[Account], report: Report) -> None:
     for account in accounts:
-        old = conn.execute("SELECT * FROM claude_accounts WHERE id = ?", (account.id,)).fetchone()
+        old = tx.execute("SELECT * FROM claude_accounts WHERE id = ?", (account.id,)).fetchone()
         values: dict[str, object] = {
             "label": account.label,
             "config_dir": account.config_dir,
             "resets": account.resets,
         }
-        with _row(conn, report, MODELS_MD, account.line):
-            _write(conn, "claude_accounts", {"id": account.id}, values, old, report.accounts)
+        with _row(tx, report, MODELS_MD, account.line):
+            _write(tx, "claude_accounts", {"id": account.id}, values, old, report.accounts)
 
 
-def _apply_profiles(conn: sqlite3.Connection, profiles: list[Profile], report: Report) -> list[str]:
+def _apply_profiles(tx: Tx, profiles: list[Profile], report: Report) -> list[str]:
     """Insert and update the roles of the file; return the ids of the roles that left it. Those go
     at the end of the run (`_remove_profiles`): no lane is touched here."""
     kept: set[str] = set()
     for order, profile in enumerate(profiles):
-        old = conn.execute(
+        old = tx.execute(
             "SELECT * FROM agent_profiles WHERE key = ? AND variant = ?",
             (profile.key, profile.variant),
         ).fetchone()
@@ -1053,19 +1063,19 @@ def _apply_profiles(conn: sqlite3.Connection, profiles: list[Profile], report: R
         key: dict[str, object] = {"key": profile.key, "variant": profile.variant}
         if old is None:
             key = {"id": new_id(PREFIXES["profile"]), **key}
-        with _row(conn, report, MODELS_MD, profile.line):
-            _write(conn, "agent_profiles", key, values, old, report.profiles, revision=True)
+        with _row(tx, report, MODELS_MD, profile.line):
+            _write(tx, "agent_profiles", key, values, old, report.profiles, revision=True)
             kept.add(str(key["id"]) if old is None else str(old["id"]))
-    rows = conn.execute("SELECT id FROM agent_profiles ORDER BY sort, id").fetchall()
+    rows = tx.execute("SELECT id FROM agent_profiles ORDER BY sort, id").fetchall()
     return [row["id"] for row in rows if row["id"] not in kept]
 
 
-def _remove_profiles(conn: sqlite3.Connection, stale: list[str], report: Report) -> None:
+def _remove_profiles(tx: Tx, stale: list[str], report: Report) -> None:
     """The roles that left the file go, after the lanes: every lane that went in has its role of
     today. A role that a lane still points at belongs to a row the import left as it was (a
     session that differs, a row that was refused): the role stays, and so does the row."""
     for profile_id in stale:
-        row = conn.execute(
+        row = tx.execute(
             "SELECT p.key, count(l.id) AS lanes FROM agent_profiles p"
             " LEFT JOIN agent_lanes l ON l.profile_id = p.id WHERE p.id = ?",
             (profile_id,),
@@ -1076,38 +1086,36 @@ def _remove_profiles(conn: sqlite3.Connection, stale: list[str], report: Report)
                 " a lane that was left as it was has it"
             )
             continue
-        conn.execute("DELETE FROM agent_profiles WHERE id = ?", (profile_id,))
+        tx.execute("DELETE FROM agent_profiles WHERE id = ?", (profile_id,))
         report.profiles.removed += 1
 
 
-def _account_of(conn: sqlite3.Connection, config_dir: str | None) -> int | None:
-    row = conn.execute(
+def _account_of(tx: Tx, config_dir: str | None) -> int | None:
+    row = tx.execute(
         "SELECT id FROM claude_accounts WHERE coalesce(config_dir, '') = ?", (config_dir or "",)
     ).fetchone()
     return None if row is None else int(row["id"])
 
 
 def _audit_rule(
-    conn: sqlite3.Connection, now: str, action: str, row: sqlite3.Row | tuple[Any, ...], **more: Any
+    tx: Tx, now: str, action: str, row: sqlite3.Row | tuple[Any, ...], **more: Any
 ) -> None:
     """One audit entry for a rule the import made active or ended; the importer is the actor."""
     evidence = {"overrideId": row[0], "role": row[1], "reason": row[2], **more}
-    conn.execute(
+    tx.execute(
         "INSERT INTO audit_entries (ts, actor_id, action, target_id, evidence, outcome)"
         " VALUES (?, ?, ?, ?, ?, ?)",
         (now, IMPORTER, action, row[0], json.dumps(evidence, sort_keys=True), action.split(".")[1]),
     )
 
 
-def _end_rule(
-    conn: sqlite3.Connection, report: Report, now: str, row: sqlite3.Row, why: str
-) -> None:
-    conn.execute(
+def _end_rule(tx: Tx, report: Report, now: str, row: sqlite3.Row, why: str) -> None:
+    tx.execute(
         "UPDATE policy_overrides SET ended_at = ? WHERE id = ? AND ended_at IS NULL",
         (now, row["id"]),
     )
     _audit_rule(
-        conn,
+        tx,
         now,
         "inventory.rule_deactivated",
         (row["id"], row["scope_ref"], row["reason"]),
@@ -1118,7 +1126,7 @@ def _end_rule(
 
 
 def _activate(
-    conn: sqlite3.Connection,
+    tx: Tx,
     report: Report,
     now: str,
     rule: Rule,
@@ -1129,7 +1137,7 @@ def _activate(
     override without an end, and only `_apply_overrides` with the flag on reaches it. A live row of
     the same rule and the same values stays; one with other values is ended and replaced. Returns
     the id of the live row."""
-    live = conn.execute(
+    live = tx.execute(
         "SELECT * FROM policy_overrides WHERE scope = 'role' AND scope_ref = ? AND reason = ?"
         " AND set_by = ? AND ended_at IS NULL",
         (key, rule.reason, IMPORTER),
@@ -1139,16 +1147,16 @@ def _activate(
             report.overrides.unchanged += 1
             return str(row["id"])
     for row in live:
-        _end_rule(conn, report, now, row, "replaced by a changed rule")
+        _end_rule(tx, report, now, row, "replaced by a changed rule")
     made = new_id(PREFIXES["policy_override"])
-    conn.execute(
+    tx.execute(
         "INSERT INTO policy_overrides (id, scope, scope_ref, reason, set_by,"
         " model, effort, account_id, until, ends_on_quota, created_at, ended_at)"
         " VALUES (?, 'role', ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
         (made, key, rule.reason, IMPORTER, *values, now),
     )
     _audit_rule(
-        conn,
+        tx,
         now,
         "inventory.rule_activated",
         (made, key, rule.reason),
@@ -1169,7 +1177,7 @@ def _same_rule(legacy: Rule, own: Rule) -> bool:
 
 
 def _apply_overrides(
-    conn: sqlite3.Connection,
+    tx: Tx,
     found: list[Rule],
     profiles: list[Profile],
     report: Report,
@@ -1192,7 +1200,7 @@ def _apply_overrides(
     for rule in found:
         if auto and any(_same_rule(rule, own) for own in exact):
             continue  # the exact reader has it, and reports it; nothing is joined by a line number
-        account = None if rule.config_dir is None else _account_of(conn, rule.config_dir)
+        account = None if rule.config_dir is None else _account_of(tx, rule.config_dir)
         code = None
         if any(role not in known for role in rule.roles):
             code = ("rule:unknown_role", "rule: a role that is no key of the role table")
@@ -1218,7 +1226,7 @@ def _apply_overrides(
             )
         report.problems.append(Problem(MODELS_MD, rule.line, note_code, message))
         for key in rule.roles:
-            old = conn.execute(
+            old = tx.execute(
                 "SELECT * FROM policy_overrides WHERE scope = 'role' AND scope_ref = ?"
                 " AND reason = ? AND set_by = ? AND ended_at = created_at",
                 (key, rule.reason, IMPORTER),
@@ -1231,9 +1239,9 @@ def _apply_overrides(
                 until = now if old is None else old["until"]
             values = (rule.model, rule.effort, account, until, int(rule.ends_on_quota))
             refused = len(report.problems)
-            with _row(conn, report, MODELS_MD, rule.line):
+            with _row(tx, report, MODELS_MD, rule.line):
                 if old is None:
-                    conn.execute(
+                    tx.execute(
                         "INSERT INTO policy_overrides (id, scope, scope_ref, reason, set_by,"
                         " model, effort, account_id, until, ends_on_quota, created_at, ended_at)"
                         " VALUES (?, 'role', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1245,7 +1253,7 @@ def _apply_overrides(
                 elif tuple(old[c] for c in _OVERRIDE_VALUES) == values:
                     report.overrides.unchanged += 1
                 else:
-                    conn.execute(
+                    tx.execute(
                         "UPDATE policy_overrides SET model = ?, effort = ?, account_id = ?,"
                         " until = ?, ends_on_quota = ? WHERE id = ? AND ended_at IS NOT NULL",
                         (*values, old["id"]),
@@ -1263,10 +1271,10 @@ def _apply_overrides(
         refused = len(report.problems)
         before = (len(report.overrides_activated), len(report.overrides_deactivated))
         counts = dataclasses.replace(report.overrides)
-        with _row(conn, report, MODELS_MD, rule.line):
+        with _row(tx, report, MODELS_MD, rule.line):
             for key in rule.roles:
                 values = (rule.model, rule.effort, None, rule.until, 0)
-                made.add(_activate(conn, report, now, rule, key, values))
+                made.add(_activate(tx, report, now, rule, key, values))
         if len(report.problems) == refused:
             activated |= made
             message = f"rule: active, as it is exactly the plain form (read: {read})"
@@ -1278,13 +1286,13 @@ def _apply_overrides(
     # A live override of the import that this run did not make or keep ends here: with the flag
     # off that is every one there is (none was ever made), with it on a rule that changed, went
     # out of the file or is no longer exact.
-    stale = conn.execute(
+    stale = tx.execute(
         "SELECT * FROM policy_overrides WHERE set_by = ? AND ended_at IS NULL", (IMPORTER,)
     ).fetchall()
     for row in stale:
         if row["id"] not in activated:
             _end_rule(
-                conn,
+                tx,
                 report,
                 now,
                 row,
@@ -1296,39 +1304,23 @@ def _apply_overrides(
 _OVERRIDE_VALUES = ("model", "effort", "account_id", "until", "ends_on_quota")
 
 
-class _Rows:
-    """The two reads of `Reader`, on the connection of the import's transaction."""
-
-    def __init__(self, conn: sqlite3.Connection) -> None:
-        self.conn = conn
-
-    def query(self, sql: str, params: Any = ()) -> list[sqlite3.Row]:
-        return self.conn.execute(sql, params).fetchall()
-
-    def query_one(self, sql: str, params: Any = ()) -> sqlite3.Row | None:
-        row: sqlite3.Row | None = self.conn.execute(sql, params).fetchone()
-        return row
-
-
-def _auto_activation(conn: sqlite3.Connection, owner_user_id: str) -> bool:
+def _auto_activation(tx: Tx, owner_user_id: str) -> bool:
     """An exact rule may be made active while the owner is an enabled admin (read here)."""
     from crewhub_loops.domain.features import owner_ready
 
-    return owner_ready(_Rows(conn), owner_user_id)
+    return owner_ready(tx, owner_user_id)
 
 
-def _live_overrides(conn: sqlite3.Connection) -> set[str]:
-    rows = conn.execute("SELECT id FROM policy_overrides WHERE ended_at IS NULL")
+def _live_overrides(tx: Tx) -> set[str]:
+    rows = tx.execute("SELECT id FROM policy_overrides WHERE ended_at IS NULL")
     return {row[0] for row in rows}
 
 
-def _match_lanes(
-    conn: sqlite3.Connection, lanes: list[Lane]
-) -> tuple[dict[int, sqlite3.Row], list[sqlite3.Row]]:
+def _match_lanes(tx: Tx, lanes: list[Lane]) -> tuple[dict[int, sqlite3.Row], list[sqlite3.Row]]:
     """Which row of the database a lane of the file is: the same session and name, else the one
     lane of that name when the file and the database both hold one (the lane moved session)."""
     # a planned lane (CL-79b) is not in the file and is not "gone" from it: the import leaves it be
-    rows = [r for r in conn.execute("SELECT * FROM agent_lanes").fetchall() if not is_planned(r)]
+    rows = [r for r in tx.execute("SELECT * FROM agent_lanes").fetchall() if not is_planned(r)]
     by_key = {(r["session"], r["name"]): r for r in rows}
     matched: dict[int, sqlite3.Row] = {}
     used: set[str] = set()
@@ -1348,17 +1340,22 @@ def _match_lanes(
     return matched, [r for r in rows if r["id"] not in used]
 
 
+def _unlink(tx: Tx, lane: sqlite3.Row) -> None:
+    """Take the agent off a lane. The agent itself is not written: no agent is named here."""
+    _write(tx, "agent_lanes", {"id": lane["id"]}, {"agent_id": None}, lane, Counts())
+
+
 def _apply_lanes(
-    conn: sqlite3.Connection,
+    tx: Tx,
     lanes: list[Lane],
     profiles: list[Profile],
     report: Report,
     now: str,
 ) -> None:
-    agents = {r[0]: r[1] for r in conn.execute("SELECT principal_id, herdr_session FROM agents")}
-    external = {r[0] for r in conn.execute("SELECT principal_id FROM agents WHERE external = 1")}
+    agents = {r[0]: r[1] for r in tx.execute("SELECT principal_id, herdr_session FROM agents")}
+    external = {r[0] for r in tx.execute("SELECT principal_id FROM agents WHERE external = 1")}
     live_names = [lane.name for lane in lanes if not lane.closed]
-    matched, gone = _match_lanes(conn, lanes)
+    matched, gone = _match_lanes(tx, lanes)
     # The session of an agent is routing: the import never writes it. A lane that would be its
     # agent's lane in another session is reported, and its row stays as it was.
     links: dict[int, str | None] = {}
@@ -1379,14 +1376,15 @@ def _apply_lanes(
             message = "session: the file and the agent differ; the import changes no session"
             report.problems.append(Problem(TSV, lane.line, "session:mismatch", message))
     for row in gone:
-        used = conn.execute(
+        used = tx.execute(
             "SELECT 1 FROM agent_actions WHERE lane_id = ? LIMIT 1", (row["id"],)
         ).fetchone()
         if used is None:
-            conn.execute("DELETE FROM agent_lanes WHERE id = ?", (row["id"],))
+            tx.execute("DELETE FROM agent_lanes WHERE id = ?", (row["id"],))
         else:  # its actions and their audit stay: the lane is closed instead
-            conn.execute(
-                "UPDATE agent_lanes SET agent_id = NULL, lifecycle = 'closed',"
+            _unlink(tx, row)
+            tx.execute(
+                "UPDATE agent_lanes SET lifecycle = 'closed',"
                 " closed_at = coalesce(closed_at, ?), closed_note = ?, revision = revision + 1"
                 " WHERE id = ?",
                 (now, f"no longer in {TSV}", row["id"]),
@@ -1398,11 +1396,11 @@ def _apply_lanes(
             continue
         old = matched.get(index)
         if old is not None and old["agent_id"] is not None and old["agent_id"] != links[index]:
-            conn.execute("UPDATE agent_lanes SET agent_id = NULL WHERE id = ?", (old["id"],))
+            _unlink(tx, old)
     keep = {r["id"] for r in matched.values()}
-    for row in conn.execute("SELECT * FROM agent_lanes WHERE agent_id IS NOT NULL").fetchall():
+    for row in tx.execute("SELECT * FROM agent_lanes WHERE agent_id IS NOT NULL").fetchall():
         if row["id"] not in keep and not is_planned(row):  # a planned lane keeps its agent
-            conn.execute("UPDATE agent_lanes SET agent_id = NULL WHERE id = ?", (row["id"],))
+            _unlink(tx, row)
     by_member: dict[str, list[Profile]] = {}
     for profile in profiles:
         for name in _members(profile.members_text):
@@ -1411,21 +1409,21 @@ def _apply_lanes(
         if index in skipped:
             continue
         where = f"{lane.session}/{lane.name}"
-        old = conn.execute(
+        old = tx.execute(
             "SELECT * FROM agent_lanes WHERE id = ?", (matched[index]["id"],)
         ).fetchone() if index in matched else None  # fmt: skip
         roles = {p.key for p in by_member.get(lane.name, [])}
         fits = [p for p in by_member.get(lane.name, []) if p.kind in (None, lane.kind)]
         profile_id = None
         if len(roles) == 1 and len(fits) == 1:
-            found = conn.execute(
+            found = tx.execute(
                 "SELECT id FROM agent_profiles WHERE key = ? AND variant = ?",
                 (fits[0].key, fits[0].variant),
             ).fetchone()
             profile_id = None if found is None else found["id"]
         account: int | None = None
         if lane.kind == "claude":
-            account = _account_of(conn, lane.config_dir)
+            account = _account_of(tx, lane.config_dir)
             if account is None:
                 report.problems.append(
                     Problem(TSV, lane.line, "account", "env: the directory belongs to no account")
@@ -1468,8 +1466,11 @@ def _apply_lanes(
             "id": new_id(PREFIXES["lane"]) if old is None else old["id"],
         }
         refused = len(report.problems)
-        with _row(conn, report, TSV, lane.line):
-            _write(conn, "agent_lanes", key, values, old, report.lanes, revision=True)
+        with _row(tx, report, TSV, lane.line):
+            _write(
+                tx, "agent_lanes", key, values, old, report.lanes,
+                revision=True, agent=links[index],
+            )  # fmt: skip
         if lane.closed or len(report.problems) > refused:
             continue
         if links[index] is None:
@@ -1478,10 +1479,10 @@ def _apply_lanes(
             report.lanes_without_profile.append(where)
 
 
-def _apply_nameplates(conn: sqlite3.Connection, entries: list[Nameplate], report: Report) -> None:
-    before = {r["key"]: r for r in conn.execute("SELECT * FROM nameplate_entries")}
+def _apply_nameplates(tx: Tx, entries: list[Nameplate], report: Report) -> None:
+    before = {r["key"]: r for r in tx.execute("SELECT * FROM nameplate_entries")}
     for entry in entries:
-        lanes = conn.execute(
+        lanes = tx.execute(
             "SELECT id, lifecycle FROM agent_lanes WHERE name = ? ORDER BY lifecycle = 'closed'",
             (entry.key,),
         ).fetchall()
@@ -1497,16 +1498,16 @@ def _apply_nameplates(conn: sqlite3.Connection, entries: list[Nameplate], report
             "links": json.dumps(entry.links, sort_keys=True),
             "lane_id": lane_id,
         }
-        with _row(conn, report, NAMEPLATES, entry.line):
+        with _row(tx, report, NAMEPLATES, entry.line):
             old = before.pop(entry.key, None)
-            _write(conn, "nameplate_entries", {"key": entry.key}, values, old, report.nameplates)
+            _write(tx, "nameplate_entries", {"key": entry.key}, values, old, report.nameplates)
     for key in before:
-        conn.execute("DELETE FROM nameplate_entries WHERE key = ?", (key,))
+        tx.execute("DELETE FROM nameplate_entries WHERE key = ?", (key,))
         report.nameplates.removed += 1
 
 
-def _sessions(conn: sqlite3.Connection) -> list[tuple[str, str]]:
-    rows = conn.execute("SELECT principal_id, herdr_session FROM agents ORDER BY principal_id")
+def _sessions(tx: Tx) -> list[tuple[str, str]]:
+    rows = tx.execute("SELECT principal_id, herdr_session FROM agents ORDER BY principal_id")
     return [(r[0], r[1]) for r in rows]
 
 
@@ -1544,8 +1545,8 @@ def import_inventory(
     nameplates, nameplate_problems = parse_nameplates(texts[NAMEPLATES])
     no_toml = any(p.code == "toml" for p in nameplate_problems)
     try:
-        with db.write() as conn:
-            auto = owner_user_id is not None and _auto_activation(conn, owner_user_id)
+        with write_tx(db) as tx:
+            auto = owner_user_id is not None and _auto_activation(tx, owner_user_id)
             profiles, accounts, found_rules, problems = parse_models_md(
                 texts[MODELS_MD], home=home, timezone=timezone
             )
@@ -1557,7 +1558,7 @@ def import_inventory(
                         f"{MODELS_MD}:{profile.line}: no start flags,"
                         " the model is the name of the table"
                     )
-            if conn.execute("SELECT 1 FROM meta WHERE key = ?", (FREEZE_KEY,)).fetchone():
+            if tx.execute("SELECT 1 FROM meta WHERE key = ?", (FREEZE_KEY,)).fetchone():
                 # CL-81: an import links lanes by name and would clear the links and the revision
                 # the migration's rollback compares against; nothing is imported while an identity
                 # migration holds the freeze (the next `complete` or `rollback` lifts it).
@@ -1565,7 +1566,7 @@ def import_inventory(
                     "identity_frozen",
                     "an identity migration holds the freeze: import after it ends",
                 )
-            authority = conn.execute(
+            authority = tx.execute(
                 "SELECT value FROM meta WHERE key = ?", (AUTHORITY_KEY,)
             ).fetchone()
             if authority is not None and authority["value"] != "files":
@@ -1573,41 +1574,41 @@ def import_inventory(
                     "authority_db",
                     "crewhub-loops is the source of the inventory: nothing to import",
                 )
-            sessions = _sessions(conn)
-            live = _live_overrides(conn)
-            _apply_accounts(conn, accounts, report)
-            stale = _apply_profiles(conn, profiles, report)
+            sessions = _sessions(tx)
+            live = _live_overrides(tx)
+            _apply_accounts(tx, accounts, report)
+            stale = _apply_profiles(tx, profiles, report)
             activated = _apply_overrides(
-                conn, found_rules, profiles, report, now, auto=auto, exact=exact
+                tx, found_rules, profiles, report, now, auto=auto, exact=exact
             )
-            _apply_lanes(conn, lanes, profiles, report, now)
-            _remove_profiles(conn, stale, report)
+            _apply_lanes(tx, lanes, profiles, report, now)
+            _remove_profiles(tx, stale, report)
             report.problems.extend(nameplate_problems)
             if not no_toml:  # a file that could not be read replaces nothing
-                _apply_nameplates(conn, nameplates, report)
+                _apply_nameplates(tx, nameplates, report)
             # by design a live override is one that an exact rule made, and only with the flag on
-            if not _live_overrides(conn) <= live | activated:
+            if not _live_overrides(tx) <= live | activated:
                 raise ImportRefused("override_active", "the import would make an override active")
-            if _sessions(conn) != sessions:  # not reached by design: the last line of defence
+            if _sessions(tx) != sessions:  # not reached by design: the last line of defence
                 raise ImportRefused(
                     "session_changed", "the import would change the session of an agent"
                 )
             for name in FILES:
                 if name == NAMEPLATES and no_toml:
                     continue
-                conn.execute(
+                tx.execute(
                     "INSERT INTO inventory_files (name, sha256, imported_at, imported_by)"
                     " VALUES (?, ?, ?, ?) ON CONFLICT (name) DO UPDATE"
                     " SET sha256 = excluded.sha256, imported_at = excluded.imported_at,"
                     " imported_by = excluded.imported_by",
                     (name, report.checksums[name], now, IMPORTER),
                 )
-            conn.execute(
+            tx.execute(
                 "INSERT INTO meta (key, value, updated_at) VALUES (?, 'files', ?)"
                 " ON CONFLICT (key) DO NOTHING",
                 (AUTHORITY_KEY, now),
             )
-            conn.execute(
+            tx.execute(
                 "INSERT INTO audit_entries (ts, actor_id, action, evidence, outcome)"
                 " VALUES (?, ?, 'inventory.import', ?, ?)",
                 (now, IMPORTER, json.dumps(_evidence(report), sort_keys=True), "imported"),

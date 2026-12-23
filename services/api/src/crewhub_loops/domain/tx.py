@@ -94,9 +94,12 @@ class Tx:
         self.write_journal_on = False
         self.write_scopes: dict[int, Any] = {}
         # strict test mode only: (first seq, last seq, group key) per statement with journal rows
-        self.db_id = 0  # strict test mode only: the database instance (a test's sandbox)
+        self.strict_db: Database | None = None  # strict test mode only: whose writes these are
         self.opener = ""  # strict test mode only: the product frame that opened this transaction
         self.attrib: list[tuple[int, int, str]] = []
+        self.plugin_window = (
+            False  # a plugin's own statement runs now, under its rule (`OwnTables`)
+        )
         self.ended = False  # set when `write_tx` is over (commit or rollback): no more writes
 
     @contextmanager
@@ -135,11 +138,19 @@ class Tx:
         """The ONE road every statement of this transaction takes. After it (a fetch of the rows
         included: a RETURNING runs there), if SQLite ended the transaction itself (`INSERT OR
         ROLLBACK`) the write journal stops at once, so the next write on this connection is not
-        recorded as part of this one."""
+        recorded as part of this one. A write that the journal itself broke runs once more without
+        it: the journal observes, so it never stops a revoke."""
         strict = self.write_journal_on and write_journal.strict_on()
         before = write_journal.last_seq(self.conn) if strict else 0
         try:
-            cursor = (self.conn.executemany if many else self.conn.execute)(sql, params)
+            try:
+                cursor = (self.conn.executemany if many else self.conn.execute)(sql, params)
+            except sqlite3.Error as error:
+                # `executemany` may have used up its rows: never a second time
+                if many or not write_journal.may_be_the_cause(self, sql, error):
+                    raise
+                with write_journal.set_aside(self, sql, error):
+                    cursor = self.conn.execute(sql, params)
             return cursor if fetch is None else fetch(cursor)
         finally:
             if not self.conn.in_transaction:
@@ -559,7 +570,7 @@ def write_tx(
         tx = Tx(conn)
         tx.observer = db.event_observer
         if write_journal.strict_on():
-            tx.db_id = id(db)
+            tx.strict_db = db
             tx.opener = _opener()
         write_journal.begin(tx)  # CL-853 S4: observe mode, off with CHL_WRITE_JOURNAL=off
         try:

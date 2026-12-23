@@ -77,7 +77,38 @@ GOVERNED: dict[str, Governed] = {
         ),
     ),
     "ticket_labels": Governed("ticket_id", "label_id", None),
+    # A key's row is the fact that it exists, was used or was revoked. The journal keeps no value
+    # of these tables: the row is named by its owner and its short fingerprint, never the digest.
+    "host_keys": Governed(
+        "host_id",
+        "fingerprint",
+        None,
+        (
+            ("use", ("last_used_at",)),
+            ("revoke", ("revoked_at",)),
+            ("identity", ("fingerprint", "host_id", "digest", "created_at")),
+        ),
+    ),
+    "hosts": Governed("id", None, None),
+    "principals": Governed("id", None, None),
+    "users": Governed("principal_id", None, None),
+    "agents": Governed("principal_id", None, None),
+    "agent_keys": Governed(
+        "agent_id",
+        "fingerprint",
+        None,
+        (
+            ("use", ("last_used_at",)),
+            ("revoke", ("revoked_at",)),
+            ("identity", ("fingerprint", "agent_id", "digest", "created_at", "scope", "made_by")),
+        ),
+    ),
 }
+
+# What a scope round a write of a key, a host, a person or an account names. The permission
+# catalogue has no action for these: it exempts their routes under this reason
+# (`permission_catalogue.EXEMPT`), and their own guards decide.
+IDENTITY = ("identity_and_host",)
 
 # Exemptions with reasons and exact columns, checked against the migrated schema.
 EXEMPT: dict[str, Exempt] = {
@@ -302,14 +333,12 @@ PLUGIN_TABLES: dict[str, Exempt] = {
 # forgotten.
 PENDING: frozenset[str] = frozenset(
     {
-        "agent_keys",
         "agent_lanes",
         "agent_login_state",
         "agent_observed",
         "agent_profiles",
         "agent_projects",
         "agent_rights",
-        "agents",
         "attachments",
         "audit_entries",
         "automation_layouts",
@@ -333,11 +362,9 @@ PENDING: frozenset[str] = frozenset(
         "global_features",
         "grill_summaries",
         "host_folder_checks",
-        "host_keys",
         "host_reports",
         "host_tasks",
         "host_tools",
-        "hosts",
         "inventory_files",
         "labels",
         "lane_alerts",
@@ -362,7 +389,6 @@ PENDING: frozenset[str] = frozenset(
         "plugin_schema",
         "plugin_secrets",
         "policy_overrides",
-        "principals",
         "project_feature_state",
         "project_access_revisions",
         "project_access_seed",
@@ -403,7 +429,6 @@ PENDING: frozenset[str] = frozenset(
         "tutorial_runs",
         "user_panel_prefs",
         "user_project_prefs",
-        "users",
         "watchdog_reset_pending",
         "watchdog_restart",
         "watchdog_runs",

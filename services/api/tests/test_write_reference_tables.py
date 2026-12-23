@@ -72,7 +72,8 @@ def test_a_trigger_without_an_application_caller_also_invalidates_the_exemption(
 )
 def test_foreign_key_actions_can_write_the_child_without_a_trigger(action: str) -> None:
     assert _problems(column=f"id TEXT PRIMARY KEY REFERENCES parent(id) {action}") == [
-        "delivery_reasons: mutating foreign key from parent"
+        "delivery_reasons: trigger write from parent",  # the chain follows a reference too
+        "delivery_reasons: mutating foreign key from parent",
     ]
 
 

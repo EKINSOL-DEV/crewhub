@@ -558,6 +558,35 @@ def _is_bitbucket_only(key: frozenset[tuple[str, tuple[str, ...]]]) -> bool:
     return bool(extra) and all(path.startswith(_BITBUCKET_ROUTES) for path, _ in extra)
 
 
+# CL-923: the schemas of the route sets built outside any test (`_warm_route_set`) are the same in every worker, so one worker builds each and the others read it from a file in
+# the folder of the run. Every worker reads its OWN copy, so nothing a test can change is shared. A schema that a test makes an app build is never written: it stays in its worker.
+_building_route_set = [False]
+_run_folder: list[Path] = []  # empty in a run without workers: it builds what it needs
+
+
+def _run_schema(
+    app: FastAPI, key: frozenset[tuple[str, tuple[str, ...]]], build: Any = _real_openapi
+) -> dict[str, Any]:
+    if not _run_folder:
+        return build(app)
+    import hashlib
+    import json
+
+    name = hashlib.sha256(json.dumps(sorted(key)).encode()).hexdigest()
+    file = _run_folder[0] / f"schema-{name}.json"
+    with (_run_folder[0] / f"schema-{name}.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # the second worker waits for the first, not builds too
+        if file.exists():
+            return json.loads(file.read_text())
+        schema = build(app)
+        text = json.dumps(schema)
+        if json.loads(text) == schema:  # what a file cannot hold is not shared
+            whole = file.with_suffix(".part")
+            whole.write_text(text)
+            whole.replace(file)
+        return schema
+
+
 def _cached_openapi(self: FastAPI) -> dict[str, Any]:
     key = _route_key(self)
     if _is_bitbucket_only(key) and not _building_bitbucket_only[0]:
@@ -577,7 +606,7 @@ def _cached_openapi(self: FastAPI) -> dict[str, Any]:
     if self.openapi_schema is not None:
         return self.openapi_schema
     if key not in _schemas:
-        _schemas[key] = _real_openapi(self)
+        _schemas[key] = _run_schema(self, key) if _building_route_set[0] else _real_openapi(self)
     self.openapi_schema = _schemas[key]
     return self.openapi_schema
 
@@ -607,7 +636,11 @@ def _warm_route_set(
     )
     with TestClient(create_app(settings), base_url="http://localhost") as client:
         if schema:
-            client.app.openapi()  # type: ignore[attr-defined]
+            _building_route_set[0] = True
+            try:
+                client.app.openapi()  # type: ignore[attr-defined]
+            finally:
+                _building_route_set[0] = False
         return _route_key(client.app)  # type: ignore[arg-type]
 
 
@@ -744,6 +777,29 @@ def _cached_safe_load(stream: Any) -> Any:
 yaml.safe_load = _cached_safe_load  # type: ignore[assignment]
 
 
+# CL-923: at every app start the server reads all imports of its two built-in plugins (`bundled.absolute_imports_known`: every file of the package parsed, 30 ms), after it has
+# checked the hash of their whole content. The same content gives the same answer, so it is worked out once per content. A package that has no hash (a link in it, too large,
+# not readable) is always read again, and a changed byte or a renamed file is another content. A test that changes which modules are allowed (`_allowed_top_level`) never gets a
+# kept answer: that list is part of what an answer is kept under.
+from crewhub_loops.plugins import bundled as _bundled  # noqa: E402
+
+_real_imports_known = _bundled.absolute_imports_known
+_imports_known: dict[tuple[str, frozenset[str]], bool] = {}
+
+
+def _cached_imports_known(folder: Path) -> bool:
+    content = _bundled.package_sha256(folder)
+    if content is None:
+        return _real_imports_known(folder)
+    key = (content, frozenset(_bundled._allowed_top_level()))
+    if key not in _imports_known:
+        _imports_known[key] = _real_imports_known(folder)
+    return _imports_known[key]
+
+
+_bundled.absolute_imports_known = _cached_imports_known
+
+
 # CL-425: the first 400 answer of a route set makes the handler ask `app.openapi()` (above: built once per route set, 0.4 s). A test that happened to be the first
 # to answer a 400 on a route set paid it in its own time (the "slowest tests" list). The route sets the tests start (the default app; an app with no plugin; an app with the
 # bitbucket plugin only: what test_host_tasks, test_bitbucket_plugin and the plugin tests make) are built HERE, before the first test, so no test carries the build.
@@ -772,6 +828,8 @@ def pytest_sessionstart(session: Any) -> None:
     # written all the same (root), and the session stops before any test runs
     global _never_made
     _never_made = unwritable_root(session.config._tmp_path_factory.getbasetemp())
+    if hasattr(session.config, "workerinput"):  # a worker's folder lies in the one of the run
+        _run_folder[:] = [session.config._tmp_path_factory.getbasetemp().parent]
 
     # CL-923: the collector is off from here on, not only after the warm-up: nothing built below is garbage before the one collection at the end
     import gc
@@ -838,6 +896,7 @@ import pytest  # noqa: E402
 
 import crewhub_loops.auth.permission_observer as _observer  # noqa: E402
 import crewhub_loops.auth.write_boundary_record as _record  # noqa: E402
+from agent_table_recorder import agents_keep_out_of_these_tables  # noqa: E402, F401  (CL-853)
 
 _REAL_RECORD_MODULES = frozenset({"test_write_boundary", "test_cli_request_road"})
 
@@ -1607,11 +1666,21 @@ def _require_idle_database_lock(lock: Any) -> None:
     assert not lock._block.refusals, "unflushed database diagnostics at reset"
 
 
+def _clear_report_input(waiting: Any) -> None:
+    """Not a limiter (it has a `take`), but a queue in memory that the next test must not find."""
+    while waiting._take() is not None:
+        pass
+    waiting._lost.clear()
+    waiting._pending.clear()
+    waiting._sampled = False
+
+
 def _limiter_clearers() -> dict[type, Any]:
     from crewhub_loops.api.stream import StreamLimiter
     from crewhub_loops.auth.agents import BearerLimiter, ReaderPacer
     from crewhub_loops.auth.service import AccountPacer
     from crewhub_loops.db.connection import _DatabaseLock
+    from crewhub_loops.domain.report_input import ReportInput
     from crewhub_loops.uploads.service import RateLimiter
 
     return {
@@ -1621,6 +1690,7 @@ def _limiter_clearers() -> dict[type, Any]:
         RateLimiter: _clear_upload_rate_limiter,
         StreamLimiter: _clear_stream_limiter,
         _DatabaseLock: _require_idle_database_lock,
+        ReportInput: _clear_report_input,
     }
 
 
@@ -1984,7 +2054,6 @@ def strict_on() -> "_Iterator[None]":
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(wj, "_strict_forced", [True])
         yield
-    wj.sandbox_clear()
 
 
 @pytest.fixture
@@ -2019,10 +2088,10 @@ def _strict_write_journal(request: pytest.FixtureRequest) -> "_Iterator[None]":
 
     _wj.revive()  # a test that switched the journal off must not hide the next test's writes
     mode = _wj_mode(request.config)
-    if not mode:
-        yield
-        return
     yield
+    _wj.sandbox_clear()  # after EVERY test: its planted rows and its database are nobody else's
+    if not mode:
+        return
     rows = _wj.strict_judge_take()
     off = _wj.strict_off_take()
     if mode == "report":

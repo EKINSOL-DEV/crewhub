@@ -382,7 +382,13 @@ def agent_switched(tx: Tx, agent: str, *, on: bool) -> list[StillThere]:
         named = agent in about(tx, row["action"], asked).agents
         return named and not takes_away(row["action"], asked)
 
-    return _end(tx, "its agent was switched off or on since", hit, giving=on, gone=agent)
+    from crewhub_loops.domain import owner_requests
+
+    why = "its agent was switched off or on since"
+    # Off and then remove is the ordinary order: that request waits until the agent is on again
+    with _not_in_the_way(tx, why, giving=on):
+        owner_requests.lapse_for_agent(tx, agent, removal=on)
+    return _end(tx, why, hit, giving=on, gone=agent)
 
 
 def agent_made_or_removed(tx: Tx, agent: str, *, made: bool) -> None:
@@ -409,9 +415,14 @@ def lead_changed(tx: Tx, agent: str, *, appointed: bool) -> None:
 
 
 def project_switched(tx: Tx, project: str, *, on: bool) -> None:
+    from crewhub_loops.domain import owner_requests
+
+    why = "its project was archived or opened again since"
+    with _not_in_the_way(tx, why, giving=on):
+        owner_requests.lapse_for_archived_project(tx, project)
     _end(
         tx,
-        "its project was archived or opened again since",
+        why,
         lambda row, asked: (
             about(tx, row["action"], asked).project == project
             and not takes_away(row["action"], asked)

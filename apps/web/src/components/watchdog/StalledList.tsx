@@ -1,13 +1,13 @@
 /* Dashboard "Stalled" card (admins): stalled and needs-attention tickets from GET /api/watchdog, and one line when the watchdog
-   cannot see (probe quiet, stopped, off, last tick failed). Each row is a navigation link to the ticket. */
+   cannot see (probe quiet, stopped, off, last tick failed) or the write journal went off by a fault. Each row is a navigation link to the ticket. */
 import { Link } from "react-router-dom";
 import { useT } from "../../i18n";
 import { Avatar } from "../Avatar";
 import { useProjectsAuthed } from "../board/queries";
-import { useWatchdog } from "../../api/dashboard";
+import { useWatchdog, useWriteJournal } from "../../api/dashboard";
 import { Card, Chip } from "../primitives";
 import { quietMinutes, useMinuteNow } from "./format";
-import { formatDuration } from "../../lib/time";
+import { formatDuration, formatMomentSentence } from "../../lib/time";
 
 export type MonitoringProblem = "off" | "stopped" | "unavailable" | "partial" | "error";
 
@@ -22,8 +22,9 @@ export function monitoringProblem(w: { monitoring: string; stopped: boolean; mod
 }
 
 export function StalledList({ enabled }: { enabled: boolean }) {
-  const { t } = useT();
+  const { t, lang } = useT();
   const q = useWatchdog(enabled);
+  const journal = useWriteJournal(enabled).data;
   const projects = useProjectsAuthed().data?.projects ?? [];
   const now = useMinuteNow();
   if (!enabled) return null;
@@ -49,7 +50,12 @@ export function StalledList({ enabled }: { enabled: boolean }) {
           {problem === "error" ? t("watchdog.card.error", { error: w?.lastError ?? "" }) : null}
         </Card.State>
       ) : null}
-      {q.isSuccess && open.length === 0 ? <Card.State>{t("watchdog.card.empty")}</Card.State> : null}
+      {journal?.state === "failed" ? (
+        <Card.State role="status" data-testid="journal-failed">
+          {t(journal.table ? "watchdog.card.journalTable" : "watchdog.card.journal", { since: formatMomentSentence(t, journal.since ?? "", { lang }), table: journal.table ?? "" })}
+        </Card.State>
+      ) : null}
+      {q.isSuccess && open.length === 0 && journal?.state !== "failed" ? <Card.State>{t("watchdog.card.empty")}</Card.State> : null}
       <ul className="list" data-testid="stalled-list">
         {open.map(({ ticket: k, stall }) => (
           <li key={k.id}>

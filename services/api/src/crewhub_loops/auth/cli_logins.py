@@ -16,6 +16,7 @@ failure answers the same sentence.
 
 import hashlib
 import hmac
+import logging
 import re
 import secrets
 import sqlite3
@@ -46,6 +47,8 @@ FAILURE_WINDOW_MIN = 10
 FAILURE_BUDGET = 30
 LAST_USED_TOUCH_S = 60.0
 GENERIC = "That code is not valid. Make a new one in Settings."
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -370,7 +373,8 @@ class CliLogins:
         )  # fmt: skip
 
     def touch(self, login: LoginIdentity) -> None:
-        """`last_used_at`, at most once a minute. Bookkeeping only: it never moves the expiry."""
+        """`last_used_at`, at most once a minute. Bookkeeping only: it never moves the expiry, and a
+        database that cannot write it never refuses the request."""
         import time
 
         now = time.monotonic()
@@ -378,11 +382,14 @@ class CliLogins:
         if last is not None and now - last < LAST_USED_TOUCH_S:
             return
         self._touched[login.id] = now
-        with self.db.write() as conn:
-            conn.execute(
-                "UPDATE cli_logins SET last_used_at = ? WHERE id = ? AND revoked_at IS NULL",
-                (now_iso(), login.id),
-            )
+        try:
+            with self.db.write() as conn:
+                conn.execute(
+                    "UPDATE cli_logins SET last_used_at = ? WHERE id = ? AND revoked_at IS NULL",
+                    (now_iso(), login.id),
+                )
+        except sqlite3.Error:
+            log.exception("cli logins: the last use of a login could not be written")
 
     # -- Settings (the owner's browser) ----------------------------------------------------------
     def list_logins(self, user_id: str) -> list[dict[str, Any]]:

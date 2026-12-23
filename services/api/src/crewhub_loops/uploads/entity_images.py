@@ -26,11 +26,13 @@ import anyio
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
+from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.contracts.images import image_url
 from crewhub_loops.domain import audit, delegations
 from crewhub_loops.domain.agent_access import require_owner
 from crewhub_loops.domain.common import Reader
-from crewhub_loops.domain.tx import write_tx
+from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import UPDATE, authorize, one_row
 from crewhub_loops.ids import PREFIXES, PRINCIPAL_ID_RE, PROJECT_SLUG_RE, new_id
 from crewhub_loops.timeutil import now_iso, utcnow
 from crewhub_loops.uploads import limits, store
@@ -177,6 +179,14 @@ def _head(path: Path) -> bytes:
         return fh.read(16)
 
 
+def _point_at(tx: Tx, kind: str, ident: str, image_id: str | None) -> None:
+    if kind == "project":
+        tx.execute("UPDATE projects SET image_id = ? WHERE id = ?", (image_id, ident))
+        return
+    with authorize(tx, IDENTITY, one_row("agents", UPDATE, ident, "image_id")):
+        tx.execute("UPDATE agents SET image_id = ? WHERE principal_id = ?", (image_id, ident))
+
+
 def _swap(
     service: UploadService,
     principal: Principal,
@@ -215,8 +225,7 @@ def _swap(
                     now,
                 ),
             )
-            table, column = ("projects", "id") if kind == "project" else ("agents", "principal_id")
-            tx.execute(f"UPDATE {table} SET image_id = ? WHERE {column} = ?", (at_id, ident))  # noqa: S608 - two fixed names
+            _point_at(tx, kind, ident, at_id)
             old_key = _retire(tx, old_id, now)
             _record(tx, principal, kind, ident, "set", at_id)
             return old_key
@@ -264,8 +273,7 @@ def remove_image(
             raise ApiError("project_archived", "This project is archived")
         if old_id is None:
             return False
-        table, column = ("projects", "id") if kind == "project" else ("agents", "principal_id")
-        tx.execute(f"UPDATE {table} SET image_id = NULL WHERE {column} = ?", (ident,))  # noqa: S608 - two fixed names
+        _point_at(tx, kind, ident, None)
         old_key = _retire(tx, old_id, now_iso())
         _record(tx, principal, kind, ident, "remove", str(old_id))
     if old_key is not None:

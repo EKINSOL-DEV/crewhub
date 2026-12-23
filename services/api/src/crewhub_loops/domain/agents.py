@@ -21,6 +21,7 @@ from typing import Any
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.agents import DIGEST_RE, fingerprint_of
+from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.contracts.models import ModelOut
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import agent_validation as rules
@@ -38,6 +39,7 @@ from crewhub_loops.domain.features import require_owner_ready
 from crewhub_loops.domain.planned import PLANNED
 from crewhub_loops.domain.projects import get_project, require_active_project
 from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import DELETE, INSERT, UPDATE, Entry, authorize, one_row
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.textsafe import BAD_CHARS
 from crewhub_loops.timeutil import now_iso, to_iso, utcnow
@@ -480,11 +482,12 @@ def register_first_key_in_tx(tx: Tx, *, actor_id: str, name: str, digest: str) -
         "SELECT 1 FROM agent_keys WHERE digest = ? OR fingerprint = ?", (digest, fingerprint)
     ):
         raise ApiError("conflict", "this key is already registered", status=409)
-    tx.execute(
-        "INSERT INTO agent_keys (fingerprint, agent_id, digest, created_at, scope)"
-        " VALUES (?, ?, ?, ?, 'agent')",
-        (fingerprint, name, digest, now_iso()),
-    )
+    with authorize(tx, IDENTITY, (Entry("agent_keys", INSERT, name, fingerprint),)):
+        tx.execute(
+            "INSERT INTO agent_keys (fingerprint, agent_id, digest, created_at, scope)"
+            " VALUES (?, ?, ?, ?, 'agent')",
+            (fingerprint, name, digest, now_iso()),
+        )
     audit.record(
         tx,
         actor_id=actor_id,
@@ -711,6 +714,8 @@ def write_lane_in_tx(
     workspace = None if pane is None else pane.split(":")[0]
     if lane is not None and lane["desired_program_dir"] is not None and kind != lane["kind"]:
         raise ApiError("conflict", PROGRAM_DIR_KIND_CHANGE, status=409)
+    # A trigger of the lane also writes the session of its agent, when that is another one.
+    moved = one_row("agents", UPDATE, name, "herdr_session", "revision")
     if lane is not None:
         # CL-711: the lane's computer (`host_id`) is only ever SET by the host's own key
         # (`lead_starts._write_pane`). An edit that keeps the session AND the pane (`pane IS ?`:
@@ -718,53 +723,55 @@ def write_lane_in_tx(
         # very session and pane; one that changes either clears it, as before. The CASE reads the
         # row as it was before this UPDATE, so it can only keep a value or clear it, never set one
         # (the same comparison as the inventory import, `inventory._apply_lanes`).
-        tx.execute(
-            "UPDATE agent_lanes SET session = ?, pane = ?, workspace = ?, kind = ?,"
-            " desired_model = ?, desired_effort = ?, desired_account = ?, cwd = ?,"
-            " placement = COALESCE(?, placement),"
-            " lifecycle = 'fixed', closed_at = NULL, closed_note = NULL,"
-            " host_id = CASE WHEN session = ? AND pane IS ? THEN host_id ELSE NULL END,"
-            " revision = revision + 1 WHERE id = ?",
-            (
-                session,
-                pane,
-                workspace,
-                kind,
-                model,
-                effort,
-                account,
-                cwd,
-                where,
-                session,
-                pane,
-                lane["id"],
-            ),
-        )
+        with authorize(tx, IDENTITY, moved):
+            tx.execute(
+                "UPDATE agent_lanes SET session = ?, pane = ?, workspace = ?, kind = ?,"
+                " desired_model = ?, desired_effort = ?, desired_account = ?, cwd = ?,"
+                " placement = COALESCE(?, placement),"
+                " lifecycle = 'fixed', closed_at = NULL, closed_note = NULL,"
+                " host_id = CASE WHEN session = ? AND pane IS ? THEN host_id ELSE NULL END,"
+                " revision = revision + 1 WHERE id = ?",
+                (
+                    session,
+                    pane,
+                    workspace,
+                    kind,
+                    model,
+                    effort,
+                    account,
+                    cwd,
+                    where,
+                    session,
+                    pane,
+                    lane["id"],
+                ),
+            )
         ident = str(lane["id"])
         outcome = "updated"
     else:
         ident = new_id(PREFIXES["lane"])
-        tx.execute(
-            "INSERT INTO agent_lanes (id, agent_id, session, name, kind, pane, workspace, cwd,"
-            " desired_model, desired_effort, desired_account, placement, lifecycle, sort)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'fixed',"
-            " (SELECT COALESCE(MAX(sort), 0) + 1 FROM agent_lanes WHERE session = ?))",
-            (
-                ident,
-                name,
-                session,
-                name,
-                kind,
-                pane,
-                workspace,
-                cwd,
-                model,
-                effort,
-                account,
-                where or "split",
-                session,
-            ),
-        )
+        with authorize(tx, IDENTITY, moved):
+            tx.execute(
+                "INSERT INTO agent_lanes (id, agent_id, session, name, kind, pane, workspace, cwd,"
+                " desired_model, desired_effort, desired_account, placement, lifecycle, sort)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'fixed',"
+                " (SELECT COALESCE(MAX(sort), 0) + 1 FROM agent_lanes WHERE session = ?))",
+                (
+                    ident,
+                    name,
+                    session,
+                    name,
+                    kind,
+                    pane,
+                    workspace,
+                    cwd,
+                    model,
+                    effort,
+                    account,
+                    where or "split",
+                    session,
+                ),
+            )
         outcome = "inserted"
     result = tx.query_one("SELECT * FROM agent_lanes WHERE id = ?", (ident,))
     assert result is not None
@@ -1388,6 +1395,11 @@ def agent_running_now(reader: Reader, name: str) -> bool:
     return lane is not None and lane_running_now(reader, lane)
 
 
+def _delete_principal(tx: Tx, name: str) -> None:
+    with authorize(tx, IDENTITY, one_row("principals", DELETE, name)):
+        tx.execute("DELETE FROM principals WHERE id = ?", (name,))
+
+
 def _delete_agent_rows(
     tx: Tx, name: str, lane: sqlite3.Row | None, *, principal: bool = True
 ) -> tuple[list[str], int]:
@@ -1397,7 +1409,8 @@ def _delete_agent_rows(
     audit record (the audit accepts a key-shaped name only while it is a stored principal); the
     list still says "principal" when it is to go."""
     removed = ["agent"]
-    keys = tx.execute("DELETE FROM agent_keys WHERE agent_id = ?", (name,)).rowcount
+    with authorize(tx, IDENTITY, (Entry("agent_keys", DELETE, name),)):
+        keys = tx.execute("DELETE FROM agent_keys WHERE agent_id = ?", (name,)).rowcount
     if lane is not None:
         tx.execute("DELETE FROM agent_lanes WHERE agent_id = ?", (name,))
         removed.append("lane")
@@ -1421,12 +1434,13 @@ def _delete_agent_rows(
     # request that only names the agent as `requested_by` is another principal's and stays.
     if tx.execute("DELETE FROM lead_start_requests WHERE agent_id = ?", (name,)).rowcount:
         removed.append("start requests")
-    tx.execute("DELETE FROM agents WHERE principal_id = ?", (name,))
+    with authorize(tx, IDENTITY, one_row("agents", DELETE, name)):
+        tx.execute("DELETE FROM agents WHERE principal_id = ?", (name,))
     if _only_archived_projects_point_at(tx, name):
         # the principal stays: its name is history on the archived project; the agent is gone
         return removed, keys
     if principal:
-        tx.execute("DELETE FROM principals WHERE id = ?", (name,))
+        _delete_principal(tx, name)
     removed.append("principal")
     return removed, keys
 
@@ -1449,7 +1463,7 @@ def _only_archived_projects_point_at(tx: Tx, name: str) -> bool:
     tx.execute("SAVEPOINT principal_probe")
     try:
         tx.execute("PRAGMA defer_foreign_keys = ON")
-        tx.execute("DELETE FROM principals WHERE id = ?", (name,))
+        _delete_principal(tx, name)
         # WITHOUT ROWID tables report no rowid (None): no archived project matches (refused)
         pointing = {
             (str(r["table"]), None if r["rowid"] is None else int(r["rowid"]))
@@ -1583,9 +1597,9 @@ def remove_agent_in_tx(
     lane, live_keys = check_agent_removable(tx, actor=actor, name=name, revoke_keys=revoke_keys)
     revoked = 0
     if live_keys:
-        from crewhub_loops.auth.agents import revoke_keys_in_conn
+        from crewhub_loops.auth.agents import revoke_keys_in_tx
 
-        revoked = len(revoke_keys_in_conn(tx.conn, name, actor_id=actor.id, tx=tx))
+        revoked = len(revoke_keys_in_tx(tx, name, actor_id=actor.id))
     request_ends.agent_made_or_removed(tx, name, made=False)
     memberships = ending_memberships(tx, name)
     ended_there = {"endedMemberships": memberships} if memberships else {}
@@ -1603,7 +1617,7 @@ def remove_agent_in_tx(
     # What a terminal login asked about it ends (CL-938), its scheduled tasks (CL-938) and
     # automations (CL-952) are switched off, and it is no pinned chat and no assistant any more
     # (CL-952), in the transaction of the removal: when this fails, the agent stays.
-    owner_requests.lapse_for_removed_agent(tx, name)
+    owner_requests.lapse_for_agent(tx, name)
     paused, waiting = scheduled_tasks.pause_for_removed_agent(tx, name, actor_id=actor.id)
     stopped, still = automations.pause_for_removed_agent(tx, name, actor_id=actor.id)
     dm.unpin_removed_agent(tx, name)
@@ -1618,7 +1632,7 @@ def remove_agent_in_tx(
     )
     if "principal" in removed:  # CL-683: right AFTER the record, so the audit still finds the name
         try:
-            tx.execute("DELETE FROM principals WHERE id = ?", (name,))
+            _delete_principal(tx, name)
         except sqlite3.IntegrityError:
             raise ApiError("conflict", _HISTORY_SENTENCE, status=409) from None
     delegations.emit(tx, "agent.updated", actor_id=actor.id, payload={"agentId": name})

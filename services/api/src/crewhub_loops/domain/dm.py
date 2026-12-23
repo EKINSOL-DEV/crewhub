@@ -7,6 +7,7 @@ from typing import Any
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import audit, delivery_wait
 from crewhub_loops.domain.agent_access import is_human_admin, require_human_admin
@@ -20,6 +21,7 @@ from crewhub_loops.domain.features import (
     require_global_feature,
 )
 from crewhub_loops.domain.tx import Tx, dumps, write_tx
+from crewhub_loops.domain.write_journal import UPDATE, authorize, one_row
 from crewhub_loops.ids import new_id
 from crewhub_loops.richtext.markdown_out import doc_to_markdown
 from crewhub_loops.richtext.profiles import IMAGE_SRC_RE, TICKET
@@ -684,6 +686,13 @@ def bubbles(reader: Reader, actor_id: str, *, owner_user_id: str) -> dict[str, A
     return {"pinnedAgentIds": pins}
 
 
+def _store_pins(tx: Tx, user_id: str, pins: list[str]) -> None:
+    with authorize(tx, IDENTITY, one_row("users", UPDATE, user_id, "pinned_bubbles")):
+        tx.execute(
+            "UPDATE users SET pinned_bubbles = ? WHERE principal_id = ?", (dumps(pins), user_id)
+        )
+
+
 def set_bubbles(
     db: Database, pins: list[str], *, actor_id: str, owner_user_id: str
 ) -> dict[str, Any]:
@@ -694,9 +703,7 @@ def set_bubbles(
             raise ApiError("validation_error", "Invalid pins")
         for agent_id in pins:
             _agent(tx, agent_id)
-        tx.execute(
-            "UPDATE users SET pinned_bubbles = ? WHERE principal_id = ?", (dumps(pins), actor_id)
-        )
+        _store_pins(tx, actor_id, pins)
         return bubbles(tx, actor_id, owner_user_id=owner_user_id)
 
 
@@ -710,10 +717,7 @@ def unpin_removed_agent(tx: Tx, name: str) -> None:
         (name,),
     ):
         pins = [pin for pin in json.loads(user["pinned_bubbles"]) if pin != name]
-        tx.execute(
-            "UPDATE users SET pinned_bubbles = ? WHERE principal_id = ?",
-            (dumps(pins), user["principal_id"]),
-        )
+        _store_pins(tx, user["principal_id"], pins)
 
 
 def summary(

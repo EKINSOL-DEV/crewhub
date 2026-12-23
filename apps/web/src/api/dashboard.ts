@@ -7,7 +7,7 @@ import { projectKeys } from "./projects";
 import { useAuthed } from "./session";
 import { usePendingRequests } from "./dm";
 import { useSession } from "../state/session";
-import type { WatchdogResponse, ActivityFeed, ActivitySeenRequest, ActivitySeenResponse, MeResponse, QuickAskRequest, TicketContextResponse, TicketResponse, WaitingResponse } from "./types";
+import type { HealthResponse, WatchdogResponse, ActivityFeed, ActivitySeenRequest, ActivitySeenResponse, MeResponse, QuickAskRequest, TicketContextResponse, TicketResponse, WaitingResponse } from "./types";
 import { activityQuery, type ActivityFilters } from "../components/dashboard/filters";
 
 /* How many open tickets wait on me (CL-134), and for the owner the requests that wait for a click (CL-958): the badge on "Waiting on you" and on the phone's menu button. Same queries as the page. */
@@ -23,6 +23,15 @@ export const useWaiting = () => useQuery({ queryKey: waitingKeys.all, queryFn: (
    invalidated by ticket.stalled / ticket.resumed and polled every 60 s (state/events.tsx). */
 export const useWatchdog = (enabled: boolean) =>
   useQuery({ queryKey: healthKeys.watchdog, queryFn: () => api.get<WatchdogResponse>("/api/watchdog"), enabled: useAuthed() && enabled });
+
+/* The write journal, given to a human admin only: `failed` when a fault switched it off. */
+export const useWriteJournal = (enabled: boolean) =>
+  useQuery({
+    queryKey: healthKeys.writeJournal,
+    queryFn: async () => (await api.get<HealthResponse>("/api/health")).writeJournal ?? null,
+    enabled: useAuthed() && enabled,
+    retry: false,
+  });
 
 /* Last comment and who has been waiting since when, for the tickets shown: one batched call. */
 export function useTicketContext(ids: string[]) {

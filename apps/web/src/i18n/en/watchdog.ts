@@ -42,6 +42,8 @@ const watchdog: Record<string, string> = {
   "watchdog.card.stopped": "The activity check has not run for a while.",
   "watchdog.card.off": "The activity check is switched off.",
   "watchdog.card.error": "The last check failed ({error}).",
+  "watchdog.card.journal": "The record of changes stopped {since} after a fault. Changes are still saved. Restart crewhub to start it again.",
+  "watchdog.card.journalTable": "The record of changes stopped {since} after a fault, at a change of {table}. Changes are still saved. Restart crewhub to start it again.",
   "watchdog.reason.snapshot_missing": "no team report yet",
   "watchdog.reason.snapshot_stale": "the team status check has not reported lately",
   "watchdog.reason.off": "the activity check is off",

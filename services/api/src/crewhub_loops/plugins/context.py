@@ -195,9 +195,11 @@ class OwnTables:
                 " ROLLBACK): nothing more can be written in it"
             )
         with authorized(self._db, self._plugin_id, self._prefix, may_write=True):
+            self._tx.plugin_window = True
             try:
                 yield
             finally:
+                self._tx.plugin_window = False
                 # this statement may have ended it (the window's lock is still held)
                 with suppress(
                     sqlite3.Error

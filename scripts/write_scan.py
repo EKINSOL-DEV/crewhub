@@ -38,8 +38,11 @@ The write journal's own road (`domain/write_journal.py`, `db/connection.py` and 
 `domain/tx.py`) is not a site: the journal names the CALLER of those. Open, named: the scan covers the API
 package only (a plugin's Python and a sibling package are guarded at run time); a generator expression
 counts for the function that holds it; a function defined twice under one name (a conditional `def`) is
-one unit; a write that reaches a governed table only through a foreign-key cascade is not followed (only
-triggers are); `SQL_RECEIVERS` of the first round is gone: any receiver counts.
+one unit; what a trigger or a foreign-key action writes is read from the schema (`check_write_sites.Triggers`);
+`SQL_RECEIVERS` of the first round is gone: any receiver counts.
+
+A name with more than one value is not read, so its unit is UNRESOLVED.
+It reads the text of the code and does not replace a review.
 """
 
 from __future__ import annotations
@@ -48,7 +51,7 @@ import ast
 import os
 import re
 import sqlite3
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -180,6 +183,97 @@ def write_targets(text: str) -> set[tuple[str, str]]:
     return _targets(WRITE_SQL, strip_comments(text)) | _targets(WRITE_SQL, sqlite_words(text))
 
 
+def _plain(text: str) -> str:
+    """The text without comments. A literal and a name that is no word become `?` or, when they can hold a
+    placeholder, `{}`."""
+
+    def word(match: re.Match[str]) -> str:
+        token = match[0]
+        if token.startswith(("--", "/*")):
+            return " "
+        if token[0] not in "'\"[\x60":
+            return token
+        name = token[1:-1]
+        if re.fullmatch(r"\w+", name) and name.upper() not in ("SET", "WHERE"):
+            return f'"{name}"'
+        return "?" if token[0] == "'" and "{}" not in name else "{}"
+
+    return re.sub(r"\s*\.\s*", ".", _SQL_TOKEN.sub(word, text))
+
+
+KINDS = frozenset({"INSERT", "UPDATE", "DELETE"})
+# Beside the three kinds: the write may delete the rows in its way, and so do the writes of its triggers
+# (the conflict rule of the outer statement holds in them too).
+REPLACES = "REPLACE"
+
+
+def write_kinds(text: str, table: str) -> frozenset[str] | None:
+    """What the writes of `table` in this text do: INSERT, UPDATE, DELETE. An upsert is an INSERT and an
+    UPDATE; a REPLACE, also as INSERT OR REPLACE, is all three. None: it cannot be read, so all of them."""
+    plain = _plain(text)
+    found: set[str] = set()
+    for m in WRITE_SQL.finditer(plain):
+        if m[2].lower() != table:
+            continue
+        words = m[0].upper().split()
+        verb = words[0]
+        if verb == "REPLACE" or words[1:3] == ["OR", "REPLACE"]:
+            found |= {"DELETE", REPLACES} if verb == "UPDATE" else {*KINDS, REPLACES}
+        found |= {verb} & KINDS
+        if verb != "INSERT":
+            continue
+        depth, before = 0, ""
+        for token in re.findall(r"\{\}|\w+|\S", plain[m.end() :]):
+            depth += (token == "(") - (token == ")")
+            if token == ";" or depth < 0:
+                break
+            if token == "{}" and depth == 0:
+                return None  # it can hold the DO UPDATE
+            if before == "DO" and token.upper() == "UPDATE":
+                found.add("UPDATE")
+            before = token.upper()
+        if depth and "{}" in plain:
+            return None  # a placeholder holds a parenthesis, and what stands beside it
+    return frozenset(found) or None
+
+
+def set_columns(text: str, table: str) -> frozenset[str] | None:
+    """The columns that the writes of `table` in this text set with an UPDATE or a DO UPDATE. None: it
+    cannot be read. A name on the right of a `=` counts too: rather one column too many."""
+    plain = _plain(text)
+    found: set[str] = set()
+    seen = False
+    for m in WRITE_SQL.finditer(plain):
+        if m[2].lower() != table:
+            continue
+        seen = True
+        verb = m[0].split()[0].upper()
+        depth, inside, sets = 0, False, False
+        for token in re.findall(r"\{\}|\w+|\S", plain[m.end() :]) if verb != "DELETE" else ():
+            depth += (token == "(") - (token == ")")
+            if token == ";" or depth < 0:
+                break
+            if token == "{}" and (inside or (depth == 0 and (verb != "UPDATE" or not sets))):
+                return None
+            if depth == 0 and token.upper() in ("SET", "WHERE"):
+                inside = token.upper() == "SET"
+                sets = sets or inside
+            elif inside and re.match(r"\w", token):
+                found.add(token.lower())
+        if depth and "{}" in plain:
+            return None
+        if verb == "UPDATE" and not sets:
+            return None
+    return frozenset(found) if seen else None
+
+
+def through(closure: dict[str, set[str]], unit: Fn, table: str, call: ast.AST | None = None) -> set[str]:
+    """The governed tables that this unit's writes of `table` (or this one call) reach by triggers and
+    foreign-key actions."""
+    fired = getattr(closure, "fired", None)
+    return fired(table, unit.sets(table, call), unit.does(table, call)) if fired else closure.get(table, set())
+
+
 def _literal_writes(text: str) -> Iterator[tuple[str, str]]:
     """Keep even repeated original reports, then add newly recognized targets."""
     seen = set()
@@ -205,6 +299,8 @@ class Fn:
     parent: Fn | None = None
     writes: set[str] = field(default_factory=set)  # tables (a `temp.` table is not one)
     write_calls: list[tuple[ast.AST, str]] = field(default_factory=list)  # (call, table) of each write
+    columns: list[tuple[ast.AST | None, str, frozenset[str] | None]] = field(default_factory=list)  # call, table, `set_columns`
+    kinds: list[tuple[ast.AST | None, str, frozenset[str] | None]] = field(default_factory=list)  # call, table, `write_kinds`
     main_writes: set[str] = field(default_factory=set)  # tables a statement names as `main.<table>`
     unplaced: set[str] = field(default_factory=set)  # tables only the second net saw: no call to place them
     problems: list[str] = field(default_factory=list)  # why it is UNRESOLVED
@@ -218,6 +314,16 @@ class Fn:
     # Keep resolved schema changes separate from row writes. The frozen-table check
     # also needs to see DDL such as a DROP, rename or temporary trigger.
     ddl: set[str] = field(default_factory=set)
+
+    def sets(self, table: str, call: ast.AST | None = None) -> frozenset[str] | None:
+        """The columns its writes of this table (or this one call) set; None: one cannot be read."""
+        found = [c for at, t, c in self.columns if t == table and call in (None, at)]
+        return None if not found or None in found else frozenset().union(*(c for c in found if c))
+
+    def does(self, table: str, call: ast.AST | None = None) -> frozenset[str] | None:
+        """The kinds of its writes of this table (or of this one call); None: one cannot be read."""
+        found = [k for at, t, k in self.kinds if t == table and call in (None, at)]
+        return None if not found or None in found else frozenset().union(*(k for k in found if k))
 
     @property
     def ident(self) -> str:
@@ -293,6 +399,21 @@ def _name_of(func: ast.AST) -> str:
     return func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
 
 
+def _names_bound(node: ast.AST) -> list[str]:
+    """Every name this node gives a value: `=`, `+=`, a loop, a `with`, a `case`, `global`, `nonlocal`, an
+    import, a `def`, a class."""
+    if isinstance(node, ast.Import | ast.ImportFrom):
+        return [a.asname or a.name.partition(".")[0] for a in node.names]
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+        return [node.name]
+    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store | ast.Del):
+        return [node.id]
+    if isinstance(node, ast.Global | ast.Nonlocal):
+        return node.names
+    name = getattr(node, "rest", None) if isinstance(node, ast.MatchMapping) else getattr(node, "name", None)
+    return [name] if isinstance(node, ast.MatchAs | ast.MatchStar | ast.MatchMapping | ast.ExceptHandler) and name else []
+
+
 def _constants(body: list[ast.stmt]) -> dict[str, ast.AST]:
     out: dict[str, ast.AST] = {}
     for stmt in body:
@@ -301,7 +422,11 @@ def _constants(body: list[ast.stmt]) -> dict[str, ast.AST]:
                 out[stmt.targets[0].id] = stmt.value
         elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value:
             out[stmt.target.id] = stmt.value
-    return out
+    # A name that gets a value twice has no one text: it is not read, so its unit is UNRESOLVED.
+    frame = ast.Module(body, [])
+    times = Counter(name for node in own(frame) for name in _names_bound(node))
+    changed = {name for node in ast.walk(frame) if isinstance(node, ast.Global) for name in node.names}
+    return {k: v for k, v in out.items() if times[k] == 1 and k not in changed}
 
 
 class Scanner:
@@ -370,6 +495,10 @@ class Scanner:
 
         for node in own(tree):  # the module's own frame: a function's import binds in that function only
             read(node, imports, ambiguous)
+        # An imported name that also gets a value here, or by `global`, is not followed to its import.
+        given = [n for n in own(tree) if not isinstance(n, ast.Import | ast.ImportFrom)]
+        given += [n for n in ast.walk(tree) if isinstance(n, ast.Global)]
+        ambiguous |= {name for node in given for name in _names_bound(node)} & imports.keys()
         local: dict[int, dict[str, tuple[str, str | None]]] = {}
         for fn in ast.walk(tree):
             if isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
@@ -543,7 +672,14 @@ class Scanner:
         for root in unit.nodes:
             body = getattr(root, "body", [])
             direct = {id(s) for s in body if isinstance(s, ast.stmt)} if isinstance(body, list) else set()
+            for inner in ast.walk(root):  # a function inside it changes the name
+                if isinstance(inner, ast.Nonlocal):
+                    for n in inner.names:
+                        out[n].append(("opaque", opaque, True))
             for node in own(root):
+                if isinstance(node, ast.MatchAs | ast.MatchStar | ast.MatchMapping):
+                    for n in _names_bound(node):
+                        out[n].append(("opaque", opaque, True))
                 if isinstance(node, ast.Assign):
                     for t in node.targets:
                         if isinstance(t, ast.Name):
@@ -592,6 +728,11 @@ class Scanner:
                         if item.optional_vars is not None:
                             for n in names_of(item.optional_vars):
                                 out[n].append(("opaque", opaque, True))
+        again = (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+        for root in unit.nodes:  # a name with a value that an import or a `def` replaces
+            for n in (n for node in own(root) if isinstance(node, again) for n in _names_bound(node)):
+                if n in out:
+                    out[n].append(("opaque", opaque, True))
         self._local_cache[key] = out
         return out
 
@@ -687,7 +828,7 @@ class Scanner:
             left = self._text(unit, node.left, depth + 1)
             if left is None:
                 return None
-            return [re.sub(r"%(?:\([^)]*\))?[-+ #0-9.]*[sdrifx]", "{}", x) for x in left]
+            return [re.sub(r"%(?:\([^)]*\))?[-+ #0-9.*]*[a-zA-Z]", "{}", x) for x in left]
         if isinstance(node, ast.IfExp):
             a = self._text(unit, node.body, depth + 1)
             b = self._text(unit, node.orelse, depth + 1)
@@ -780,7 +921,7 @@ class Scanner:
             return None
         base, module = node.value.id, unit.module
         if base in ("self", "cls") and unit.cls:
-            if self._instance_assigned(module, unit.cls, node.attr):
+            if self._instance_assigned(module, unit.cls, node.attr) or self._overridden(unit.cls, node.attr):
                 return None
             return self.class_consts.get((module, unit.cls), {}).get(node.attr)
         if (module, base) in self.class_consts:
@@ -791,6 +932,18 @@ class Scanner:
         if sub is not None:
             return self.consts.get(f"{sub}.py", {}).get(node.attr)
         return None
+
+    def _overridden(self, cls: str, attr: str) -> bool:
+        """A class below this one, however far, gives `attr` its own value: `self.attr` can be that."""
+        names, grown = {cls.rsplit(".", 1)[-1]}, True
+        classes = [n for t in self.trees.values() for n in ast.walk(t) if isinstance(n, ast.ClassDef)]
+        below: list[ast.ClassDef] = []
+        while grown:
+            more = [c for c in classes if c not in below and any(_name_of(b) in names for b in c.bases)]
+            below += more
+            names |= {c.name for c in more}
+            grown = bool(more)
+        return any(attr in _names_bound(n) for c in below for n in own(c))
 
     def _instance_assigned(self, module: str, cls: str, attr: str) -> bool:
         """The class sets `<anything>.attr` anywhere in its body (an `__init__`, a method): then the class
@@ -1174,6 +1327,8 @@ class Scanner:
                 elif table not in NOT_TABLES and schema != "temp":
                     unit.writes.add(table)
                     unit.write_calls.append((call, table))
+                    unit.columns.append((call, table, set_columns(raw, table)))
+                    unit.kinds.append((call, table, write_kinds(raw, table)))
                     if schema == "main":
                         unit.main_writes.add(table)
 
@@ -1191,14 +1346,21 @@ class Scanner:
                 if inner == outer:
                     break
                 outer = inner
-            if not re.search(r"\b(?:SELECT|INSERT|UPDATE|DELETE|REPLACE|VALUES)\b", outer, re.I):
+            last = re.search(r"\b(?:SELECT|INSERT|UPDATE|DELETE|REPLACE|VALUES)\b", outer, re.I)
+            # a placeholder that can hold the verb: before the final statement, or across a parenthesis
+            if not last or "{}" in outer[: last.start()] or ("{}" in outer and re.search(r"[()]", outer)):
                 self._fail(unit, call, "a WITH whose final statement cannot be read")
                 return
             if not matches and re.search(r"\b(?:INSERT|REPLACE|UPDATE|DELETE)\b", outer, re.I):
                 self._fail(unit, call, "a WITH whose write cannot be read")
                 return
         if verb in WRITE_VERBS or (verb == "WITH" and matches):
-            if not matches:
+            # The verb of the statement itself needs a table: not one from a value or from a DO UPDATE, and
+            # not the word after a placeholder (`UPDATE OR {} t`, `DELETE FROM main {} t`).
+            own_write = WRITE_SQL.match(text if verb != "WITH" else outer[last.start() :])
+            if (own_write is None and (verb != "WITH" or last[0].upper() in WRITE_VERBS)) or (
+                own_write and own_write.group(2).lower() in NOT_TABLES | {"main", "temp"}
+            ):
                 self._fail(unit, call, "a write whose table cannot be read")
             for m in matches:
                 schema, table = (m.group(1) or "").lower(), m.group(2).lower()
@@ -1209,6 +1371,8 @@ class Scanner:
                 else:
                     unit.writes.add(table)
                     unit.write_calls.append((call, table))
+                    unit.columns.append((call, table, set_columns(text, table)))
+                    unit.kinds.append((call, table, write_kinds(text, table)))
                     if schema == "main":
                         unit.main_writes.add(table)
         elif verb in READ_VERBS or verb in TX_VERBS or verb in OTHER_VERBS:
@@ -1403,6 +1567,9 @@ class Scanner:
                 for schema, table in _literal_writes(node.value):
                     if table != "{}" and table not in NOT_TABLES and schema != "temp":
                         unit.writes.add(table)
+                        run = self._placed(unit, node) and table in {t for _, t in unit.write_calls}
+                        unit.columns.append((None, table, set_columns(node.value, table) if run else None))
+                        unit.kinds.append((None, table, write_kinds(node.value, table) if run else None))
                         if not self._placed(unit, node):
                             unit.unplaced.add(table)
                             if unit.ident not in NAMED_TEXTS:

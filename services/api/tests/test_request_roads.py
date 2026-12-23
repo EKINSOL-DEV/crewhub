@@ -4,6 +4,8 @@ Read from the source, so a new place shows up by itself."""
 
 import ast
 import re
+import textwrap
+from collections.abc import Iterator
 from pathlib import Path
 
 import crewhub_loops
@@ -23,6 +25,12 @@ WRITES: list[tuple[str, set[str]]] = [
     (r"UPDATE projects SET (?:(?! WHERE ).)*?(?:\barchived_at\b|\{\})", {"project_switched"}),
     (r"UPDATE users SET (?:(?! WHERE ).)*?(?:\bdisabled\b|\brole\b|\{\})", {"account_switched"}),
 ]
+# a function that is the write itself: whoever CALLS it has to end the requests
+WRITERS = {
+    "set_disabled_in_tx": {"agent_switched"},
+    "_change_account": {"account_switched"},
+    "_make_lead": {"lead_changed"},
+}
 # where there is nothing to end, and why; a line that is not needed any more is refused
 NOT_NEEDED = {
     "domain/agents.py:_delete_agent_rows": "remove_agent_in_tx calls it, and ends them",
@@ -34,6 +42,24 @@ NOT_NEEDED = {
 }
 
 
+SQL = re.compile(r"INSERT|REPLACE|UPDATE|DELETE")
+MAYBE = (
+    "agent_rights",
+    "agent_projects",
+    "project_features",
+    *(
+        f"{v} {t}"
+        for v in ("INTO", "UPDATE", "DELETE FROM")
+        for t in ("agents", "projects", "users")
+    ),
+    *WRITERS,
+)
+
+
+def _maybe(source: str) -> bool:
+    return any(part in source for part in MAYBE)
+
+
 def _text(node: ast.AST) -> str:
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
@@ -42,14 +68,26 @@ def _text(node: ast.AST) -> str:
     return ""
 
 
+def _functions(source: str) -> Iterator[ast.AST]:
+    """The functions and methods that may hold such a write. Only these are parsed: it is fast."""
+    if not _maybe(source):
+        return
+    for block in re.split(r"^(?=(?:async )?def |class |@)", source, flags=re.M):
+        parts = re.split(r"^(?=    (?:async )?def )", block, flags=re.M)
+        for part in parts if block.startswith("class ") else [block]:
+            if _maybe(part) and re.match(r" *(?:async )?def ", part):
+                yield ast.parse(textwrap.dedent(part)).body[0]
+
+
 def _roads(source: str) -> dict[str, set[str]]:
-    """Per function that writes such a row: the endings of which it must call one, and does not."""
+    """Per function that writes such a row, or calls a writer: the endings of which it must call
+    one, and does not."""
     found: dict[str, set[str]] = {}
-    for function in ast.walk(ast.parse(source)):
-        if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
-            continue
+    for function in _functions(source):
+        assert isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef)
         nodes = list(ast.walk(function))
-        said = [" ".join(_text(n).split()) for n in nodes]
+        texts = {text for n in nodes if (text := _text(n))}
+        said = [" ".join(t.split()) for t in texts if t == "project_features" or SQL.search(t)]
         called = {
             n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", "")
             for n in nodes
@@ -57,23 +95,25 @@ def _roads(source: str) -> dict[str, set[str]]:
         }
         if "cas_write" in called and "project_features" in said:
             said.append("UPDATE project_features")
-        for pattern, endings in WRITES:
-            if any(re.search(pattern, text) for text in said) and not endings & called:
+        needed = [e for pattern, e in WRITES if any(re.search(pattern, text) for text in said)]
+        needed += [endings for name, endings in WRITERS.items() if name in called]
+        for endings in needed:
+            if not endings & called:
                 found.setdefault(function.name, set()).update(endings)
     return found
 
 
 def test_every_place_that_changes_access_ends_the_open_requests_about_it() -> None:
-    tables = re.compile(
-        r"agent_rights|agent_projects|project_features|(?:INTO|UPDATE|FROM) (?:agents|projects|users)\b"
-    )
-    missing = {}
+    missing: dict[str, list[str]] = {}
+    writers = {}
     for path in SRC.rglob("*.py"):
-        source = path.read_text()
-        if re.search(r"INSERT|UPDATE|DELETE|cas_write\(", source) and tables.search(source):
-            for name, endings in _roads(source).items():
+        for name, endings in _roads(path.read_text()).items():
+            if endings == WRITERS.get(name):
+                writers[name] = endings
+            else:
                 missing[f"{path.relative_to(SRC).as_posix()}:{name}"] = sorted(endings)
     assert missing.keys() == NOT_NEEDED.keys(), missing
+    assert writers == WRITERS  # each still is the write itself
 
 
 def test_a_new_place_is_found() -> None:
@@ -84,4 +124,6 @@ def test_a_new_place_is_found() -> None:
         'f"UPDATE users SET {parts} WHERE principal_id = ?"',
     ):
         assert _roads(f"def road(tx):\n    tx.execute({statement})"), statement
+    for writer in WRITERS:
+        assert _roads(f"class Store:\n    def road(self):\n        {writer}(tx, 'x', True)"), writer
     assert not _roads('def look(tx):\n    tx.execute("SELECT 1 FROM agent_rights")')

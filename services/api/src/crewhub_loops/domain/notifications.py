@@ -20,7 +20,8 @@ from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.coordinator import coordinator_id
 from crewhub_loops.domain.lanes import is_coordinators_lane
 from crewhub_loops.domain.routing import comment_mention_handles, extract_mention_handles
-from crewhub_loops.domain.tx import Tx
+from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import UPDATE, authorize, one_row
 from crewhub_loops.timeutil import parse_iso, to_iso, utcnow
 
 _UNSET: Any = object()
@@ -87,6 +88,16 @@ def _valid_dnd(value: str) -> str:
     return to_iso(instant)
 
 
+def _store_types(tx: Tx, user_id: str, types: str) -> None:
+    with authorize(tx, (), one_row("users", UPDATE, user_id, "notify_prefs"), own_state=True):
+        tx.execute("UPDATE users SET notify_prefs = ? WHERE principal_id = ?", (types, user_id))
+
+
+def _store_dnd(tx: Tx, user_id: str, until: str | None) -> None:
+    with authorize(tx, (), one_row("users", UPDATE, user_id, "dnd_until"), own_state=True):
+        tx.execute("UPDATE users SET dnd_until = ? WHERE principal_id = ?", (until, user_id))
+
+
 def update_prefs(
     db: Database,
     user_id: str,
@@ -98,8 +109,8 @@ def update_prefs(
     normalized: str | None = None
     if dnd_until is not _UNSET and dnd_until is not None:
         normalized = _valid_dnd(dnd_until)
-    with db.write() as conn:
-        row = _read_row(Tx(conn), user_id)  # (the write's own connection, read as a `Reader`)
+    with write_tx(db) as tx:
+        row = _read_row(tx, user_id)
         if row is None:
             raise ApiError("not_found", "User not found")
         if types:
@@ -108,14 +119,9 @@ def update_prefs(
             except ValueError:
                 stored = {}
             stored = {**(stored if isinstance(stored, dict) else {}), **types}
-            conn.execute(
-                "UPDATE users SET notify_prefs = ? WHERE principal_id = ?",
-                (json.dumps(stored, separators=(",", ":")), user_id),
-            )
+            _store_types(tx, user_id, json.dumps(stored, separators=(",", ":")))
         if dnd_until is not _UNSET:
-            conn.execute(
-                "UPDATE users SET dnd_until = ? WHERE principal_id = ?", (normalized, user_id)
-            )
+            _store_dnd(tx, user_id, normalized)
     return get_prefs(db, user_id)
 
 

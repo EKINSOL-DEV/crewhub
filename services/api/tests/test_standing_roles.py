@@ -19,6 +19,7 @@ from crewhub_loops.domain import project_access as access
 from crewhub_loops.domain.held_roles import held_roles
 from crewhub_loops.domain.project_access_preview import Project, mapped_grants
 from crewhub_loops.domain.project_access_standing import stored_snapshot
+from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.seed import config_loader
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import iso_after
@@ -145,17 +146,17 @@ class World:
 
     def settings_file(self) -> None:
         """The start of the server with a settings file that names two agents and a person."""
-        with self.db.write() as conn:
+        with write_tx(self.db) as tx:
             for name in ("filed", "router-1"):
                 config_loader.insert_agent(
-                    conn,
+                    tx,
                     config_loader.AgentSeed(
                         name=name, session="s", role="router" if name == "router-1" else "lead"
                     ),
                     "t",
                 )
             config_loader.insert_users(
-                conn,
+                tx,
                 [config_loader.UserSeed(id="kim", display_name="Kim", role="member")],
                 "t",
             )

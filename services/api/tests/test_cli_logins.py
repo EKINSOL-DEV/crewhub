@@ -168,6 +168,15 @@ def test_the_code_contract_burns_after_five_wrong_tries_and_answers_one_sentence
         assert nosession.value.status == 403
 
 
+def test_a_request_goes_on_when_the_last_use_of_a_login_cannot_be_written() -> None:
+    class Full:
+        def write(self) -> None:
+            raise sqlite3.OperationalError("database or disk is full")
+
+    service = cl.CliLogins(Full())  # type: ignore[arg-type]
+    service.touch(cl.LoginIdentity("lg_1", OWNER, SESSION, "laptop", "fp", "9999", None))
+
+
 def test_nothing_renews_a_login_and_it_ends_with_its_session_or_its_owner(app: FastAPI) -> None:
     with served(app):
         db = app.state.chl.db

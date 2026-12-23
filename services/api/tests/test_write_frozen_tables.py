@@ -155,7 +155,10 @@ def test_foreign_keys_cannot_write_the_child(fresh: sqlite3.Connection, action: 
         "DROP TABLE import_ledger; CREATE TABLE import_ledger (source_key TEXT PRIMARY KEY,"
         f" ticket_id TEXT REFERENCES tickets(id) {action}, checksum TEXT, imported_at TEXT);"
     )
-    assert problems(fresh) == ["import_ledger: mutating foreign key from tickets"]
+    assert set(problems(fresh)) == {
+        "import_ledger: mutating foreign key from tickets",
+        "import_ledger: trigger write from tickets",  # the chain follows a reference too
+    }
 
 
 @pytest.mark.parametrize(

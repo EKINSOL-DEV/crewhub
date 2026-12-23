@@ -15,8 +15,13 @@ an asserted expression: every request goes into a variable first and an assert r
 
 from datetime import UTC, datetime
 
+import pytest
+
 from door_checks import credential_classes, denied, error_code
+from full_schema import full_schema  # noqa: F401  (a fixture)
 from owner_id import OWNER_ID
+
+pytestmark = pytest.mark.usefixtures("full_schema")  # a 400 answer asks for the schema
 
 WORLD = "http://127.0.0.1:8777"  # CrewHub World's own origin (CL-494): it may read a person's chat, and write nothing
 

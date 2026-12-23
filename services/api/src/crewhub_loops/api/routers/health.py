@@ -21,9 +21,10 @@ from crewhub_loops.contracts.auth import (
     LaneWakesHealth,
     LaneWatchHealth,
     WatchdogHealth,
+    WriteJournalHealth,
 )
 from crewhub_loops.contracts.common import PrincipalRef
-from crewhub_loops.domain import features, lane_health
+from crewhub_loops.domain import features, lane_health, write_journal
 from crewhub_loops.domain.agent_access import is_owner
 from crewhub_loops.domain.deliveries import LEAD_AGENT_SQL
 from crewhub_loops.domain.lanes import nudge_lanes, nudge_leads
@@ -172,6 +173,11 @@ def health(request: Request, state: Annotated[AppState, Depends(get_state)]) -> 
             )
         ),
     ).dump()
+    if principal is not None and principal.is_human and principal.is_admin:
+        journal = WriteJournalHealth.model_validate(write_journal.status())
+        body["writeJournal"] = journal.dump()
+    else:
+        body.pop("writeJournal", None)
     if wakes is None:  # not given: the key is left out, so everybody else's body is unchanged
         body.pop("laneWakes", None)
     # CL-536 slice 1: which release and install answer. ADDED only when the service profile sets

@@ -40,9 +40,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
+from weakref import WeakSet
 
 from crewhub_loops.auth import permission_catalogue
 from crewhub_loops.auth.write_catalogue import GOVERNED, Governed
+from crewhub_loops.timeutil import now_iso
 
 if TYPE_CHECKING:
     from crewhub_loops.domain.tx import Tx
@@ -79,13 +81,32 @@ def seen_issuers() -> list[str]:
 
 
 _counts: Counter[tuple[str, str, str]] = Counter()  # (table, operation, "covered" | "uncovered")
-_dead: list[bool] = []  # a failure switched the journal off for this process
+
+
+@dataclass(frozen=True)
+class Failure:
+    """When the journal went off by a failure, and the table of the change it broke, if one."""
+
+    since: str
+    table: str | None
+
+
+_dead: list[Failure] = []  # a failure switched the journal off for this process; the first counts
 _off_logged: list[bool] = []  # the off line is said once per process
 
 
 def enabled() -> bool:
     """The host's switch: anything but `off` (any case) leaves the journal on, until a failure."""
     return not _dead and os.environ.get(ENV, "on").strip().lower() != "off"
+
+
+def status() -> dict[str, str | None]:
+    """For an admin's health answer: on, off by the setting, or failed (since when, which table)."""
+    with _lock:
+        failure = _dead[0] if _dead else None
+    if failure is not None:
+        return {"state": "failed", "since": failure.since, "table": failure.table}
+    return {"state": "on" if enabled() else "off", "since": None, "table": None}
 
 
 # connection id -> (rows the journal's own statements changed, the connection's total_changes after
@@ -223,46 +244,129 @@ def _let_through(exc: BaseException) -> None:
         raise exc
 
 
-def _say(message: str, *args: object) -> None:
+def _say(message: str, *args: object, loud: bool = False) -> None:
     """A log line that can never raise (a failing handler must not reach a user write)."""
     try:
-        log.warning(message, *args)
+        (log.error if loud else log.warning)(message, *args)
     except BaseException as exc:  # noqa: BLE001, S110 - a broken handler is not the write's problem
         _let_through(exc)
         pass
 
 
+def _triggers(conn: sqlite3.Connection) -> list[str]:
+    """The journal's triggers that this connection has now."""
+    found = conn.execute(
+        "SELECT name FROM temp.sqlite_master WHERE type = 'trigger' AND name LIKE 'wj_%'"
+    )
+    return [str(name) for (name,) in found.fetchall()]
+
+
 def _drop(conn: sqlite3.Connection) -> None:
     """Remove this connection's journal triggers, so a half-working journal cannot fail a write."""
     try:
-        for (name,) in conn.execute(
-            "SELECT name FROM temp.sqlite_master WHERE type = 'trigger' AND name LIKE 'wj_%'"
-        ).fetchall():
+        for name in _triggers(conn):
             conn.execute(f"DROP TRIGGER IF EXISTS temp.{name}")
     except BaseException as exc:  # noqa: BLE001, S110 - best effort; the state flag stays 0 either way
         _let_through(exc)
         pass
 
 
-def _fail(tx: Tx, what: str) -> None:
-    """Disable the journal once. Cleanup must leave the write transaction intact."""
-    conn = tx.conn
-    with _lock:
-        first = not _dead
-        _dead.append(True)
+def _clear(conn: sqlite3.Connection) -> None:
+    """Remove the whole journal of this connection: a later install starts from nothing."""
     _drop(conn)
-    for name in ("write_journal", "write_scope_open"):  # a later install starts from nothing
+    for name in ("write_journal", "write_scope_open"):
         try:
             conn.execute(f"DROP TABLE IF EXISTS temp.{name}")
         except BaseException as exc:  # noqa: BLE001, S110 - best effort, as `_drop`
             _let_through(exc)
+
+
+def _fail(tx: Tx, what: str, table: str | None = None) -> None:
+    """Disable the journal once. Cleanup must leave the write transaction intact. `table`: the
+    journal made a change of it fail."""
+    conn = tx.conn
+    with _lock:
+        first = not _dead
+        if first:
+            _dead.append(Failure(now_iso(), table))
+    _clear(conn)
     _active.discard(id(conn))
     if strict_on():
         _off_log(tx).append(f"failed ({what})")
-    if first:
+    if first and table is not None:
+        _say(
+            "write journal: it failed at a change of %s and is switched off for this process;"
+            " the change was made without it",
+            table,
+            loud=True,
+        )
+    elif first:
         _say("write journal: switched off for this process (%s)", what)
     if not conn.in_transaction:
         raise sqlite3.OperationalError("Write transaction ended during journal cleanup")
+
+
+# A statement that can fire a trigger, and its table. `OR FAIL` keeps the rows it made before the
+# error, so it is never run twice.
+_WRITE = re.compile(
+    r"\s*(?:WITH\b.*?\b)?(?:INSERT|REPLACE|UPDATE|DELETE)\b(?!\s+OR\s+FAIL\b)"
+    r"(?:\s+OR\s+\w+)?(?:\s+(?:INTO|FROM))?\s+(?:main\.)?[\"`\[]?(\w+)",
+    re.I | re.S,
+)
+_ITS_OWN = re.compile(r"write.journal|write_scope_open")  # in the text of a constraint error
+
+
+def may_be_the_cause(tx: Tx, sql: str, error: sqlite3.Error) -> bool:
+    """Whether a statement that failed may have failed because of the journal: a write, on a
+    connection that has the journal's triggers (also one that was left behind after the journal
+    went off), with an error that stays the same when nothing changed. Busy, locked, interrupted
+    and a disk fault come and go, so they never count. A constraint counts only when it is one of
+    the journal's own tables. A plugin's statement never counts: it cannot reach these triggers."""
+    conn = tx.conn
+    code = getattr(error, "sqlite_errorcode", None)
+    if code is None or not conn.in_transaction or tx.plugin_window or not _WRITE.match(sql):
+        return False
+    kind = code & 0xFF
+    if kind == sqlite3.SQLITE_CONSTRAINT:
+        if _ITS_OWN.search(str(error)) is None:
+            return False
+    elif kind not in (sqlite3.SQLITE_ERROR, sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_SCHEMA):
+        return False
+    try:
+        return bool(_triggers(conn))
+    except sqlite3.Error:
+        return False
+
+
+@contextmanager
+def set_aside(tx: Tx, sql: str, error: sqlite3.Error) -> Iterator[None]:
+    """The body runs the failed statement once more, without the journal's triggers. It works: the
+    journal was the cause, the change stays and the journal goes off. It fails again: the triggers
+    come back and the statement's own error goes out, as without a journal. Going back over the
+    savepoint ends a read that is still open on this connection; that takes a statement that is
+    wrong in itself, since a real constraint error never comes here."""
+    conn = tx.conn
+    try:
+        conn.execute("SAVEPOINT wj_aside")
+        try:
+            for name in _triggers(conn):
+                conn.execute(f"DROP TRIGGER IF EXISTS temp.{name}")
+            try:
+                yield
+            except sqlite3.Error as own:
+                error = own
+                raise
+        except sqlite3.Error:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK TO wj_aside")
+                conn.execute("RELEASE wj_aside")
+            raise
+        conn.execute("RELEASE wj_aside")
+    except sqlite3.Error:
+        raise error from None
+    tx.write_journal_on = False
+    found = _WRITE.match(sql)
+    _fail(tx, "statement", "" if found is None else found.group(1))
 
 
 @dataclass(frozen=True)
@@ -293,6 +397,17 @@ class Entry:
             and bool(self.required_actions)
             and all(a in scope.actions for a in self.required_actions)
         )
+
+
+def one_row(
+    table: str, operation: str, object_id: str, *columns: str, key: str | None = None
+) -> tuple[Entry]:
+    """The short form of a footprint: ONE named row, and for an update exactly the column groups it
+    may change. What the long form can leave open (any object, every column of an update) this one
+    refuses."""
+    if not object_id or bool(columns) != (operation == UPDATE):
+        raise ValueError(f"write journal: {operation} of {table} does not name its row or columns")
+    return (Entry(table, operation, object_id, key, frozenset(columns) or None),)
 
 
 @dataclass(frozen=True)
@@ -406,6 +521,8 @@ def begin(tx: Tx) -> None:
             if not _dead and not _off_logged:  # how an operator sees it is off: one line
                 _off_logged.append(True)
                 _say("write journal: switched off by %s=off", ENV)
+            if _dead and _triggers(tx.conn):  # a rollback brought them back, or another connection
+                _clear(tx.conn)
             return
         conn = tx.conn
         try:  # one statement: the tables are there, and whether an earlier transaction left rows
@@ -540,7 +657,7 @@ def observe(tx: Tx) -> None:
             for table, op, obj, key, cols, val, scope_id, seq in rows:
                 covered = _covered(scopes.get(scope_id), table, op, obj, key, cols, val)
                 site = _issuer_of(tx, seq) if strict else ""
-                if strict and tx.db_id not in _sandboxed:
+                if strict and not _in_sandbox(tx):
                     issuer = site.partition(" > ")[2]  # `opener > issuer`; "" or unattributed: none
                     if "::" in issuer:
                         _seen_issuers.add(issuer)
@@ -574,14 +691,20 @@ def observe(tx: Tx) -> None:
 # A test that makes SYNTHETIC records on purpose (a statement no range covers, a journal it breaks)
 # gives its own database instance a sandbox: only that database's records go to the sandbox logs
 # the test reads. Every other database, a background write included, reaches the session judge.
-_sandboxed: set[int] = set()
+# The database itself, held weakly, and never its address: a new database can get that one, and its
+# real uncovered writes would then go to the sandbox, where nobody hears of them.
+_sandboxed: WeakSet[object] = WeakSet()
 _sandbox_log: list[tuple[str, str, str | None, str]] = []
 _sandbox_off: list[str] = []
 
 
 def sandbox(db: object) -> None:
     """Tests: this database instance's strict records go to the sandbox logs (`sandbox_take`)."""
-    _sandboxed.add(id(db))
+    _sandboxed.add(db)
+
+
+def _in_sandbox(tx: Tx) -> bool:
+    return tx.strict_db is not None and tx.strict_db in _sandboxed
 
 
 def sandbox_clear() -> None:
@@ -599,11 +722,11 @@ def sandbox_take() -> tuple[list[tuple[str, str, str | None, str]], list[str]]:
 
 
 def _row_log(tx: Tx) -> list[tuple[str, str, str | None, str]]:
-    return _sandbox_log if tx.db_id in _sandboxed else _strict_log
+    return _sandbox_log if _in_sandbox(tx) else _strict_log
 
 
 def _off_log(tx: Tx) -> list[str]:
-    return _sandbox_off if tx.db_id in _sandboxed else _strict_off
+    return _sandbox_off if _in_sandbox(tx) else _strict_off
 
 
 _strict_forced: list[bool] = []  # set by the test session for this process only

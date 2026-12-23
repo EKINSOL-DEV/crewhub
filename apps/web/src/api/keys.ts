@@ -166,6 +166,7 @@ export const featureStateKeys = {
 export const healthKeys = {
   watchdog: ["watchdog"] as const,
   laneWakes: ["health", "lane-wakes"] as const,
+  writeJournal: ["health", "write-journal"] as const,
 };
 export const automationKeys = {
   schema: ["automations", "schema"] as const,

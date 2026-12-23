@@ -138,5 +138,12 @@ keeps the environment it was created with, so in practice it takes effect at the
 what it did before the journal existed. Nothing is removed from the database, so switching it back on needs nothing but a restart.
 
 **How to see that it is off.** The first write after the start logs one line: `write journal: switched off by CHL_WRITE_JOURNAL=off`.
+**When the journal itself fails** it switches itself off until the next start, and the write goes on. When its own step made a statement fail, that
+statement runs once more without the journal. So a broken journal never stops somebody from revoking a key or switching an agent off. A real error (a
+key that exists already, a wrong column) stays that error, and the journal stays on. The log says so once, at level ERROR when it broke a change:
+`write journal: it failed at a change of agent_keys and is switched off for this process; the change was made without it`.
+**Where an admin sees it.** `GET /api/health` gives a signed-in human admin `writeJournal`: `state` (`on`, `off` by the setting, `failed`), `since` and
+`table`. The dashboard shows one line when it is `failed`. It never makes `ok` false.
+
 When it is on, the first write that no scope covers logs one line per table, per process: the table, the operation and a row count, never a
 value or a name.

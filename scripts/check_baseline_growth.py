@@ -5,7 +5,8 @@
 authorized scope), `scripts/write-pending-baseline.txt` (writers not yet inventoried) and
 `scripts/write-journal-off-tests.txt` (tests that switch the journal off on purpose),
 `scripts/write-not-exercised-baseline.txt` (governed write sites no test run reaches, CL-853 B2b) and
-`scripts/write-generic-executors.txt` (the pinned list of functions that run text that is data) are
+`scripts/write-generic-executors.txt` (the pinned list of functions that run text that is data) and
+`scripts/write-table-words.txt` (one word per table the write journal does not govern yet) are
 safety nets a slice only ever removes lines from. A line ADDED against the merge base of origin/develop and
 HEAD fails this check, whatever its reason says, and there is no trailer or marker a PR can add to
 get around it: the PR that adds a line is the PR that would write the exception.
@@ -43,6 +44,7 @@ FILES = (
     "scripts/write-pending-writers.txt",
     "scripts/write-other-databases.txt",
     "scripts/write-scoped-writers.txt",
+    "scripts/write-table-words.txt",
     "scripts/migrations-not-additive.txt",  # the merge tool reads FILES as string literals: the same text as MIGRATION_EXCEPTIONS
 )
 WORD_ENV = "CHL_BASELINE_ADDITIONS_WORDED_FILE"

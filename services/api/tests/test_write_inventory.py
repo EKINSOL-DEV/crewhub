@@ -37,7 +37,7 @@ def test_the_scoped_list_parses_and_a_caller_form_names_a_module_level_function(
     lines = wr.read_lines(SCOPED_FILE)
     entries, problems = wr.parse_scoped(lines)
     assert problems == []
-    assert len(entries) == len(lines) == 22
+    assert len(entries) == len(lines) == 52
     for e in entries.values():
         if (
             e.caller != wr.NONE
@@ -280,12 +280,12 @@ def test_a_local_binding_cannot_hide_a_write_behind_a_module_helper() -> None:
     ]
 
 
-def test_an_insert_trigger_cannot_hide_a_new_or_removed_direct_label_write() -> None:
-    # The helper only updates tickets. The closure still counts the INSERT trigger.
+def test_a_trigger_cannot_hide_a_new_or_removed_direct_label_write() -> None:
+    # The helper only updates tickets.
     triggers = """
         CREATE TABLE tickets(a);
         CREATE TABLE ticket_labels(a);
-        CREATE TRIGGER label AFTER INSERT ON tickets BEGIN INSERT INTO ticket_labels VALUES(1); END;
+        CREATE TRIGGER label AFTER UPDATE ON tickets BEGIN INSERT INTO ticket_labels VALUES(1); END;
     """
     both = {**ACTIONS, "edit": frozenset({"tickets", "ticket_labels"})}
     label = HELPER + '    tx.execute("INSERT INTO ticket_labels VALUES(1)")\n'
@@ -297,6 +297,8 @@ def test_an_insert_trigger_cannot_hide_a_new_or_removed_direct_label_write() -> 
     assert _actions(triggers=triggers, declared=both, direct=both) == [
         "edit: stale direct effect ticket_labels"
     ]
+    only_new = triggers.replace("AFTER UPDATE", "AFTER INSERT")  # an update never sets it off
+    assert _actions(triggers=only_new, declared=both) == ["edit: stale effect ticket_labels"]
 
 
 def test_system_actions_include_a_trigger_chain_and_cycle_from_an_ungoverned_tx_write() -> None:

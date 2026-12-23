@@ -16,11 +16,13 @@ from typing import Any
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import audit, delegations
 from crewhub_loops.domain.agent_access import require_owner
 from crewhub_loops.domain.common import Reader
-from crewhub_loops.domain.tx import write_tx
+from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import UPDATE, authorize, one_row
 from crewhub_loops.ids import OWNER_UNSET
 from crewhub_loops.seed import config_loader as seed
 from crewhub_loops.settings import LEAD_NAME_PATTERN, LEAD_SESSION_PATTERN
@@ -31,6 +33,15 @@ def lead_pending(reader: Reader) -> bool:
     """A fresh database that waits for its lead to be named."""
     row = reader.query_one("SELECT value FROM meta WHERE key = ?", (seed.LEAD_PENDING_KEY,))
     return row is not None and str(row["value"]) == "1"
+
+
+def _follow_lead(tx: Tx, agent: str, placeholder: str, session: str) -> int:
+    with authorize(tx, IDENTITY, one_row("agents", UPDATE, agent, "herdr_session")):
+        done = tx.execute(
+            "UPDATE agents SET herdr_session = ? WHERE herdr_session = ? AND principal_id = ?",
+            (session, placeholder, agent),
+        )
+    return done.rowcount
 
 
 def choose_lead(
@@ -94,20 +105,13 @@ def choose_lead(
         now = now_iso()
         for agent in chosen.agents:
             if agent.crewhub_lead:
-                seed.insert_agent(tx.conn, agent, now)
+                seed.insert_agent(tx, agent, now)
         for project in chosen.projects:
             if project.lead == name:
                 seed.insert_project(tx, project, now, actor_id=actor_id)
         # the other seeded agents sat in the placeholder session: they follow the lead
-        others = [a.name for a in config.agents if not a.crewhub_lead]
-        moved = 0
-        if others:
-            marks = ", ".join("?" for _ in others)
-            moved = tx.execute(
-                "UPDATE agents SET herdr_session = ? WHERE herdr_session = ?"  # noqa: S608
-                f" AND principal_id IN ({marks})",
-                (session, old.session, *others),
-            ).rowcount
+        others = {a.name for a in config.agents if not a.crewhub_lead}
+        moved = sum(_follow_lead(tx, name, old.session, session) for name in sorted(others))
         tx.execute("DELETE FROM meta WHERE key = ?", (seed.LEAD_PENDING_KEY,))
         from crewhub_loops.domain.agent_validation import (  # noqa: PLC0415 - import cycle
             validate_new_name,

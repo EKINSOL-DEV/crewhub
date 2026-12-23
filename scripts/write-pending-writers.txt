@@ -1,4 +1,2 @@
-domain/body_revisions.py::replace_body | ticket_labels
 domain/body_revisions.py::replace_body | tickets
-domain/tickets.py::update_ticket | ticket_labels
 domain/tickets.py::update_ticket | tickets

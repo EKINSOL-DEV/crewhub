@@ -25,7 +25,6 @@ work, and nothing refuses a correct password that was admitted to verification.
 import hashlib
 import logging
 import secrets
-import sqlite3
 import threading
 import time
 from collections import OrderedDict
@@ -43,6 +42,7 @@ from crewhub_loops.auth.device import DeviceCookies
 from crewhub_loops.auth.hosts import HostKeys
 from crewhub_loops.auth.store import AuthStore, LastAdminError, UserExistsError, UserRow
 from crewhub_loops.db.connection import Database
+from crewhub_loops.domain.tx import Tx
 from crewhub_loops.ids import PRINCIPAL_ID_RE
 from crewhub_loops.timeutil import iso_after, parse_iso, utcnow
 
@@ -472,15 +472,14 @@ class AuthService:
 
     def _audit_update(
         self, actor: str, changed: list[str], via: str
-    ) -> Callable[[sqlite3.Connection, UserRow, UserRow], None]:
+    ) -> Callable[[Tx, UserRow, UserRow], None]:
         """The audit row of a change, written inside the store's transaction (CL-91)."""
 
-        def audit_row(conn: sqlite3.Connection, before: UserRow, after: UserRow) -> None:
+        def audit_row(tx: Tx, before: UserRow, after: UserRow) -> None:
             from crewhub_loops.domain.audit import record
-            from crewhub_loops.domain.tx import Tx
 
             record(
-                Tx(conn),
+                tx,
                 actor_id=actor,
                 action="users.update",
                 target_id=after.id,
@@ -618,18 +617,16 @@ class AuthService:
             raise ApiError("validation_error", "id must match ^[a-z0-9][a-z0-9-]{1,31}$")
         actor = acting.actor_id if isinstance(acting, Acting) else "system"
 
-        def guard(conn: sqlite3.Connection) -> None:
-            from crewhub_loops.domain.tx import Tx
+        def guard(tx: Tx) -> None:
             from crewhub_loops.domain.user_access import authorize_create
 
             if isinstance(acting, Acting):
-                authorize_create(Tx(conn), acting.actor_id, acting.owner_user_id, user_id, role)
+                authorize_create(tx, acting.actor_id, acting.owner_user_id, user_id, role)
 
-        def audit_row(conn: sqlite3.Connection, created: UserRow) -> None:
+        def audit_row(tx: Tx, created: UserRow) -> None:
             from crewhub_loops.domain.agent_validation import validate_new_name
             from crewhub_loops.domain.audit import record
             from crewhub_loops.domain.restriction import standing_given
-            from crewhub_loops.domain.tx import Tx
             from crewhub_loops.ids import OWNER_UNSET
 
             validate_new_name(created.id, field="id")  # CL-681: where the audit refuses it today
@@ -638,11 +635,11 @@ class AuthService:
                 from crewhub_loops.domain.restriction import write_event
                 from crewhub_loops.ids import new_id
 
-                write_event(Tx(conn), created.id, "set", new_id("op_"), actor)
+                write_event(tx, created.id, "set", new_id("op_"), actor)
                 evidence["restricted"] = True
-            standing_given(Tx(conn), created.id, actor_id=actor)
+            standing_given(tx, created.id, actor_id=actor)
             record(
-                Tx(conn),
+                tx,
                 actor_id=actor,
                 action="users.create",
                 target_id=created.id,
@@ -687,13 +684,12 @@ class AuthService:
             raise ApiError("not_found", f"user {user_id} not found")
         actor = acting.actor_id if isinstance(acting, Acting) else "system"
 
-        def guard(conn: sqlite3.Connection, current: UserRow) -> None:
-            from crewhub_loops.domain.tx import Tx
+        def guard(tx: Tx, current: UserRow) -> None:
             from crewhub_loops.domain.user_access import authorize_update
 
             if isinstance(acting, Acting):
                 authorize_update(
-                    Tx(conn),
+                    tx,
                     acting.actor_id,
                     acting.owner_user_id,
                     current,
@@ -706,21 +702,20 @@ class AuthService:
                 # not the database trigger's raw abort
                 from crewhub_loops.domain.project_access import is_restricted
 
-                if is_restricted(Tx(conn), current.id):
+                if is_restricted(tx, current.id):
                     raise ApiError(
                         "convert_first",
                         "Convert this person first: a restricted person is no admin",
                         status=409,
                     )
 
-        def audit_row(conn: sqlite3.Connection, before: UserRow, after: UserRow) -> None:
+        def audit_row(tx: Tx, before: UserRow, after: UserRow) -> None:
             from crewhub_loops.domain.audit import record
             from crewhub_loops.domain.restriction import standing_given, standing_taken
-            from crewhub_loops.domain.tx import Tx
 
             if before.role != after.role:
                 follow = standing_given if after.role == "admin" else standing_taken
-                follow(Tx(conn), after.id, actor_id=actor)
+                follow(tx, after.id, actor_id=actor)
             changed = [
                 name
                 for name, given in (
@@ -732,7 +727,7 @@ class AuthService:
                 if given is not None
             ]
             record(
-                Tx(conn),
+                tx,
                 actor_id=actor,
                 action="users.update",
                 target_id=after.id,

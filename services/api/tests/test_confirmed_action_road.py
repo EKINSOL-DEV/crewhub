@@ -15,9 +15,11 @@ import test_delegated_writes_consume as asked
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import permission_catalogue as catalogue
 from crewhub_loops.auth.permission_check import caller_kinds, decide, decide_by_roles
+from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import delegations, projects
+from crewhub_loops.domain import delegations, projects, write_journal
 from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import UPDATE, authorize, one_row
 
 ROLES_ON = (
     "INSERT INTO global_features (key,value,updated_at,updated_by)"
@@ -121,7 +123,7 @@ def test_a_right_that_went_away_after_the_click_stops_it(sql: str) -> None:
 
 @GONE
 def test_a_right_that_goes_away_while_the_command_runs_stops_it(
-    monkeypatch: pytest.MonkeyPatch, sql: str
+    monkeypatch: pytest.MonkeyPatch, strict_on: None, sql: str
 ) -> None:
     """After the first look, before the write: the write looks again itself."""
     looks = []
@@ -131,11 +133,14 @@ def test_a_right_that_goes_away_while_the_command_runs_stops_it(
         found = real(tx, *args, **kwargs)
         looks.append(1)
         if len(looks) == 1:
-            tx.execute(sql)
+            with authorize(tx, IDENTITY, one_row("users", UPDATE, asked.OWNER, "disabled", "role")):
+                tx.execute(sql)
         return found
 
     with closing(asked.world()) as db:
         ident = _confirmed(db)
+        # the change of the right is this test's own, inside a transaction of the product
+        write_journal.sandbox(db)
         monkeypatch.setattr(delegations, "verify", verify)
         _stopped(db, ident)
         assert looks == [1]  # the first look had said yes

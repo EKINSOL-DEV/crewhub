@@ -962,6 +962,13 @@ export interface LaneWakesHealth {
   hasLeads?: boolean
 }
 
+/** The write journal (CL-853), which records what a change touched and never refuses one. `off`: by the setting. `failed`: a fault switched it off until the next start, `since` then, at a change of `table` when that is known. Never a reason for `ok` to be false. */
+interface WriteJournalHealth {
+  state: 'on' | 'off' | 'failed'
+  since: string | null
+  table: string | null
+}
+
 export interface HealthResponse {
   ok: boolean
   version: string
@@ -974,6 +981,8 @@ export interface HealthResponse {
   /** only for a signed-in caller */
   watchdog: WatchdogHealth | null
   laneWakes?: LaneWakesHealth | null
+  /** only for a human admin */
+  writeJournal?: WriteJournalHealth | null
 }
 
 export interface AutomationOut {

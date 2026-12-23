@@ -136,6 +136,35 @@ def test_a_sandboxed_database_never_reaches_the_session_judge_and_every_other_on
     assert wj._strict_log[before:] == [("tickets", "update", second["id"], "")]
 
 
+def test_a_new_database_is_never_in_the_sandbox_of_an_old_one() -> None:
+    """Python can give the address of a dead database to a new one, whose writes must be judged: so
+    the sandbox ends with its database, and an address is no way into it."""
+    from crewhub_loops.db.connection import Database
+    from crewhub_loops.domain import write_journal as wj
+
+    old = Database(":memory:")
+    wj.sandbox(old)
+    assert wj._row_log(SimpleNamespace(strict_db=old)) is wj._sandbox_log  # type: ignore[arg-type]
+    del old
+    assert not list(wj._sandboxed)
+    new = Database(":memory:")
+    assert wj._row_log(SimpleNamespace(strict_db=new)) is wj._strict_log  # type: ignore[arg-type]
+
+
+def test_what_a_test_planted_is_gone_when_it_ends(judged: None) -> None:
+    from crewhub_loops.domain import write_journal as wj
+
+    class Planted:
+        pass
+
+    db = Planted()
+    wj.sandbox(db)
+    wj._sandbox_log.append(UNKNOWN)
+    wj._sandbox_off.append("dead")
+    _run_fixture([])
+    assert (list(wj._sandboxed), wj.sandbox_take()) == ([], ([], []))
+
+
 def _session(mode: str = "full", seen: str = "", args: Any = None, **option: Any) -> Any:
     whole = [str(Path(__file__).resolve().parent)]  # the whole test root
     return SimpleNamespace(
@@ -449,6 +478,7 @@ def test_the_baselines_are_read_from_their_fixed_paths_only(
         "scripts/write-pending-writers.txt",
         "scripts/write-other-databases.txt",
         "scripts/write-scoped-writers.txt",
+        "scripts/write-table-words.txt",
         "scripts/migrations-not-additive.txt",
     )
     assert conftest._WJ_BASELINE == root / "write-uncovered-baseline.txt"

@@ -288,6 +288,16 @@ class LaneWakesHealth(Response):
     has_leads: bool = False
 
 
+class WriteJournalHealth(Response):
+    """The write journal (CL-853), which records what a change touched and never refuses one.
+    `off`: by the setting. `failed`: a fault switched it off until the next start, `since` then,
+    at a change of `table` when that is known. Never a reason for `ok` to be false."""
+
+    state: Literal["on", "off", "failed"]
+    since: str | None = None
+    table: str | None = None
+
+
 class HealthResponse(Response):
     ok: bool
     version: str
@@ -303,3 +313,4 @@ class HealthResponse(Response):
     lane_wakes: LaneWakesHealth | None = (
         None  # only for an operator (an admin, or an agent with the operator flag)
     )
+    write_journal: WriteJournalHealth | None = None  # only for a human admin

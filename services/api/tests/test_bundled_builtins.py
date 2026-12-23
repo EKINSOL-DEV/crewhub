@@ -473,6 +473,16 @@ def test_an_absolute_import_of_a_sibling_makes_the_package_not_genuine(tmp_path,
         assert bundled.absolute_imports_known(folder) is genuine, source
 
 
+def test_a_changed_list_of_allowed_modules_gets_no_answer_kept_from_before(
+    tmp_path, monkeypatch
+) -> None:
+    """conftest.py keeps the answers per content of the package and per list."""
+    (tmp_path / "plugin.py").write_text("import json\n")
+    assert bundled.absolute_imports_known(tmp_path) is True
+    monkeypatch.setattr(bundled, "_allowed_top_level", lambda: frozenset({"os"}))
+    assert bundled.absolute_imports_known(tmp_path) is False
+
+
 @pytest.mark.parametrize("body", ["pass", "raise ValueError('own')"])
 def test_a_builtin_that_changes_sys_path_leaves_it_unchanged_after_load_and_after_discard(
     tmp_path, monkeypatch, body

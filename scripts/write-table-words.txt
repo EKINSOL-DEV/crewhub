@@ -1,0 +1,99 @@
+agent_lanes | old-check | identity_and_host, system_role
+agent_login_state | old-check | system_role
+agent_observed | old-check | system_role
+agent_profiles | proven | accounts
+agent_projects | proven | members
+agent_rights | proven | rights
+attachments | old-check | server (no action of its own), own_state, project.image
+audit_entries | old-check | server (no action of its own)
+automation_layouts | not-by-an-agent | person: arranges the automation page
+automation_runs | old-check | server (no action of its own)
+automation_settings | not-by-an-agent | person: a project's automation settings
+automations | proven | actions
+bundled_removals | not-by-an-agent | migration: its rows are read only so far
+claude_account_checks | old-check | identity_and_host
+claude_accounts | proven | accounts
+cli_login_codes | proven | accounts
+cli_login_failures | old-check | server (no action of its own)
+cli_logins | proven | accounts
+comments | proven | comments
+delegations | proven | rights
+deploy_tickets | not-by-an-agent | person: the owner presses Deploy
+deploys | proven | actions
+dm_messages | proven | actions
+dm_reads | not-by-an-agent | person: reads a chat
+dm_threads | proven | actions
+export_generations | proven | actions
+global_features | proven | projects
+grill_summaries | old-check | server (no action of its own), card.answer, card.withdraw
+host_folder_checks | not-by-an-agent | host: the report of a computer
+host_reports | not-by-an-agent | host: the report of a computer
+host_tasks | proven | actions
+host_tools | not-by-an-agent | host: the report of a computer
+inventory_files | old-check | identity_and_host
+labels | old-check | project.labels, project.create_setup
+lane_alerts | old-check | system_role
+lane_inputs | proven | actions
+lane_marks | old-check | system_role
+lane_observations | old-check | system_role
+lane_watch_health | old-check | server (no action of its own), system_role
+lane_watch_sessions | old-check | system_role
+lead_start_requests | proven | accounts
+links | old-check | server (no action of its own), ticket.create, ticket.link
+meta | proven | actions: it holds switches such as the brake on messages
+milestone_handoff_tickets | not-by-an-agent | person: the tickets of such a handoff
+milestone_handoffs | not-by-an-agent | person: hands a milestone to a lead, or withdraws it
+milestone_members_log | old-check | server (no action of its own), milestone.members, ticket.milestone, ticket.create
+milestone_progress_days | old-check | server (no action of its own)
+milestones | old-check | milestone.admin
+nameplate_entries | old-check | identity_and_host
+notifications | old-check | server (no action of its own), system_role
+onboarding_steps | not-by-an-agent | person: the first steps after an install
+owner_requests | proven | rights
+planned_notice | old-check | server (no action of its own), system_role
+plugin_schema | not-by-an-agent | server: the migrations of a plugin, at the start
+plugin_secrets | proven | keys
+policy_overrides | proven | actions
+project_access_revisions | proven | rights
+project_access_seed | proven | rights
+project_feature_state | proven | projects
+project_features | proven | projects
+project_links | old-check | project.links
+project_plugins | proven | projects
+project_repos | proven | projects: first of its group, an agent with the project-admin right can change the branch a deploy takes
+project_roles | proven | rights
+project_starts | old-check | project.create_setup, identity_and_host
+project_types_made | not-by-an-agent | person: manages the project types
+projects | proven | projects
+reader_reads | old-check | server (no action of its own)
+release_tickets | old-check | release.draft, release.edit, release.delete, ticket.unarchive
+releases | proven | actions
+report_comments | old-check | project.reports, project.reports_change, project.report_comment_edit
+reports | old-check | server (no action of its own), project.reports, project.reports_bulk, project.reports_change, release.publish
+restriction_events | proven | rights
+scheduled_run_outputs | old-check | server (no action of its own)
+scheduled_task_runs | old-check | server (no action of its own), system_role, own_state
+scheduled_tasks | proven | actions
+scheduled_tasks_settings | not-by-an-agent | person: a project's settings for scheduled tasks
+service_key_files | proven | keys
+sessions | proven | accounts
+team_snapshot | old-check | system_role
+ticket_checklist_items | old-check | server (no action of its own), ticket.checklist
+ticket_checklists | old-check | server (no action of its own)
+ticket_grill | old-check | card.ask, card.answer, card.withdraw
+ticket_progress | old-check | server (no action of its own), ticket.progress
+ticket_reads | old-check | own_state
+ticket_relations | old-check | ticket.link
+ticket_rule_overrides | proven | actions
+ticket_template_assignments | not-by-an-agent | person: gives a project type its templates; the server seeds the first ones
+ticket_template_type_marks | not-by-an-agent | person: gives a project type its templates
+ticket_template_use | old-check | ticket.create, milestone.members
+ticket_templates | not-by-an-agent | person: manages the ticket templates; the server seeds the first ones
+ticket_watch | not-by-an-agent | server: the watchdog
+tutorial_run_tickets | old-check | server (no action of its own)
+tutorial_runs | not-by-an-agent | person: starts, sees or removes the tutorial
+user_panel_prefs | not-by-an-agent | person: the width of their own panels
+user_project_prefs | not-by-an-agent | person: their own sidebar
+watchdog_reset_pending | not-by-an-agent | server: the watchdog
+watchdog_restart | not-by-an-agent | server: the watchdog
+watchdog_runs | not-by-an-agent | server: the watchdog

@@ -3,7 +3,8 @@
 
 A SITE is a product function that executes a statement writing a governed table
 (`auth/write_catalogue.GOVERNED`), read from the source by `scripts/write_scan.py`; a function that
-writes a table whose trigger writes a governed one counts too (read from the migrated schema). The
+writes a table whose trigger or foreign-key action writes a governed one counts too (read from the migrated
+schema), when the write is of the kind that sets it off: an INSERT, an UPDATE or a DELETE. The
 strict API test run (`-o write_sites_seen=<file>`, B2a) lists the product functions that issued a
 journalled governed write. This check compares the two:
 
@@ -110,24 +111,97 @@ def parse_generic(lines: list[str]) -> tuple[list[Generic], list[str]]:
     return out, problems
 
 
-def trigger_closure(conn: object, governed: frozenset[str]) -> dict[str, set[str]]:
-    """table -> governed tables a write to it reaches through triggers, however many hops (read from the
-    migrated schema; a fixed point, so a cycle ends)."""
-    direct: dict[str, set[str]] = {}
-    rows = conn.execute("SELECT tbl_name, sql FROM sqlite_master WHERE type = 'trigger'")  # type: ignore[attr-defined]
-    for table, sql in rows:
-        for _schema, target in ws.write_targets(sql or ""):
-            direct.setdefault(str(table).lower(), set()).add(target)
-    reach = {t: set(v) for t, v in direct.items()}
+# What a trigger runs for: `BEFORE INSERT ON`, `INSTEAD OF DELETE ON`, `UPDATE OF a, b ON`.
+TRIGGER_KIND = re.compile(
+    r"""\s*CREATE\s+(?:TEMP\s+|TEMPORARY\s+)?TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:(?:"\w+"|\w+)\.)?(?:"\w+"|\w+|\?)\s+"""
+    r"""(?:BEFORE\s+|AFTER\s+|INSTEAD\s+OF\s+)?(INSERT|DELETE|UPDATE)\s+(?:OF\b|ON\b)""",
+    re.I,
+)
+Kinds = frozenset[str] | None
+Columns = frozenset[str] | None
+
+
+class Triggers(dict[str, set[str]]):
+    """What a write to a table reaches at most, by triggers and by foreign-key actions. `fired` says it for
+    what a write does (`write_scan.write_kinds`) and for the columns that it sets: a trigger for DELETE runs
+    only for a write that can delete, and `UPDATE OF a, b` only for an UPDATE that sets a or b. None (it
+    cannot be read) runs every trigger, and so does a trigger whose own words cannot be read."""
+
+    def __init__(self, governed: frozenset[str]) -> None:
+        super().__init__()
+        self.governed = governed
+        # table -> (the kinds it runs for, the columns it runs for, the writes it does)
+        self.on: dict[str, list[tuple[Kinds, Columns, set[tuple[str, Columns, Kinds]]]]] = {}
+        self.replacing: set[str] = set()  # tables with `ON CONFLICT REPLACE` in their own definition
+
+    def add(self, table: str, sql: str) -> None:
+        head = re.split(r"\bBEGIN\b", ws.sqlite_words(sql), maxsplit=1, flags=re.I)[0]
+        kind = TRIGGER_KIND.match(head)
+        m = re.search(r"\bUPDATE OF (.*?) ON\b", head, re.I)
+        names = [x.strip(' "').lower() for x in m[1].split(",")] if m else []
+        readable = names and all(re.fullmatch(r"\w+", x) for x in names)
+        writes = {(t, ws.set_columns(sql, t), ws.write_kinds(sql, t)) for _schema, t in ws.write_targets(sql)}
+        self.on.setdefault(table, []).append(
+            (frozenset({kind[1].upper()}) if kind else None, frozenset(names) if readable else None, writes)
+        )
+
+    def add_reference(self, child: str, parent: str, column: str, on_update: str, on_delete: str) -> None:
+        """A foreign-key action writes the child when its parent changes, and no statement names the child."""
+        for event, action in (("UPDATE", on_update.upper()), ("DELETE", on_delete.upper())):
+            if action in ("NO ACTION", "RESTRICT"):
+                continue
+            does = "DELETE" if (event, action) == ("DELETE", "CASCADE") else "UPDATE"
+            write = (child, frozenset({column}) if does == "UPDATE" else frozenset(), frozenset({does}))
+            self.on.setdefault(parent, []).append((frozenset({event}), None, {write}))
+
+    def fired(self, table: str, sets: Columns, kinds: Kinds = None) -> set[str]:
+        out: set[str] = set()
+        todo: list[tuple[str, Columns, Kinds]] = [(table, sets, kinds)]
+        seen = set(todo)
+        while todo:
+            at, columns, does = todo.pop()
+            if does is not None and at in self.replacing:
+                does |= {"DELETE", ws.REPLACES}
+            for runs_for, wanted, writes in self.on.get(at, ()):
+                if runs_for is not None and does is not None and not runs_for & does:
+                    continue
+                # A REPLACE counts as an UPDATE of every column.
+                if wanted is None or columns is None or wanted & columns or (does and ws.KINDS <= does):
+                    for t, c, k in writes:
+                        out.add(t)
+                        if k is not None and (does is None or ws.REPLACES in does):
+                            k |= {"DELETE", ws.REPLACES}
+                        if (t, c, k) not in seen:
+                            seen.add((t, c, k))
+                            todo.append((t, c, k))
+        return out & self.governed
+
+
+def trigger_closure(conn: object, governed: frozenset[str]) -> Triggers:
+    """table -> governed tables a write to it reaches through triggers and foreign-key actions, however many
+    hops (read from the migrated schema; a fixed point, so a cycle ends)."""
+    rows = conn.execute("SELECT type, tbl_name, sql FROM sqlite_master WHERE type IN ('table', 'trigger')").fetchall()  # type: ignore[attr-defined]
+    out = Triggers(governed)
+    for kind, name, sql in rows:
+        table = str(name).lower()
+        if kind == "trigger":
+            out.add(table, sql or "")
+            continue
+        if re.search(r"\bON CONFLICT REPLACE\b", ws.sqlite_words(sql or ""), re.I):
+            out.replacing.add(table)
+        for key in conn.execute("SELECT * FROM pragma_foreign_key_list(?, 'main')", (name,)):  # type: ignore[attr-defined]
+            out.add_reference(table, str(key[2]).lower(), str(key[3]).lower(), str(key[5]), str(key[6]))
+    reach = {t: {w[0] for _kinds, _columns, writes in on for w in writes} for t, on in out.on.items()}
     changed = True
     while changed:
         changed = False
-        for table, hit in reach.items():
+        for hit in reach.values():
             more = set().union(*(reach.get(x, set()) for x in hit)) - hit
             if more:
                 hit |= more
                 changed = True
-    return {t: hit & governed for t, hit in reach.items() if hit & governed}
+    out.update({t: hit & governed for t, hit in reach.items() if hit & governed})
+    return out
 
 
 WRITE_VERB = re.compile(r"\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE|DELETE\s+FROM|REPLACE\s+INTO)\b", re.I)
@@ -157,7 +231,7 @@ def governed_sites(
     for ident, fn in scanner.funcs.items():
         reached = set(fn.writes)
         for table in fn.writes:
-            reached |= closure.get(table, set())
+            reached |= ws.through(closure, fn, table)
         if reached & governed:
             sites[ident] = reached & governed
     return sites

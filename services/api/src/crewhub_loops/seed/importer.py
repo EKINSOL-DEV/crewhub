@@ -104,7 +104,7 @@ def import_missing(db: Database, config_dir: Path, *, dry_run: bool = False) -> 
         if dry_run:
             return plan
         for agent in plan.agents:
-            insert_agent(tx.conn, agent, now)
+            insert_agent(tx, agent, now)
         for project in plan.projects:
             insert_project(tx, project, now)
     return plan

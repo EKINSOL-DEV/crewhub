@@ -5,7 +5,10 @@ from typing import Any, Literal
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth.agents import set_disabled_in_tx, set_session_in_tx
 from crewhub_loops.auth.deps import Principal
+from crewhub_loops.auth.store import add_principal, rename_principal
+from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import audit, delegations, request_ends, restriction
 from crewhub_loops.domain.agent_access import require_owner
@@ -15,6 +18,7 @@ from crewhub_loops.domain.agent_validation import (
 )
 from crewhub_loops.domain.planned import is_planned
 from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import INSERT, UPDATE, Entry, authorize, one_row
 from crewhub_loops.ids import OWNER_UNSET
 from crewhub_loops.timeutil import now_iso
 
@@ -138,15 +142,13 @@ def create_agent_rows(
     agent has no key until the owner confirms the action that makes one)."""
     if tx.query_one("SELECT 1 FROM principals WHERE id = ?", (name,)):
         raise ApiError("exists", "Agent already exists", {"field": "name"})
-    tx.execute(
-        "INSERT INTO principals (id, kind, display_name, created_at) VALUES (?, 'agent', ?, ?)",
-        (name, display_name.strip(), now_iso()),
-    )
-    tx.execute(
-        "INSERT INTO agents (principal_id, role, herdr_session, external, reader, viewer)"
-        " VALUES (?, ?, ?, ?, ?, ?)",
-        (name, role, herdr_session, int(external), int(reader), int(viewer)),
-    )
+    add_principal(tx, name, "agent", display_name.strip(), now_iso())
+    with authorize(tx, IDENTITY, one_row("agents", INSERT, name)):
+        tx.execute(
+            "INSERT INTO agents (principal_id, role, herdr_session, external, reader, viewer)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (name, role, herdr_session, int(external), int(reader), int(viewer)),
+        )
     restriction.standing_given(tx, name, actor_id=actor_id)
     request_ends.agent_made_or_removed(tx, name, made=True)
     validate_new_name(
@@ -175,6 +177,21 @@ def create_agent_rows(
     ):  # CL-752: LAST, after every refusal of this function (the tx rolls back)
         raise ApiError(
             "validation_error", "This name is reserved", {"field": "name", "reason": "reserved"}
+        )
+
+
+def _next_revision(tx: Tx, name: str) -> None:
+    with authorize(tx, IDENTITY, one_row("agents", UPDATE, name, "revision")):
+        tx.execute("UPDATE agents SET revision = revision + 1 WHERE principal_id = ?", (name,))
+
+
+def _move_lane(tx: Tx, name: str, session: str) -> None:
+    """A trigger of the lane writes the same session on its agent, with a revision."""
+    with authorize(tx, IDENTITY, one_row("agents", UPDATE, name, "herdr_session", "revision")):
+        tx.execute(
+            "UPDATE agent_lanes SET session = ?, host_id = NULL,"
+            " revision = revision + 1 WHERE agent_id = ?",
+            (session, name),
         )
 
 
@@ -236,33 +253,20 @@ def patch_agent(
                 "pending_create", f"{name} has a lead create that is not confirmed", status=409
             )
         if "display_name" in changes:
-            tx.execute(
-                "UPDATE principals SET display_name = ? WHERE id = ?",
-                (changes["display_name"].strip(), name),
-            )
+            rename_principal(tx, name, changes["display_name"].strip())
         if changes.get("disabled") is True:
             from crewhub_loops.domain.deliveries import settle_pending_of_external
 
             settle_pending_of_external(tx, name)  # CL-314: nothing waits for a switched-off bot
         if "disabled" in changes:
-            tx.execute(
-                "UPDATE agents SET disabled = ? WHERE principal_id = ?",
-                (int(changes["disabled"]), name),
-            )
+            set_disabled_in_tx(tx, name, bool(changes["disabled"]))
             if bool(row["disabled"]) != changes["disabled"]:
                 kept = request_ends.agent_switched(tx, name, on=not changes["disabled"])
         if "herdr_session" in changes:
             if tx.query_one("SELECT 1 FROM agent_lanes WHERE agent_id = ?", (name,)):
-                tx.execute(
-                    "UPDATE agent_lanes SET session = ?, host_id = NULL,"
-                    " revision = revision + 1 WHERE agent_id = ?",
-                    (changes["herdr_session"], name),
-                )
-            tx.execute(
-                "UPDATE agents SET herdr_session = ? WHERE principal_id = ?",
-                (changes["herdr_session"], name),
-            )
-        tx.execute("UPDATE agents SET revision = revision + 1 WHERE principal_id = ?", (name,))
+                _move_lane(tx, name, changes["herdr_session"])
+            set_session_in_tx(tx, name, changes["herdr_session"])
+        _next_revision(tx, name)
         audit.record(
             tx,
             actor_id=actor_id,
@@ -281,6 +285,22 @@ def _refuse_external(row: Any) -> None:
         raise ApiError(
             "conflict", "an external bot holds no role: it has no lane, nothing runs for it"
         )
+
+
+def _make_lead(tx: Tx, name: str) -> None:
+    """A trigger revokes the admin keys of the agent that was the lead until now."""
+    before = tx.query(
+        "SELECT principal_id FROM agents WHERE is_crewhub_lead = 1 AND principal_id != ?", (name,)
+    )
+    for agent, flag in (*((str(row["principal_id"]), 0) for row in before), (name, 1)):
+        changed = one_row("agents", UPDATE, agent, "is_crewhub_lead", "revision")
+        revoked = Entry("agent_keys", UPDATE, agent, columns=frozenset({"revoke"}))
+        with authorize(tx, IDENTITY, (*changed, revoked)):
+            tx.execute(
+                "UPDATE agents SET is_crewhub_lead = ?, revision = revision + 1"
+                " WHERE principal_id = ?",
+                (flag, agent),
+            )
 
 
 def set_lead(
@@ -317,15 +337,7 @@ def set_lead(
                 (name,),
             )
         ]
-        tx.execute(
-            "UPDATE agents SET is_crewhub_lead = 0, revision = revision + 1 WHERE"
-            " is_crewhub_lead = 1 AND principal_id != ?",
-            (name,),
-        )
-        tx.execute(
-            "UPDATE agents SET is_crewhub_lead = 1, revision = revision + 1 WHERE principal_id = ?",
-            (name,),
-        )
+        _make_lead(tx, name)
         # Becoming the installation lead gives no role, it only ends the one of a right to
         # administer. So no fault in the roles may keep the old installation lead in place.
         for changed in (name, *before):
@@ -352,6 +364,11 @@ _SET_FLAG = {
     # CL-491.2 PR-2c: a protected agent's delegated writes need the owner's ticket and click
     "protected": "UPDATE agents SET protected = ?, revision = revision + 1 WHERE principal_id = ?",
 }
+
+
+def _set_flag(tx: Tx, name: str, flag: str, value: bool) -> None:
+    with authorize(tx, IDENTITY, one_row("agents", UPDATE, name, flag, "revision")):
+        tx.execute(_SET_FLAG[flag], (int(value), name))
 
 
 def set_agent_flag(
@@ -390,11 +407,7 @@ def set_agent_flag(
                 "SELECT principal_id FROM agents WHERE is_coordinator = 1 AND principal_id != ?",
                 (name,),
             ):
-                tx.execute(
-                    "UPDATE agents SET is_coordinator = 0, revision = revision + 1"
-                    " WHERE principal_id = ?",
-                    (old["principal_id"],),
-                )
+                _set_flag(tx, old["principal_id"], "is_coordinator", False)
                 delegations.emit(
                     tx,
                     "agent.updated",
@@ -403,10 +416,7 @@ def set_agent_flag(
                 )
         if flag == "is_operator" and value:
             restriction.standing_settled(tx, name, actor_id=principal.id)
-        tx.execute(
-            _SET_FLAG[flag],
-            (int(value), name),
-        )
+        _set_flag(tx, name, flag, value)
         if flag == "is_operator":  # the other two flags carry no project role
             follow = restriction.standing_given if value else restriction.standing_taken
             follow(tx, name, actor_id=principal.id)

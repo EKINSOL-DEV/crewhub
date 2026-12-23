@@ -9,14 +9,16 @@ from pathlib import Path
 
 import pytest
 
+from crewhub_loops.auth import agents as agent_keys
 from crewhub_loops.auth.permission_transitions import CREATIONS
-from crewhub_loops.domain import features, ready_for_deploy
+from crewhub_loops.auth.store import AuthStore
+from crewhub_loops.domain import agent_admin, features, ready_for_deploy
 from crewhub_loops.domain import write_journal as wj
 from crewhub_loops.domain.board import move_ticket
 from crewhub_loops.domain.ticket_write import TicketChange
 from crewhub_loops.domain.tickets import create_ticket, update_ticket
 from crewhub_loops.domain.tx import Tx, write_tx
-from test_park_kept_every_writer import world
+from test_park_kept_every_writer import AGENTS, world
 
 READY = "lb_awaiting_deploy"
 
@@ -58,9 +60,8 @@ def test_the_journal_is_temp_only_and_main_is_untouched() -> None:
     with write_tx(db, None) as tx:  # per connection: the temp schema holds it
         assert tx.query("SELECT 1 FROM temp.sqlite_master WHERE name = 'write_journal'")
         assert tx.write_journal_on
-        assert (
-            tx.query_one("SELECT count(*) FROM temp.sqlite_master WHERE type = 'trigger'")[0] == 7
-        )
+        made = tx.query_one("SELECT count(*) FROM temp.sqlite_master WHERE type = 'trigger'")[0]
+        assert made == 1 + 3 * len(wj.GOVERNED)
         installed = tx.query("SELECT name, tbl_name FROM temp.sqlite_master WHERE type = 'trigger'")
         expected = {f"wj_{table}_{op}": table for table in wj.GOVERNED for op in "iud"}
         expected["wj_seq"] = "write_journal"
@@ -443,7 +444,8 @@ def test_every_statement_the_journal_runs_is_temp_only(monkeypatch: pytest.Monke
     create_ticket(db, None, actor_id="nick", project="demo", title="u")
     assert len(seen) > 10
     triggers = [q for q in seen if q.startswith("CREATE TEMP TRIGGER")]
-    assert len(triggers) == 7  # the sequence trigger, three per governed table
+    # the sequence trigger, three per governed table
+    assert len(triggers) == 1 + 3 * len(wj.GOVERNED)
     with db.write() as conn:
         generated = {q for t, g in wj.GOVERNED.items() for q in wj._trigger_sql(conn, t, g)}
     assert set(triggers) == generated | {wj._SEQ_TRIGGER}  # byte-equal to what the generator builds
@@ -588,6 +590,7 @@ def test_every_governed_table_journals_a_real_insert_update_and_delete() -> None
             "INSERT INTO labels (id, project_id, name, color, created_at)"
             " VALUES ('lb_x', NULL, 'x', 'coral', '2026-01-01T00:00:00Z')"
         )
+        conn.execute("INSERT INTO hosts (id, label, created_at) VALUES ('hs_x', 'x', 'now')")
     swap = {"id": "'tk_zz'", "number": "9999", "key": "'DM-9999'"}
     copy_sql = (  # a copy of the ticket under a new id, number and key
         f"INSERT INTO tickets ({', '.join(names)}) SELECT "
@@ -603,6 +606,36 @@ def test_every_governed_table_journals_a_real_insert_update_and_delete() -> None
             ("insert", "INSERT INTO ticket_labels (ticket_id, label_id) VALUES (?, 'lb_awaiting_deploy')"),
             ("update", "UPDATE ticket_labels SET label_id = 'lb_x' WHERE ticket_id = ?"),
             ("delete", "DELETE FROM ticket_labels WHERE ticket_id = ?"),
+        ),
+        "host_keys": (
+            ("insert", "INSERT INTO host_keys (fingerprint, host_id, digest, created_at) VALUES ('f', 'hs_x', 'd', 'now')"),
+            ("update", "UPDATE host_keys SET last_used_at = 'now' WHERE fingerprint = 'f'"),
+            ("delete", "DELETE FROM host_keys WHERE fingerprint = 'f'"),
+        ),
+        "hosts": (
+            ("insert", "INSERT INTO hosts (id, label, created_at) VALUES ('hs_y', 'y', 'now')"),
+            ("update", "UPDATE hosts SET disabled = 1 WHERE id = 'hs_y'"),
+            ("delete", "DELETE FROM hosts WHERE id = 'hs_y'"),
+        ),
+        "principals": (
+            ("insert", "INSERT INTO principals (id, kind, display_name, created_at) VALUES ('ada', 'user', 'Ada', 'now')"),
+            ("update", "UPDATE principals SET display_name = 'A' WHERE id = 'ada'"),
+            ("delete", "DELETE FROM principals WHERE id = 'ada'"),
+        ),
+        "users": (
+            ("insert", "INSERT INTO users (principal_id, role, updated_at) VALUES ('lead', 'member', 'now')"),
+            ("update", "UPDATE users SET theme = 'dark' WHERE principal_id = 'lead'"),
+            ("delete", "DELETE FROM users WHERE principal_id = 'lead'"),
+        ),
+        "agents": (
+            ("insert", "INSERT INTO agents (principal_id, herdr_session, role) VALUES ('nick', 's', 'lead')"),
+            ("update", "UPDATE agents SET disabled = 1 WHERE principal_id = 'nick'"),
+            ("delete", "DELETE FROM agents WHERE principal_id = 'nick'"),
+        ),
+        "agent_keys": (
+            ("insert", "INSERT INTO agent_keys (fingerprint, agent_id, digest, created_at) SELECT 'f', principal_id, 'd', 'now' FROM agents LIMIT 1"),
+            ("update", "UPDATE agent_keys SET last_used_at = 'now' WHERE fingerprint = 'f'"),
+            ("delete", "DELETE FROM agent_keys WHERE fingerprint = 'f'"),
         ),
     }  # fmt: skip
     assert set(steps) == set(wj.GOVERNED), "a governed table needs its three steps here"
@@ -1058,3 +1091,305 @@ def test_strict_mode_off_keeps_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     with write_tx(db, None) as tx:
         tx.execute("UPDATE tickets SET title = 'x' WHERE id = ?", (str(t["id"]),))
     assert wj.strict_take() == []
+
+
+# -- a broken journal never stops a revoke (each on its own database, in the journal's sandbox) ----
+def _keys_world():  # noqa: ANN202
+    db, _ = world()
+    wj.sandbox(db)
+    with write_tx(db, None) as tx:
+        for agent in ("lead", AGENTS[1]):
+            agent_keys._add_key(tx, agent, f"fp-{agent}", f"digest-{agent}", "agent", "nick")
+    return db
+
+
+def _break(db, name: str = "wj_own") -> None:  # noqa: ANN001
+    def broken() -> int:
+        raise RuntimeError("planted")
+
+    with db.write() as conn:
+        conn.create_function(name, 0, broken)
+
+
+def _revoke(db, agent: str = "lead") -> None:  # noqa: ANN001
+    with write_tx(db, None) as tx:
+        agent_keys.revoke_keys_in_tx(tx, agent, actor_id="nick")
+
+
+def _live(db) -> set[str]:  # noqa: ANN001
+    return {r[0] for r in db.query("SELECT agent_id FROM agent_keys WHERE revoked_at IS NULL")}
+
+
+def _triggers_left(db) -> int:  # noqa: ANN001
+    return len(db.query("SELECT 1 FROM temp.sqlite_master WHERE name LIKE 'wj_%'"))
+
+
+@pytest.mark.parametrize("part", ["wj_own", "wj_active", "write_journal"])
+def test_a_broken_journal_never_stops_a_revoke(
+    part: str, strict_on: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    db = _keys_world()
+    if part == "write_journal":
+        real = wj._run
+        with db.write() as conn:  # a trigger whose table is gone
+            real(conn, "DROP TABLE IF EXISTS temp.write_journal")
+        with pytest.MonkeyPatch.context() as mp:  # `begin` would build it again
+            mp.setattr(wj, "install", lambda _conn: True)
+            _revoke(db)
+    else:
+        _break(db, part)
+        _revoke(db)
+    assert _live(db) == {AGENTS[1]}
+    assert len(db.query("SELECT 1 FROM audit_entries WHERE action = 'keys.revoke'")) == 1
+    loud = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(loud) == 1 and "at a change of agent_keys" in loud[0]
+    assert wj.status()["state"] == "failed" and wj.status()["table"] == "agent_keys"
+    assert _triggers_left(db) == 0
+
+
+def test_a_broken_journal_leaves_a_refusal_of_the_database_as_it_is(strict_on: None) -> None:
+    db = _keys_world()
+    _break(db)
+    with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY"), write_tx(db, None) as tx:
+        tx.execute("DELETE FROM agents WHERE principal_id = 'lead'")  # its key points at it
+    with pytest.raises(sqlite3.IntegrityError, match="CHECK"), write_tx(db, None) as tx:
+        tx.execute("UPDATE agents SET disabled = 7 WHERE principal_id = 'lead'")
+    _revoke(db)
+    assert _live(db) == {AGENTS[1]}
+
+
+@pytest.mark.parametrize("what", ["off", "lead", "touch"])
+def test_a_broken_journal_never_stops_switching_off_a_new_lead_or_a_request(
+    what: str, strict_on: None
+) -> None:
+    db = _keys_world()
+    with write_tx(db, None) as tx:  # an admin key, which a trigger of the database revokes
+        agent_admin._make_lead(tx, "lead")
+        agent_keys._add_key(tx, "lead", "fp-admin", "digest-admin", "admin", "nick")
+    _break(db)
+    if what == "touch":
+        agent_keys.AgentKeys(db).touch(
+            agent_keys.AgentIdentity("lead", "lead", "lead", False, "fp-lead")
+        )
+        found = db.query_one("SELECT last_used_at FROM agent_keys WHERE fingerprint = 'fp-lead'")
+    else:
+        if what == "off":
+            with write_tx(db, None) as tx:
+                agent_keys.set_disabled_in_tx(tx, "lead", True)
+            found = db.query_one("SELECT disabled FROM agents WHERE principal_id = 'lead'")
+        else:
+            with write_tx(db, None) as tx:
+                agent_admin._make_lead(tx, AGENTS[1])
+            found = db.query_one(
+                "SELECT is_crewhub_lead FROM agents WHERE principal_id = ?", (AGENTS[1],)
+            )
+    assert found is not None and found[0]
+    admin = db.query_one("SELECT revoked_at FROM agent_keys WHERE fingerprint = 'fp-admin'")
+    assert admin is not None and (admin[0] is None) == (what == "touch")
+    assert wj.status()["state"] == "failed"
+
+
+@pytest.mark.parametrize("part", ["wj_own", "wj_active"])
+@pytest.mark.parametrize("what", ["sign in", "off", "password"])
+def test_a_broken_journal_never_stops_signing_in_or_switching_a_person_off(
+    what: str, part: str, strict_on: None
+) -> None:
+    db = _keys_world()
+    people = AuthStore(db)
+    ann = people.create_user("ann", "Ann", "member", "old")
+
+    def sign_in(token: str, rehash: str | None = None) -> bool:
+        return people.create_session_if_current(
+            user_id="ann",
+            expected_cred_version=ann.cred_version,
+            rehash=rehash,
+            token_hash=token,
+            expires_at="9999",
+            user_agent=None,
+        )
+
+    assert sign_in("first")
+    _break(db, part)
+    if what == "sign in":
+        assert sign_in("second", rehash="new")
+        assert people.get_session("second") is not None
+    elif what == "off":
+        people.update_user("ann", disabled=True)
+        assert not sign_in("second")
+    else:
+        people.update_user("ann", password_hash="new")
+    row = db.query_one("SELECT disabled, password_hash FROM users WHERE principal_id = 'ann'")
+    assert row is not None and tuple(row) == ((1, "old") if what == "off" else (0, "new"))
+    assert (people.get_session("first") is not None) == (what == "sign in")
+    assert wj.status()["state"] == "failed" and wj.status()["table"] == "users"
+
+
+def test_a_request_goes_on_when_the_last_use_cannot_be_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def full(*_args: object) -> None:
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(agent_keys, "_touch_key", full)
+    db, _ = world()
+    who = agent_keys.AgentIdentity("lead", "lead", "lead", False, "fp")
+    agent_keys.AgentKeys(db).touch(who)  # no error
+
+
+def test_what_a_rollback_brings_back_does_not_stop_the_next_revoke(strict_on: None) -> None:
+    db, other = _keys_world(), _keys_world()
+    _break(db, "wj_active")
+    _break(other, "wj_active")
+    with write_tx(db, None) as tx:
+        with pytest.raises(RuntimeError), tx.savepoint():
+            tx.execute("UPDATE agent_keys SET last_used_at = 't'")
+            raise RuntimeError("the unit is taken back, and the triggers are there again")
+        assert not tx.write_journal_on and wj._triggers(tx.conn)
+        agent_keys.revoke_keys_in_tx(tx, "lead", actor_id="nick")  # in the same transaction
+    assert _live(db) == {AGENTS[1]}
+    with other.write() as conn:  # another connection still has them
+        assert wj._triggers(conn)
+    _revoke(other)
+    assert _live(other) == {AGENTS[1]} and _triggers_left(other) == 0
+
+
+def test_a_whole_transaction_taken_back_leaves_the_next_revoke_working(strict_on: None) -> None:
+    db = _keys_world()
+    _break(db, "wj_active")
+    with pytest.raises(RuntimeError), write_tx(db, None) as tx:
+        tx.execute("UPDATE agent_keys SET last_used_at = 't'")
+        raise RuntimeError("taken back")
+    assert _triggers_left(db)
+    with write_tx(db, None):  # the next write cleans up, so a bare write works too
+        pass
+    with db.write() as conn:
+        conn.execute("UPDATE agent_keys SET last_used_at = 't'")
+    _revoke(db)
+    assert _live(db) == {AGENTS[1]} and _triggers_left(db) == 0
+
+
+def _raises(code: int):  # noqa: ANN202
+    error = sqlite3.OperationalError("planted")
+    error.sqlite_errorcode = code
+    return error
+
+
+def test_only_a_write_with_a_lasting_error_is_tried_again() -> None:
+    db = _keys_world()
+    write = "UPDATE agent_keys SET last_used_at = 't'"
+    lasting = _raises(sqlite3.SQLITE_ERROR)
+    with write_tx(db, None) as tx:
+        assert wj.may_be_the_cause(tx, write, lasting)
+        for sql in (
+            "SELECT 1 FROM agent_keys", "SAVEPOINT a", "ROLLBACK TO a", "RELEASE a",
+            "INSERT OR FAIL INTO agent_keys (fingerprint) VALUES ('x')",
+        ):  # fmt: skip
+            assert not wj.may_be_the_cause(tx, sql, lasting), sql
+        for code in (
+            sqlite3.SQLITE_BUSY, sqlite3.SQLITE_BUSY_SNAPSHOT, sqlite3.SQLITE_LOCKED,
+            sqlite3.SQLITE_INTERRUPT, sqlite3.SQLITE_IOERR, sqlite3.SQLITE_FULL,
+        ):  # fmt: skip
+            assert not wj.may_be_the_cause(tx, write, _raises(code)), code
+        with pytest.raises(sqlite3.IntegrityError) as real:
+            agent_keys._add_key(tx, "lead", "fp-lead", "again", "agent", "nick")
+        assert not wj.may_be_the_cause(tx, write, real.value)
+
+
+def test_a_real_error_stays_itself_keeps_the_journal_and_an_open_read() -> None:
+    db = _keys_world()
+    with write_tx(db, None) as tx:
+        before = sorted(wj._triggers(tx.conn))
+        reading = tx.execute("SELECT principal_id FROM agents ORDER BY 1")
+        first = reading.fetchone()
+        with pytest.raises(sqlite3.IntegrityError, match="UNIQUE constraint failed: agent_keys"):
+            agent_keys._add_key(tx, "lead", "fp-lead", "again", "agent", "nick")
+        assert first is not None and len(reading.fetchall()) == len(AGENTS) - 1
+        with pytest.raises(sqlite3.OperationalError, match="no such column: missing"):
+            tx.execute("UPDATE agent_keys SET scope = missing")  # tried again, and still wrong
+        assert tx.write_journal_on and sorted(wj._triggers(tx.conn)) == before
+        agent_keys.revoke_keys_in_tx(tx, "lead", actor_id="nick")
+    assert wj.status()["state"] == "on"
+    assert wj.counts()[("agent_keys", "update", "covered")] == 1  # it still watches
+
+
+def test_a_revoke_works_while_a_read_is_open(strict_on: None) -> None:
+    db = _keys_world()
+    _break(db)
+    with write_tx(db, None) as tx:
+        reading = tx.execute("SELECT principal_id FROM agents")
+        reading.fetchone()
+        agent_keys.revoke_keys_in_tx(tx, "lead", actor_id="nick")
+        assert len(reading.fetchall()) == len(AGENTS) - 1
+    assert _live(db) == {AGENTS[1]}
+
+
+def test_an_error_of_a_plugin_never_switches_the_journal_off() -> None:
+    from crewhub_loops.contracts.plugins import PluginManifest
+    from crewhub_loops.plugins.errors import PluginError
+    from sdk2_context import opened_sdk2_context
+
+    db = _keys_world()
+    with db.write() as conn:
+        conn.execute("CREATE TABLE p_mine_notes (id INTEGER PRIMARY KEY, text TEXT)")
+        conn.execute("INSERT INTO p_mine_notes VALUES (1, 'a')")
+    manifest = PluginManifest.model_validate(
+        {"id": "mine", "version": "1.0.0", "title": "Mine", "sdk": 2}
+    )
+    ctx = opened_sdk2_context(manifest, db, None, lambda name: "s")
+    with ctx.write() as own:
+        for sql, error, text in (
+            ("INSERT INTO p_mine_notes (id) VALUES (1)", sqlite3.IntegrityError, "UNIQUE"),
+            ("UPDATE p_mine_notes SET missing = 1", sqlite3.OperationalError, "no such column"),
+            ("UPDATE agent_keys SET scope = 'admin'", PluginError, "p_mine_"),
+            (
+                "UPDATE p_mine_notes SET text = (SELECT wj_own() FROM write_journal_x)",
+                sqlite3.OperationalError,
+                "no such table: write_journal_x",
+            ),
+        ):
+            with pytest.raises(error, match=text):
+                own.execute(sql)
+        assert own._tx.write_journal_on
+    assert wj.status() == {"state": "on", "since": None, "table": None}
+    assert _triggers_left(db) and _live(db) == {"lead", AGENTS[1]}
+
+
+def test_an_admin_sees_the_state_of_the_journal_and_health_stays_green(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from crewhub_loops.api.routers import health
+    from crewhub_loops.auth.deps import Principal
+
+    monkeypatch.setattr(health, "_db_ok", lambda _state: True)
+    monkeypatch.setattr(health, "_socket_ok", lambda _path: True)
+    monkeypatch.setattr(health, "_connects", lambda *_args: True)
+    for block in ("_watchdog_health", "_lane_watch"):
+        monkeypatch.setattr(health, block, lambda *_args: None)
+    monkeypatch.setattr(health, "_lane_wakes", lambda *_args: None)
+    settings = SimpleNamespace(
+        uploads_dir=Path("/"), socket_path=Path("/x"), port=1, release_id="", install_id=""
+    )
+    state = SimpleNamespace(settings=settings, services={})
+
+    def seen(who: Principal | None) -> dict[str, object]:
+        request = SimpleNamespace(state=SimpleNamespace(principal=who))
+        return health.health(request, state)  # type: ignore[arg-type]
+
+    admin = Principal("nick", "user", "N", "session", role="admin")
+    assert seen(admin)["writeJournal"] == {"state": "on", "since": None, "table": None}
+    monkeypatch.setenv(wj.ENV, "off")
+    assert seen(admin)["writeJournal"] == {"state": "off", "since": None, "table": None}
+    monkeypatch.setattr(wj, "_dead", [wj.Failure("2026-12-23T10:00:00.000Z", "agent_keys")])
+    body = seen(admin)
+    assert body["ok"] is True
+    assert body["writeJournal"] == {
+        "state": "failed", "since": "2026-12-23T10:00:00.000Z", "table": "agent_keys",
+    }  # fmt: skip
+    for other in (
+        None,
+        Principal("eli", "user", "E", "session", role="member"),
+        Principal("lead", "agent", "L", "key", agent_role="lead", operator=True),
+    ):
+        assert "writeJournal" not in seen(other)

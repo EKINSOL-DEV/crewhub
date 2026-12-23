@@ -28,6 +28,7 @@ from crewhub_loops.db.connection import Database
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.folders import extra_folders_of
 from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import UPDATE, Entry, authorize
 from crewhub_loops.timeutil import now_iso, parse_iso, to_iso, utcnow
 
 STALE_AFTER = timedelta(hours=1)
@@ -157,6 +158,17 @@ def content_hash(report: HostReport | HostReportV2) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
+def _touch_key(tx: Tx, host_id: str, fingerprint: str, received: str) -> None:
+    """Last use, at most once a minute, in the host's own report only (never in another read)."""
+    used = Entry("host_keys", UPDATE, host_id, fingerprint, frozenset({"use"}))
+    with authorize(tx, (), (used,), own_state=True):
+        tx.execute(
+            "UPDATE host_keys SET last_used_at = ? WHERE fingerprint = ? AND host_id = ?"
+            " AND (last_used_at IS NULL OR last_used_at <= ?)",
+            (received, fingerprint, host_id, to_iso(utcnow() - timedelta(seconds=KEY_TOUCH_S))),
+        )
+
+
 def store_report(
     db: Database, bus: Bus | None, host_id: str, fingerprint: str, report: HostReport | HostReportV2
 ) -> bool:
@@ -238,12 +250,7 @@ def store_report(
             )
         if isinstance(report, HostReportV2):
             _store_folders(tx, host_id, report)
-        # last use, at most once a minute, in the host's own report only (never in another read)
-        tx.execute(
-            "UPDATE host_keys SET last_used_at = ? WHERE fingerprint = ? AND host_id = ?"
-            " AND (last_used_at IS NULL OR last_used_at <= ?)",
-            (received, fingerprint, host_id, to_iso(utcnow() - timedelta(seconds=KEY_TOUCH_S))),
-        )
+        _touch_key(tx, host_id, fingerprint, received)
         changed = before is None or before["content_sha256"] != digest
         if changed:
             tx.emit("host.reported", actor_id="system", payload={})

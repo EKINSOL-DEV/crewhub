@@ -569,8 +569,8 @@ OPTIONAL: dict[str, tuple[tuple[str, ...], str]] = {
     ),
     # laneWakes is really left out of the body for a caller who is not an operator (api/routers/health.py); the two forced-off flags are optional only in the hand type
     "HealthResponse": (
-        ("laneWakes", "laneWakesForcedOff", "scheduledTasksForcedOff"),
-        "laneWakes: the server leaves the key out for a caller who is not an operator; the two flags: marked optional by hand since CL-467 / CL-497, the contract gives them as always present",
+        ("laneWakes", "laneWakesForcedOff", "scheduledTasksForcedOff", "writeJournal"),
+        "laneWakes and writeJournal: the server leaves the key out for a caller who is not an operator, or not a human admin; the two flags: marked optional by hand since CL-467 / CL-497, the contract gives them as always present",
     ),
     "ImportItemOut": (
         ("choices", "reason", "problem", "leftOut"),

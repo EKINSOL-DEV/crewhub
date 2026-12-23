@@ -44,6 +44,7 @@ sys.path.insert(0, str(ROOT / "services" / "api" / "src"))
 import check_write_sites as cws  # noqa: E402
 import write_roads as roads  # noqa: E402
 import write_scan as ws  # noqa: E402
+import write_tables as tables  # noqa: E402
 from crewhub_loops.auth import write_catalogue as cat  # noqa: E402
 from crewhub_loops.db.migrate import MIGRATIONS_DIR, migrate, statements  # noqa: E402
 
@@ -532,16 +533,15 @@ def _bites(conn: sqlite3.Connection, core: set[str], owner: dict[str, str]) -> l
     return fails
 
 
-# B3b. The governed tables each action may reach, including the conservative trigger closure.
-# Pin the SQL writes separately: the tutorial trigger inserts labels on ticket INSERT, but the
-# closure counts it on UPDATE too. Only add_label writes ticket_labels itself. An empty set
+# B3b. The governed tables each action may reach, including through triggers and foreign-key actions.
+# Pin the SQL writes separately. Only add_label writes ticket_labels itself. An empty set
 # means no governed effect today, even though the action writes other tables. This inventory
 # grants no permissions and does not change the journal.
 SYSTEM_ACTIONS = {
     "add_label": frozenset({"tickets", "ticket_labels"}),
-    "ask": frozenset({"tickets", "ticket_labels"}),
-    "send_to": frozenset({"tickets", "ticket_labels"}),
-    "ask_person": frozenset({"tickets", "ticket_labels"}),
+    "ask": frozenset({"tickets"}),
+    "send_to": frozenset({"tickets"}),
+    "ask_person": frozenset({"tickets"}),
     "add_checklist": frozenset(),
     "write_report": frozenset(),
 }
@@ -912,6 +912,21 @@ def _evidence_bites() -> list[str]:
     return fails
 
 
+def table_words(conn: sqlite3.Connection, scanner: ws.Scanner) -> list[str]:
+    """TABLE_WORDS: `write_tables.py` on the real package, its routes and its two lists."""
+    return tables.check(
+        conn,
+        scanner,
+        cat.PENDING,
+        roads.read_lines(tables.WORDS),
+        tables.open_roads(tables.ROUTES.read_text(encoding="utf-8")),
+        tables.endpoints(),
+        tables.BLIND,
+        tables.OTHERS | tables.plugin_doors(tables.PLUGINS),
+        tables.write_reach.KNOWN,
+    )
+
+
 def main() -> int:
     conn, core, owner = build_schema()
     scanner = ws.scan(SRC)
@@ -924,7 +939,8 @@ def main() -> int:
         + check_frozen_migrations(reference_migrations()),
         "SYSTEM_ACTIONS": check_system_actions(conn, scanner, SYSTEM_ACTIONS, DIRECT_ACTIONS),
         "EVIDENCE": check_evidence(scanner),
-        "BITES": _bites(conn, core, owner) + roads.bites() + _evidence_bites(),
+        "TABLE_WORDS": table_words(conn, scanner),
+        "BITES": _bites(conn, core, owner) + roads.bites() + _evidence_bites() + tables.bites(),
     }
     bad = 0
     for name, found in runs.items():

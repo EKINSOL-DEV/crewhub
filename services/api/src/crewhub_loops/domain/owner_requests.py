@@ -459,8 +459,20 @@ def _lead_new_run(tx: Tx, request: sqlite3.Row, owner_id: str) -> dict[str, Any]
 # lead.key ---------------------------------------------------------------------------------------
 
 
+def _is_off(tx: Tx, name: str) -> bool:
+    row = tx.query_one("SELECT disabled FROM agents WHERE principal_id = ?", (name,))
+    return row is not None and bool(row["disabled"])
+
+
+def _need_on(tx: Tx, name: str) -> None:
+    """An agent that is off gets no key and no lane, as in the chat."""
+    if _is_off(tx, name):
+        raise ApiError("conflict", "The agent is switched off. Switch it on first", status=409)
+
+
 def _lead_key_prepare(tx: Tx, wanted: LeadKeyPayload) -> tuple[str, dict[str, Any], dict[str, Any]]:
     _need_plain(tx, wanted.name)
+    _need_on(tx, wanted.name)
     if tx.query_one("SELECT 1 FROM agent_keys WHERE agent_id = ?", (wanted.name,)):
         raise ApiError("conflict", "This agent has or had a key", status=409)
     expect = {"agentStamp": _stamp(tx, wanted.name), "everKeyed": False}
@@ -484,6 +496,8 @@ def _agent_stale(tx: Tx, request: sqlite3.Row) -> bool:
     expect = json.loads(request["expect"])
     if _stamp(tx, request["target"]) != expect["agentStamp"] or _account_changed(tx, expect):
         return True
+    if "archive" not in expect and _is_off(tx, request["target"]):
+        return True  # only a removal goes on: off first and then remove is the ordinary order
     if "archive" in expect and [
         (str(p["id"]), int(p["revision"])) for p in _led_live_projects(tx, request["target"])
     ] != [(a["id"], a["revision"]) for a in expect["archive"]]:
@@ -545,6 +559,7 @@ def _lane_set_prepare(tx: Tx, wanted: LaneSetPayload) -> tuple[str, dict[str, An
                 "only a plain lead agent, or a fresh install's first lane, may be written",
                 status=403,
             )
+    _need_on(tx, wanted.name)
     if wanted.session != agent["herdr_session"]:
         raise ApiError("conflict", "the session is not this agent's herdr session", status=409)
     account = _resolve_account(tx, wanted.kind, wanted.account_dir, wanted.account_id)
@@ -957,21 +972,50 @@ def _expire(tx: Tx, rows: list[sqlite3.Row]) -> None:
         )  # fmt: skip
 
 
-def lapse_for_removed_agent(tx: Tx, name: str) -> None:
-    """The removal of an agent, in its transaction (CL-938): the open requests of a terminal login
-    about it end, and the owner's page drops the card. Not the request that removes it now, and not
-    `lead.new`: that one makes an agent and waits for none."""
+def _lapse(tx: Tx, about: str, *values: str | bool) -> None:
+    """End the open requests of a terminal login that `about` names, and the owner's page drops the
+    card. Not the request that is carried out now."""
     running = approval_context.current(tx)
     rows = tx.query(
-        "SELECT id, login_id, user_id, operation FROM owner_requests"
-        " WHERE state IN ('pending', 'approved') AND id IS NOT ?"
-        " AND ((operation IN ('lead.key', 'lane.set', 'agent.remove') AND target = ?)"
-        " OR (operation = 'project.lead' AND json_extract(payload, '$.leadId') = ?))",
-        (None if running is None else running.request_id, name, name),
+        "SELECT id, login_id, user_id, operation FROM owner_requests"  # noqa: S608 - fixed text
+        f" WHERE state IN ('pending', 'approved') AND id IS NOT ? AND ({about})",
+        (None if running is None else running.request_id, *values),
     )
     _expire(tx, rows)
     for row in rows:
         _announce(tx, str(row["user_id"]), str(row["id"]), "expired")
+
+
+def lapse_for_agent(tx: Tx, name: str, *, removal: bool = True) -> None:
+    """An agent that is removed (CL-938), or switched off or on (`request_ends.agent_switched`): the
+    requests about it end. Not `lead.new`: that one makes an agent and waits for none.
+
+    `removal` False: a request to remove it stays. It only takes away, and an agent is switched off
+    first and removed then."""
+    _lapse(
+        tx,
+        "(operation IN ('lead.key', 'lane.set') AND target = ?)"
+        " OR (operation = 'project.lead' AND json_extract(payload, '$.leadId') = ?)"
+        " OR (operation = 'agent.remove' AND target = ? AND ?)",
+        name,
+        name,
+        name,
+        removal,
+    )
+    tx.execute(
+        "UPDATE owner_requests SET pane_state = 'void' WHERE pane_state = 'open' AND target = ?",
+        (name,),
+    )
+
+
+def lapse_for_archived_project(tx: Tx, project: str) -> None:
+    """A project that is archived, or opened again: the requests about it end."""
+    _lapse(
+        tx,
+        "operation IN ('project.lead', 'project.checkout')"
+        " AND target = (SELECT slug FROM projects WHERE id = ?)",
+        project,
+    )
 
 
 def _sweep(tx: Tx) -> None:
