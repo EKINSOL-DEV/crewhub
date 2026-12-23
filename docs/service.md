@@ -253,16 +253,29 @@ The archive of an update has the name of the version you updated **to**, and hol
 ### Putting the daily backup back
 
 The daily backup is a folder with the database and, with `--uploads-backup on`, a file with the uploads.
-Put both back before you start the service. Fill in the times; each command asks you to type `restore`:
+
+**Before you restore a daily backup, copy its folder to another place, and restore from that copy.** The
+nightly backup also runs while crewhub is stopped. It keeps the newest seven and removes older ones, so the
+one you want can disappear. For an uploads archive, copy the `.sha256` file with it. Keep the names as they
+are, and fill in the times:
+
+```sh
+mkdir ~/crewhub-restore
+cp -Rp ~/.local/state/crewhub-loops/backup/state-DATE-TIME-daily ~/crewhub-restore/
+cp -p ~/.local/state/crewhub-loops/backup/uploads-DATE-TIME.tar ~/crewhub-restore/
+cp -p ~/.local/state/crewhub-loops/backup/uploads-DATE-TIME.tar.sha256 ~/crewhub-restore/
+```
+
+Then put both back before you start the service. Each restore asks you to type `restore`:
 
 ```sh
 ~/.local/bin/crewhub service stop
-~/.local/bin/crewhub service restore ~/.local/state/crewhub-loops/backup/state-DATE-TIME-daily
-~/.local/bin/crewhub service restore ~/.local/state/crewhub-loops/backup/uploads-DATE-TIME.tar
+~/.local/bin/crewhub service restore ~/crewhub-restore/state-DATE-TIME-daily
+~/.local/bin/crewhub service restore ~/crewhub-restore/uploads-DATE-TIME.tar
 ~/.local/bin/crewhub service start
 ```
 
-Did you lose only files, and is the database good? Then leave out the second command.
+Did you lose only files, and is the database good? Then leave out the restore of the `state-` folder.
 
 ### When the same version is refused
 
