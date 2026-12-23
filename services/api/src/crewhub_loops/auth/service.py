@@ -25,6 +25,7 @@ work, and nothing refuses a correct password that was admitted to verification.
 import hashlib
 import logging
 import secrets
+import sqlite3
 import threading
 import time
 from collections import OrderedDict
@@ -51,6 +52,7 @@ log = logging.getLogger(__name__)
 SESSION_COOKIE = "chl_session"
 SESSION_TTL_DAYS = 30
 TOUCH_AFTER_S = 3600.0
+NOTE_AGAIN_S = 60.0  # CL-963: how long after a failed note about a session the next is tried
 MIN_PASSWORD_LEN = 8
 MAX_PASSWORD_LEN = 256
 MAX_LOGIN_ID_LEN = 64
@@ -284,6 +286,7 @@ class AuthService:
         self.keys = AgentKeys(db, clock)
         self.hosts = HostKeys(db)
         self.cli_logins = CliLogins(db)
+        self._note_again_at = 0.0
         self.bearer_limiter = BearerLimiter(clock)
         self.hasher = hasher or PasswordHasher()
         # A fixed, never-matching hash verified for an unknown or passwordless user, so a
@@ -569,6 +572,17 @@ class AuthService:
             return updated, token
 
     # -- session and key resolution ---------------------------------------------------
+    def _note(self, write: Callable[..., None], *args: str) -> None:
+        """Bookkeeping of a session, never what decides about the request: when the database cannot
+        write it, a good session goes on (it gets no longer) and an expired one stays refused."""
+        if time.monotonic() < self._note_again_at:
+            return
+        try:
+            write(*args)
+        except sqlite3.Error:
+            self._note_again_at = time.monotonic() + NOTE_AGAIN_S
+            log.exception("The last use or the end of a session could not be written")
+
     def resolve_session(self, token: str) -> SessionUser | None:
         """The cookie's user, or `None` for no usable session. A disabled user still resolves
         (the caller answers 403 `user_disabled`)."""
@@ -581,18 +595,18 @@ class AuthService:
         except ValueError:
             expired = True
         if expired:
-            self.store.delete_session(th)
+            self._note(self.store.delete_session, th)
             return None
         user = self.store.get_user(session.user_id)
         if user is None:
-            self.store.delete_session(th)
+            self._note(self.store.delete_session, th)
             return None
         try:
             age = (utcnow() - parse_iso(session.last_seen_at)).total_seconds()
         except ValueError:
             age = TOUCH_AFTER_S + 1
         if age >= TOUCH_AFTER_S:
-            self.store.touch_session(th, iso_after(SESSION_TTL_DAYS * 86400))
+            self._note(self.store.touch_session, th, iso_after(SESSION_TTL_DAYS * 86400))
         return SessionUser(user, th)
 
     # -- user management --------------------------------------------------------------
