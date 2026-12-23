@@ -9,7 +9,7 @@ Never a token, never gh's raw output. It declares **no secret and no outside hos
 
 | file | what it is |
 |---|---|
-| `plugin.json` | id `git`, `sdk` 2 with `requires.hooks` and its one command `host_task.ask`, the project tab `git`, the five `hostTasks`, no secrets, no hosts |
+| `plugin.json` | id `git`, `sdk` 2 with `requires.hooks` and its one command `host_task.ask`, the project tab `git`, the five `hostTasks` |
 | `plugin.py` | the routes and the cycle below |
 | `web/index.tsx`, `i18n/en.json` | the tab (S4): a sub-menu (the kit's `segmented-scroll` row of `btn-segmented` Buttons, so desktop and phone are the same row) and the Overview: three Cards (latest commits, pull requests, issues), each with the time it was fetched and where, a one-word Chip and a plain sentence when the last try failed (the last good rows stay), a repository line and, for an admin only, Refresh (the server says `canRefresh`). Rows are text only; the one link per row is a `Chip.Link` from the row's checked `url`, in a new tab |
 | `migrations/002_git_search.sql` | **add-only**, one new table `p_git_search` (CL-521: per project and ticket key, the "Search older" result kept and the time of each try, at most 100 rows a project, dropped a day after it was kept or asked) |

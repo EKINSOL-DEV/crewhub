@@ -1,1 +1,1 @@
-{"id":"watchdog-nudge","version":"0.1.0","title":"Watchdog nudges","sdk":2,"requires":{"hooks":">=2.3.0 <3.0.0"},"commands":[],"contributes":{},"secrets":[],"hosts":[]}
+{"id":"watchdog-nudge","version":"0.1.0","title":"Watchdog nudges","sdk":2,"requires":{"hooks":">=2.3.0 <3.0.0"},"commands":[],"contributes":{}}

@@ -9,7 +9,5 @@
     "projectTabs": ["git"],
     "ticketCards": ["git"]
   },
-  "secrets": [],
-  "hosts": [],
   "hostTasks": ["git.gh.commits", "git.gh.prs", "git.gh.issues", "git.gh.rate", "git.gh.search"]
 }
