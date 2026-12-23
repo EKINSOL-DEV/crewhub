@@ -221,7 +221,14 @@ If a replacement plugin drops `access`, the server still checks for a recorded d
 
 If an upgrade drops `access`, revoke any previous approval in **Plugin permissions** and switch it off. Restore a version with an explicit project declaration and review it again before switching on. A plugin that no longer needs project actions can declare an empty permissions list.
 
-**Before downgrading CrewHub** to a version that predates project permissions, remove every plugin that declares `access` and every plugin that has ever had a permission receipt, even if a later version dropped the declaration. The older server rejects `access` at startup and ignores all receipts, including revocations.
+**Before downgrading CrewHub** to a version that predates project permissions, follow these steps on the newer version, for every plugin that declares `access` or has ever had a permission decision:
+
+1. In **Settings > Plugins**, switch the plugin off in every project. Revoking access does not switch it off. An archived project is not in that list: open it again first. Archive it again afterwards.
+2. Look at the list again. No project is selected for that plugin.
+3. Remove the folder of the plugin from the deployment.
+4. Downgrade.
+
+The older server does not know project permissions. It does not start with a plugin that declares `access`. If a project switch is still on and the deployment holds a version of the plugin without `access`, that plugin runs in the project, and nobody is asked to approve access again.
 
 Prefer restoring a database backup from before the upgrade. The older server normally refuses a newer schema. The emergency rollback option `CHL_ALLOW_NEWER_SCHEMA=1` permits startup with that schema, but cannot enforce the missing permission checks. Keep the affected packages out of the deployment. Remove the override only after you have restored the backup or upgraded again.
 
