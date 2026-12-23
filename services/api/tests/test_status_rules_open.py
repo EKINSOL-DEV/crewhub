@@ -444,7 +444,7 @@ def test_when_the_lead_is_off_too_the_human_admins_hear_it_and_nobody_else_sees_
     hear = {who for who in ("boss", "sam", "rina") if notifications.relevance(db, who, events)}
     assert hear == {"boss"}
     assert "boss" in events[0]["payload"]
-    assert "boss" not in str(event_visibility.sent_payload(events[0]))
+    assert "boss" not in str(event_visibility.sent_payload(events[0], history=True))
 
 
 def test_a_held_ticket_tells_no_admin_either(db: Database) -> None:

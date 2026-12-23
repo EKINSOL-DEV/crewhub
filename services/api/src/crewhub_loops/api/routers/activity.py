@@ -50,7 +50,8 @@ def activity(
     )
     detail = activity_service.details(state.db, rows)
     items = []
-    for env, row in zip(envelopes(state.db, rows, state.public_url()), rows, strict=True):
+    sent = envelopes(state.db, rows, state.public_url(), viewer_id=principal.id)
+    for env, row in zip(sent, rows, strict=True):
         d = detail[int(row["seq"])]
         items.append(
             ActivityItem(

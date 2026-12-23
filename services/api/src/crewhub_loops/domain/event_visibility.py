@@ -11,19 +11,49 @@ from dataclasses import dataclass
 from typing import Any
 
 from crewhub_loops.contracts.events import ADMIN_EVENT_TYPES, EVENT_TYPES
+from crewhub_loops.domain.common import Reader
+
+# The groups that the project history shows (`projects._HISTORY_TYPES`), and what their events say
+# to a reader who may not open it: which fields changed, and ids. A new field stays out until
+# somebody lists it here.
+HISTORY_GROUPS = ("project.", "repo.", "label.")
+SAID_TO_ALL = frozenset(
+    {"changed", "slug", "slugs", "key", "repoId", "labelId", "onBehalfOf", "delegationId"}
+    | {"viaRight", "via"}
+)
 
 
-def sent_payload(row: sqlite3.Row) -> dict[str, Any]:
-    """The payload of an `events` row as every reader gets it. The names an edited comment newly
-    mentions stay on the server (`notifications.relevance` reads them from the row): they can come
-    from a person's answer, which a viewer key may not read. So do the agent that left a project
-    (`left_asker`) and the people that are told that a ticket lies there (`takes_over`)."""
+def reads_history(reader: Reader, viewer_id: str | None) -> bool:
+    """May this reader open the project history (`GET /api/projects/{slug}/history`,
+    `require_admin`)? Read again for each page, so it follows the account as it is now."""
+    return (
+        viewer_id is not None
+        and reader.query_one(
+            "SELECT 1 FROM users WHERE principal_id = ? AND role = 'admin' AND disabled = 0",
+            (viewer_id,),
+        )
+        is not None
+    )
+
+
+def sent_payload(row: sqlite3.Row, *, history: bool) -> dict[str, Any]:
+    """The payload of an `events` row as its reader gets it: the one place every road uses (the
+    list, the stream, the activity feed). `history`: `reads_history` of that reader.
+
+    The names an edited comment newly mentions stay on the server (`notifications.relevance` reads
+    them from the row): they can come from a person's answer, which a viewer key may not read. So do
+    the agent that left a project (`left_asker`) and the people that are told that a ticket lies
+    there (`takes_over`)."""
     payload: dict[str, Any] = json.loads(row["payload"])
     payload.pop("tells", None)
     if row["type"] == "comment.updated":
         payload.pop("newMentions", None)
     elif row["type"] == "comment.created":
         payload.pop("askerLeft", None)
+    elif row["type"] == "link.updated":  # older rows hold the address, also of a link that is gone
+        payload.pop("ref", None)
+    if not history and str(row["type"]).startswith(HISTORY_GROUPS):
+        return {name: value for name, value in payload.items() if name in SAID_TO_ALL}
     return payload
 
 

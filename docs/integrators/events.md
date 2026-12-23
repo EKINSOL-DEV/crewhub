@@ -52,6 +52,10 @@ A line `{"v":1,"type":"heartbeat","seq":N,"ts":"…"}` on the stream is not an e
   thread as an admin does, not the chat's delivery events. `agent_action.ambiguous`, `agent_action.expired` and `agent-action.updated` are served only
   to the people involved in the action and to human admins. A viewer key that is not in those groups
   never sees them, and their `seq` values are simply missing.
+- **The values of a changed project, repository or label are for human admins**, who can also open the project history.
+  In `project.*`, `repo.*` and `label.*` everybody else gets `changed` (the names of the fields) and the ids, without
+  `old`, `new`, `leadId` and `fullName`. This also holds for events that were written earlier. Read the project, its
+  repositories or its labels again to get what they are now.
 - Filters (`project`, `types`, `for=me`) drop rows; they are scanned again on the next call and dropped again (see `lastSeq`).
 
 ## Reading: `GET /api/events` and `GET /api/events/stream`
@@ -128,7 +132,7 @@ whether the code writes it (`never` means the type is accepted as a filter but n
 | `comment.updated` | yes | yes | The author edits a comment (an unchanged body emits nothing). | user, agent | `{commentId, parentId}` | No |
 | `comment.deleted` | yes | yes | The author or an admin deletes a comment. | user, agent | `{commentId, parentId}` | No |
 | `link.added` | yes | yes | A link is attached to a ticket. | user, agent | `{linkId, type}` | No |
-| `link.updated` | yes | yes | The background refresh of a link changed its title, status or fetch error. | system | `{linkId, type, ref}` | No |
+| `link.updated` | yes | yes | The background refresh of a link changed its title, status or fetch error. | system | `{linkId, type}` | No |
 | `link.removed` | yes | yes | A link is removed. | user, agent | `{linkId, type}` | No |
 | `attachment.added` | yes | never | Accepted as a filter, but no event is written: an upload only adds a line to the ticket history. **Not available.** | none | none | No |
 | `dm.created` | yes | yes | A person sends a chat message to an agent; an agent replies; a delegated action writes its system line. | user, agent | `{threadId, messageId, agentId}`; the system line adds `recipientIds` (inside the payload) and `onBehalfOf` | Yes for a person's message: the thread's agent (`dm` delivery). No for replies and system lines. |
@@ -172,6 +176,9 @@ Releases hang on a *carrier ticket*, so these events have a `ticket`. Payloads c
 | `deploy.updated` | yes | yes | A Deploy request (CL-128) is requested (the owner pressed), claimed, reported on, ended or cancelled. | user (the owner), agent (the operator) | `{deployId, state, code}`; `code` is `requested`, `claimed`, `running`, `cancelling` (the owner cancelled a running deploy: the operator must stop), `done`, `failed`, `refused`, `cancelled` or `released` (the owner force-released a silent operator's slot). The sha and the report are not in the event: read `GET /api/deploys/{id}`. On `done` the moved tickets also write their own `ticket.moved` events (`code: deployed`). | No |
 
 ### Projects, labels, repositories, team
+
+For `project.*`, `repo.*` and `label.*`, the payloads below are what a human admin gets. Every other reader gets only
+`changed`, `slug`, `slugs`, `key`, `repoId`, `labelId`, `via`, `viaRight`, `onBehalfOf` and `delegationId` of them.
 
 | Type | Filter | Emitted | When | Actors | Payload | Recipients |
 |---|---|---|---|---|---|---|

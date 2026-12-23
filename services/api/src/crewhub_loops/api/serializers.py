@@ -41,7 +41,7 @@ from crewhub_loops.contracts.tickets import (
 from crewhub_loops.domain import outside, ticket_kind
 from crewhub_loops.domain.cards import CardExtras, card_extras
 from crewhub_loops.domain.common import Reader
-from crewhub_loops.domain.event_visibility import sent_payload
+from crewhub_loops.domain.event_visibility import reads_history, sent_payload
 from crewhub_loops.domain.folders import extra_folders_of
 from crewhub_loops.domain.history_names import NamesThen
 from crewhub_loops.domain.milestones import milestone_key
@@ -615,8 +615,11 @@ def comments_out(reader: Reader, rows: list[sqlite3.Row]) -> list[CommentOut]:
     return out
 
 
-def envelopes(reader: Reader, rows: Iterable[sqlite3.Row], public_url: str) -> list[Envelope]:
-    """`events` rows to wire envelopes; recipients come from the event's deliveries."""
+def envelopes(
+    reader: Reader, rows: Iterable[sqlite3.Row], public_url: str, *, viewer_id: str
+) -> list[Envelope]:
+    """`events` rows to wire envelopes, as this reader gets them; recipients come from the event's
+    deliveries."""
     rows = list(rows)
     lookup = Lookup(reader)
     recipients: dict[int, list[str]] = {}
@@ -639,9 +642,10 @@ def envelopes(reader: Reader, rows: Iterable[sqlite3.Row], public_url: str) -> l
             )
         }
     marked = outside.tickets(reader, ticket_ids)
+    history = reads_history(reader, viewer_id)
     out: list[Envelope] = []
     for row in rows:
-        payload = sent_payload(row)
+        payload = sent_payload(row, history=history)
         ticket = tickets.get(str(row["ticket_id"])) if row["ticket_id"] is not None else None
         if ticket is not None and "commentId" in payload:
             payload["url"] = f"{public_url.rstrip('/')}/t/{ticket['key']}#c-{payload['commentId']}"

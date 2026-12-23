@@ -338,7 +338,7 @@ class LinksService:
                     "link.updated",
                     actor_id=SYSTEM,
                     ticket_id=row["ticket_id"],
-                    payload={"linkId": link.id, "type": row["type"], "ref": row["ref"]},
+                    payload={"linkId": link.id, "type": row["type"]},
                 )
 
 
