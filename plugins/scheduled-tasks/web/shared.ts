@@ -12,19 +12,21 @@ export function useWhen(zone: string) {
 
 /** A failed scheduler keeps its due time for recovery. The brake skips due slots.
     Neither state can promise when a task will actually start. */
-export function scheduledTiming(t: ReturnType<typeof useT>["t"], list: Pick<ScheduledTasksResponse, "zone" | "schedulerUnavailable" | "paused"> | undefined) {
+export function scheduledTiming(t: ReturnType<typeof useT>["t"], list: Pick<ScheduledTasksResponse, "zone" | "schedulerUnavailable" | "paused"> & { unanswered?: string[]; tasks?: { id: string; name: string }[] } | undefined) {
   const unavailable = list?.schedulerUnavailable;
   const brake = list?.paused;
+  const silent = (list?.tasks ?? []).filter((x) => list?.unanswered?.includes(x.id));
   const notice = unavailable
     ? t(brake ? "scheduled.unavailablePaused" : "scheduled.unavailable")
-    : brake ? t("scheduled.paused") : null;
+    : brake ? t("scheduled.paused") : silent.length > 0 ? t("scheduled.unanswered", { names: silent.map((x) => x.name).join(", ") }) : null;
   const waiting = !list || unavailable || brake;
+  const some = waiting || silent.length > 0;
   return {
     notice,
-    noticeId: unavailable ? "scheduled-unavailable" : "scheduled-paused",
-    zone: t(waiting ? "scheduled.zoneOnly" : "scheduled.zone", { zone: list?.zone ?? "UTC" }),
-    next: (when: string) => when ? t(waiting ? "scheduled.card.slot" : "scheduled.card.next", { when }) : t("scheduled.card.next.none"),
+    noticeId: unavailable ? "scheduled-unavailable" : brake ? "scheduled-paused" : "scheduled-unanswered",
+    zone: t(some ? "scheduled.zoneOnly" : "scheduled.zone", { zone: list?.zone ?? "UTC" }),
+    next: (when: string, id?: string) => when ? t(waiting || silent.some((x) => x.id === id) ? "scheduled.card.slot" : "scheduled.card.next", { when }) : t("scheduled.card.next.none"),
     proposal: (name: string) => t(waiting ? "scheduled.form.proposalHeld" : "scheduled.form.proposal", { name }),
-    empty: t(waiting ? "scheduled.runs.none" : "scheduled.runs.empty"),
+    empty: t(some ? "scheduled.runs.none" : "scheduled.runs.empty"),
   };
 }

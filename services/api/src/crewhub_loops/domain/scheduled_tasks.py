@@ -26,7 +26,7 @@ import re
 import sqlite3
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import cache
@@ -1301,20 +1301,28 @@ class Decider:
         self._check = check
         self.decides = decides
         self.asked = self.differed = 0
+        self._unanswered: set[str] = set()  # the tasks whose last answer could not be used
 
     @property
     def unavailable(self) -> bool:
         return self._ask is None
+
+    def unanswered(self, tasks_on: Iterable[str]) -> list[str]:
+        """Those of these tasks that start nothing: the plugin that decides gave no usable answer
+        for them the last time. The next good answer ends that."""
+        return [t for t in tasks_on if self.decides and t in self._unanswered]
 
     def judge(self, tx: Tx, task: sqlite3.Row, facts: SlotFacts) -> str | None:
         """The plugin's answer, checked: it may name any reason that is true, and may say "run" only
         when there is none. So it can never start what a limit forbids."""
         if self._ask is None:
             raise SlotRefusedError("unavailable")
+        self._unanswered.add(str(task["id"]))
         skip = self._ask(tx, str(task["project_id"]), facts)
         reasons = slot_reasons(facts)
         if skip not in reasons if skip is not None else reasons:
             raise SlotRefusedError("not_supported")
+        self._unanswered.discard(str(task["id"]))
         return skip
 
     def ask_rules(

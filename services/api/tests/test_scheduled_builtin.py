@@ -100,7 +100,7 @@ def test_the_plugin_gives_core_s_answer_for_every_kind_of_slot(world):
         ):  # fmt: skip
             facts = tasks.SlotFacts(interval, problem, target, is_open, hour, day)
             own = next(iter(tasks.slot_reasons(facts)), None)
-            assert judge.judge(tx, {"project_id": "pr_1"}, facts) == own, facts
+            assert judge.judge(tx, {"id": "st_1", "project_id": "pr_1"}, facts) == own, facts
 
 
 def test_the_plugin_finds_the_same_rules_broken_in_a_task_and_a_proposal(world):
@@ -189,6 +189,54 @@ def test_without_the_plugin_nothing_new_starts_and_the_newest_slot_runs_when_it_
     newest, missed = world.runs()
     assert (newest["dueAt"], newest["state"]) == (to_iso(late), "pending")
     assert (missed["dueAt"], missed["reason"]) == (to_iso(world.due), "missed")
+
+
+@pytest.mark.parametrize("fails", ["no answer", "an answer that is not true"])
+def test_the_page_says_that_nothing_starts_while_the_plugin_gives_no_answer(world, fails):
+    answers = [lambda: 1 / 0 if fails == "no answer" else "hourly_cap", lambda: None]
+    judge = tasks.Decider(lambda *_: answers[0](), decides=True)
+
+    def said():
+        shown = SimpleNamespace(db=world.db, services={"scheduled_decider": judge})
+        page = list_tasks("alpha", ADMIN, shown)
+        assert not page.scheduler_unavailable  # the package is there
+        return page.unanswered == [t.id for t in page.tasks]
+
+    assert not said()  # nobody was asked yet
+    assert tasks.tick(world.db, None, now=world.due, decider=judge) == 0
+    assert said() and world.runs() == []
+    answers.pop(0)
+    later = world.due + timedelta(hours=1)
+    while not tasks.tick(world.db, None, now=later, decider=judge):  # it waits after a failure
+        assert said()
+    assert not said() and world.runs()[0]["state"] == "pending"
+
+
+def test_only_the_project_of_the_task_without_an_answer_says_it_and_not_when_that_is_off(world):
+    with world.db.write() as conn:
+        conn.execute(
+            "INSERT INTO projects (id, slug, key, name, lead_id, created_at, updated_at)"
+            " SELECT 'p_beta', 'beta', 'BE', 'beta', lead_id, created_at, updated_at"
+            " FROM projects WHERE slug = 'alpha'"
+        )
+    make = {"principal": ADMIN, "slug": "beta"}
+    tasks.put_settings(world.db, None, enabled=True, version=0, **make)
+    tasks.create_task(world.db, None, raw=RAW, skills_dir=Path(), **make)
+    judge = tasks.Decider(
+        lambda _, project, __: None if project == "p_beta" else 1 / 0, decides=True
+    )
+    shown = SimpleNamespace(db=world.db, services={"scheduled_decider": judge})
+
+    def said():
+        return [len(list_tasks(p, ADMIN, shown).unanswered) for p in ("alpha", "beta")]
+
+    # beta answers in the same pass, and its answer takes nothing away from alpha
+    assert tasks.tick(world.db, None, now=world.due + timedelta(hours=1), decider=judge) == 1
+    assert said() == [1, 0]
+    row = tasks.list_tasks(world.db, tasks.get_project(world.db, "alpha"))[0]
+    off = {"task_id": row["id"], "version": row["version"], "raw": RAW | {"state": "off"}}
+    tasks.update_task(world.db, None, principal=ADMIN, slug="alpha", skills_dir=Path(), **off)
+    assert said() == [0, 0]
 
 
 def test_the_brake_is_core_s_and_the_plugin_is_not_asked(world, monkeypatch):

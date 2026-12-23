@@ -83,7 +83,7 @@
       "id": "scheduled-tasks",
       "version": "0.1.0",
       "sdk": 2,
-      "package_sha256": "27c8a4e2142835d1d6d0264a64e2b6356807e365121f51ec5e8b240fc18919af",
+      "package_sha256": "00b232d416b5c2c6d3481a4abefec69863c1e153dfff1bf826a6886a3d321fe2",
       "files": [
         "i18n/en.json",
         "plugin.json",

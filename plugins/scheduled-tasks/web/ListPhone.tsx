@@ -79,7 +79,7 @@ export default function ScheduledPhone() {
   if (project.state === "error") return <main data-testid="page-scheduled"><ProjectLookupError onRetry={project.retry} /></main>;
   if (missing) return <main data-testid="page-scheduled"><ProjectNotFound text={t("scheduled.notFound")} /></main>;
   closeStale(!!list.data);
-  const metaOf = (x: ScheduledTaskOut) => [x.scheduleText, x.nextRunAt ? timing.next(when(x.nextRunAt)) : ""].filter(Boolean).join(" · ");
+  const metaOf = (x: ScheduledTaskOut) => [x.scheduleText, x.nextRunAt ? timing.next(when(x.nextRunAt), x.id) : ""].filter(Boolean).join(" · ");
   return (
     <main data-testid="page-scheduled">
       <div className="phone-page phone-project phone-scheduled" aria-label={t("scheduled.page")}>

@@ -10,6 +10,7 @@
   "scheduled.zone": "Times are in {zone}, the server's time zone. A run starts around its time, within about two minutes.",
   "scheduled.zoneOnly": "Times are in {zone}, the server's time zone.",
   "scheduled.unavailable": "The scheduler is unavailable. No new runs will start. Active runs and history are still visible. When scheduling resumes, only the latest due time for each task is considered.",
+  "scheduled.unanswered": "These tasks start nothing now, because the scheduler gives no usable answer for them: {names}. When it does, only the latest due time of each task is considered.",
   "scheduled.unavailablePaused": "The scheduler is unavailable and the emergency brake is on. No new runs will start. You can still view active runs and history.",
   "scheduled.paused": "The emergency brake is on. New runs are paused. Skipped runs will not be retried.",
   "scheduled.conflict": "This changed since you loaded it. The list is reloaded.",

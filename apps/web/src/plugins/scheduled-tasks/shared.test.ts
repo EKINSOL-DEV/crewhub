@@ -45,3 +45,12 @@ test("a refreshed healthy scheduler restores the normal timing and preserves off
   expect(live.next("")).toContain("none");
   expect(live.proposal("Studio")).toContain("from the next slot");
 });
+
+test("only the tasks without an answer are named, and the others keep their next run", () => {
+  const tasks = [{ id: "a", name: "Check the queue" }, { id: "b", name: "Weekly report" }];
+  const some = scheduledTiming(t, { zone, schedulerUnavailable: false, paused: false, unanswered: ["a"], tasks });
+  expect(some.notice).toContain("Check the queue");
+  expect(some.notice).not.toContain("Weekly report");
+  expect(some.next(slot, "a")).not.toContain("Next run");
+  expect(some.next(slot, "b")).toContain("Next run");
+});

@@ -38,7 +38,7 @@ function TaskCard({ task, slug, zone, timing, canWrite, agentName, onConflict }:
               {canWrite ? null : <Chip>{state}</Chip>}
               {task.mayProduce.length === 0 ? <Chip>{t("scheduled.produce.none")}</Chip> : task.mayProduce.map((p) => <Chip key={p}>{t(PRODUCE_LABEL[p])}</Chip>)}
             </p>
-            <p className="scheduled-meta">{timing.next(when(task.nextRunAt))}</p>
+            <p className="scheduled-meta">{timing.next(when(task.nextRunAt), task.id)}</p>
             <p className="scheduled-meta">{task.lastRunAt ? t("scheduled.card.last", { when: when(task.lastRunAt) }) : t("scheduled.card.last.none")}</p>
             {c ? <p className="scheduled-meta" data-testid="scheduled-counter">{t("scheduled.card.counter", { runs: c.hourRuns, skips: c.hourSkips, dayRuns: c.dayRuns, daySkips: c.daySkips })}</p> : null}
           </div>

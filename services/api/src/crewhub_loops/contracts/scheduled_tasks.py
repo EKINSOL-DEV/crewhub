@@ -8,6 +8,8 @@ The responses are typed here.
 
 from typing import Any
 
+from pydantic import Field
+
 from crewhub_loops.contracts.common import Response
 
 
@@ -61,6 +63,8 @@ class ScheduledTasksResponse(Response):
     zone: str  # the install's one zone: every time of day is in it
     paused: bool  # the emergency brake is on: nothing runs
     scheduler_unavailable: bool = False  # its plugin is not there: no new run starts
+    # the ids of the tasks that are on and start nothing: its plugin gave no usable answer for them
+    unanswered: list[str] = Field(default_factory=list)
 
 
 class ScheduledTasksSettingsResponse(Response):

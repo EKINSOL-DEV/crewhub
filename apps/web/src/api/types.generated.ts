@@ -4390,6 +4390,8 @@ export interface ScheduledTasksResponse {
   paused: boolean
   /** its plugin is not there: no new run starts */
   schedulerUnavailable: boolean
+  /** the ids of the tasks that are on and start nothing: its plugin gave no usable answer for them */
+  unanswered: string[]
 }
 
 export interface SidebarItem {

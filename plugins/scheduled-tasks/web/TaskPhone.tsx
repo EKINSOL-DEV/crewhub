@@ -68,7 +68,7 @@ export default function ScheduledTaskPhone() {
               <Chip>{t(task.state === "on" ? "scheduled.state.on" : task.state === "off" ? "scheduled.state.off" : "scheduled.state.draft")}</Chip>
               {task.mayProduce.length === 0 ? <Chip>{t("scheduled.produce.none")}</Chip> : task.mayProduce.map((p) => <Chip key={p}>{t(PRODUCE_LABEL[p])}</Chip>)}
             </p>
-            <p className="scheduled-meta">{timing.next(when(task.nextRunAt))}</p>
+            <p className="scheduled-meta">{timing.next(when(task.nextRunAt), task.id)}</p>
             {c ? <p className="scheduled-meta" data-testid="scheduled-counter">{t("scheduled.card.counter", { runs: c.hourRuns, skips: c.hourSkips, dayRuns: c.dayRuns, daySkips: c.daySkips })}</p> : null}
             <p className="scheduled-group-title">{t("scheduled.task.request")}</p>
             <p className="scheduled-instruction" data-testid="scheduled-instruction-text">{task.instruction}</p>
