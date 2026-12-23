@@ -1980,9 +1980,14 @@ def cmd_status(deps: Deps, _args: argparse.Namespace) -> int:
         made = f" (the database snapshot {last['name']} was made)" if isinstance(last.get("name"), str) else ""
         out.append(f"last backup: FAILED at {last.get('at')}: {last.get('error')}{made}")
     elif newest is not None:
-        out.append(f"last backup: {newest[0]}, {_age(newest[1])} ago")
+        same = last is not None and last.get("unchanged") is True and last.get("name") == newest[0]  # CL-951: an equal copy is not kept, so an old date is not a missed night
+        out.append(f"last backup: {newest[0]}, {_age(newest[1])} ago" + (f" (the database has not changed since; last looked at {last.get('at')})" if same and last else ""))
     else:
         out.append("last backup: none yet")
+    if last is not None and last.get("ok") is True and isinstance(last.get("kept"), int) and last["kept"] > 0:
+        out.append(f"old backups: {last['kept']} more than usual are kept: nothing is removed while crewhub is stopped or being updated or restored, and after that two a night")
+    if last is not None and last.get("ok") is True and last.get("later"):
+        out.append(f"backup dates: {last['later']} daily backup(s) have a later date than the last one made, {last.get('name')}: did the clock of this computer go back?")
     out.append("uploads: daily copy" if manifest.get("uploads_backup") else "uploads: no daily copy")
     for unit in n.jobs:
         if unit in n.jobs[2:] and not _unit_is_ours(lay, unit):  # CL-776: an install made before the lane watch has no such unit: said, not red
@@ -2039,11 +2044,15 @@ def cmd_backup(deps: Deps, args: argparse.Namespace) -> int:
             deps.out(ascii(name))  # escaped (a newline or any control character shows as \n, \x..), one name per line
         deps.out(f"{len(names)} file name(s) outside what a restore accepts" if names else "no file name outside what a restore accepts")
         return EXIT_OK
+    import service_update
+
+    if service_update.running(deps, lay):  # CL-951: the nightly job waits for it; a person gets the answer at once
+        raise Refused("an update or restore of crewhub is running: wait until it is done, then make the backup. Nothing was changed")
     if args.uploads_backup:
         manifest["uploads_backup"] = args.uploads_backup == "on"
         _write_manifest(lay, manifest)
         deps.out(f"uploads daily copy: {args.uploads_backup}")
-    done = deps.run([str(lay.xd / "bin" / "crewhub-backup")], capture_output=True, text=True, timeout=3600, check=False)
+    done = deps.run([str(lay.xd / "bin" / "crewhub-backup"), "--by-hand"], capture_output=True, text=True, timeout=7200, check=False)
     deps.out((done.stdout or done.stderr).strip())
     return EXIT_OK if done.returncode == 0 else EXIT_RED
 

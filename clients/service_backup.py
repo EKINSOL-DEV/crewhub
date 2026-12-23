@@ -13,7 +13,8 @@ THE DAILY BACKUP (`make_daily`) is a different thing with a different shape: the
 state-<YYYYMMDD>-<HHMMSS>-manual-pre-<sha>/`: `crewhub.db` made by SQLite's online backup and integrity-checked, plus a `SHA256SUMS`), so ONE restore
 road serves both (docs/deploy.md "Backup": check integrity and user_version, stop, move the old `crewhub.db`, `-wal`, `-shm` aside, put the copy in
 place at 0600). Here the folder is `XS/backup/state-<YYYYMMDD>-<HHMMSS>-daily/` (0700; files 0600) with `crewhub.db` (journal mode DELETE: one
-self-contained file, no -wal/-shm needed) and `SHA256SUMS` (`sha256sum` format). The newest 7 `-daily` folders are kept. The UPLOADS copy (only with the flag
+self-contained file, no -wal/-shm needed) and `SHA256SUMS` (`sha256sum` format). The newest 7 `-daily` folders are kept, and more while crewhub is stopped (CL-951,
+`crewhub_backup.py`); a copy that is the same as the last one is not kept. The UPLOADS copy (only with the flag
 on) is separate, as the plan has it: `XS/backup/uploads-<YYYYMMDD>-<HHMMSS>.tar` with a one-line `.sha256` beside it (plain files and folders only); NO new archive is
 made when the listing of the uploads folder (names, sizes, mtimes) is the same as at the last one, it is refused when the backup disk has less than twice the
 uploads' size free, and the newest 3 are kept. Nothing else in `XS/backup` is ever removed by this program. The pre-migration archive above keeps its own
@@ -326,6 +327,7 @@ def drop_old_proofs(backup: Path, older_than_s: float = 3600.0) -> None:
 # ----------------------------------------------------------------------------------------------------------------- the daily backup
 DAILY_RE = re.compile(r"state-(\d{8})-(\d{6})-daily")
 DAILY_KEEP = 7
+A_NIGHT = 2  # of the old ones at most this many go at one clean-up: after nights that removed nothing, the good ones do not all go at once
 LAST_NAME = "last-daily.json"
 
 
@@ -449,7 +451,7 @@ def uploads_listing(uploads: Path) -> tuple[str, int]:
 
 def make_uploads(xs: Path, *, now: float | None = None, free_bytes: int | None = None) -> Path | None:
     """The uploads archive (flag on): None when the listing is the same as at the last one; refused when the backup disk has less than twice the uploads' size
-    free; otherwise `uploads-<stamp>.tar` + `.sha256`, read back, with the newest 3 kept."""
+    free; otherwise `uploads-<stamp>.tar` + `.sha256`, read back. It removes nothing: `prune_uploads` does."""
     backup = xs / "backup"
     _private_dir(backup)
     listing, total = uploads_listing(xs / "uploads")
@@ -487,14 +489,56 @@ def make_uploads(xs: Path, *, now: float | None = None, free_bytes: int | None =
         if isinstance(exc, BackupFailed):
             raise
         raise BackupFailed("the uploads archive could not be made (is the disk full?)") from None
-    names = sorted(n for n in os.listdir(backup) if UPLOADS_RE.fullmatch(n))
-    for old in names[:-UPLOADS_KEEP]:
+    return final
+
+
+def _whole(folder: Path) -> bool:
+    """`SHA256SUMS` is written last, so a daily folder without it is what a power cut or a kill left: it never counts as a backup."""
+    try:
+        return os.lstat(folder / "SHA256SUMS").st_size > 0
+    except OSError:
+        return False
+
+
+def _daily(backup: Path) -> tuple[list[str], list[str]]:
+    """(the whole daily folders, the half ones), oldest name first."""
+    try:
+        names = sorted(n for n in os.listdir(backup) if DAILY_RE.fullmatch(n))
+    except OSError:
+        return [], []
+    whole = [n for n in names if _whole(backup / n)]
+    return whole, [n for n in names if n not in whole]
+
+
+def old_daily(backup: Path) -> list[str]:
+    return _daily(backup)[0][:-DAILY_KEEP]
+
+
+def later_daily(backup: Path, name: str) -> int:
+    """How many whole daily folders have a later date than `name`, the one just made: any means that the clock went back."""
+    return sum(n > name for n in _daily(backup)[0])
+
+
+def old_uploads(backup: Path) -> list[str]:
+    """Never the one made last: after the clock went back it has the oldest name."""
+    made = (_read_json_file(backup / LAST_UPLOADS) or {}).get("name")
+    try:
+        return [n for n in sorted(n for n in os.listdir(backup) if UPLOADS_RE.fullmatch(n))[:-UPLOADS_KEEP] if n != made]
+    except OSError:
+        return []
+
+
+def prune_uploads(backup: Path, gone: int = 0) -> list[str]:
+    """Remove the uploads archives beyond the newest 3, each with its check file, at most two in one run (`gone` went before). Returns the archives removed."""
+    removed = []
+    for old in old_uploads(backup)[: max(0, A_NIGHT - gone)]:
         for victim in (old, old + ".sha256"):
             try:
                 os.unlink(backup / victim)
+                removed += [victim] if victim == old else []
             except OSError:
                 pass
-    return final
+    return removed
 
 
 def _read_json_file(path: Path) -> dict | None:
@@ -505,33 +549,47 @@ def _read_json_file(path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def prune_daily(backup: Path, keep: int = DAILY_KEEP) -> list[str]:
-    """Remove the daily folders beyond the newest `keep` (by the stamp in the name), by exact name; a folder that holds anything but the files
+def prune_daily(backup: Path, made: str = "") -> list[str]:
+    """Remove the daily folders beyond the newest 7 (by the stamp in the name) and the half ones, by exact name, at most two old ones; never `made`, the one of this run (after the clock went back
+    it has the oldest name); a folder that holds anything but the files
     this program makes is left and reported. Returns the names removed."""
+    old = [name for name in old_daily(backup) if name != made][:A_NIGHT]
+    return [name for name in old + _daily(backup)[1] if name != made and _remove_daily(backup / name)]
+
+
+def _remove_daily(folder: Path) -> bool:
     try:
-        names = sorted(n for n in os.listdir(backup) if DAILY_RE.fullmatch(n))
+        if folder.is_symlink() or not folder.is_dir():
+            return False
+        inside = {p.name for p in folder.iterdir()}
+        made_by_macos = sorted(n for n in inside if _macos_made(folder, n))  # a Finder's `.DS_Store` must not keep an old folder for ever
+        if not inside - set(made_by_macos) <= {DB, "SHA256SUMS"}:
+            return False
+        for item in (DB, "SHA256SUMS", *made_by_macos):
+            try:
+                os.unlink(folder / item)
+            except FileNotFoundError:
+                pass
+        os.rmdir(folder)
+        return True
     except OSError:
-        return []
-    removed = []
-    for name in names[:-keep] if keep else names:
-        folder = backup / name
-        try:
-            if folder.is_symlink() or not folder.is_dir():
-                continue
-            inside = {p.name for p in folder.iterdir()}
-            made_by_macos = sorted(n for n in inside if _macos_made(folder, n))  # a Finder's `.DS_Store` must not keep an old folder for ever
-            if not inside - set(made_by_macos) <= {DB, "SHA256SUMS"}:
-                continue
-            for item in (DB, "SHA256SUMS", *made_by_macos):
-                try:
-                    os.unlink(folder / item)
-                except FileNotFoundError:
-                    pass
-            os.rmdir(folder)
-            removed.append(name)
-        except OSError:
-            continue
-    return removed
+        return False
+
+
+def drop_if_same(folder: Path) -> Path | None:
+    """CL-951: when the new daily folder holds the same database as the one before it, the NEW one goes and the older one is returned: a stopped crewhub does not fill the
+    disk, and equal copies push nothing out. The older one is read back first; a damaged one never replaces a good one. Only an OLDER name: of two equal copies one always stays."""
+    others = [n for n in _daily(folder.parent)[0] if n < folder.name]
+    if not others:
+        return None
+    last = folder.parent / others[-1]
+    try:
+        if last.is_symlink() or (last / "SHA256SUMS").read_text() != (folder / "SHA256SUMS").read_text():
+            return None
+        verify_daily(last)
+    except (OSError, ValueError, BackupFailed):
+        return None
+    return last if _remove_daily(folder) else None
 
 
 def write_last(backup: Path, record: dict) -> None:
@@ -548,11 +606,8 @@ def read_last(backup: Path) -> dict | None:
 
 
 def latest_daily(backup: Path) -> tuple[str, float] | None:
-    """(name, seconds since it was made) of the newest daily folder, by its stamp; None if there is none."""
-    try:
-        names = sorted(n for n in os.listdir(backup) if DAILY_RE.fullmatch(n))
-    except OSError:
-        return None
+    """(name, seconds since it was made) of the newest whole daily folder, by its stamp; None if there is none."""
+    names = _daily(backup)[0]
     if not names:
         return None
     m = DAILY_RE.fullmatch(names[-1])

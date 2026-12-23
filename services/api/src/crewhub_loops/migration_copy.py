@@ -199,7 +199,7 @@ def close_set(folder: Path) -> None:
 
 def say_copies(settings: Settings) -> None:
     """No server came up: which copies there are, and which one a person puts back."""
-    folder, old = settings.state_dir / "backup", shlex.quote(str(settings.db_path))
+    folder = settings.state_dir / "backup"
     lines = []
     for copy, name in _open_set(folder).items():
         state = _state(copy)
@@ -208,9 +208,20 @@ def say_copies(settings: Settings) -> None:
         lines.append(f"\n  {copy.name}: {when}, {version}")
     if not lines:
         return
-    # `cp` first: when it fails, the database that is there still has its -wal
-    how = f"`cp {shlex.quote(str(folder))}/COPY.db {old}.new"
-    how += f" && rm -f {old}-wal {old}-shm && mv {old}.new {old}`"
+    # The database of today is moved, never removed. Its -wal goes first: stopped between the two,
+    # the database stands there without its last work, hence the last sentence. (The other way round
+    # a start would make a new, empty one.) In ( ): a failure must not close the terminal.
+    aside = f"set-aside-{datetime.now(UTC):%Y%m%dT%H%M%SZ}"
+    real, copies = settings.db_path, "backup"  # `CHL_DB_PATH` can be anywhere
+    if real.parent != settings.state_dir:
+        copies = shlex.quote(str(folder))
+    db, new, wal, shm = (shlex.quote(real.name + end) for end in ("", ".new", "-wal", "-shm"))
+    how = f"`( cd {shlex.quote(str(real.parent))} && cp {copies}/COPY.db {new}"
+    how += f" && mkdir -m 700 {aside} && for f in {shm} {wal} {db};"
+    how += f' do if [ -e "$f" ]; then mv "$f" {aside}/ || exit 1; fi; done'
+    how += f" && mv {new} {db} )`. It first moves the database of today to the folder"
+    how += f" {aside} beside it; when that folder cannot be made, nothing is moved. If this stops"
+    how += f" halfway, do not start crewhub: move the files in {aside} back first"
     if settings.state_dir == Path("/state"):  # a path inside the container says nothing to a person
         how = "docs/compose.md has the steps"
     log.error(

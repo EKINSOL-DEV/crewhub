@@ -233,9 +233,15 @@ migrated already and something after it failed, for example a plugin. Then put a
 follow the steps under "To go back to a copy" below, and take one of these copies in step 5:
 
 ```sh
-cd ~/.local/share/crewhub-source/data && ls state/backup
-cp state/backup/COPY.db state/crewhub.db.new && rm -f state/crewhub.db-wal state/crewhub.db-shm && mv state/crewhub.db.new state/crewhub.db
+cd ~/.local/share/crewhub-source/data/state && ls backup
+aside=set-aside-$(date +%Y%m%d-%H%M%S)
+( cp backup/COPY.db crewhub.db.new && mkdir -m 700 "$aside" && for f in crewhub.db-shm crewhub.db-wal crewhub.db; do if [ -e "$f" ]; then mv "$f" "$aside/" || exit 1; fi; done && mv crewhub.db.new crewhub.db )
 ```
+
+Your database of today is not removed: it moves to `data/state/set-aside-<time>/`. The newer version
+needs it when you come back to it. If that folder cannot be made, nothing is moved. **If this stops
+halfway, do not start CrewHub and do not give these commands again: move the files in
+`set-aside-<time>` back first.**
 
 The message also lists the copies with their times, and gives this command. Take the **oldest copy
 that was made after you last used the version you go back to**. After a good start the copies are
@@ -324,9 +330,14 @@ replace `COMMIT` and `COPY.db` by your own. Do the steps in this order:
    copy is there:
 
    ```sh
-   cd ~/.local/share/crewhub-source/data && ls crewhub-before-*.db
-   cp COPY.db state/crewhub.db.new && rm -f state/crewhub.db-wal state/crewhub.db-shm && mv state/crewhub.db.new state/crewhub.db
+   cd ~/.local/share/crewhub-source/data/state && ls ../crewhub-before-*.db
+   aside=set-aside-$(date +%Y%m%d-%H%M%S)
+   ( cp ../COPY.db crewhub.db.new && mkdir -m 700 "$aside" && for f in crewhub.db-shm crewhub.db-wal crewhub.db; do if [ -e "$f" ]; then mv "$f" "$aside/" || exit 1; fi; done && mv crewhub.db.new crewhub.db )
    ```
+
+   The database of today moves to `data/state/set-aside-<time>/` and is not removed. If that folder
+   cannot be made, nothing is moved. **If this stops halfway, do not start CrewHub and do not
+   give these commands again: move the files in `set-aside-<time>` back first.**
 
 6. Start CrewHub: `~/.local/share/crewhub-source/crewhub start`, in a terminal that stays
    open, or with the service `~/.local/share/crewhub-source/crewhub service start`.

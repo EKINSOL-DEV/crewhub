@@ -73,6 +73,13 @@ tool `crewhub-users` sets roles without a password.
 The daily backup (02:30, `crewhub-backup.timer`) writes `~/.local/state/crewhub-loops/backup/state-<date>-<time>-daily/` with `crewhub.db` and a `SHA256SUMS`,
 the same shape as the manual snapshots of the production machine, and keeps the newest 7. With `--uploads-backup on` it also writes
 `uploads-<date>-<time>.tar` (not when the uploads folder is unchanged; never below twice the space; the newest 3 kept).
+Old daily backups and uploads files are removed only while crewhub answers. While it is stopped, or while an update or a restore runs, nothing is removed; `crewhub service status`
+then says how many more than usual are kept, and the nightly backups after a start clean up step by step, at most two a night.
+If crewhub is always off at 02:30, old backups are never removed at night. When `status` names more than usual, make a backup by hand while crewhub runs, `crewhub service backup`: each one removes up to two old ones.
+If another backup is running at that moment, that command says that it made none and ends with exit 1. A new copy that is the same as the last one is not kept: `status` then
+shows the older date and says that nothing has changed since. During an update or a restore the nightly backup waits, at most one hour; after that it fails and `status` is red.
+A half folder, left by a power cut, does not count as a backup. When the clock of the computer went back, the backup just made is still kept, and `status` says it.
+The file that an update makes (`crewhub-backup-<version>-<time>.tar`) is never removed.
 A backup now refuses to run when the uploads folder holds a file name that a restore could not put back (a path is accepted only when it is relative, no part of it is exactly `..`, and every part is made of the letters a-z and A-Z, the digits 0-9, spaces and `. _ @ + = , ~ -` and nothing else); the message says how many and how to list such names: `crewhub service backup --list-names`, on your own terminal (the names are never written to a log or the status file).
 
 ## macOS (launchd), CL-536 slice 7
@@ -269,24 +276,14 @@ The archive of an update has the name of the version you updated **to**, and hol
 
 The daily backup is a folder with the database and, with `--uploads-backup on`, a file with the uploads.
 
-**Before you restore a daily backup, copy its folder to another place, and restore from that copy.** The
-nightly backup also runs while crewhub is stopped. It keeps the newest seven and removes older ones, so the
-one you want can disappear. For an uploads archive, copy the `.sha256` file with it. Keep the names as they
-are, and fill in the times:
+Fill in the times of the backup you want. While crewhub is stopped, no backup is removed.
 
-```sh
-mkdir ~/crewhub-restore
-cp -Rp ~/.local/state/crewhub-loops/backup/state-DATE-TIME-daily ~/crewhub-restore/
-cp -p ~/.local/state/crewhub-loops/backup/uploads-DATE-TIME.tar ~/crewhub-restore/
-cp -p ~/.local/state/crewhub-loops/backup/uploads-DATE-TIME.tar.sha256 ~/crewhub-restore/
-```
-
-Then put both back before you start the service. Each restore asks you to type `restore`:
+Put both back before you start the service. Each restore asks you to type `restore`:
 
 ```sh
 ~/.local/bin/crewhub service stop
-~/.local/bin/crewhub service restore ~/crewhub-restore/state-DATE-TIME-daily
-~/.local/bin/crewhub service restore ~/crewhub-restore/uploads-DATE-TIME.tar
+~/.local/bin/crewhub service restore ~/.local/state/crewhub-loops/backup/state-DATE-TIME-daily
+~/.local/bin/crewhub service restore ~/.local/state/crewhub-loops/backup/uploads-DATE-TIME.tar
 ~/.local/bin/crewhub service start
 ```
 

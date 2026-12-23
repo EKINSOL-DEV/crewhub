@@ -10,10 +10,13 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
+import socket
 import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -278,8 +281,26 @@ def test_install_lifecycle_and_status(tmp_path: Path) -> None:
     assert service_cmd.main(
         ["service", "status"], deps_for(home, run, out=shown.append)
     ) == 1 and any("FAILED" in line for line in shown)
+    # CL-951: more than seven are kept while crewhub is stopped, and an older date is not a missed night
+    (lay.xs / "backup" / "state-20200101-023000-daily").mkdir()
+    (lay.xs / "backup" / "state-20200101-023000-daily" / "SHA256SUMS").write_text("one")
+    service_backup.write_last(
+        lay.xs / "backup",
+        {
+            "ok": True,
+            "at": "t",
+            "name": "state-20200101-023000-daily",
+            "unchanged": True,
+            "kept": 2,
+        },
+    )
+    shown.clear()
+    service_cmd.main(["service", "status"], deps_for(home, run, out=shown.append))
+    assert any("has not changed since; last looked at t" in line for line in shown)
+    assert any(line.startswith("old backups: 2 more than usual are kept") for line in shown)
     # the flag is rewritten in the manifest; the inventory (and the hash the manifest holds of it) does not change
     assert service_cmd.main(["service", "backup", "--uploads-backup", "on"], deps) in (0, 1)
+    assert [c for c in run.calls if "crewhub-backup" in c[0]][-1][1:] == ["--by-hand"]
     again = json.loads((lay.xc / "service.json").read_text())
     assert (
         again["uploads_backup"] is True
@@ -1425,6 +1446,7 @@ def test_daily_backup_in_prods_manual_shape_and_the_uploads_copy(tmp_path: Path)
     for n in range(1, 5):
         (xs / "uploads" / f"b{n}.txt").write_text("x" * n)
         assert service_backup.make_uploads(xs, now=1_700_000_100 + n * 1000) is not None
+    assert len(service_backup.prune_uploads(xs / "backup")) == 2
     assert (
         len(
             [
@@ -1464,6 +1486,150 @@ def test_the_daily_script_records_every_failure(tmp_path: Path) -> None:
         service_backup.read_last(xs / "backup")["ok"] is True
         and service_backup.latest_daily(xs / "backup") is not None
     )
+
+
+def nightly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int = 9):  # noqa: ANN201
+    """CL-951: an install with `count` older daily backups and uploads archives, and a job whose lock and socket are fakes."""
+    daily = load("crewhub_backup")
+    xs = tmp_path / ".local" / "state" / "crewhub-loops"
+    make_db(xs / "state" / "crewhub.db")
+    (xs / "backup").mkdir(mode=0o700)
+    (tmp_path / ".config" / "crewhub-loops").mkdir(parents=True)
+    (tmp_path / ".config" / "crewhub-loops" / "service.json").write_text('{"uploads_backup": true}')
+    for n in range(count):
+        folder = xs / "backup" / f"state-2020010{n + 1}-023000-daily"
+        folder.mkdir()
+        (folder / "SHA256SUMS").write_text("older")
+        (xs / "backup" / f"uploads-2020010{n + 1}-023000.tar").write_text("")
+    (xs / "backup" / "crewhub-backup-v1-20190101T000000Z.tar").write_text("")  # an update's own
+    monkeypatch.setattr(daily, "hold", lambda _folder, alone=False: None)
+    monkeypatch.setattr(daily, "answers", lambda _sock: True)
+    nights, make = iter(range(1_700_000_000, 1_800_000_000, 86400)), service_backup.make_daily
+    monkeypatch.setattr(service_backup, "make_daily", lambda xs: make(xs, now=next(nights)))
+
+    def names() -> tuple[int, int, int]:
+        found = os.listdir(xs / "backup")
+        return tuple(
+            sum(n.startswith(start) and not n.endswith(".sha256") for n in found)
+            for start in ("state-", "uploads-", "crewhub-backup-")
+        )
+
+    return daily, xs, names
+
+
+def test_the_nightly_backup_removes_nothing_while_crewhub_is_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    daily, xs, names = nightly(tmp_path, monkeypatch)
+    monkeypatch.setattr(daily, "answers", lambda _sock: False)
+    assert daily.run(str(tmp_path)) == 0 and names() == (10, 10, 1)
+    assert service_backup.read_last(xs / "backup")["kept"] == 3 + 7
+    monkeypatch.setattr(daily, "answers", lambda _sock: True)
+    # at most two a night, so a bad week does not cost every good one at once
+    assert daily.run(str(tmp_path)) == 0 and names() == (8, 8, 1)
+    assert service_backup.read_last(xs / "backup")["kept"] == 1 + 5
+    assert [daily.run(str(tmp_path)) for _ in range(3)] == [0] * 3 and names() == (7, 3, 1)
+
+
+def test_the_nightly_backup_waits_for_a_restore_and_never_removes_during_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    daily, xs, names = nightly(tmp_path, monkeypatch)
+    waited: list[float] = []
+
+    def busy(_folder: Path, alone: bool = False) -> None:
+        if not alone:
+            raise daily.Busy
+
+    def restore_ends(seconds: float) -> None:
+        waited.append(seconds)
+        assert names() == (9, 9, 1)  # no copy yet, nothing removed
+        if len(waited) == 3:
+            monkeypatch.setattr(daily, "hold", lambda _folder, alone=False: None)
+
+    monkeypatch.setattr(daily, "hold", busy)
+    assert daily.run(str(tmp_path), sleep=restore_ends) == 0 and len(waited) == 3
+    # one that starts after the wait, right before the clean-up: nothing goes
+    monkeypatch.setattr(daily, "hold", busy)
+    before = names()
+    assert daily.unless_busy(xs, lambda: pytest.fail("removed during a restore")) is None
+    # one that never ends: no backup, and red
+    waited.clear()
+    assert daily.run(str(tmp_path), sleep=waited.append) == 1 and sum(waited) == 3600
+    assert names() == before and "for an hour" in service_backup.read_last(xs / "backup")["error"]
+
+
+def test_equal_copies_push_no_older_backup_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    daily, xs, names = nightly(tmp_path, monkeypatch, count=0)
+    first, _ = service_backup.make_daily(xs)
+    assert daily.run(str(tmp_path)) == 0 and names()[0] == 1
+    last = service_backup.read_last(xs / "backup")
+    assert last["name"] == first.name and last["unchanged"] is True
+    (first / "crewhub.db").write_bytes(b"damaged")  # a damaged older one never replaces a good one
+    third, _ = service_backup.make_daily(xs)
+    assert service_backup.drop_if_same(third) is None and third.is_dir()
+
+
+def test_a_clock_that_goes_back_never_costs_the_copy_just_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    daily, xs, names = nightly(tmp_path, monkeypatch, count=0)
+    for n in range(1, 9):  # all newer by name than tonight's
+        folder = xs / "backup" / f"state-2090010{n}-023000-daily"
+        folder.mkdir()
+        (folder / "SHA256SUMS").write_text("newer")
+    for n in range(1, 4):
+        (xs / "backup" / f"uploads-2090010{n}-023000.tar").write_text("")
+    assert daily.run(str(tmp_path)) == 0 and names()[:2] == (8, 4)
+    last = service_backup.read_last(xs / "backup")
+    assert (xs / "backup" / last["name"]).is_dir() and last["later"] == 7
+    assert "clock" in capsys.readouterr().out
+
+
+def test_half_folders_push_no_good_backup_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    daily, xs, names = nightly(tmp_path, monkeypatch, count=6)
+    for n in range(1, 7):  # what a power cut during the copy leaves
+        (xs / "backup" / f"state-2020020{n}-023000-daily").mkdir()
+    assert daily.run(str(tmp_path)) == 0 and names()[0] == 7
+    assert (xs / "backup" / "state-20200101-023000-daily").is_dir()
+
+
+def test_of_two_backups_at_once_the_second_does_nothing_and_a_person_hears_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    daily, xs, names = nightly(tmp_path, monkeypatch, count=2)
+
+    def one_at_a_time(_folder: Path, alone: bool = False) -> None:
+        if alone:
+            raise daily.Busy
+
+    monkeypatch.setattr(daily, "hold", one_at_a_time)
+    assert daily.run(str(tmp_path)) == 0 and names()[0] == 2
+    assert service_backup.read_last(xs / "backup") is None
+    assert daily.run(str(tmp_path), by_hand=True) == 1 and names()[0] == 2
+    assert "NO backup was made: another one is running now" in capsys.readouterr().err
+    newer, _ = service_backup.make_daily(xs)
+    older = newer.with_name("state-20200103-023000-daily")
+    shutil.copytree(newer, older)
+    assert service_backup.drop_if_same(older) is None and older.is_dir()
+
+
+def test_a_crewhub_too_busy_to_answer_counts_as_in_doubt() -> None:
+    daily = load("crewhub_backup")
+    with tempfile.TemporaryDirectory() as short:  # a socket path must be short on a Mac
+        path = Path(short) / "s"
+        assert daily.answers(path) is False
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(path))
+            server.listen(0)
+            assert daily.answers(path) is True
+            daily.ANSWER_SECONDS = 0.01
+            # nobody accepts, so the queue fills up: alive, but too busy
+            assert False in [daily.answers(path) for _ in range(5)]
 
 
 def adopt_setup(tmp_path: Path) -> tuple[Path, Recorder, Path, list[str]]:

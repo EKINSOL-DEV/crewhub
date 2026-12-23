@@ -1,11 +1,11 @@
 # crewhub-service: written by `crewhub service install` (CL-536). One daily backup of this install (see crewhub-backup.timer): an online, integrity-checked
 # copy of the database in a folder `state-<date>-<time>-daily` with a SHA256SUMS (the shape of prod's manual snapshots), the newest 7 kept; with
-# `--uploads-backup on` also an uploads archive. It never stops the API: a failure makes this unit fail and `crewhub service status` red.
+# `--uploads-backup on` also an uploads archive. The limit below holds an hour of waiting for an update or restore (CL-951) and the backup itself. It never stops the API: a failure makes this unit fail and `crewhub service status` red.
 [Unit]
 Description=crewhub daily backup (this install)
 
 [Service]
 Type=oneshot
 ExecStart=@XD@/bin/crewhub-backup
-TimeoutStartSec=3600
+TimeoutStartSec=7200
 UMask=0077

@@ -188,11 +188,18 @@ API then makes no copy, and its log says so at every start.
    ```sh
    cd YOUR_CHL_STATE_HOME/state
    ls backup
-   cp backup/COPY.db crewhub.db.new && rm -f crewhub.db-wal crewhub.db-shm && mv crewhub.db.new crewhub.db
+   aside=set-aside-$(date +%Y%m%d-%H%M%S)
+   ( cp backup/COPY.db crewhub.db.new && mkdir -m 700 "$aside" && for f in crewhub.db-shm crewhub.db-wal crewhub.db; do if [ -e "$f" ]; then mv "$f" "$aside/" || exit 1; fi; done && mv crewhub.db.new crewhub.db )
    ```
 
-   Is your user id (`id -u`) not 1000, then use `sudo` for `ls` and each of the three, and after it
-   `sudo chown 1000:1000 crewhub.db`.
+   Your database of today is not removed: it moves to `state/set-aside-<time>/`. The newer version
+   needs it when you come back to it. If that folder cannot be made, nothing is moved. **If this
+   stops halfway, do not start crewhub and do not give these commands again: move the files in
+   `set-aside-<time>` back first.**
+
+   Is your user id (`id -u`) not 1000, then first type `sudo sh`, give the commands in there, then
+   `chown 1000:1000 crewhub.db` and `exit`. The folder `set-aside-<time>` is then of `root`: moving
+   something back needs `sudo sh` too.
 
 4. In the folder of the source again, build that version and start it:
 

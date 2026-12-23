@@ -298,8 +298,25 @@ def test_the_copy_from_before_the_update_outlives_every_failed_start(
     assert len(copies(current)) == 1  # it is enough for the plugin too
     migration_copy.say_copies(current)
     assert f"{before.name}: 2026-01-01 00:00 UTC, database version {known}\n" in caplog.text
-    assert f"`cp {before.parent}/COPY.db {current.db_path}.new && rm" in caplog.text
-    assert f"&& mv {current.db_path}.new {current.db_path}`" in caplog.text
+    # The command of the guide, which scripts/test_source_copy_back.py runs.
+    guide = (Path(__file__).parents[3] / "docs/install-source.md").read_text(encoding="utf-8")
+    command = next(line for line in guide.splitlines() if "backup/COPY.db crewhub.db.new" in line)
+    said = caplog.text.split("`")[1]
+    aside = re.findall(r"set-aside-2026010\dT000000Z", said)[0]
+    assert said.replace(f"cd {current.state_dir} && ", "") == command.replace(
+        '"$aside', aside
+    ).replace(f'{aside}/"', f"{aside}/").replace(f'{aside}"', aside)
+    assert f"to the folder {aside} beside it; when that folder cannot be made" in caplog.text
+    assert f"do not start crewhub: move the files in {aside} back first" in caplog.text
+    caplog.clear()
+    elsewhere = current.model_copy(update={"db_path": current.state_dir.parent / "my db" / "a.db"})
+    migration_copy.say_copies(elsewhere)  # `CHL_DB_PATH`: the copies stay where they were
+    said = caplog.text.split("`")[1]
+    assert said.startswith(
+        f"( cd '{elsewhere.db_path.parent}' && cp {before.parent}/COPY.db a.db.new"
+    )
+    assert "for f in a.db-shm a.db-wal a.db;" in said
+    assert said.endswith("&& mv a.db.new a.db )")
     assert (
         "the OLDEST copy that was made AFTER you last used the version you go back to"
         in caplog.text
