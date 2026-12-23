@@ -141,6 +141,17 @@ def _roles_unreadable(state: AppState) -> RolesUnreadable | None:
         return None
 
 
+def _journal_days(state: AppState) -> WriteJournalDays | None:
+    """They are there for the switch of the roles, so not once it is on. Informational: whatever
+    goes wrong here must not fail the healthcheck."""
+    try:
+        if project_access.surely_on(state.db):
+            return None
+        return WriteJournalDays.model_validate(asdict(journal_days.judged(state.db)))
+    except Exception:
+        return None
+
+
 def identity_body(settings: Settings) -> dict[str, str]:
     """The two keys the service's host side reads (`health_view` in clients/service_cmd.py): which
     release and which install answer. Empty on the container road. One function, so that a test can
@@ -201,9 +212,7 @@ def health(request: Request, state: Annotated[AppState, Depends(get_state)]) -> 
                 "unknown": write_journal.unknown_words(),
             }
         )
-        if not project_access.surely_on(state.db):  # they are there for that switch
-            judged = journal_days.judged(state.db)
-            journal.days = WriteJournalDays.model_validate(asdict(judged))
+        journal.days = _journal_days(state)
         body["writeJournal"] = journal.dump()
         roles = _roles_unreadable(state)
     else:

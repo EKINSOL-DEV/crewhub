@@ -1,5 +1,6 @@
 """CL-853: an admin is told that the project roles cannot be read, also when nobody writes."""
 
+import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -173,6 +174,26 @@ def test_the_health_of_an_admin_answers_while_the_switch_cannot_be_read(
     body = health.health(request, state)
     assert body["rolesUnreadable"]["position"] == "unreadable"
     assert body["writeJournal"]["days"]  # nobody can read that the roles are on, so they stay
+
+
+def test_the_health_of_an_admin_answers_when_the_days_of_the_journal_cannot_be_read(
+    db: Database,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken_read(*_: object, **__: object) -> Any:
+        raise sqlite3.DatabaseError("malformed")
+
+    for probe in ("_connects", "_socket_ok"):
+        monkeypatch.setattr(health, probe, lambda *a: True)
+    for read in ("query", "query_one"):
+        monkeypatch.setattr(Database, read, broken_read)
+    services = {"role_watch": held_roles.RoleWatch(db)}
+    settings = Settings(db_path=Path(":memory:"))
+    state: Any = SimpleNamespace(settings=settings, db=db, services=services)
+    request: Any = SimpleNamespace(state=SimpleNamespace(principal=ADMIN))
+    body = health.health(request, state)
+    assert body["ok"] is False
+    assert body["writeJournal"].get("days") is None
 
 
 def test_a_person_needs_nothing_that_is_only_about_agents(db: Database) -> None:  # noqa: F811
