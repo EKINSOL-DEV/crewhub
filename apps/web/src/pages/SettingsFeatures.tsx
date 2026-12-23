@@ -5,6 +5,7 @@ import PermissionPreview from "./PermissionPreview";
 import { useSession } from "../state/session";
 import { BuiltinPlugins, HandOver, WhoDecides } from "../components/settings/BuiltinPlugins";
 import { RolesOff } from "../components/settings/RolesOff";
+import { RolesOn } from "../components/settings/RolesOn";
 import AdminOnly from "../components/settings/AdminOnly";
 import { usePageLayout } from "../mobile/layout";
 import { PhoneFlow } from "../mobile/flow";
@@ -18,6 +19,7 @@ export default function SettingsFeaturesPage() {
         <PhoneFlow value={phone}>
           <HandOver />
           {isOwner && <RolesOff />}
+          {isOwner && <RolesOn />}
           <FeatureSwitches />
           <BuiltinPlugins />
           <WhoDecides />

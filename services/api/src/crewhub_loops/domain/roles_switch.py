@@ -43,6 +43,7 @@ class Missing:
     id: str
     sentence: str
     holds: To
+    people: bool = False  # only people can say that it is done (`roles_open`)
 
 
 def days_on_log(_: Tx | ReadTx) -> int:
@@ -65,7 +66,10 @@ def shown(reader: ReadTx) -> dict[str, object]:
         now: int | None = revision(reader)
     except sqlite3.Error:
         now = None
-    found = [{"id": m.id, "sentence": m.sentence, "holds": m.holds} for m in missing(reader)]
+    found = [
+        {"id": m.id, "sentence": m.sentence, "holds": m.holds, "people": m.people}
+        for m in missing(reader)
+    ]
     return {"revision": now, "missing": found}
 
 
@@ -170,7 +174,7 @@ def missing(reader: Tx | ReadTx) -> list[Missing]:
             sentence = "crewhub could not look at everything that this needs."
         if sentence is not None:
             found.append(Missing(name, sentence, holds))
-    return found + [Missing(line.id, line.sentence, line.holds) for line in roles_open.OPEN]
+    return found + [Missing(x.id, x.sentence, x.holds, people=True) for x in roles_open.OPEN]
 
 
 def _refusal(to: To, found: list[Missing]) -> ApiError:

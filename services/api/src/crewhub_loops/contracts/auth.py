@@ -644,6 +644,20 @@ class RolesUnreadable(Response):
     position: Literal["log", "on", "unreadable"]
 
 
+class NamedProject(Response):
+    slug: str
+    name: str
+
+
+class NoFirstVersion(Response):
+    """The roles are on and these projects have no first version of their roles (CL-853): nobody but
+    an admin can work in them. A program of before the project roles makes such a project. The
+    first ones by name, and how many more there are."""
+
+    projects: list[NamedProject]
+    more: int
+
+
 class HealthResponse(Response):
     ok: bool
     version: str
@@ -661,3 +675,5 @@ class HealthResponse(Response):
     )
     write_journal: WriteJournalHealth | None = None  # only for a human admin
     roles_unreadable: RolesUnreadable | None = None  # only for a human admin, while it is so
+    # only for a human admin in their own browser, while it is so: it names projects
+    no_first_version: NoFirstVersion | None = None

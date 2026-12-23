@@ -21,6 +21,8 @@ from crewhub_loops.contracts.auth import (
     HealthResponse,
     LaneWakesHealth,
     LaneWatchHealth,
+    NamedProject,
+    NoFirstVersion,
     RolesUnreadable,
     WatchdogHealth,
     WriteJournalDays,
@@ -152,6 +154,31 @@ def _journal_days(state: AppState) -> WriteJournalDays | None:
         return None
 
 
+NAMED = 5
+
+
+def _no_first_version(state: AppState) -> NoFirstVersion | None:
+    """Informational: whatever goes wrong here must not fail the healthcheck."""
+    try:
+        with state.db.reading() as reader:
+            if not project_access.surely_on(reader):
+                return None
+            missing = project_access.without_history(reader)
+            found = [
+                NamedProject(slug=str(row["slug"]), name=str(row["name"]))
+                for row in reader.query(
+                    "SELECT id, slug, name FROM projects WHERE archived_at IS NULL"
+                    " ORDER BY name COLLATE NOCASE, slug"
+                )
+                if row["id"] in missing
+            ]
+        if not found:
+            return None
+        return NoFirstVersion(projects=found[:NAMED], more=len(found[NAMED:]))
+    except Exception:
+        return None
+
+
 def identity_body(settings: Settings) -> dict[str, str]:
     """The two keys the service's host side reads (`health_view` in clients/service_cmd.py): which
     release and which install answer. Empty on the container road. One function, so that a test can
@@ -215,10 +242,14 @@ def health(request: Request, state: Annotated[AppState, Depends(get_state)]) -> 
         journal.days = _journal_days(state)
         body["writeJournal"] = journal.dump()
         roles = _roles_unreadable(state)
+        unversioned = _no_first_version(state) if principal.via == "session" else None
     else:
         body.pop("writeJournal", None)
-        roles = None
+        roles = unversioned = None
     body.pop("rolesUnreadable", None)
+    body.pop("noFirstVersion", None)
+    if unversioned is not None:
+        body["noFirstVersion"] = unversioned.dump()
     if roles is not None:
         body["rolesUnreadable"] = roles.dump()
     if wakes is None:  # not given: the key is left out, so everybody else's body is unchanged

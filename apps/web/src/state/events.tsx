@@ -3,7 +3,7 @@
 import { useQueryClient, type InvalidateQueryFilters, type QueryKey } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { followStream, STREAM_URL, type StreamControl, type StreamStatus } from "../api/stream";
-import { onboardingKey, tutorialKey, deployKeys, activityKeys, archiveKeys, boardKeys, dmKeys, featureKeys, featureStateKeys, healthKeys, keys, labelKeys, milestoneKeys, miscKeys, agentKeys, projectExtraKeys, projectKeys, releaseKeys, repoKeys, reportKeys, scheduledKeys, ticketKeys, ticketListKeys, waitingKeys, rolesSwitchKey } from "../api/keys";
+import { onboardingKey, tutorialKey, deployKeys, activityKeys, archiveKeys, boardKeys, dmKeys, featureKeys, featureStateKeys, healthKeys, keys, labelKeys, milestoneKeys, miscKeys, agentKeys, projectExtraKeys, projectKeys, releaseKeys, repoKeys, reportKeys, scheduledKeys, ticketKeys, ticketListKeys, waitingKeys, rolesSwitchKey, rolesReadyKey } from "../api/keys";
 import { pluginKeys } from "../api/plugins";
 import { ticketKeyQuery } from "../api/ticketKeys";
 import type { Envelope } from "../api/types";
@@ -64,6 +64,8 @@ export function invalidationsFor(e: Envelope): QueryKey[] {
   if (e.type === "feature.updated" && !e.project && typeof e.payload.key === "string") out.push(featureKeys.global(e.payload.key));
   // The agent write boundary says why its setting does not count while the project roles are on.
   if (e.type === "feature.updated" && !e.project && e.payload.key === "roles_enforced") out.push(featureKeys.global("agent_write_boundary"), rolesSwitchKey);
+  // Turning the roles on needs that boundary, so what is still missing changes with it.
+  if (e.type === "feature.updated" && !e.project && e.payload.key === "agent_write_boundary") out.push(rolesReadyKey);
   /* The scheduled-tasks brake is a reason on every project's table row (CL-849): its change refreshes every project's catalogue; an archived or restored project changes its own. */
   if (e.type === "feature.updated" && !e.project && e.payload.key === "scheduled_tasks_paused") out.push(featureStateKeys.all);
   // Archiving or restoring the only project with a receipt changes the installation's review card.

@@ -1433,6 +1433,17 @@ interface RolesUnreadable {
   position: 'log' | 'on' | 'unreadable'
 }
 
+interface NamedProject {
+  slug: string
+  name: string
+}
+
+/** The roles are on and these projects have no first version of their roles (CL-853): nobody but an admin can work in them. A program of before the project roles makes such a project. The first ones by name, and how many more there are. */
+interface NoFirstVersion {
+  projects: NamedProject[]
+  more: number
+}
+
 export interface HealthResponse {
   ok: boolean
   version: string
@@ -1449,6 +1460,8 @@ export interface HealthResponse {
   writeJournal?: WriteJournalHealth | null
   /** only for a human admin, while it is so */
   rolesUnreadable: RolesUnreadable | null
+  /** only for a human admin in their own browser, while it is so: it names projects */
+  noFirstVersion: NoFirstVersion | null
 }
 
 /** CL-952: a rule that is not on names an agent that was removed after it was chosen. */

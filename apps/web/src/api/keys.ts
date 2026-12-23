@@ -166,6 +166,8 @@ export const featureStateKeys = {
 };
 /* CL-853: where the switch of the project roles stands (`GET /api/access/state`). */
 export const rolesSwitchKey = ["roles-switch"] as const;
+/* What Log and On still need; under the switch, so a change of the switch refreshes it too. */
+export const rolesReadyKey = ["roles-switch", "missing"] as const;
 export const projectRoleKeys = {
   all: ["project-roles"] as const,
   project: (slug: string) => ["project-roles", slug] as const,
@@ -176,6 +178,7 @@ export const healthKeys = {
   laneWakes: ["health", "lane-wakes"] as const,
   writeJournal: ["health", "write-journal"] as const,
   rolesUnreadable: ["health", "roles-unreadable"] as const,
+  noFirstVersion: ["health", "no-first-version"] as const,
 };
 export const automationKeys = {
   schema: ["automations", "schema"] as const,

@@ -43,6 +43,16 @@ export const useRolesUnreadable = (enabled: boolean) =>
     retry: false,
   });
 
+/* The roles are on and these projects have no first version of theirs, given to a human admin only. */
+export const useNoFirstVersion = (enabled: boolean) =>
+  useQuery({
+    queryKey: healthKeys.noFirstVersion,
+    queryFn: async () => (await api.get<HealthResponse>("/api/health")).noFirstVersion ?? null,
+    enabled: useAuthed() && enabled,
+    refetchInterval: 60_000,
+    retry: false,
+  });
+
 /* Last comment and who has been waiting since when, for the tickets shown: one batched call. */
 export function useTicketContext(ids: string[]) {
   const key = [...ids].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));

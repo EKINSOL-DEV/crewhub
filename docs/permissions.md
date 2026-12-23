@@ -185,7 +185,8 @@ What only people can say (something was reviewed, tried or chosen) stands in
 `domain/roles_open.py`, one sentence each. A line that is left refuses On, and some lines refuse Log
 too. While something is missing the answer is `conflict` with the reason `roles_not_ready`; it names
 everything that is missing and nothing is written. `GET /api/access/state?missing=true` shows the same
-list in `missing`, with in `holds` whether a line holds back Log (and so On too) or only On. Both
+list in `missing`, with in `holds` whether a line holds back Log (and so On too) or only On, and in
+`people` whether only people can say that it is done. Both
 refuse while an identity migration runs. Asking for what stands there already changes nothing. As it is now, neither Log nor On can be reached.
 
 ### Turning the roles off

@@ -3,7 +3,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { EventsProvider, invalidationsFor, useLiveStatus, useRetryStream } from "./events";
 import { createCoordinator } from "./notifier";
-import { featureKeys, scheduledKeys, rolesSwitchKey } from "../api/keys";
+import { featureKeys, scheduledKeys, rolesSwitchKey, rolesReadyKey } from "../api/keys";
 import type { Envelope } from "../api/types";
 
 /* Tabs of one browser: what one posts, the others hear. */
@@ -288,5 +288,6 @@ it("reads the agent write boundary again when the project roles go on or off", (
   const told = (key: string) => invalidationsFor({ type: "feature.updated", project: null, payload: { key } } as unknown as Envelope);
   expect(told("roles_enforced")).toContainEqual(featureKeys.global("agent_write_boundary"));
   expect(told("roles_enforced")).toContainEqual(rolesSwitchKey);
+  expect(told("agent_write_boundary")).toContainEqual(rolesReadyKey);
   expect(told("bubbles")).not.toContainEqual(featureKeys.global("agent_write_boundary"));
 });

@@ -356,7 +356,10 @@ def test_the_page_of_on_reads_the_revision_and_what_is_missing(
     line = roles_open.Line("x", "log", "This is not done.")
     monkeypatch.setattr(roles_open, "OPEN", (line,))
     said = page.get(STATE, params={"missing": "true"}).json()["missing"]
-    assert [(m["id"], m["holds"]) for m in said] == [("boundary", "on"), ("x", "log")]
+    assert [(m["id"], m["holds"], m["people"]) for m in said] == [
+        ("boundary", "on", False),
+        ("x", "log", True),
+    ]
     assert said[1]["sentence"] == "This is not done."
 
 

@@ -1,11 +1,12 @@
 /* Dashboard "Stalled" card (admins): stalled and needs-attention tickets from GET /api/watchdog, and one line when the watchdog
-   cannot see (probe quiet, stopped, off, last tick failed) or the write journal went off by a fault, or the project roles cannot be read. Each row is a navigation link to the ticket. */
+   cannot see (probe quiet, stopped, off, last tick failed) or the write journal went off by a fault, the project roles cannot be read, or a project has no first version of them. Each row is a navigation link to the ticket. */
 import { Link } from "react-router-dom";
 import { useT } from "../../i18n";
 import { Avatar } from "../Avatar";
 import { useProjectsAuthed } from "../board/queries";
-import { useRolesUnreadable, useWatchdog, useWriteJournal } from "../../api/dashboard";
+import { useNoFirstVersion, useRolesUnreadable, useWatchdog, useWriteJournal } from "../../api/dashboard";
 import { Card, Chip } from "../primitives";
+import { NoFirstVersion } from "./NoFirstVersion";
 import { quietMinutes, useMinuteNow } from "./format";
 import { formatDuration, formatLongDay, formatMomentSentence } from "../../lib/time";
 
@@ -59,6 +60,7 @@ export function StalledList({ enabled }: { enabled: boolean }) {
   const q = useWatchdog(enabled);
   const journal = useWriteJournal(enabled).data;
   const roles = useRolesUnreadable(enabled).data;
+  const unversioned = useNoFirstVersion(enabled).data;
   const projects = useProjectsAuthed().data?.projects ?? [];
   const now = useMinuteNow();
   if (!enabled) return null;
@@ -101,7 +103,8 @@ export function StalledList({ enabled }: { enabled: boolean }) {
         <Card.State role="status" data-testid="journal-unknown">{t("watchdog.card.journalUnknown", { names: journal.unknown.join(", ") })}</Card.State>
       ) : null}
       {journal ? <JournalDays journal={journal} /> : null}
-      {q.isSuccess && open.length === 0 && journal?.state !== "failed" && !roles ? <Card.State>{t("watchdog.card.empty")}</Card.State> : null}
+      {unversioned ? <NoFirstVersion found={unversioned} /> : null}
+      {q.isSuccess && open.length === 0 && journal?.state !== "failed" && !roles && !unversioned ? <Card.State>{t("watchdog.card.empty")}</Card.State> : null}
       <ul className="list" data-testid="stalled-list">
         {open.map(({ ticket: k, stall }) => (
           <li key={k.id}>

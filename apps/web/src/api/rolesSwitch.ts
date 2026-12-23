@@ -1,7 +1,7 @@
-/* The switch of the project roles (CL-853): where it stands, and the owner's way out. */
+/* The switch of the project roles (CL-853): where it stands, the owner's way out, and the way to Log and On. */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./client";
-import { featureKeys, projectRoleKeys, rolesSwitchKey } from "./keys";
+import { featureKeys, projectRoleKeys, rolesReadyKey, rolesSwitchKey } from "./keys";
 
 /** `null`: crewhub cannot read it. That is not off. */
 export type RolesPosition = "off" | "log" | "on" | null;
@@ -16,6 +16,22 @@ export function useRolesOff() {
     mutationFn: () => api.post<{ position: "off" }>("/api/project-access/enforcing/off"),
     onSuccess: () => qc.setQueryData(rolesSwitchKey, "off"),
     // Also after an error: the answer can be lost while the server did it.
+    onSettled: () => Promise.all([rolesSwitchKey, featureKeys.global("agent_write_boundary"), projectRoleKeys.all].map((queryKey) => qc.invalidateQueries({ queryKey }))),
+  });
+}
+
+/** What is not right yet. `holds: "log"` holds back Log and On, `"on"` only On. `people`: only people can say that it is done. */
+export type RolesMissing = { id: string; sentence: string; holds: "log" | "on"; people: boolean };
+export type RolesReady = { position: RolesPosition; revision: number | null; missing: RolesMissing[] };
+
+/** A question of its own, because it looks at every project: Off never waits for it. */
+export const useRolesReady = () =>
+  useQuery({ queryKey: rolesReadyKey, retry: false, queryFn: () => api.get<RolesReady>("/api/access/state?missing=true") });
+
+export function useRolesTurn() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { to: "log" | "on"; revision: number }) => api.post<{ position: "log" | "on"; revision: number }>("/api/project-access/enforcing", body),
     onSettled: () => Promise.all([rolesSwitchKey, featureKeys.global("agent_write_boundary"), projectRoleKeys.all].map((queryKey) => qc.invalidateQueries({ queryKey }))),
   });
 }
