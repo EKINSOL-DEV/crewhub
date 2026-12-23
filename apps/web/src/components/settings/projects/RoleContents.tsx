@@ -1,6 +1,6 @@
 /* Project settings, Roles: what each role may do in this project beside the standard, and what each move of a ticket needs. A change is compared first (who gains, who
    loses, what nobody can do any more) and saved from there with a reason, bound to that comparison. Primitives only: Card (accordion and dialog), Chip, Field, Button. */
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type FormEvent, type RefObject } from "react";
 import { ApiError } from "../../../api/client";
 import { useCompareContents, useRoleContents, useSaveContents } from "../../../api/roleContents";
 import type { RoleAccount, RoleContents as Contents, RoleContentsAccount, RoleContentsPreviewRequest, RoleContentsPreviewResponse, RoleContentsResponse, StatusRule } from "../../../api/types";
@@ -9,10 +9,12 @@ import { Button, Card, Chip, Field } from "../../primitives";
 import { useCardDialog } from "../../primitives/useCardDialog";
 import { useToast } from "../../Toast";
 import { ActionNames } from "./ActionNames";
-import { NOBODY, detailOf, useRoleWords } from "./roleWords";
+import { NOBODY, detailOf, useRoleWords, useSentence } from "./roleWords";
 
 const FEW = 20; /* accounts shown at once in a comparison */
-const EDIT_TEXT = "ticket.edit_text", MARK_READY = "ticket.mark_ready";
+const EDIT_TEXT = "ticket.edit_text";
+/** What a right brings along beside its own name. */
+const ALSO: Record<string, string> = { "ticket.mark_ready": "roleContents.readyLabel", "milestone.members": "roleContents.alsoMembers", "release.draft": "roleContents.alsoDraft" };
 /** A triager corrects an accepted ticket through these two: every ordinary person has them. */
 const FOR_TRIAGERS = ["contributor", "planner"];
 const same = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
@@ -24,13 +26,20 @@ function useDraft<T>(start: T, basis: string) {
   return [draft.basis === basis ? draft.value : start, (value: T) => setDraft({ basis, value })] as const;
 }
 
+/** Out of a long list, straight to its buttons: hidden until the keyboard is on it. It stands before the list, and after what was changed last. */
+function SkipList({ foot }: { foot: RefObject<HTMLDivElement | null> }) {
+  const { t } = useT();
+  return <Button size="sm" className="skip-list" onClick={() => (foot.current?.querySelector<HTMLElement>("button:enabled") ?? foot.current)?.focus()}>{t("roleContents.skip")}</Button>;
+}
+
 type Words = (id: string) => string;
 type Details = (id: string) => string | undefined;
 
 function AccountDifference({ account, words, details }: { account: RoleContentsAccount; words: Words; details: Details }) {
   const { t } = useT();
+  const line = useSentence(words);
   const after = new Map([...account.actions, ...account.transitions].map((line) => [line.id, line.after]));
-  const name: Words = (id) => (after.get(id) === "conditional" ? t("projectRoles.sometimes", { what: words(id) }) : words(id));
+  const name: Words = (id) => (after.get(id) === "conditional" ? t("projectRoles.sometimes", { what: line(id) }) : line(id));
   return (
     <Card as="details" variant="accordion" data-testid={`compare-${account.id}`}>
       <Card.Summary className="contents-row" title={account.displayName}>
@@ -82,6 +91,7 @@ const isOvertaken = (e: unknown) => e instanceof ApiError && e.code === "stale" 
 function ContentsDialog({ slug, asked, noTriagers, unheld, words, details, onClose, onDone }: { slug: string; asked: Asked; noTriagers: boolean; unheld: number; words: Words; details: Details; onClose: () => void; onDone: () => void }) {
   const { t } = useT();
   const { toast } = useToast();
+  const line = useSentence(words);
   const titleId = useId();
   const compare = useCompareContents(slug);
   const save = useSaveContents(slug);
@@ -140,7 +150,7 @@ function ContentsDialog({ slug, asked, noTriagers, unheld, words, details, onClo
               {!plan.inForce ? <p><Chip tone="warn" className="chip-wrap">{t(plan.inForce === null ? "projectRoles.cannotRead" : "roleContents.inactive.change")}</Chip></p> : null}
               {nobody.length > 0 ? (
                 <div className="stack">
-                  <ActionNames title={t("roleContents.nobodyAny")} ids={nobody} words={words} details={details} />
+                  <ActionNames title={t("roleContents.nobodyAny")} ids={nobody} words={line} details={details} />
                   <Field control="checkbox" label={t("roleContents.acceptNobody")} checked={accepted} disabled={save.isPending} onChange={() => setAccepted(!accepted)} />
                 </div>
               ) : null}
@@ -171,6 +181,8 @@ function RoleCard({ data, role, holders, words, details, onAsk }: { data: RoleCo
   const basis = role.actions.join();
   const [draft, setDraft] = useDraft(role.actions, basis);
   const [chosen, setChosen] = useDraft<boolean | null>(null, basis); /* the tick for the planner, once somebody touched it */
+  const [last, setLast] = useState<string | null>(null);
+  const foot = useRef<HTMLDivElement>(null);
   const name = t(`accessRole.${role.id}`);
   const has = new Set(role.actions), standard = new Set(role.standard);
   const closed = !role.canChange || data.closed !== null;
@@ -188,7 +200,12 @@ function RoleCard({ data, role, holders, words, details, onAsk }: { data: RoleCo
   const list = (title: string, ids: string[]) => ids.length === 0 ? null : (
     <fieldset className="role-actions">
       <legend className="help-group-title">{title}</legend>
-      {ids.map((id) => <Field key={id} control="checkbox" label={words(id)} hint={details(id)} checked={draft.includes(id)} onChange={() => setDraft(draft.includes(id) ? draft.filter((x) => x !== id) : [...draft, id])} />)}
+      {ids.map((id) => (
+        <Fragment key={id}>
+          <Field control="checkbox" label={words(id)} hint={details(id)} checked={draft.includes(id)} onChange={() => { setLast(id); setDraft(draft.includes(id) ? draft.filter((x) => x !== id) : [...draft, id]); }} />
+          {last === id ? <SkipList foot={foot} /> : null}
+        </Fragment>
+      ))}
     </fieldset>
   );
   const inOrder = (keep: (id: string) => boolean) => data.actions.map((a) => a.id).filter(keep);
@@ -208,6 +225,7 @@ function RoleCard({ data, role, holders, words, details, onAsk }: { data: RoleCo
         <ActionNames title={t("roleContents.left")} ids={role.standard.filter((id) => !has.has(id))} words={words} details={details} />
         {closed ? <ActionNames title={t("roleContents.may")} ids={inOrder((id) => has.has(id) || role.locked.includes(id))} words={words} details={details} /> : (
           <>
+            <SkipList foot={foot} />
             {list(t("roleContents.may"), inOrder((id) => has.has(id)))}
             {list(t("roleContents.mayNot"), inOrder((id) => !has.has(id) && could.has(id)))}
             <ActionNames title={t("roleContents.always")} ids={inOrder((id) => role.locked.includes(id))} words={words} details={details} />
@@ -215,7 +233,7 @@ function RoleCard({ data, role, holders, words, details, onAsk }: { data: RoleCo
           </>
         )}
         {!closed || role.own ? (
-          <div className="cluster">
+          <div className="cluster" ref={foot} tabIndex={-1}>
             {!closed ? <Button variant="primary" disabled={!changed} onClick={ask}>{t("roleContents.compare")}</Button> : null}
             {!closed && changed ? <Button variant="ghost" onClick={() => setDraft(role.actions)}>{t("roleContents.reset")}</Button> : null}
             {role.own ? <Button onClick={() => onAsk(t("roleContents.dialog.back", { role: name }), { roles: { [role.id]: null } })}>{t("roleContents.back")}</Button> : null}
@@ -230,6 +248,8 @@ function StatusRules({ data, words, onAsk }: { data: RoleContentsResponse; words
   const { t } = useT();
   const [draft, setDraft] = useDraft<Record<string, string>>({}, data.transitions.map((rule) => rule.needs).join());
   const needs = (rule: StatusRule) => draft[rule.id] ?? rule.needs;
+  const [last, setLast] = useState<string | null>(null);
+  const foot = useRef<HTMLDivElement>(null);
   const closed = data.closed !== null;
   const own = data.transitions.filter((rule) => rule.own).length;
   const stored = own > 0 || data.unknown.some((u) => u.what === "change" || u.what === "change_action");
@@ -242,6 +262,7 @@ function StatusRules({ data, words, onAsk }: { data: RoleContentsResponse; words
       </Card.Summary>
       <Card.Body className="stack">
         <p>{t("roleContents.status.ceiling")}</p>
+        {closed ? null : <SkipList foot={foot} />}
         <div className="table-wrap">
           <table className="table table-stack" aria-label={t("roleContents.status.table")}>
             <thead><tr><th>{t("roleContents.colMove")}</th><th>{t("roleContents.colNeeds")}</th></tr></thead>
@@ -250,17 +271,18 @@ function StatusRules({ data, words, onAsk }: { data: RoleContentsResponse; words
                 <td data-label={t("roleContents.colMove")}>{words(rule.id)}</td>
                 <td data-label={t("roleContents.colNeeds")}>
                   {!rule.canChange || closed ? <span className="cluster">{words(rule.needs)}{rule.canChange ? null : <Chip>{t("roleContents.everywhere")}</Chip>}</span> : (
-                    <Field control="select" size="sm" hideLabel label={t("roleContents.needs", { move: words(rule.id) })} value={needs(rule)} onChange={(e) => setDraft({ ...draft, [rule.id]: e.target.value })}>
+                    <Field control="select" size="sm" hideLabel label={t("roleContents.needs", { move: words(rule.id) })} value={needs(rule)} onChange={(e) => { setLast(rule.id); setDraft({ ...draft, [rule.id]: e.target.value }); }}>
                       {[...new Set([rule.standard, ...data.ruleActions, NOBODY])].map((id) => <option key={id} value={id}>{id === rule.standard ? t("roleContents.isStandard", { what: words(id) }) : words(id)}</option>)}
                     </Field>
                   )}
+                  {last === rule.id ? <SkipList foot={foot} /> : null}
                 </td>
               </tr>
             ))}</tbody>
           </table>
         </div>
         {!closed || stored ? (
-          <div className="cluster">
+          <div className="cluster" ref={foot} tabIndex={-1}>
             {!closed ? <Button variant="primary" disabled={data.transitions.every((rule) => needs(rule) === rule.needs)} onClick={() => onAsk(t("roleContents.dialog.status"), { rules })}>{t("roleContents.compare")}</Button> : null}
             {!closed && Object.keys(draft).length > 0 ? <Button variant="ghost" onClick={() => setDraft({})}>{t("roleContents.reset")}</Button> : null}
             {stored ? <Button onClick={() => onAsk(t("roleContents.dialog.statusBack"), { rules: {} })}>{t("roleContents.back")}</Button> : null}
@@ -278,7 +300,7 @@ export function RoleContents({ slug, accounts }: { slug: string; accounts: RoleA
   const data = q.data;
   const words = useRoleWords(data);
   const known = new Map(data?.actions.map((a) => [a.id, a]));
-  const details: Details = (id) => [detailOf(known.get(id)), id === MARK_READY ? t("roleContents.readyLabel") : null].filter(Boolean).join(" ") || undefined;
+  const details: Details = (id) => [detailOf(known.get(id)), Object.hasOwn(ALSO, id) ? t(ALSO[id]) : null].filter(Boolean).join(" ") || undefined;
   const [asked, setAsked] = useState<Asked | null>(null);
   /* After saving, the button that was pressed is off: the focus goes to the heading of its card. */
   const card = useRef<Element | null>(null);

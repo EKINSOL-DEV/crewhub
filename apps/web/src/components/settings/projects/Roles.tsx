@@ -13,7 +13,7 @@ import { useCardDialog } from "../../primitives/useCardDialog";
 import { Time } from "../../Time";
 import { useToast } from "../../Toast";
 import { RoleContents } from "./RoleContents";
-import { useRoleWords } from "./roleWords";
+import { useRoleWords, useSentence } from "./roleWords";
 
 function RoleDialog({ slug, account, change, onClose }: { slug: string; account: RoleAccount; change: RoleChange; onClose: () => void }) {
   const { t } = useT();
@@ -21,7 +21,7 @@ function RoleDialog({ slug, account, change, onClose }: { slug: string; account:
   const titleId = useId();
   const preview = usePreviewRole(slug);
   const confirm = useChangeRole(slug);
-  const words = useRoleWords(useRoleContents(slug).data);
+  const line = useSentence(useRoleWords(useRoleContents(slug).data));
   const dialog = useCardDialog({ onClose, dismiss: !confirm.isPending, initialFocus: "dialog" });
   const [plan, setPlan] = useState<RoleChangePreviewResponse | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
@@ -56,7 +56,7 @@ function RoleDialog({ slug, account, change, onClose }: { slug: string; account:
   /* The actions, and the moves of a ticket that a rule of this project opens or closes for this account. */
   const effect = [
     ...(plan?.actions ?? []).map((a) => ({ id: a.id, name: a.name, more: a.more ? a.summary : "", after: a.after })),
-    ...(plan?.transitions ?? []).map((m) => ({ id: m.id, name: words(m.id), more: "", after: m.after })),
+    ...(plan?.transitions ?? []).map((m) => ({ id: m.id, name: line(m.id), more: "", after: m.after })),
   ].filter((x) => changed.has(x.id));
   return (
     <dialog {...dialog} tabIndex={-1} className="card-dialog" aria-labelledby={titleId} data-testid="role-dialog">
@@ -149,7 +149,8 @@ function HistoryEntry({ entry, slug }: { entry: RoleHistoryEntry; slug: string }
     if (c.after === null) return t("projectRoles.history.roleBack", { by, role });
     const standard = contents?.roles.find((r) => r.id === c.name)?.standard ?? [];
     const before = c.before ?? standard, after = c.after;
-    const came = after.filter((id) => !before.includes(id)).map(words), went = before.filter((id) => !after.includes(id)).map(words);
+    const names = (ids: string[]) => [...new Set(ids.map(words))]; /* without the contents every one has the same words */
+    const came = names(after.filter((id) => !before.includes(id))), went = names(before.filter((id) => !after.includes(id)));
     return [t("projectRoles.history.contents", { by, role }), came.length > 0 ? t("projectRoles.history.came", { what: came.join("; ") }) : "", went.length > 0 ? t("projectRoles.history.went", { what: went.join("; ") }) : ""].filter(Boolean).join(" ");
   };
   /* One role that ended from two sources is one line. */

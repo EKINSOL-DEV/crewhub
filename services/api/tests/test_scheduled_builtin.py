@@ -293,3 +293,18 @@ def test_who_decides_by_default_in_a_comparison_and_in_a_folder_without_the_pack
         bundled.BuiltinState("scheduled-tasks", "unavailable", "register_failed")
     ]
     assert decider(world, plugins_dir=tmp_path).unavailable  # it was there and it broke
+
+
+def test_saving_a_task_takes_the_mark_of_its_last_answer_away(world):
+    judge = tasks.Decider(lambda *_: lambda: 1 / 0, decides=True)
+    shown = SimpleNamespace(db=world.db, services={"scheduled_decider": judge})
+    tasks.tick(world.db, None, now=world.due, decider=judge)
+    [task] = list_tasks("alpha", ADMIN, shown).tasks
+    assert list_tasks("alpha", ADMIN, shown).unanswered == [task.id]
+    save = {"principal": ADMIN, "slug": "alpha", "skills_dir": Path(), "decider": judge}
+    save |= {"task_id": task.id, "raw": RAW}
+    with pytest.raises(ApiError):  # refused: nothing was saved
+        tasks.update_task(world.db, None, version=task.version + 1, **save)
+    assert list_tasks("alpha", ADMIN, shown).unanswered == [task.id]
+    tasks.update_task(world.db, None, version=task.version, **save)
+    assert list_tasks("alpha", ADMIN, shown).unanswered == []

@@ -961,6 +961,9 @@ def create_task(db: Database, bus: Bus | None, **kw: Any) -> dict[str, Any]:
 
 def update_task(db: Database, bus: Bus | None, **kw: Any) -> dict[str, Any]:
     result = _update_task(db, bus, **kw)
+    decider: Decider | None = kw.get("decider")
+    if decider is not None:
+        decider.saved(str(result["id"]))
     _wake_fast(result)
     return result
 
@@ -1361,6 +1364,10 @@ class Decider:
         """Those of these tasks that start nothing: the plugin that decides gave no usable answer
         for them the last time. The next good answer ends that."""
         return [t for t in tasks_on if self.decides and t in self._unanswered]
+
+    def saved(self, task_id: str) -> None:
+        """Somebody saved it since that answer: what is there now was not judged yet."""
+        self._unanswered.discard(task_id)
 
     def judge(self, tx: Tx, task: sqlite3.Row, facts: SlotFacts) -> str | None:
         """The plugin's answer, checked: it may name any reason that is true, and may say "run" only

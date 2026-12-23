@@ -113,7 +113,7 @@ function DesktopScheduled() {
   const project = useProjectState(slug);
   const projects = useProjectsAuthed();
   const info = projects.data?.projects.find((p) => p.slug === slug);
-  const list = useScheduledTasks(slug);
+  const list = useScheduledTasks(slug, true);
   const putSettings = usePutScheduledSettings(slug);
   const nameOf = useAgentNames(isAdmin);
   const askLead = useAskLead(info?.name ?? slug, info?.lead.id);

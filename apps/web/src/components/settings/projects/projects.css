@@ -75,3 +75,5 @@
 .contents-row > .chip { flex: none; }
 .contents-row > .muted { font-weight: var(--weight-regular); }
 .role-actions > .hint { padding-inline-start: var(--space-6); } /* under the name, not under the box */
+/* Out of a long list to its buttons: only the keyboard and a screen reader meet it. */
+.skip-list:not(:focus) { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); border: 0; }

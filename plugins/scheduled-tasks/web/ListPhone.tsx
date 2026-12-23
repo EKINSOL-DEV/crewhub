@@ -50,7 +50,7 @@ export default function ScheduledPhone() {
   const project = useProjectState(slug);
   const projects = useProjectsAuthed();
   const info = projects.data?.projects.find((p) => p.slug === slug);
-  const list = useScheduledTasks(slug);
+  const list = useScheduledTasks(slug, true);
   const putSettings = usePutScheduledSettings(slug);
   const del = useDeleteScheduledTask(slug);
   const open = useOpenScheduledProposal(slug);

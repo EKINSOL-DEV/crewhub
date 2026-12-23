@@ -430,9 +430,9 @@ ticket.edit_text service | 403 forbidden | The probe key may only write the team
 ticket.link admin_key | 403 forbidden | This route is outside the admin key scope
 ticket.link service | 403 forbidden | The probe key may only write the team snapshot
 ticket.mark_ready admin_key | 403 forbidden | This route is outside the admin key scope
-ticket.mark_ready agent | 403 forbidden | Only a person or the project's lead marks a ticket ready for deploy
-ticket.mark_ready operator | 403 forbidden | Only a person or the project's lead marks a ticket ready for deploy
-ticket.mark_ready router | 403 forbidden | Only a person or the project's lead marks a ticket ready for deploy
+ticket.mark_ready agent | 403 forbidden | Only a person or the project's lead marks a ticket ready to put live
+ticket.mark_ready operator | 403 forbidden | Only a person or the project's lead marks a ticket ready to put live
+ticket.mark_ready router | 403 forbidden | Only a person or the project's lead marks a ticket ready to put live
 ticket.mark_ready service | 403 forbidden | The probe key may only write the team snapshot
 ticket.milestone admin_key | 403 forbidden | This route is outside the admin key scope
 ticket.milestone agent | 403 forbidden | You may not organise this milestone

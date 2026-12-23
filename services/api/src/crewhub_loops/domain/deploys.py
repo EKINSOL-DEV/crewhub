@@ -171,7 +171,7 @@ def _precheck(reader: Reader, slug: str) -> tuple[sqlite3.Row, Any]:
     if open_deploy(reader, str(project["id"])):
         raise ApiError("deploy_in_flight", "A deploy of this project is already open", status=409)
     if not ready_tickets(reader, str(project["id"])):
-        raise ApiError("empty", "No ticket is ready for deploy", status=409)
+        raise ApiError("empty", "No ticket is ready to put live", status=409)
     return project, repo
 
 
@@ -249,7 +249,7 @@ def request_deploy(
         if {str(t["id"]) for t in tickets} != set(seen.tickets or ()):
             raise ApiError(
                 "tickets_changed",
-                "Other tickets are ready for deploy now: look at them, then press again",
+                "Other tickets are ready to put live now: look at them, then press again",
                 status=409,
             )
         role_asks.ask(tx, actor_id, "deploy.manage", str(project["id"]))

@@ -84,7 +84,7 @@ PLANNER = _role(
 )
 REVIEWER = _role(
     "reviewer",
-    "Closes, rejects, reopens and archives; marks Ready for Deploy; drafts and publishes releases",
+    "Closes, rejects, reopens and archives; marks ready to put live; drafts and publishes releases",
     "ticket.close",
     "ticket.reject",
     "ticket.reopen",

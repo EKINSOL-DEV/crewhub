@@ -237,9 +237,9 @@ ACTIONS: tuple[Action, ...] = (
     _a(
         "ticket.mark_ready",
         "ticket",
-        "Mark Ready for Deploy",
+        "Mark ready to put live",
         "YY-Y-----",
-        name="Mark a ticket as ready for the next deploy",
+        name="Mark a ticket as ready to put live",
         note="the designated lead; the operator flag alone is not enough. The label field at "
         "creation and in a generic PATCH follows ticket.create and ticket.set_fields instead",
     ),

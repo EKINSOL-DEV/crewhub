@@ -37,7 +37,7 @@ export function AutomationForm({ b }: { b: ReturnType<typeof useBuilder> }) {
                 )}
               </section>
             )}
-            <p className="eyebrow">{t("automations.builder.draft")}</p>
+            <p className="eyebrow">{t("automations.builder.draft", { state: t(`automations.state.${stored?.state === "on" || stored?.state === "off" ? stored.state : "draft"}`) })}</p>
             <p className="sentence-lg" data-testid="builder-sentence">{draft.when && draft.actions.length > 0 ? sentenceOf(t, { when: draft.when, filters: draft.filters, actions: draft.actions, stopAfter: draft.stopAfter }) : t("automations.builder.when.choose")}</p>
             <Slots draft={draft} setDraft={setDraft} schema={schema} agents={agents} errors={errors} readOnly={readOnly} />
             <NeverDisclosure neverDo={schema.neverDo} />

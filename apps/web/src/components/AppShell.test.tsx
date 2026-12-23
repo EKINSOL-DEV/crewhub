@@ -1,4 +1,4 @@
-/* Every page behind the sign-in has the guard against a double tap. Without the line in AppShell nothing else notices. */
+/* CL-960: every page behind the sign-in has the guard against a double tap. Without the line in AppShell nothing else notices. */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";

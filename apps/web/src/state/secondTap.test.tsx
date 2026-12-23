@@ -1,4 +1,4 @@
-/* A double tap never presses what came in the place of the button, and an honest quick tap is never lost. */
+/* CL-960: a double tap never presses what came in the place of the button, and an honest quick tap is never lost. */
 import { fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -13,9 +13,9 @@ function Page() {
   const button = (name: string) => <button type="button" onClick={() => pressed(name)}>{name}</button>;
   return (
     <>
-      <div className="sheet-dialog">{button("Save")}{button("Bold")}{button("Italic")}<button type="button" data-testid="count" onClick={() => setN(n + 1)}>Votes {n}</button>
-        {asked ? <button key="yes" type="button" onClick={() => pressed("Yes, delete")}>Yes, delete</button> : <button key="ask" type="button" onClick={() => setAsked(true)}>Delete</button>}</div>
-      {button("Done")}
+      <form>{button("Save")}{button("Bold")}{button("Italic")}<button type="button" data-testid="count" onClick={() => setN(n + 1)}>Votes {n}</button>
+        {asked ? <button key="yes" type="button" onClick={() => pressed("Yes, delete")}>Yes, delete</button> : <button key="ask" type="button" onClick={() => setAsked(true)}>Delete</button>}</form>
+      <div className="phone-bar">{button("Done")}</div>
       {button("Move")}{button("Plain")}
       <div className="sheet-dialog">{button("Backlog")}<label>Mine<input type="checkbox" onChange={() => pressed("box")} /></label></div>
     </>
@@ -49,7 +49,7 @@ afterEach(() => {
   delete (document as { elementFromPoint?: unknown }).elementFromPoint;
 });
 
-it("a sheet closed after Save and Done lies there: the second tap does nothing, a later one does", () => {
+it("Done came where Save had been: the second tap does nothing, a later one does", () => {
   there = "Done";
   tap("Save", 0);
   tap("Done", 40);
@@ -59,7 +59,7 @@ it("a sheet closed after Save and Done lies there: the second tap does nothing, 
   expect(names()).toEqual(["Save", "Done"]);
 });
 
-it("only the button is replaced and the sheet stays: the second tap does nothing", () => {
+it("only the button is replaced and the form stays: the second tap does nothing", () => {
   there = "Delete";
   tap("Delete", 0);
   there = "Yes, delete";
@@ -128,7 +128,7 @@ it("in a sheet: a choice on another place at once, and a label with its box", ()
   expect(names()).toEqual(["Move", "Backlog", "box"]);
 });
 
-it("the keyboard is immediate, and outside sheets nothing changes", () => {
+it("the keyboard is immediate, and outside forms, bars and sheets nothing changes", () => {
   there = "Done";
   tap("Save", 0);
   fireEvent.click(el("Done"), { detail: 0 });

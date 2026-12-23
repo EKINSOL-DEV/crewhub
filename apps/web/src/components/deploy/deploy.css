@@ -11,3 +11,5 @@
 .deploy-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-3); }
 .ticket-ready { margin-top: var(--space-2); }
 .deploy-sure { margin-top: var(--space-3); }
+/* On the phone's board, above the rows. */
+.deploy-phone { align-items: center; margin-block: var(--space-3); padding-inline: var(--space-4); }

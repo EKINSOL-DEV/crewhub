@@ -85,7 +85,7 @@ def create_agent(
     reader: bool = False,
     viewer: bool = False,
 ) -> None:
-    from crewhub_loops.domain.agent_validation import validate_ident
+    from crewhub_loops.domain.agent_validation import validate_display_name, validate_ident
 
     if role not in ("lead", "probe"):  # the route's model says so too; a caller in code too
         raise ApiError("validation_error", "Invalid role", {"field": "role"})
@@ -116,6 +116,7 @@ def create_agent(
     validate_ident(herdr_session, "herdrSession")
     if not display_name.strip() or len(display_name) > 100:
         raise ApiError("validation_error", "Invalid display name")
+    validate_display_name(display_name)
     delegations.payload_hash({"displayName": display_name})
     with write_tx(db, bus) as tx:
         _write_guard(tx, actor_id, owner_user_id, authorization)
@@ -217,7 +218,7 @@ def patch_agent(
 ) -> list[request_ends.StillThere]:
     """Answers what an open request would have taken away and is still there, now that the agent
     was switched off or on and the request has ended with it."""
-    from crewhub_loops.domain.agent_validation import validate_ident
+    from crewhub_loops.domain.agent_validation import validate_display_name, validate_ident
 
     kept: list[request_ends.StillThere] = []
 
@@ -233,6 +234,8 @@ def patch_agent(
         raise ApiError("validation_error", "Invalid display name")
     if "disabled" in changes and type(changes["disabled"]) is not bool:
         raise ApiError("validation_error", "Disabled is boolean")
+    if "display_name" in changes:
+        validate_display_name(changes["display_name"])
     delegations.payload_hash(changes)
     # Turning an agent off only takes access away: any enabled admin may, without the owner.
     reduce_only = set(changes) == {"disabled"} and changes["disabled"] is True

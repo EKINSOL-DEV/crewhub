@@ -88,14 +88,14 @@ def set_ready(
         party = load_party(tx, actor_id)
         if party is None or not (party.kind == "user" or is_project_lead(tx, ticket, actor_id)):
             raise ApiError(
-                "forbidden", "Only a person or the project's lead marks a ticket ready for deploy"
+                "forbidden", "Only a person or the project's lead marks a ticket ready to put live"
             )
         if int(ticket["version"]) != version:
             raise version_conflict(int(ticket["version"]))
         if ready and ticket["status"] != "in_progress":
             raise ApiError(
                 "not_in_progress",
-                "Only a ticket that is In progress can be ready for deploy",
+                "Only a ticket that is In progress can be ready to put live",
                 status=409,
             )
         ticket_id = str(ticket["id"])

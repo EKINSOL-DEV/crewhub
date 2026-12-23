@@ -97,7 +97,7 @@ REGISTRY: dict[str, Feature] = {
         maximum=3650,
     ),
     WATCHDOG_NUDGE: Feature(WATCHDOG_NUDGE, "bool", False, "Stall watchdog nudges"),
-    DEPLOY: Feature(DEPLOY, "bool", False, "Ready for deploy and Deploy"),
+    DEPLOY: Feature(DEPLOY, "bool", False, "Ready to put live, and Put live"),
     AGENT_LIMIT: Feature(
         AGENT_LIMIT, "int", None, "Simultaneous agents", minimum=0, maximum=AGENT_LIMIT_MAX
     ),

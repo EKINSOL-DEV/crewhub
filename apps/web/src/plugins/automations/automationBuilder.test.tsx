@@ -61,6 +61,15 @@ it("a member sees the automation and no Save; Save sends the version and a 409 s
   expect(screen.getByRole("button", { name: "Load their version" })).toBeInTheDocument();
 });
 
+it("above the sentence stands what the automation is: on, or a draft", () => {
+  session.isAdmin = true;
+  open();
+  expect(screen.getByText("Your automation · On")).toBeInTheDocument();
+  cleanup();
+  open("au_000000000002");
+  expect(screen.getByText("Your automation · Draft")).toBeInTheDocument();
+});
+
 it("a draft opened from a lead's proposal says who proposed it, why, and which automation it would change", () => {
   session.isAdmin = true;
   open("au_000000000002");

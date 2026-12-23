@@ -230,6 +230,25 @@ export function ReadyHeader({ slug, label, cards, foldItems }: { slug: string; l
   );
 }
 
+/* The same on the phone's board, where a status has no menu: a button above the rows, and the reason when it cannot be pressed. */
+export function ReadyPutLive({ slug, count }: { slug: string; count: number }) {
+  const { t } = useT();
+  const { isOwner } = useSession();
+  const latest = useLatestDeploy(slug, true).data;
+  const hasRepo = useHasReleaseRepo(slug, true);
+  const [asking, setAsking] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  if (!isOwner) return null;
+  const block = deployBlock(t, { open: isOpen(latest), count, hasRepo });
+  return (
+    <div className="deploy-actions deploy-phone">
+      <Button ref={button} variant="primary" disabled={block !== null} data-testid="deploy-open" onClick={() => setAsking(true)}>{t("deploy.menu.deploy")}</Button>
+      {block ? <Chip tone="warn" className="chip-wrap" data-testid="deploy-reason">{block}</Chip> : null}
+      {asking ? <DeployConfirm slug={slug} onClose={() => { setAsking(false); button.current?.focus(); }} /> : null}
+    </div>
+  );
+}
+
 /* The owner's way out when the operator went silent past its lease (never offered before): freeing the slot does not stop a deploy that may
    still be running, so the risk is said and the sentence is typed. */
 function ReleaseSlot({ deploy, slug }: { deploy: Deploy; slug: string }) {

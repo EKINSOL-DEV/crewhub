@@ -55,7 +55,7 @@ const enums = {
   "error.forbidden": "You do not have permission to do that. Ask an admin or the owner.",
   "error.origin_forbidden": "This web address is not allowed to use crewhub. Open crewhub from its own address.",
   "error.user_disabled": "This account is disabled. Ask an admin or the owner to enable it.",
-  "error.agent_disabled": "This agent is disabled. Ask an admin or the owner to enable it.",
+  "error.agent_disabled": "This agent is switched off. Ask an admin or the owner to switch it on.",
   "error.not_found": "That could not be found.",
   "error.method_not_allowed": "That action is not supported.",
   "error.validation_error": "Some of what you entered is not valid. Check it and try again.",

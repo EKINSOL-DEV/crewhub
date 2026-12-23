@@ -68,7 +68,7 @@ export default function AutomationBuilderPhone() {
       {projectState.state === "error" ? <ProjectLookupError onRetry={projectState.retry} /> : !ready ? <p role="status">{t("automations.builder.loading")}</p> : (
         <>
           <section aria-label={t("automations.builder.sentence")}>
-            <p className="eyebrow">{t("automations.builder.draft")}</p>
+            <p className="eyebrow">{t("automations.builder.draft", { state: t(`automations.state.${stored?.state === "on" || stored?.state === "off" ? stored.state : "draft"}`) })}</p>
             <p className="sentence-lg" data-testid="builder-sentence">{draft.when && draft.actions.length > 0 ? sentenceOf(t, { when: draft.when, filters: draft.filters, actions: draft.actions, stopAfter: draft.stopAfter }) : t("automations.builder.when.choose")}</p>
           </section>
           {STEPS.map((s, i) => (

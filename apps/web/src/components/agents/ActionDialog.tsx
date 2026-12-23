@@ -51,7 +51,7 @@ export function DisableDialog({ agent, onClose }: { agent: AgentDetailOut; onClo
   const control = useAgentWrite<AgentPatchedResponse>();
   // An admin confirms this target and intent (any admin may disable, only the owner enables); refetches cannot reinterpret a retry.
   const [bound] = useState(() => ({ id: agent.id, name: agent.displayName, revision: agent.revision, disabled: !agent.disabled }));
-  return <AgentDialog title={t(bound.disabled ? "users.disable" : "users.enable")} onClose={onClose}><p>{t("agents.controls.disableConfirm", { name: bound.name })}</p><ControlError error={control.error} />
+  return <AgentDialog title={t(bound.disabled ? "agents.controls.off" : "agents.controls.on")} onClose={onClose}><p>{t(bound.disabled ? "agents.controls.switchOff" : "agents.controls.switchOn", { name: bound.name })}</p><ControlError error={control.error} />
     <Button disabled={control.isPending || control.isSuccess || bound.revision == null} onClick={() => control.mutate(patchAgentWrite(bound.id, { revision: bound.revision, disabled: bound.disabled }))}>{t("agents.controls.confirm")}</Button>{control.isSuccess ? <><p role="status">{t("agents.controls.updated")}</p><StillThere kept={control.data.stillThere} /></> : null}
   </AgentDialog>;
 }

@@ -14,6 +14,7 @@ import pytest
 import test_permission_parity as parity
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import permission_catalogue as catalogue
+from crewhub_loops.auth.permission_roles import Role
 from crewhub_loops.domain import (
     agent_admin,
     features,
@@ -29,6 +30,7 @@ from permission_parity_world import ADMIN2, CREWHUB_LEAD
 from test_permission_parity import PROBES, PROJECT, PROJECT_LEAD, WHO, World
 from test_permission_parity import world as world
 from test_role_asks_tickets import CASES as OF_TICKETS
+from test_role_asks_tickets import made
 
 Road = tuple[str, str]
 Send = Callable[[World, Any, str | None], Any]
@@ -599,3 +601,37 @@ def test_a_renamed_agent_is_the_same_agent_under_every_name(world: World) -> Non
         assert {whose(tx, *two) for two in product(leads, leads)} == {"itself"}
         assert {whose(tx, *two) for two in product(leads, agents)} == {"another"}
         raise RuntimeError("undone")
+
+
+def test_two_rights_make_a_ticket_without_the_right_to_make_one(
+    world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The roles page says so in two sentences (`roleContents.alsoMembers`, `alsoDraft`). When this
+    turns red, one of them is not true any more: change both the page and this."""
+    who, ms, right = WHO["member"], parity.milestone(world), ["milestone.members"]
+    kinds, roles = held_roles.kinds, held_roles.roles_or_fault
+
+    def one_right(*args: Any) -> Any:
+        mine = (Role("made-up", "", frozenset(right)),)
+        return mine if who.id in args else roles(*args)
+
+    monkeypatch.setattr(held_roles, "kinds", lambda *a: ("member",) if who.id in a else kinds(*a))
+    monkeypatch.setattr(held_roles, "roles_or_fault", one_right)
+    monkeypatch.setattr(project_access, "position", lambda _: "on")
+
+    def makes_a_plain_one() -> bool:
+        plain = {"project": PROJECT, "title": "Plain"}
+        return bool(world.send(who, "POST", "/api/tickets", json=plain).status_code != 403)
+
+    assert not makes_a_plain_one()
+    url = f"/api/milestones/{ms['key']}/tickets/new"
+    held_one = made(world.send(who, "POST", url, json={"title": "H"}))["ticket"]
+    assert (held_one["status"], held_one["milestone"]["key"]) == ("backlog", ms["key"])
+
+    right[:] = ["release.draft"]
+    assert not makes_a_plain_one()
+    draft = made(parity.make_draft(world, who)[0])["release"]
+    carrier = world.admin("GET", f"/api/tickets/{draft['carrier']['key']}").json()["ticket"]
+    parity.discard_draft(world, draft)
+    assert carrier["createdBy"]["id"] == who.id

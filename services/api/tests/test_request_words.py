@@ -133,8 +133,8 @@ def test_an_added_agent_is_named_with_its_project() -> None:
 @pytest.mark.parametrize(
     ("key", "value", "lines"),
     [
-        ("deploy", True, ("Ready for deploy and Deploy", "off", "on")),
-        ("deploy", False, ("Ready for deploy and Deploy", "off", "off")),
+        ("deploy", True, ("Ready to put live, and Put live", "off", "on")),
+        ("deploy", False, ("Ready to put live, and Put live", "off", "off")),
         ("agent_limit", 4, ("Simultaneous agents", "no limit", "4")),
         ("report_retention_days", None, ("Archive reports after (days)", "90", "never")),
     ],

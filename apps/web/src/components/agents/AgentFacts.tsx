@@ -73,7 +73,7 @@ export function StatusChips({ lane, agent }: { lane: AgentLane | null; agent?: A
   else if (lane.drift?.length) add("drift", lane.drift.includes("model") ? t("agents.row.observed", { model: shortModel(lane.observed?.model) ?? t("agents.inventory.unknown") }) : t("agents.inventory.driftDetails", { fields: lane.drift.map((f) => t(DRIFT_KEYS[f])).join(", ") }), true);
   if (agent?.needsLoginSince) add("needs-login", t("agents.needsLogin"), true);
   if (agent?.external && agent.notPickedUp > 0) add("not-picked-up", t("agents.external.notPickedUp", { count: agent.notPickedUp }));
-  if (agent?.disabled) add("disabled", t("users.disabled"));
+  if (agent?.disabled) add("disabled", t("agents.controls.isOff"));
   return <>{chips}</>;
 }
 

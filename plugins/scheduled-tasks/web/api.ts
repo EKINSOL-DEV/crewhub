@@ -8,13 +8,15 @@ import {
 
 const enc = encodeURIComponent;
 
-export function useScheduledTasks(slug: string) {
+/** `live`: on a page that only shows the list. A form asks once, so nothing changes under what somebody types. */
+export function useScheduledTasks(slug: string, live = false) {
   const core = useCore();
   return useQuery({
     queryKey: scheduledKeys.project(slug),
     queryFn: () => core.get<ScheduledTasksResponse>(`/api/projects/${enc(slug)}/scheduled-tasks`),
     enabled: useAuthed() && slug !== "",
     retry: retryOnce,
+    refetchInterval: live ? 30_000 : false,
   });
 }
 

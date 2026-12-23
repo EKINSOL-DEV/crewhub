@@ -33,3 +33,10 @@ it("nothing is said when nothing is left", async () => {
   await screen.findByText("Updated.");
   expect(screen.queryByRole("alert")).toBeNull();
 });
+
+it.each([[false, "Switch off", "Switch off Asker?"], [true, "Switch on", "Switch on Asker?"]])("asks what really happens (off now: %s)", (disabled, title, question) => {
+  HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.open = true; };
+  render(<MemoryRouter><QueryClientProvider client={new QueryClient()}><AgentDialogs dialog={{ kind: "disable" }} agent={{ ...agent, disabled }} onClose={() => {}} /></QueryClientProvider></MemoryRouter>);
+  expect(screen.getByRole("heading", { name: title })).toBeInTheDocument();
+  expect(screen.getByText(question)).toBeInTheDocument();
+});

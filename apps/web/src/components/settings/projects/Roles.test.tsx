@@ -19,8 +19,8 @@ const contents = {
   roles: [{ id: "reviewer", canChange: true, own: true, actions: ["ticket.edit"], locked: [], standard: ["ticket.comment"], mayContain: [] }],
   transitions: [{ id: "move:planned>review:open", from: "planned", to: "review", effect: "open", standard: "ticket.edit", needs: "none", own: true, canChange: true }],
 };
-const show = (data: Partial<ProjectRolesResponse>, readOnly = false) => {
-  get.mockImplementation((url: string) => url.endsWith("/contents") ? Promise.resolve(contents) : Promise.resolve({ inForce: false, firstVersion: true, closed: null, accounts: [mira], history: [], ...data }));
+const show = (data: Partial<ProjectRolesResponse>, readOnly = false, noContents = false) => {
+  get.mockImplementation((url: string) => url.endsWith("/contents") ? (noContents ? Promise.reject(new ApiError(404, "not_found", "")) : Promise.resolve(contents)) : Promise.resolve({ inForce: false, firstVersion: true, closed: null, accounts: [mira], history: [], ...data }));
   return render(<QueryClientProvider client={new QueryClient()}><Roles slug="design" readOnly={readOnly} /></QueryClientProvider>);
 };
 
@@ -103,7 +103,7 @@ it("a role that only opens a move says which one, never that nothing changes", a
   fireEvent.click(screen.getByRole("button", { name: "Change the roles of Mira" }));
   fireEvent.click(screen.getByRole("menuitem", { name: /Triager/ }));
   const dialog = await screen.findByTestId("role-dialog");
-  await waitFor(() => expect(dialog).toHaveTextContent("Planned to Review"));
+  await waitFor(() => expect(dialog).toHaveTextContent("Move a ticket: Planned to Review"));
   expect(dialog).toHaveTextContent("Accept a request into Planned");
   expect(dialog).not.toHaveTextContent(/nothing changes|changes nothing/i);
 });
@@ -117,4 +117,12 @@ it("does not say that the roles do nothing when it cannot be read whether they a
   await waitFor(() => expect(screen.getAllByText("crewhub cannot read whether the project roles are on.")).toHaveLength(2));
   expect(screen.getByTestId("project-roles")).not.toHaveTextContent(/do nothing yet|Notices nothing yet/);
   expect(screen.getByTestId("role-dialog")).not.toHaveTextContent(/do nothing yet/);
+});
+
+it("without the contents of the roles it shows no internal name", async () => {
+  const entry = { revision: 6, kind: "definition", savedBy: "mira", savedByName: "Mira", savedAt: "2026-12-23T10:00:00Z", note: "", changes: [] };
+  show({ history: [{ ...entry, contents: [{ what: "role", name: "reviewer", before: [], after: ["ticket.edit", "ticket.close"] }, { what: "change", name: "move:planned>review:open", before: null, after: ["ticket.close"] }] }] }, false, true);
+  expect(await screen.findByText("Mira changed what Reviewer may do. Added: a right whose name could not be loaded.")).toBeInTheDocument();
+  expect(screen.getByText("Mira changed what a move needs: Planned to Review needs a right whose name could not be loaded")).toBeInTheDocument();
+  expect(screen.queryByText(/ticket\.|move:/)).toBeNull();
 });

@@ -757,3 +757,26 @@ def _function(path: Path, name: str) -> ast.FunctionDef:
         for n in ast.walk(ast.parse(path.read_text()))
         if isinstance(n, ast.FunctionDef) and n.name == name
     )
+
+
+@pytest.mark.parametrize(
+    ("name", "says"),
+    [
+        ("Press" * 6 + "ab7", "put a space in it"),
+        ("s" + "k-abcd1234 desk", "key of another service"),
+    ],
+)
+def test_a_name_that_people_read_says_what_to_change(
+    client: TestClient, name: str, says: str
+) -> None:
+    db = db_of(client)
+    made = agents_post(client, "press-desk", displayName=name)()
+    assert made.status_code == 400
+    error = made.json()["error"]
+    assert error["detail"] == {"field": "displayName", "reason": "name_key_like"}
+    assert says in error["message"] and name not in error["message"]
+    row = db.query_one("SELECT principal_id, revision FROM agents LIMIT 1")
+    if row is not None:
+        body = {"displayName": name, "revision": row["revision"]}
+        changed = client.patch(f"/api/agents/{row['principal_id']}", json=body)
+        assert changed.json()["error"]["message"] == error["message"]

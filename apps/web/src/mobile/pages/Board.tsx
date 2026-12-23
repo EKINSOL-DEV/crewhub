@@ -14,6 +14,7 @@ import { useBoardWithReviewSubtasks } from "../../api/board";
 import { TicketCheckLine } from "../../components/board/TicketCheckLine";
 import { UnreadDot } from "../../components/board/UnreadDot";
 import { useBoardMove } from "../../components/board/useBoardMove";
+import { DeployPanel, ReadyPutLive } from "../../components/deploy/DeployColumn";
 import { Icon, type IconName } from "../../components/Icon";
 import { Button, Chip } from "../../components/primitives";
 import { kitStatus } from "../../components/primitives/Chip";
@@ -105,6 +106,8 @@ export default function BoardPhone() {
             </Button>
           ))}
         </div>
+        {order.includes(READY) ? <DeployPanel slug={slug} /> : null}
+        {column === READY && !readOnly ? <ReadyPutLive slug={slug} count={rows.length} /> : null}
         {board.isPending ? <p className="phone-empty" role="status">{t("common.loading")}</p> : null}
         {board.isError && !board.data ? (
           <div className="phone-empty" role="alert">

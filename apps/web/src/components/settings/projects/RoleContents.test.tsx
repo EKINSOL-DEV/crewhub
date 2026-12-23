@@ -192,3 +192,28 @@ it("back to the standard gives the correcting back, so nothing is said", async (
   await dialog().findByLabelText("Why do you change this?");
   expect(dialog().queryByText(OUT)).toBeNull();
 });
+
+const LETS = "This also lets them make a ticket in Backlog for that milestone.", MAKES = "This also makes the ticket of the release itself.";
+it("says beside a right what it brings along, and only there", async () => {
+  const rights = [["milestone.members", "Members"], ["release.draft", "Draft"], ["note", "Write a comment"]].map(([id, name]) => ({ id, name, summary: name, more: false }));
+  show({ actions: rights, roles: [role("contributor", rights.map((a) => a.id), { mayContain: rights.map((a) => a.id) })] });
+  const card = within(await screen.findByTestId("contents-contributor"));
+  expect(card.getByLabelText("Members")).toHaveAccessibleDescription(LETS);
+  expect(card.getByLabelText("Draft")).toHaveAccessibleDescription(MAKES);
+  expect(screen.getAllByText(LETS)).toHaveLength(1);
+  expect(screen.getAllByText(MAKES)).toHaveLength(1);
+});
+
+it("the keyboard goes from the tick that was changed straight to the button", async () => {
+  show();
+  const card = within(await screen.findByTestId("contents-contributor"));
+  const skips = () => card.getAllByRole("button", { name: "Go to the buttons under this list" });
+  expect(skips()).toHaveLength(1); /* before the list */
+  const tick = card.getByLabelText("Edit a ticket");
+  fireEvent.click(tick);
+  const [, after] = skips();
+  expect(tick.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(after.compareDocumentPosition(card.getByLabelText("Write a comment")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.click(after);
+  expect(card.getByText("See who gains or loses")).toHaveFocus();
+});

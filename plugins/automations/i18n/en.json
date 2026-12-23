@@ -218,7 +218,7 @@
   "automations.gone.title": "Automation not found",
   "automations.gone.back": "Back to automations",
   "automations.builder.missing": "This automation does not exist (any more).",
-  "automations.builder.draft": "Your automation · draft",
+  "automations.builder.draft": "Your automation · {state}",
   "automations.ask.button": "Ask your assistant for help",
   "automations.ask.line": "Help me with the automation '{name}' in {project}: ",
   "automations.ask.lineNew": "Help me with a new automation in {project}: ",
