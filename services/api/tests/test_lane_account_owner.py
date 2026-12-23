@@ -161,5 +161,6 @@ def test_the_route_tells_the_domain_who_the_owner_is() -> None:
             client.put("/api/agents/postman/lane/account", json={"accountId": 2}).status_code == 403
         )
         overrides[current_principal] = lambda: OWNER
-        done = client.put("/api/agents/postman/lane/account", json={"accountId": 2})
+        change = {"accountId": 2, "revision": 1}
+        done = client.put("/api/agents/postman/lane/account", json=change)
         assert done.status_code == 200 and done.json()["outcome"] == "changed"

@@ -153,6 +153,7 @@ export default {
   "agents.controls.menu": "Controls for {name}",
   "agents.controls.rights": "Rights",
   "agents.controls.projects": "Projects",
+  "agents.lane.stale": "The lane was changed meanwhile: the page shows it again. Check it and try again.",
   "agents.controls.error": "Could not save. Check that you are the owner, that the page is up to date and that the ticket shows it. Then try the same request again, or close and reload.",
   "agents.controls.allProjects": "All projects",
   "agents.controls.rightsHelp": "Project admin permits project, label, repository and milestone edits. It does not permit restart, rename, feature changes or project archive.",

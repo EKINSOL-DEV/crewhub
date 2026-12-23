@@ -135,7 +135,7 @@ POST	/api/agents/{name}/keys	write-boundary	exempt:agent_administration	all
 POST	/api/agents/{name}/keys/{fingerprint}/revoke	guard	api.routers.auth.auth_of, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
 POST	/api/agents/{name}/keys/{fingerprint}/revoke	write-boundary	person-only	all
 PUT	/api/agents/{name}/lane	admin-scope	-	all
-PUT	/api/agents/{name}/lane	guard	auth.authorize.require_admin_or_lead, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
+PUT	/api/agents/{name}/lane	guard	auth.authorize.require_admin_or_lead, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal, auth.deps.session_needs_origin	all
 PUT	/api/agents/{name}/lane	write-boundary	exempt:agent_administration	all
 PUT	/api/agents/{name}/lane/account	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal, auth.deps.session_needs_origin	all
 PUT	/api/agents/{name}/lane/account	write-boundary	exempt:agent_administration	all

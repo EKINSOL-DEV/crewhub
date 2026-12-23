@@ -5404,7 +5404,11 @@ def cmd_lane_account(api: Api | None, args: argparse.Namespace) -> int:
     assert api is not None
     if not NAME.match(args.agent):
         raise CliError(f"not an agent name: {args.agent!r}", EXIT_USAGE)
-    got = api.request("PUT", f"/api/agents/{args.agent}/lane/account", {"accountId": args.account})
+    try:  # CL-954: the change names the lane as it is now; a server that does not tell the revision does not know the field either
+        seen = api.request("GET", f"/api/agents/{args.agent}/lane/program-dir").get("revision")
+    except CliError:
+        seen = None  # who may change it is the write's own answer
+    got = api.request("PUT", f"/api/agents/{args.agent}/lane/account", {"accountId": args.account, **({"revision": seen} if isinstance(seen, int) else {})})
     emit(args, {"answer": "ok", "agent": args.agent, "account": args.account, "outcome": got.get("outcome")}, f"ok  {args.agent} lane account {args.account} ({got.get('outcome')})")
     return EXIT_OK
 
@@ -7276,7 +7280,7 @@ def lane_account_fields(kind: str, config_dir: str | None) -> dict[str, Any]:
 
 
 def _bound_revision(args: argparse.Namespace, key: str) -> dict[str, int]:
-    """CL-408: a restart of a SAVED lane binds its lane write to the revision setup read before it started anything (the server answers 409 `request_stale` when the lane changed meanwhile)."""
+    """CL-408: a restart of a SAVED lane, and since CL-954 any start of an agent that has a lane, binds its lane write to the revision read before anything was started (the server answers 409 `request_stale` when the lane changed meanwhile)."""
     revision = getattr(args, "lane_revision", None)
     return {key: revision} if isinstance(revision, int) else {}
 
@@ -9219,6 +9223,8 @@ def _agent_start(spec: StartSpec, io: "StartIO | None" = None) -> tuple[str, str
             before, pending_pane, key_readable = io.lead_key_ready_login(owner, name, spec, session, directory, kind=kind, effort=effort, cwd=cwd, where=where, account=config_dir, make=not spec.never_make_key)
         else:
             before = io.lead_key_ready(api, name, session, directory, make=not spec.never_make_key)
+            if spec.lane_revision is None and isinstance(seen := (io.existing_lane(api, name) or {}).get("revision"), int):
+                spec = dataclasses.replace(spec, lane_revision=seen)  # CL-954: the lane write below names the lane as it was before this start
         environment = [("CREWHUB_AGENT", name)]
     environment = [*environment, *spec.extra_env]  # CL-530: lane.toml's [env] for this lead, exported with the CREWHUB_* ones (names and values checked by the runner)
     # 4. the pane: the given one, or a split next to the caller's own
@@ -10420,7 +10426,7 @@ def _lane_to_restart(row: dict[str, Any] | None, session: str, account_dir: str 
         return None
     desired = row.get("desired") if isinstance(row.get("desired"), dict) else {}
     lane = {"session": session, "kind": row.get("kind"), "model": desired.get("model"), "effort": desired.get("effort"), "cwd": row.get("cwd"), "where": row.get("where") or None,
-            "claudeConfigDir": account_dir, "accountPinned": True, "revision": row.get("revision"),
+            "claudeConfigDir": account_dir, "accountPinned": True, "account": desired.get("account"), "revision": row.get("revision"),
             "programDir": row.get("programDir") if isinstance(row.get("programDir"), str) else None}  # CL-744: the SAVED program folder (an admin's read of the lane)
     if not all(isinstance(lane[k], str) and lane[k] for k in ("kind", "model", "cwd")) or not isinstance(lane["revision"], int):
         return None
@@ -12410,11 +12416,19 @@ def fix_lane_by_hand(name: str, lane: dict[str, Any], pane: str) -> None:
         err_line(f"crewhub: {stale}")
         return
     effort = lane.get("effort") or "medium"
+    api = AdminApi(admin, None, None)
+    if isinstance(lane.get("revision"), int):  # CL-954: a saved lane, read before the start. The watcher may have cleared its dead pane meanwhile (that raises the revision too): only the pane may differ, anything else is somebody's change and stays
+        now = _lane_to_restart(existing_lane(api, name), str(lane["session"]), lane.get("claudeConfigDir"))
+        if now is not None and {**now, "revision": 0} == {**lane, "revision": 0}:
+            lane = now
+        elif now is not None:
+            err_line(f"crewhub: the lane of {name} was changed while it started, so nothing was written over it: {stale}")
+            return
     try:
         put_lane(
-            AdminApi(admin, None, None),
+            api,
             name,
-            {"session": lane["session"], "pane": pane, "kind": lane["kind"], "model": lane["model"], "effort": None if lane["kind"] == "opencode" else effort, "cwd": lane["cwd"], **lane_account_fields(lane["kind"], str(lane["claudeConfigDir"]) if lane.get("claudeConfigDir") else None), **({"where": lane["where"]} if lane.get("where") in WHERE_WORDS and lane["where"] != "split" else {})},
+            {"session": lane["session"], "pane": pane, "kind": lane["kind"], "model": lane["model"], "effort": None if lane["kind"] == "opencode" else effort, "cwd": lane["cwd"], **lane_account_fields(lane["kind"], str(lane["claudeConfigDir"]) if lane.get("claudeConfigDir") else None), **({"where": lane["where"]} if lane.get("where") in WHERE_WORDS and lane["where"] != "split" else {}), **({"revision": lane["revision"]} if isinstance(lane.get("revision"), int) else {})},
         )
     except (CliError, Answer) as failure:
         err_line(f"crewhub: {stale}")

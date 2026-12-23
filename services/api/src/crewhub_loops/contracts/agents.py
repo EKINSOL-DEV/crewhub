@@ -332,11 +332,17 @@ class RoleFlagRequest(Request):
 
 class LaneAccountRequest(Request):
     account_id: Annotated[int, Field(ge=1)]
+    revision: Annotated[int, Field(ge=0)] | None = (
+        None  # CL-954: the lane's as the caller read it; a browser must send it
+    )
 
 
 class LaneModelRequest(Request):
     model: Annotated[str, Field(min_length=1, max_length=80)]
     effort: Annotated[str, Field(min_length=1, max_length=16)]
+    revision: Annotated[int, Field(ge=0)] | None = (
+        None  # CL-954: the lane's as the caller read it; a browser must send it
+    )
 
 
 class LaneProgramDirRequest(Request):
@@ -345,16 +351,21 @@ class LaneProgramDirRequest(Request):
     before)."""
 
     program_dir: Annotated[str, Field(min_length=2, max_length=255)] | None
+    revision: Annotated[int, Field(ge=0)] | None = (
+        None  # CL-954: the lane's as the caller read it; a browser must send it
+    )
 
 
 class LaneProgramDirOut(Response):
     """CL-744: ONE lane's program folder for whoever may start it
-    (`GET /api/agents/{name}/lane/program-dir`): whether the lane exists, its kind, its folder."""
+    (`GET /api/agents/{name}/lane/program-dir`): whether the lane exists, its kind, its folder,
+    and its revision, which a change of the lane names (CL-954)."""
 
     name: str
     lane: bool
     kind: LaneKind | None = None
     program_dir: str | None = None
+    revision: int | None = None
 
 
 class ProfileModelRequest(Request):

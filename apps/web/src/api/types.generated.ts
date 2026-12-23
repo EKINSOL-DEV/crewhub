@@ -764,11 +764,13 @@ export interface RoleFlagRequest {
 
 export interface LaneAccountRequest {
   accountId: number
+  revision?: number | null
 }
 
 export interface LaneModelRequest {
   model: string
   effort: string
+  revision?: number | null
 }
 
 /** CL-605: a role profile's model and effort (`PUT /api/agent-profiles/{id}/model`); `effort` is null for an opencode role (it takes none). `revision` is the profile's as the page read it. */

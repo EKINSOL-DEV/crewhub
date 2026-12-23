@@ -573,7 +573,7 @@ def reader_reads(
     return {"reads": reader_log.list_reads(state.db, name, limit=limit)}  # empty: no reader key
 
 
-@router.put("/agents/{name}/lane")
+@router.put("/agents/{name}/lane", dependencies=[Depends(session_needs_origin)])
 def put_lane(
     name: str,
     body: LaneUpsertRequest,
@@ -600,6 +600,8 @@ def put_lane(
         where=body.where,
         account_id=body.account_id,
         expected_revision=body.revision,
+        # CL-954: a browser that names no revision saw no lane
+        expect_absent=body.revision is None and principal.via == "session",
         program_dir=body.program_dir,
     )
 
@@ -624,6 +626,8 @@ def put_lane_account(
         name=name,
         account_id=body.account_id,
         owner_user_id=state.settings.owner_user_id,
+        expected_revision=body.revision,
+        must_name=principal.via == "session",
     )
 
 
@@ -671,6 +675,8 @@ def put_lane_model(
         # CL-665: the model list as `GET /api/models` reads it (the same function, the same folder)
         models=model_list.read_models(state.settings.config_dir),
         owner_user_id=state.settings.owner_user_id,
+        expected_revision=body.revision,
+        must_name=principal.via == "session",
     )
 
 
@@ -716,6 +722,8 @@ def put_lane_program_dir(
         name=name,
         program_dir=body.program_dir,
         owner_user_id=state.settings.owner_user_id,
+        expected_revision=body.revision,
+        must_name=principal.via == "session",
     )
 
 
@@ -737,6 +745,7 @@ def put_lane_permission_mode(
         mode=body.permission_mode,
         owner_user_id=state.settings.owner_user_id,
         expected_revision=body.revision,
+        must_name=principal.via == "session",
     )
 
 

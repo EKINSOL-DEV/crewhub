@@ -354,6 +354,17 @@ def test_the_reply_on_the_screen_is_the_proof_and_the_key_comes_on_top_for_a_lea
     assert worker.start()[0] == "ok"
 
 
+def test_a_start_names_the_lane_as_it_was_before_and_nothing_when_there_was_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CL-954."""
+    for lanes, named in (([{"agentId": "web-lead", "revision": 7}], 7), ([], None)):
+        h = Harness(tmp_path / str(named), monkeypatch, "web-lead")
+        h.lanes = lanes
+        h.start()
+        assert [body.get("revision") for body in h.lane_writes] == [named]
+
+
 @pytest.mark.usefixtures("private_home")  # CL-836: the lead's folder is the home, which must exist
 def test_an_echo_of_the_typed_line_or_the_agents_name_proves_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

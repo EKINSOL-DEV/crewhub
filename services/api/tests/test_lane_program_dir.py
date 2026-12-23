@@ -181,12 +181,14 @@ def test_whoever_may_start_a_codex_lane_reads_its_saved_home_and_another_lead_is
     for actor in (lead_key, OWNER):
         assert read(actor) == {
             "name": "press-lead", "lane": True, "kind": "codex", "program_dir": HOME_DIR,
+            "revision": lane(db)["revision"],
         }  # fmt: skip
     # the owner's login: any lane, the operator lead's too, which its agent view hides
     assert agents.lane_program_dir_for_login(db, "press-lead")["program_dir"] == HOME_DIR
     assert requests.agent_context(db, "loop-lead")["lane"] is None
     assert agents.lane_program_dir_for_login(db, "loop-lead") == {
         "name": "loop-lead", "lane": True, "kind": "claude", "program_dir": None,
+        "revision": lane(db, "loop-lead")["revision"],
     }  # fmt: skip
     assert (
         agents.lane_program_dir_for_start(db, actor=OWNER, name="loop-lead")["program_dir"] is None

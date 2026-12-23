@@ -814,6 +814,25 @@ def write_lane_in_tx(
     return {"laneId": ident, "outcome": outcome, "revision": int(result["revision"])}
 
 
+def _not_moved(lane: Any, expected_revision: int | None, must_name: bool) -> None:
+    """CL-954: a change of a lane names the revision it was based on; an older one changes nothing.
+    `must_name`: a browser always knows the lane it changes. A key may leave it out, because a
+    command line of an older version does not send it. Asked after the rights, never before."""
+    if expected_revision is None:
+        if must_name:
+            raise ApiError(
+                "validation_error",
+                "This change must name the revision of the lane. Reload the page and try again",
+                {"field": "revision", "reason": "missing"},
+            )
+    elif int(lane["revision"]) != expected_revision:
+        raise ApiError(
+            "request_stale",
+            "The lane changed since it was read: nothing was changed. Read it again and try again",
+            status=409,
+        )
+
+
 def set_lane_account(
     db: Database,
     bus: Bus | None,
@@ -822,6 +841,8 @@ def set_lane_account(
     name: str,
     account_id: int,
     owner_user_id: str | None = None,
+    expected_revision: int | None = None,
+    must_name: bool = False,
 ) -> dict[str, Any]:
     """CL-330: change ONLY the account (`desired_account`) of the lane of agent `name`: a narrow
     write that changes nothing else about who may write a lane row (`upsert_lane` is as it was).
@@ -873,6 +894,7 @@ def set_lane_account(
             raise ApiError("not_found", "this agent has no lane", status=404)
         if lane["kind"] != "claude":
             raise ApiError("conflict", "only a claude lane has an account", status=409)
+        _not_moved(lane, expected_revision, must_name)
         if not tx.query_one("SELECT 1 FROM claude_accounts WHERE id = ?", (account_id,)):
             raise ApiError("conflict", "there is no claude account with that number", status=409)
         before = lane["desired_account"]
@@ -909,6 +931,8 @@ def set_lane_model(
     effort: str,
     models: list[ModelOut],
     owner_user_id: str | None = None,
+    expected_revision: int | None = None,
+    must_name: bool = False,
 ) -> dict[str, Any]:
     """CL-604: change ONLY the model and the effort (`desired_model`, `desired_effort`) of the lane
     of agent `name`: the same road as `set_lane_account`, with the same gates (the owner and the
@@ -964,6 +988,7 @@ def set_lane_model(
             raise ApiError("not_found", "this agent has no lane", status=404)
         if lane["kind"] != "claude":
             raise ApiError("conflict", "only a claude lane's model is changed here", status=409)
+        _not_moved(lane, expected_revision, must_name)
         if lane["desired_model"] == model and lane["desired_effort"] == effort:
             return {
                 "laneId": str(lane["id"]),
@@ -1014,7 +1039,8 @@ def lane_program_dir_for_start(db: Database, *, actor: Any, name: str) -> dict[s
         if agent is None:
             raise ApiError("not_found", "agent not found", status=404)
         lane = tx.query_one(
-            "SELECT kind, desired_program_dir FROM agent_lanes WHERE agent_id = ?", (name,)
+            "SELECT kind, desired_program_dir, revision FROM agent_lanes WHERE agent_id = ?",
+            (name,),
         )
         if not actor.is_admin:
             mine = tx.query_one(
@@ -1042,6 +1068,7 @@ def _program_dir_answer(name: str, lane: Any) -> dict[str, Any]:
         "lane": lane is not None,
         "kind": None if lane is None else lane["kind"],
         "program_dir": None if lane is None else lane["desired_program_dir"],
+        "revision": None if lane is None else int(lane["revision"]),
     }
 
 
@@ -1053,7 +1080,7 @@ def lane_program_dir_for_login(db: Database, name: str) -> dict[str, Any]:
     if db.query_one("SELECT 1 FROM agents WHERE principal_id = ?", (name,)) is None:
         raise ApiError("not_found", "agent not found", status=404)
     lane = db.query_one(
-        "SELECT kind, desired_program_dir FROM agent_lanes WHERE agent_id = ?", (name,)
+        "SELECT kind, desired_program_dir, revision FROM agent_lanes WHERE agent_id = ?", (name,)
     )
     return _program_dir_answer(name, lane)
 
@@ -1066,6 +1093,8 @@ def set_lane_program_dir(
     name: str,
     program_dir: str | None,
     owner_user_id: str | None = None,
+    expected_revision: int | None = None,
+    must_name: bool = False,
 ) -> dict[str, Any]:
     """CL-744: change ONLY the program's own folder (`desired_program_dir`: a codex lane's home, an
     opencode lane's settings folder, CL-770) of the lane of agent `name`; `None` takes it away
@@ -1108,6 +1137,7 @@ def set_lane_program_dir(
         lane = tx.query_one("SELECT * FROM agent_lanes WHERE agent_id = ?", (name,))
         if lane is None:
             raise ApiError("not_found", "this agent has no lane", status=404)
+        _not_moved(lane, expected_revision, must_name)
         return write_program_dir_in_tx(tx, actor_id=actor.id, lane=lane, program_dir=program_dir)
 
 
@@ -1247,6 +1277,7 @@ def set_lane_permission_mode(
     mode: str,
     owner_user_id: str,
     expected_revision: int | None = None,
+    must_name: bool = False,
 ) -> dict[str, Any]:
     """CL-574: change ONLY the permission mode (`permission_mode`, one of `PERMISSION_MODES`) of the
     lane of agent `name`, a claude lane. Who: ONLY the owner's own human session (the one person of
@@ -1273,8 +1304,7 @@ def set_lane_permission_mode(
             raise ApiError("not_found", "this agent has no lane", status=404)
         if lane["kind"] != "claude":
             raise ApiError("conflict", "only a claude lane has a permission mode here", status=409)
-        if expected_revision is not None and int(lane["revision"]) != expected_revision:
-            raise ApiError("request_stale", "The lane changed since it was read", status=409)
+        _not_moved(lane, expected_revision, must_name)
         before = lane["permission_mode"]
         if before == mode:
             return {
@@ -1315,6 +1345,7 @@ def upsert_lane(
     where: str | None = None,
     account_id: int | None = None,
     expected_revision: int | None = None,
+    expect_absent: bool = False,
     program_dir: str | None = None,
 ) -> dict[str, Any]:
     """CL-235: after a proven start the agent's lane row says what runs: session, pane, kind,
@@ -1380,6 +1411,7 @@ def upsert_lane(
             where=where,
             first_lane_for=first_lane_for,
             expected_revision=expected_revision,
+            expect_absent=expect_absent,
         )
 
 
