@@ -4,12 +4,13 @@
 import argparse
 from datetime import timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, get_args
 
 import crewhub as cli
 import pytest
 
 from crewhub_loops import timeutil
+from crewhub_loops.contracts.common import DeliveryReason
 from crewhub_loops.domain import deliveries
 from test_recipient_wait import (  # noqa: F401  (`client` and `world` are fixtures)
     LEAD,
@@ -118,6 +119,24 @@ def test_what_asks_for_something_keeps_its_own_line(world: World) -> None:
         conn.execute("DELETE FROM ticket_progress")
         conn.execute("UPDATE tickets SET waiting_on_id = NULL WHERE key = ?", (key,))
     assert len(lines(world)) == 5 + 11
+
+
+def test_every_other_kind_of_notice_comes_one_by_one(world: World) -> None:
+    """Every kind on a ticket, also one that is added later. Chat, a wake-up, a comment on a report and a
+    scheduled task have no ticket (a CHECK of the table), so the line cannot hold them."""
+    alone = ("comment", "mention", "dm", "lane", "report_comment", "scheduled")
+    others = [r for r in get_args(DeliveryReason) if r not in alone]
+    assert {"new_ticket", "assigned", "planned", "stalled"} < set(others)
+    world.comments(11 + len(others))
+    ids = [r["id"] for r in world.db.query("SELECT id FROM deliveries WHERE state = 'pending'")]
+    with world.db.write() as conn:
+        for one, reason in zip(ids[11:], others, strict=True):
+            conn.execute("UPDATE deliveries SET reason = ? WHERE id = ?", (reason, one))
+    got = claim(world)
+    assert "] 11 comments on" in got["route"]["message"]
+    report(world, got, "started", "forwarded")
+    left = world.db.query("SELECT reason FROM deliveries WHERE state = 'pending'")
+    assert sorted(r["reason"] for r in left) == sorted(others)
 
 
 def test_a_line_nobody_is_sure_of_costs_only_itself_and_a_late_receipt_ends_them(
