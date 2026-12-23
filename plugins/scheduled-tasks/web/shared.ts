@@ -1,5 +1,5 @@
 /* Small things the desktop and the phone pages of the Scheduled tab share (CL-497 S6/S7). */
-import { formatFuture, type ScheduledProduce, type ScheduledTasksResponse, useT } from "@crewhub/plugin-sdk/pages";
+import { formatFuture, type ScheduledProduce, type ScheduledTaskOut, type ScheduledTasksResponse, useT } from "@crewhub/plugin-sdk/pages";
 
 /* Literal keys (no template), so the i18n key check sees each one. */
 export const PRODUCE_LABEL: Record<ScheduledProduce, string> = { ticket: "scheduled.produce.ticket", report: "scheduled.produce.report", chat: "scheduled.produce.chat" };
@@ -30,3 +30,13 @@ export function scheduledTiming(t: ReturnType<typeof useT>["t"], list: Pick<Sche
     empty: t(some ? "scheduled.runs.none" : "scheduled.runs.empty"),
   };
 }
+
+type T = ReturnType<typeof useT>["t"];
+
+/** CL-952: why this is not on: the agent it names was removed. In the form also that the name is in use again. */
+export const removedText = (t: T, task: ScheduledTaskOut, form = false) =>
+  !task.agentRemoved ? "" : [t("scheduled.agentRemoved", { name: task.agentRemoved.name }), form && task.agentRemoved.again ? t("scheduled.agentRemoved.again") : ""].filter(Boolean).join(". ");
+
+/** The question before a task goes on for a new agent with the name of a removed one. */
+export const switchOnWords = (t: T, task: ScheduledTaskOut) =>
+  ({ ask: t("scheduled.switchOn.ask", { name: task.agentRemoved?.name ?? "" }), confirm: t("scheduled.switchOn.confirm"), cancel: t("scheduled.switchOn.cancel") });

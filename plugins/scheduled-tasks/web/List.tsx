@@ -2,13 +2,14 @@
    switch, edit and delete; members read. A 409 `version_conflict` reloads the list and says so. The times are the SERVER's zone (one per install), said once on the page. */
 import {
   ArchivedBanner, Button, Card, Chip, ConflictNotice, DeleteConfirm, Field, LoadError, Menu, ProjectLookupError, ProjectNotFound, ProjectTabs, ProposalButtons,
-  type ScheduledTaskOut, useAgentNames, useConflictFail, useNavigate, usePageLayout, useParams, useProjectsAuthed, useProjectState, useRuleList, useSession, useState, useT,
+  SwitchOnConfirm,
+  type ScheduledTaskOut, useAgentNames, useConflictFail, useNavigate, usePageLayout, useParams, useProjectsAuthed, useProjectState, useRuleList, useSession, useState, useSwitchOn, useT,
 } from "@crewhub/plugin-sdk/pages";
 import { useAskLead } from "./askLead";
 import {
   bodyOf, useDeclineScheduledProposal, useDeleteScheduledTask, useOpenScheduledProposal, usePutScheduledSettings, usePutScheduledTask, useScheduledTasks,
 } from "./api";
-import { PRODUCE_LABEL, scheduledTiming, useWhen } from "./shared";
+import { PRODUCE_LABEL, removedText, scheduledTiming, switchOnWords, useWhen } from "./shared";
 import { TEMPLATES } from "./words";
 import ScheduledPhone from "./ListPhone";
 
@@ -26,6 +27,7 @@ function TaskCard({ task, slug, zone, timing, canWrite, agentName, onConflict }:
   const state = t(STATE_LABEL[task.state === "on" || task.state === "off" ? task.state : "draft"]);
   const fail = useConflictFail(onConflict);
   const c = task.counts;
+  const { asking: askOn, toggle, answer } = useSwitchOn(task.agentRemoved, (next) => put.mutate({ id: task.id, body: bodyOf(task, next ? "on" : "off"), version: task.version }, { onError: fail }));
   return (
     <Card as="article" aria-label={task.name} data-testid="scheduled-task" data-task={task.id} data-state={task.state}>
       <Card.Body>
@@ -33,6 +35,7 @@ function TaskCard({ task, slug, zone, timing, canWrite, agentName, onConflict }:
           <div>
             <p className="scheduled-name">{task.name}</p>
             <p className="scheduled-words">{task.scheduleText}</p>
+            {task.agentRemoved ? <p className="scheduled-meta" data-testid="scheduled-agent-removed">{removedText(t, task)}</p> : null}
             <p className="scheduled-chips">
               <Chip>{t("scheduled.card.agent", { agent: agentName })}</Chip>
               {canWrite ? null : <Chip>{state}</Chip>}
@@ -45,7 +48,7 @@ function TaskCard({ task, slug, zone, timing, canWrite, agentName, onConflict }:
           <div className="scheduled-controls">
             {canWrite ? (
               <Field control="checkbox" label={state} aria-label={t("scheduled.toggle", { name: task.name, state })} checked={on} disabled={put.isPending || task.state === "draft"}
-                onChange={(e) => put.mutate({ id: task.id, body: bodyOf(task, e.target.checked ? "on" : "off"), version: task.version }, { onError: fail })} data-testid="scheduled-toggle" />
+                onChange={(e) => toggle(e.target.checked)} data-testid="scheduled-toggle" />
             ) : null}
             <Button size="sm" variant="ghost" to={`/p/${slug}/scheduled/${task.id}`} data-testid="scheduled-history">{t("scheduled.card.history")}</Button>
             <Button size="sm" variant="ghost" to={`/p/${slug}/scheduled/${task.id}/edit`} data-testid="scheduled-edit">{canWrite ? t("scheduled.edit") : t("scheduled.view")}</Button>
@@ -57,6 +60,7 @@ function TaskCard({ task, slug, zone, timing, canWrite, agentName, onConflict }:
               />
             ) : null}
           </div>
+          {askOn && canWrite ? <SwitchOnConfirm className="scheduled-confirm" words={switchOnWords(t, task)} testId="scheduled-switch-on" answer={answer} /> : null}
           {asking && canWrite ? (
             <DeleteConfirm className="scheduled-confirm" ask={t("scheduled.delete.ask", { name: task.name })} testId="scheduled-delete-confirm" del={del} target={{ id: task.id, version: task.version }} fail={fail}
               words={{ confirm: t("scheduled.delete.confirm"), cancel: t("scheduled.delete.cancel"), deleted: t("scheduled.deleted") }} onClose={() => setAsking(false)} />
@@ -83,6 +87,7 @@ function ProposalCard({ p, slug, canWrite, byName, onConflict }: { p: ScheduledT
             <p className="scheduled-name">{p.name}</p>
             {p.reason ? <p className="scheduled-words">{t("scheduled.proposal.reason", { reason: p.reason })}</p> : null}
             <p className="scheduled-meta">{p.scheduleText}</p>
+            {p.agentRemoved ? <p className="scheduled-meta">{removedText(t, p)}</p> : null}
           </div>
           {canWrite ? (
             <div className="scheduled-controls">

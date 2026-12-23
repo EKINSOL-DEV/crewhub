@@ -1488,6 +1488,19 @@ def ending_memberships(tx: Tx, name: str) -> list[str]:
     return [str(row["slug"]) for row in rows]
 
 
+def ending_rules(tx: Tx, name: str) -> list[list[str]]:
+    """What goes off when the agent is removed: the kind, the name and the project of each. The
+    card counts them and never says a name, which an agent can choose."""
+    from crewhub_loops.domain import automations, scheduled_tasks
+
+    tasks = [("scheduled task", row) for row in scheduled_tasks.on_for(tx, name)]
+    ending = [("automation", r) for r in automations.naming(tx, name) if r["state"] == "on"]
+    return [
+        [kind, automations.display_name(str(row["name"])), str(row["slug"])]
+        for kind, row in tasks + ending
+    ]
+
+
 def check_agent_removable(
     tx: Tx, *, actor: Any, name: str, revoke_keys: bool = False, trial: bool = False
 ) -> tuple[sqlite3.Row | None, int]:

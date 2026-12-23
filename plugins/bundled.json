@@ -5,7 +5,7 @@
       "id": "automations",
       "version": "0.1.0",
       "sdk": 2,
-      "package_sha256": "727eac7d42969fb70bd667e07a88f9b372a85336386f6ea69d8ff81b5771dd7f",
+      "package_sha256": "577c839a7c88badd6c7949eae8794197ad61a2561b41e86dc82c25ce2ffc263d",
       "files": [
         "i18n/en.json",
         "plugin.json",
@@ -83,7 +83,7 @@
       "id": "scheduled-tasks",
       "version": "0.1.0",
       "sdk": 2,
-      "package_sha256": "00b232d416b5c2c6d3481a4abefec69863c1e153dfff1bf826a6886a3d321fe2",
+      "package_sha256": "efa3b0970bc517b593bedc8df1aa85605037cc7d3e01c2350d4fe0a23ba42fcf",
       "files": [
         "i18n/en.json",
         "plugin.json",

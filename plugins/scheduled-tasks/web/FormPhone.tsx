@@ -1,6 +1,7 @@
 /* The scheduled-task form on a phone (CL-497 S7): the desktop form's own state and fields (`useScheduledForm`, `FormFields`) in one column, with Save at the bottom. A member reads: no Save. */
 import { ArchivedBanner, Button, FormActions, NO_ACTION, ProjectLookupError, ScheduledMissing, useAppBar, useMemo, useT } from "@crewhub/plugin-sdk/pages";
 import { FormFields } from "./FormFields";
+import { removedText } from "./shared";
 import { useScheduledForm } from "./useForm";
 
 export default function ScheduledFormPhone() {
@@ -19,6 +20,7 @@ export default function ScheduledFormPhone() {
         {gone ? <p role="alert">{t("scheduled.form.gone")}</p> : null}
         {!gone && timing.notice ? <p className="scheduled-notice" role="status" data-testid={timing.noticeId}>{timing.notice}</p> : null}
         {stored?.proposedBy && stored.state === "draft" ? <p className="scheduled-hint" data-testid="scheduled-form-proposal">{timing.proposal(stored.proposedBy)}</p> : null}
+        {stored?.agentRemoved ? <p className="scheduled-notice" data-testid="scheduled-form-agent-removed">{removedText(t, stored, true)}</p> : null}
         {conflict ? <p className="scheduled-notice" role="alert" data-testid="scheduled-form-conflict">{t("scheduled.conflict")}</p> : null}
         {problems.length > 0 ? <ul role="alert" data-testid="scheduled-form-problems">{problems.map((m) => <li key={m} className="err-line">{m}</li>)}</ul> : null}
         {!gone ? (

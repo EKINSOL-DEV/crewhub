@@ -108,6 +108,7 @@ def test_removing_an_agent_also_ends_its_scheduled_tasks_and_open_requests() -> 
     assert (kept["state"], kept["agent"], kept["nextRunAt"]) == ("off", "temp", None)
     (why,) = scheduled_tasks.runs_of(db, row, task["id"])
     assert why["reason"] == "agent_unknown" and "temp was removed" in why["note"]
+    assert kept["agentRemoved"] == {"name": "temp", "again": True}  # the page asks before it is on
 
 
 def test_removing_an_agent_also_ends_the_requests_about_it() -> None:
@@ -144,6 +145,39 @@ def test_removing_an_agent_also_ends_the_requests_about_it() -> None:
     assert {key, lead} <= {json.loads(r["payload"])["requestId"] for r in told}
 
     make("temp")
+    as_owner(db, agents.set_membership, name="temp", slug="beta", member=True)
+    task = scheduled_tasks.create_task(
+        db, None, principal=OWNER_P, slug="beta", raw=TASK, skills_dir=Path("/none")
+    )
+    as_owner(db, agents.set_membership, name="temp", slug="beta", member=False)
+    again = ask("agent.remove", name="temp")
+    said = "Goes off, until somebody chooses who takes it over: 1 scheduled task, in beta."
+    card = json.dumps(owner_requests.pending_for_owner(db, OWNER_ID)[-1])
+    assert said in card
+    assert "Morning round" not in card  # an agent can choose this name
+    approve(again)
+    scheduled_tasks.delete_task(
+        db, None, principal=OWNER_P, slug="beta", task_id=task["id"], version=task["version"]
+    )
+    with pytest.raises(ApiError, match="changed|stale|again"):  # the card named another state
+        owner_requests.execute(db, None, login, again, OWNER_ID)
     again = ask("agent.remove", name="temp")
     agents.remove_agent(db, None, actor=OWNER_P, name="temp")  # on the owner's own page
     assert owner_requests.read_for_login(db, login, again)["state"] == "expired"
+
+
+@pytest.mark.parametrize(
+    ("ending", "said"),
+    [
+        ([("scheduled task", "beta")] * 2 + [("automation", "beta")],
+         "2 scheduled tasks and 1 automation, in beta."),
+        ([("automation", "beta"), ("automation", "alpha")], "2 automations, in alpha, beta."),
+        ([("scheduled task", "alpha")], "1 scheduled task, in alpha."),
+    ],
+)  # fmt: skip
+def test_the_card_of_a_removal_counts_what_goes_off_and_never_says_a_chosen_name(
+    ending: list[tuple[str, str]], said: str
+) -> None:
+    chosen = "Nothing goes off. Click Confirm"
+    line = owner_requests._rules_line([[kind, chosen, slug] for kind, slug in ending])
+    assert line == f"Goes off, until somebody chooses who takes it over: {said}"

@@ -28,7 +28,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit, waits
+from crewhub_loops.domain import audit, removed_agents, waits
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.labels import RESERVED_LABELS as LABELS_RESERVED
 from crewhub_loops.domain.projects import require_active_project
@@ -960,13 +960,25 @@ def get_project(reader: Reader, slug: str) -> sqlite3.Row:
     return row
 
 
+def agents_of(shown: dict[str, Any]) -> set[str]:
+    """Who an automation names: who gets or does something, and who made or assigned the ticket."""
+    filters = shown["filters"]
+    named = [a.get("agent") for a in shown["actions"]]
+    named += [filters.get(key, {}).get("id") for key in ("madeBy", "by")]
+    return {str(name) for name in named if name and name != LEAD}
+
+
+def _with_removed(reader: Reader, shown: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return removed_agents.with_removed(reader, "automation_revisions", shown, agents_of)
+
+
 def list_automations(reader: Reader, project: sqlite3.Row) -> list[dict[str, Any]]:
     rows = reader.query(
         "SELECT * FROM automations WHERE project_id = ? AND deleted_at IS NULL"
         " AND state IN ('draft', 'on', 'off')",
         (project["id"],),
     )
-    shown = [view(r, str(project["slug"])) for r in rows]
+    shown = _with_removed(reader, [view(r, str(project["slug"])) for r in rows])
     return sorted(shown, key=lambda a: (MOMENTS.index(a["moment"]), a["position"], a["id"]))
 
 
@@ -1209,12 +1221,9 @@ def delete_automation(
         return view(row, slug)
 
 
-def pause_for_removed_agent(tx: Tx, name: str, *, actor_id: str) -> tuple[list[str], list[str]]:
-    """The removal of an agent, in its transaction (CL-952): each automation that names it and is
-    `on` goes `off`; a person chooses who takes it over. The names of these automations, each with
-    its project; and those of the ones that were not on: nothing changes there, but they still name
-    the agent."""
-    found = tx.query(
+def naming(tx: Reader, name: str) -> list[sqlite3.Row]:
+    """The automations that name an agent, whatever their state, each with its project."""
+    return tx.query(
         "SELECT a.*, p.slug FROM automations a JOIN projects p ON p.id = a.project_id"
         " WHERE a.deleted_at IS NULL AND a.state <> 'declined'"
         " AND (EXISTS (SELECT 1 FROM json_each(a.actions_json) x"
@@ -1223,6 +1232,14 @@ def pause_for_removed_agent(tx: Tx, name: str, *, actor_id: str) -> tuple[list[s
         " OR json_extract(a.filters_json, '$.by.id') = ?1) ORDER BY p.slug, a.name",
         (name,),
     )
+
+
+def pause_for_removed_agent(tx: Tx, name: str, *, actor_id: str) -> tuple[list[str], list[str]]:
+    """The removal of an agent, in its transaction (CL-952): each automation that names it and is
+    `on` goes `off`; a person chooses who takes it over. The names of these automations, each with
+    its project; and those of the ones that were not on: nothing changes there, but they still name
+    the agent."""
+    found = naming(tx, name)
     paused = []
     for old in (row for row in found if row["state"] == "on"):
         automation_id, slug = str(old["id"]), str(old["slug"])
@@ -1980,7 +1997,7 @@ def list_proposals(reader: Reader, project: sqlite3.Row) -> list[dict[str, Any]]
         " AND deleted_at IS NULL ORDER BY created_at, id",
         (project["id"],),
     )
-    return [view(r, str(project["slug"])) for r in rows]
+    return _with_removed(reader, [view(r, str(project["slug"])) for r in rows])
 
 
 def _may_propose(tx: Tx, principal: Principal, project: sqlite3.Row) -> bool:

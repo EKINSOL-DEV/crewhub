@@ -44,7 +44,7 @@ export { ProposalSheet, RowSheet, useRowSheets } from "../mobile/RowSheets";
 
 // lists of rules
 export { ConflictNotice } from "../components/automations/ConflictNotice";
-export { DeleteConfirm, ProposalButtons } from "../components/automations/RuleButtons";
+export { DeleteConfirm, ProposalButtons, SwitchOnConfirm, useSwitchOn } from "../components/automations/RuleButtons";
 export { useConflictFail, useRuleList } from "../components/automations/useRuleList";
 
 // a line in the chat; the person sends it

@@ -12,6 +12,13 @@ from pydantic import Field
 from crewhub_loops.contracts.common import Request, Response
 
 
+class AgentRemovedOut(Response):
+    """CL-952: a rule that is not on names an agent that was removed after it was chosen."""
+
+    name: str
+    again: bool  # there is an agent of that name again: another one
+
+
 class AutomationOut(Response):
     id: str
     project_slug: str
@@ -33,6 +40,7 @@ class AutomationOut(Response):
     proposed_by: str | None = None
     reason: str | None = None
     change_of: str | None = None
+    agent_removed: AgentRemovedOut | None = None  # CL-952 (the lists only)
 
 
 class AutomationSettingsOut(Response):

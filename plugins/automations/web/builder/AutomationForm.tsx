@@ -1,7 +1,7 @@
 /* The builder's form (CL-496 S2): the proposal notice, the name, When / For / Then, the preview and the conflict line. The builder page (/automations/:id/edit) and the graph's side panel
    both draw it, so there is one form; what stands around it (the head, Cancel, Save) is theirs. It writes nothing: Save is `b.save`. */
 import { Button, Chip, Field, ProjectLookupError } from "@crewhub/plugin-sdk/pages";
-import { sentenceOf } from "../sentence";
+import { removedText, sentenceOf } from "../sentence";
 import { NeverDisclosure } from "./NeverDisclosure";
 import { PreviewPanel } from "./PreviewPanel";
 import { Slots } from "./Slots";
@@ -20,6 +20,7 @@ export function AutomationForm({ b }: { b: ReturnType<typeof useBuilder> }) {
           {stored.changeOf ? <span data-testid="builder-change">{changes ? t("automations.proposal.change", { name: changes.name }) : t("automations.proposal.change.gone")}. {t("automations.proposal.change.hint")}</span> : null}
         </p>
       ) : null}
+      {stored?.agentRemoved ? <p className="automation-notice" data-testid="builder-agent-removed">{removedText(t, stored, true)}</p> : null}
       {editing && list.isSuccess && !stored ? <p role="alert">{t("automations.builder.missing")}</p> : null}
       {projectState.state === "error" ? <ProjectLookupError onRetry={projectState.retry} /> : !schema || (editing && !stored) ? <p role="status">{t("automations.builder.loading")}</p> : (
         <div className="builder-body">

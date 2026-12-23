@@ -2,14 +2,14 @@
    the on/off switch on the right and a more button that opens the row's actions in a sheet (Run history, Edit, Delete and its question), the templates as rows, and a + in the app bar for a new task. The same
    hooks, permissions and 409 handling as the desktop page (owners and admins switch, edit and delete; members read). */
 import {
-  ArchivedBanner, Button, Chip, ConflictNotice, Field, Icon, Link, LoadError, NO_ACTION, ProjectLookupError, ProjectNotFound, ProposalSheet, RowSheet,
+  ArchivedBanner, Button, Chip, ConflictNotice, Field, Icon, Link, LoadError, NO_ACTION, ProjectLookupError, ProjectNotFound, ProposalSheet, RowSheet, SwitchOnConfirm,
   type ScheduledTaskOut, useAgentNames, useCallback, useConflictFail, useMemo, useNavigate, useParams, useProjectBar, useProjectsAuthed, useProjectState, useRowSheets,
-  useRuleList, useSession, useT,
+  useRuleList, useSession, useSwitchOn, useT,
 } from "@crewhub/plugin-sdk/pages";
 import { useAskLead } from "./askLead";
 import { bodyOf, useDeclineScheduledProposal, useDeleteScheduledTask, useOpenScheduledProposal, usePutScheduledSettings, usePutScheduledTask, useScheduledTasks } from "./api";
 import { TEMPLATES } from "./words";
-import { scheduledTiming, useWhen } from "./shared";
+import { removedText, scheduledTiming, switchOnWords, useWhen } from "./shared";
 
 const STATE_LABEL = { draft: "scheduled.state.draft", on: "scheduled.state.on", off: "scheduled.state.off" } as const;
 const TEMPLATE_NAME = { daily: "scheduled.template.daily.name", weekly: "scheduled.template.weekly.name", stalled: "scheduled.template.stalled.name", release: "scheduled.template.release.name" } as const;
@@ -20,20 +20,25 @@ function TaskRow({ task, slug, canWrite, meta, onConflict, onMore }: { task: Sch
   const put = usePutScheduledTask(slug);
   const on = task.state === "on";
   const state = t(STATE_LABEL[task.state === "on" || task.state === "off" ? task.state : "draft"]);
+  const { asking, toggle, answer } = useSwitchOn(task.agentRemoved, (next) => put.mutate({ id: task.id, body: bodyOf(task, next ? "on" : "off"), version: task.version }, { onError: fail }));
   return (
+    <>
     <li className="phone-row" data-testid="scheduled-task" data-task={task.id} data-state={task.state}>
       <Link className="row-stack" to={`/p/${slug}/scheduled/${task.id}`} aria-label={`${task.name}. ${meta}`}>
         <span className="row-stack-title">{task.name}</span>
         <span className="row-stack-meta">{meta}</span>
+        {task.agentRemoved ? <span className="row-stack-meta" data-testid="scheduled-agent-removed">{removedText(t, task)}</span> : null}
       </Link>
       {canWrite ? (
         <>
           <Field control="checkbox" label={state} aria-label={t("scheduled.toggle", { name: task.name, state })} checked={on} disabled={put.isPending || task.state === "draft"}
-            onChange={(e) => put.mutate({ id: task.id, body: bodyOf(task, e.target.checked ? "on" : "off"), version: task.version }, { onError: fail })} data-testid="scheduled-toggle" />
+            onChange={(e) => toggle(e.target.checked)} data-testid="scheduled-toggle" />
           <Button variant="ghost" size="sm" iconOnly icon={<Icon name="more" />} aria-label={t("scheduled.more", { name: task.name })} aria-haspopup="dialog" onClick={(e) => onMore(task.id, e.currentTarget)} />
         </>
       ) : <Chip>{state}</Chip>}
     </li>
+    {asking && canWrite ? <li className="phone-row"><SwitchOnConfirm className="scheduled-confirm" words={switchOnWords(t, task)} testId="scheduled-switch-on" answer={answer} /></li> : null}
+    </>
   );
 }
 
@@ -153,6 +158,7 @@ export default function ScheduledPhone() {
           <p className="phone-sheet-text">{proposalSheet.proposedBy ? t("scheduled.proposal.by", { name: nameOf(proposalSheet.proposedBy) }) : ""}</p>
           {proposalSheet.reason ? <p className="phone-sheet-text" data-testid="scheduled-proposal-reason">{t("scheduled.proposal.reason", { reason: proposalSheet.reason })}</p> : null}
           <p className="phone-sheet-text">{proposalSheet.scheduleText}</p>
+          {proposalSheet.agentRemoved ? <p className="phone-sheet-text">{removedText(t, proposalSheet)}</p> : null}
         </ProposalSheet>
       ) : null}
     </main>

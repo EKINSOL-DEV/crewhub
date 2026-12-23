@@ -38,7 +38,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit, features, schedule
+from crewhub_loops.domain import audit, features, removed_agents, schedule
 from crewhub_loops.domain.automations import Problem, display_name
 from crewhub_loops.domain.automations import _agent_problem as lead_problem
 from crewhub_loops.domain.automations import _is_plain as is_plain_line
@@ -517,6 +517,12 @@ def get_project(reader: Reader, slug: str) -> sqlite3.Row:
     return row
 
 
+def _with_removed(reader: Reader, shown: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return removed_agents.with_removed(
+        reader, "scheduled_task_revisions", shown, lambda task: {str(task["agent"])}
+    )
+
+
 def list_tasks(reader: Reader, project: sqlite3.Row) -> list[dict[str, Any]]:
     rows = reader.query(
         "SELECT * FROM scheduled_tasks WHERE project_id = ? AND deleted_at IS NULL"
@@ -524,7 +530,8 @@ def list_tasks(reader: Reader, project: sqlite3.Row) -> list[dict[str, Any]]:
         (project["id"],),
     )
     counts = counts_of(reader, [str(r["id"]) for r in rows], utcnow())
-    return [{**view(r, str(project["slug"])), "counts": counts[str(r["id"])]} for r in rows]
+    shown = [{**view(r, str(project["slug"])), "counts": counts[str(r["id"])]} for r in rows]
+    return _with_removed(reader, shown)
 
 
 def settings(reader: Reader, project_id: str) -> dict[str, Any]:
@@ -824,6 +831,15 @@ def delete_task(
         return view(row, slug)
 
 
+def on_for(tx: Reader, name: str) -> list[sqlite3.Row]:
+    """The scheduled tasks of an agent that are on, each with its project."""
+    return tx.query(
+        "SELECT t.*, p.slug FROM scheduled_tasks t JOIN projects p ON p.id = t.project_id"
+        " WHERE t.agent = ? AND t.state = 'on' AND t.deleted_at IS NULL ORDER BY p.slug, t.name",
+        (name,),
+    )
+
+
 def pause_for_removed_agent(tx: Tx, name: str, *, actor_id: str) -> tuple[list[str], list[str]]:
     """The removal of an agent, in its transaction: each scheduled task of it that is `on` goes
     `off`, and its runs say why; a person chooses who takes it over. The names of these tasks, each
@@ -836,11 +852,7 @@ def pause_for_removed_agent(tx: Tx, name: str, *, actor_id: str) -> tuple[list[s
         (name,),
     )
     paused = []
-    for old in tx.query(
-        "SELECT t.*, p.slug FROM scheduled_tasks t JOIN projects p ON p.id = t.project_id"
-        " WHERE t.agent = ? AND t.state = 'on' AND t.deleted_at IS NULL ORDER BY p.slug, t.name",
-        (name,),
-    ):
+    for old in on_for(tx, name):
         task_id, now = str(old["id"]), utcnow()
         tx.execute(
             "UPDATE scheduled_tasks SET state = 'off', next_run_at = NULL, version = version + 1,"
@@ -935,7 +947,7 @@ def list_proposals(reader: Reader, project: sqlite3.Row) -> list[dict[str, Any]]
         " AND deleted_at IS NULL ORDER BY created_at, id",
         (project["id"],),
     )
-    return [view(r, str(project["slug"])) for r in rows]
+    return _with_removed(reader, [view(r, str(project["slug"])) for r in rows])
 
 
 def propose(

@@ -16,7 +16,7 @@ const proposal = {
 const automation = {
   id: "au_000000000001", projectSlug: "acme-press", name: "Brand voice before Review", position: 0, state: "on", moment: "review", stopAfter: false, version: 3,
   when: { type: "moved", from: "in_progress", to: "review" }, filters: { label: "copy" }, actions: [{ type: "ask", agent: "@lead", instruction: "Check the brand voice." }],
-  createdBy: "owner", createdAt: "t", updatedBy: "owner", updatedAt: "t", deletedAt: null,
+  createdBy: "owner", createdAt: "t", updatedBy: "owner", updatedAt: "t", deletedAt: null, agentRemoved: null as { name: string; again: boolean } | null,
 };
 vi.mock("../../state/session", () => ({ useSession: () => session }));
 vi.mock("../../components/Toast", () => ({ useToast: () => ({ toast: vi.fn(), toastError: vi.fn() }) }));
@@ -79,4 +79,27 @@ it("a proposal is a card with the lead, the reason and 'would change'; only an a
   expect(openProposal.mock.calls[0][0]).toEqual({ id: "au_000000000009", version: 1 });
   await userEvent.click(screen.getByTestId("proposal-decline"));
   expect(declineProposal.mock.calls[0][0]).toEqual({ id: "au_000000000009", version: 1 });
+});
+
+it("an automation that is off because its agent was removed says so, and asks before it goes on for a new agent of that name", async () => {
+  session.isAdmin = true;
+  putOne.mockClear();
+  Object.assign(automation, { state: "off", agentRemoved: { name: "web-lead", again: true } });
+  open();
+  expect(screen.getByTestId("automation-agent-removed")).toHaveTextContent("web-lead was removed. Choose who takes this over and switch the automation on");
+  const toggle = () => screen.getByTestId("automation-toggle").querySelector("input") ?? screen.getByTestId("automation-toggle");
+  await userEvent.click(toggle());
+  expect(putOne).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: "Keep it off" }));
+  expect(putOne).not.toHaveBeenCalled();
+  await userEvent.click(toggle());
+  await userEvent.click(screen.getByTestId("automation-switch-on"));
+  expect(putOne.mock.calls[0][0]).toMatchObject({ body: { state: "on", version: 3 } });
+  cleanup();
+
+  Object.assign(automation, { agentRemoved: { name: "web-lead", again: false } });
+  open();
+  await userEvent.click(toggle()); // nobody has the name: the server says so
+  expect(putOne).toHaveBeenCalledTimes(2);
+  Object.assign(automation, { state: "on", agentRemoved: null });
 });

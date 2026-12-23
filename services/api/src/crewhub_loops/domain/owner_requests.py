@@ -57,6 +57,7 @@ from crewhub_loops.domain.agents import (
     PROGRAM_DIR_NARROW_ROAD,
     check_agent_removable,
     ending_memberships,
+    ending_rules,
     register_first_key_in_tx,
     remove_agent_in_tx,
     resolve_account,
@@ -507,6 +508,8 @@ def _agent_stale(tx: Tx, request: sqlite3.Row) -> bool:
         "memberships", []
     ):
         return True
+    if "archive" in expect and ending_rules(tx, request["target"]) != expect.get("rules", []):
+        return True  # and what goes off (CL-952)
     if "liveKeys" in expect:
         counted = tx.query_one(
             "SELECT COUNT(*) AS n FROM agent_keys WHERE agent_id = ? AND revoked_at IS NULL",
@@ -652,6 +655,18 @@ def _led_line(name: str, slugs: list[str]) -> str:
     return f"{name} leads {len(slugs)} live project{plural}: {', '.join(slugs)}"
 
 
+def _rules_line(ending: list[list[str]]) -> str:
+    """Numbers and projects only: an agent can choose the name of a task or an automation."""
+    kinds = [kind for kind, _name, _slug in ending]
+    counted = " and ".join(
+        f"{kinds.count(kind)} {kind}{'' if kinds.count(kind) == 1 else 's'}"
+        for kind in ("scheduled task", "automation")
+        if kind in kinds
+    )
+    where = ", ".join(sorted({slug for _kind, _name, slug in ending}))
+    return f"Goes off, until somebody chooses who takes it over: {counted}, in {where}."
+
+
 def _agent_remove_prepare(
     tx: Tx, wanted: AgentRemovePayload
 ) -> tuple[str, dict[str, Any], dict[str, Any]]:
@@ -660,6 +675,7 @@ def _agent_remove_prepare(
     lane = _lane(tx, wanted.name)
     led = _led_live_projects(tx, wanted.name)
     memberships = ending_memberships(tx, wanted.name)
+    ending = ending_rules(tx, wanted.name)
     # CL-539: every refusal of the removal is said NOW, before the card exists and before any click
     # (a running agent, a live project it belongs to, a protected one, one with history: the
     # deletes are tried in a savepoint and rolled back); only the live keys do
@@ -686,6 +702,7 @@ def _agent_remove_prepare(
             for p in led
         ],  # the plan: a project added or changed since voids the confirm
         "memberships": memberships,
+        "rules": ending,
         "agentStamp": _stamp(tx, wanted.name),
         "laneId": None if lane is None else str(lane["id"]),
         "laneRevision": None if lane is None else int(lane["revision"]),
@@ -722,6 +739,7 @@ def _agent_remove_prepare(
             if memberships
             else []
         )
+        + ([_rules_line(ending)] if ending else [])
         + [f"{keys} History keeps it from going."],
     }
     return wanted.name, expect, card

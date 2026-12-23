@@ -1411,6 +1411,13 @@ export interface HealthResponse {
   writeJournal?: WriteJournalHealth | null
 }
 
+/** CL-952: a rule that is not on names an agent that was removed after it was chosen. */
+interface AgentRemovedOut {
+  name: string
+  /** there is an agent of that name again: another one */
+  again: boolean
+}
+
 export interface AutomationOut {
   id: string
   projectSlug: string
@@ -1435,6 +1442,8 @@ export interface AutomationOut {
   proposedBy: string | null
   reason: string | null
   changeOf: string | null
+  /** CL-952 (the lists only) */
+  agentRemoved: AgentRemovedOut | null
 }
 
 interface AutomationSettingsOut {
@@ -4454,6 +4463,8 @@ export interface ScheduledTaskOut {
   proposedBy: string | null
   reason: string | null
   changeOf: string | null
+  /** CL-952 (the lists only) */
+  agentRemoved: AgentRemovedOut | null
 }
 
 export interface ScheduledTaskResponse {

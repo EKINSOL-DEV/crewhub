@@ -10,7 +10,7 @@ import { useAskAssistant } from "./builder/askAssistant";
 import { NeverDisclosure } from "./builder/NeverDisclosure";
 import { PreviewPanel } from "./builder/PreviewPanel";
 import { Slots, type SlotName } from "./builder/Slots";
-import { sentenceOf } from "./sentence";
+import { removedText, sentenceOf } from "./sentence";
 import { useBuilder } from "./Builder";
 
 const STEPS: readonly SlotName[] = ["when", "for", "then"];
@@ -64,6 +64,7 @@ export default function AutomationBuilderPhone() {
           {stored.changeOf ? <span data-testid="builder-change">{changes ? t("automations.proposal.change", { name: changes.name }) : t("automations.proposal.change.gone")}. {t("automations.proposal.change.hint")}</span> : null}
         </p>
       ) : null}
+      {stored?.agentRemoved ? <p className="automation-notice" data-testid="builder-agent-removed">{removedText(t, stored, true)}</p> : null}
       {projectState.state === "error" ? <ProjectLookupError onRetry={projectState.retry} /> : !ready ? <p role="status">{t("automations.builder.loading")}</p> : (
         <>
           <section aria-label={t("automations.builder.sentence")}>

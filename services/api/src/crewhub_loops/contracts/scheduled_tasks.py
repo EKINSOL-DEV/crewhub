@@ -10,6 +10,7 @@ from typing import Any
 
 from pydantic import Field
 
+from crewhub_loops.contracts.automations import AgentRemovedOut
 from crewhub_loops.contracts.common import Response
 
 
@@ -41,6 +42,7 @@ class ScheduledTaskOut(Response):
     proposed_by: str | None = None
     reason: str | None = None
     change_of: str | None = None
+    agent_removed: AgentRemovedOut | None = None  # CL-952 (the lists only)
 
 
 class ScheduledTasksSettingsOut(Response):

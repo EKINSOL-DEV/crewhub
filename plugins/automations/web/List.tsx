@@ -3,12 +3,12 @@
    `version_conflict` reloads the list and says so. */
 import {
   ArchivedBanner, type AutomationMoment, type AutomationOut, Button, Card, Chip, ConflictNotice, DeleteConfirm, Field, lazy, LoadError, Menu, ProjectLookupError,
-  ProjectNotFound, ProjectTabs, ProposalButtons, Suspense, useAgentNames, useConflictFail, useMemo, useNavigate, usePageLayout, useParams, useProjectState, useRef,
-  useRuleList, useSearchParams, useSession, useState, useT,
+  ProjectNotFound, ProjectTabs, ProposalButtons, Suspense, SwitchOnConfirm, useAgentNames, useConflictFail, useMemo, useNavigate, usePageLayout, useParams, useProjectState, useRef,
+  useRuleList, useSearchParams, useSession, useState, useSwitchOn, useT,
 } from "@crewhub/plugin-sdk/pages";
 import { useFillHeight } from "./graph/useFillHeight";
 import { RuleTemplate } from "./RuleTemplate";
-import { inMoment, MOMENT_FALLBACK, sentenceOf } from "./sentence";
+import { inMoment, MOMENT_FALLBACK, removedText, sentenceOf, switchOnWords } from "./sentence";
 import { replaceBody, useAutomationSchema, useAutomations, useDeclineProposal, useDeleteAutomation, useOpenProposal, usePutAutomation, usePutAutomationSettings } from "./api";
 import { RecoveryNotice } from "./RecoveryNotice";
 import AutomationsPhone from "./ListPhone";
@@ -23,7 +23,7 @@ function AutomationCard({ a, slug, canWrite, onConflict }: { a: AutomationOut; s
   const [asking, setAsking] = useState(false);
   const on = a.state === "on";
   const fail = useConflictFail(onConflict);
-  const toggle = (next: boolean) => put.mutate({ id: a.id, body: replaceBody(a, next ? "on" : "off") }, { onError: fail });
+  const { asking: askOn, toggle, answer } = useSwitchOn(a.agentRemoved, (next) => put.mutate({ id: a.id, body: replaceBody(a, next ? "on" : "off") }, { onError: fail }));
   const state = t(`automations.state.${a.state === "on" || a.state === "off" ? a.state : "draft"}`);
   return (
     <Card as="article" aria-label={a.name} data-testid="automation" data-automation={a.id} data-state={a.state}>
@@ -32,6 +32,7 @@ function AutomationCard({ a, slug, canWrite, onConflict }: { a: AutomationOut; s
           <div>
             <p className="automation-name">{a.name}</p>
             <p className="automation-sentence">{sentenceOf(t, a)}</p>
+            {a.agentRemoved ? <p className="automation-meta text-sm" data-testid="automation-agent-removed">{removedText(t, a)}</p> : null}
             {canWrite ? null : <p className="automation-meta muted text-sm"><Chip>{state}</Chip></p>}
           </div>
           {canWrite ? (
@@ -47,6 +48,7 @@ function AutomationCard({ a, slug, canWrite, onConflict }: { a: AutomationOut; s
           ) : (
             <div className="automation-controls"><Button size="sm" variant="ghost" to={`/p/${slug}/automations/${a.id}/edit`} data-testid="automation-view">{t("automations.view")}</Button></div>
           )}
+          {askOn && canWrite ? <SwitchOnConfirm className="automation-confirm" words={switchOnWords(t, a)} testId="automation-switch-on" answer={answer} /> : null}
           {asking && canWrite ? (
             <DeleteConfirm className="automation-confirm" ask={t("automations.delete.ask", { name: a.name })} testId="automation-delete-confirm" del={del} target={{ id: a.id, version: a.version }} fail={fail}
               words={{ confirm: t("automations.delete.confirm"), cancel: t("automations.delete.cancel"), deleted: t("automations.deleted") }} onClose={() => setAsking(false)} />
@@ -73,6 +75,7 @@ function ProposalCard({ p, slug, canWrite, byName, changes, onConflict }: { p: A
             <p className="automation-name">{p.name}</p>
             {p.reason ? <p className="proposal-reason" data-testid="proposal-reason">{t("automations.proposal.reason", { reason: p.reason })}</p> : null}
             <p className="automation-sentence">{sentenceOf(t, p)}</p>
+            {p.agentRemoved ? <p className="automation-meta text-sm">{removedText(t, p)}</p> : null}
             {p.changeOf ? (
               <p className="proposal-change muted text-sm" data-testid="proposal-change">
                 {changes ? t("automations.proposal.change", { name: changes.name }) : t("automations.proposal.change.gone")}. {t("automations.proposal.change.hint")}

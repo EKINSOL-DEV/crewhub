@@ -1,6 +1,7 @@
 /* CL-686 step 5: the two pieces of logic the Automations and the Scheduled desktop cards both wrote, WITHOUT their layout. They render only what sits inside the page's own
    `div.automation-confirm` / `div.scheduled-confirm` (the Delete and Keep buttons) and inside its `div.*-controls` (the Open and Decline buttons): the page keeps its card shell, its
    class names, its test ids and its words, and passes them in. The write is the page's own request hook (`del`, `open`, `decline`); `fail` is the page's error rule (`useConflictFail`). */
+import { useState } from "react";
 import { useToast } from "../Toast";
 import { Button } from "../primitives";
 
@@ -37,5 +38,26 @@ export function ProposalButtons<R>({ target, testIds, words, open, decline, open
       <Button size="sm" variant="ghost" disabled={busy} data-testid={testIds.decline}
         onClick={() => decline.mutate({ id: target.id, version: target.version }, { onSuccess: () => toast(words.declined), onError: fail })}>{words.decline}</Button>
     </>
+  );
+}
+
+/** CL-952: a rule that is not on and names an agent that was removed. When there is an agent of that name again, switching it on asks first: it is another one. */
+export function useSwitchOn(removed: { again: boolean } | null | undefined, write: (on: boolean) => void) {
+  const [asking, setAsking] = useState(false);
+  return {
+    asking: asking && !!removed?.again,
+    toggle: (on: boolean) => (on && removed?.again ? setAsking(true) : write(on)),
+    answer: (yes: boolean) => { setAsking(false); if (yes) write(true); },
+  };
+}
+
+/** The question of `useSwitchOn`, in the place of `DeleteConfirm`. */
+export function SwitchOnConfirm({ className, words, testId, answer }: { className: string; words: { ask: string; confirm: string; cancel: string }; testId: string; answer: (yes: boolean) => void }) {
+  return (
+    <div className={className} role="group" aria-label={words.ask}>
+      <span>{words.ask}</span>
+      <Button variant="primary" size="sm" data-testid={testId} onClick={() => answer(true)}>{words.confirm}</Button>
+      <Button size="sm" onClick={() => answer(false)}>{words.cancel}</Button>
+    </div>
   );
 }
