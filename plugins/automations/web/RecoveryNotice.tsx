@@ -1,5 +1,5 @@
 /* CL-860: what an admin sees when the automations plugin is not there: the rules are paused, how many events wait, and the events that were missed, each to be dismissed. Nothing is drawn while there is nothing to say. */
-import { Button, Card, Chip, LoadError, type MissedAutomationOut, useState, useT, useToast } from "@crewhub/plugin-sdk/pages";
+import { Button, Card, Chip, formatDay, LoadError, type MissedAutomationOut, useState, useT, useToast } from "@crewhub/plugin-sdk/pages";
 import { useAutomationRecovery, useDismissMissed } from "./api";
 
 const SHOWN = 3;
@@ -21,7 +21,7 @@ export function RecoveryNotice({ slug }: Readonly<{ slug: string }>) {
   if (query.isError) return <LoadError query={query} what={t("automations.recovery.loadError")} />;
   const found = query.data?.recovery;
   if (!found || (!found.paused && !found.waiting && !found.missed.length)) return null;
-  const { paused, waiting, missed, revision } = found;
+  const { paused, waiting, firstExpires, missed, revision } = found;
   const title = t(paused ? "automations.recovery.paused" : waiting ? "automations.recovery.pending" : "automations.recovery.missed");
   const confirm = (sequence: number) => {
     setAsking(undefined);
@@ -47,10 +47,11 @@ export function RecoveryNotice({ slug }: Readonly<{ slug: string }>) {
           {paused || waiting ? (
             <div>
               <div className="automation-recovery-controls">
-                <strong role="status">{title}</strong>
+                <strong role={paused ? "alert" : "status"}>{title}</strong>
                 {waiting ? <Chip>{t("automations.recovery.waiting", { n: waiting })}</Chip> : null}
               </div>
               {paused ? <p>{t("automations.recovery.explain")}</p> : null}
+              {waiting && firstExpires ? <p><strong>{t("automations.recovery.until", { date: formatDay(firstExpires) })}</strong></p> : null}
               {waiting ? <p className="muted text-sm">{t("automations.recovery.resume")}</p> : null}
             </div>
           ) : null}

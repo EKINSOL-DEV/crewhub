@@ -17,6 +17,7 @@ import { OwnerApproval } from "./ownerlogin/OwnerApproval";
 import { useToast } from "./Toast";
 import { LateNotice } from "./LateNotice";
 import { NeedsLoginNotice } from "./NeedsLoginNotice";
+import { NudgesNotice } from "./NudgesNotice";
 import { PostmanNotice } from "./PostmanNotice";
 import "./needsLogin.css";
 import { Bubbles } from "./bubbles/Bubbles";
@@ -172,6 +173,7 @@ export function AppShell() {
       <div className="main" id="main" tabIndex={-1}>
         <OwnerApproval />
         <PostmanNotice />
+        <NudgesNotice />
         <LateNotice />
         <NeedsLoginNotice />
         <Outlet />

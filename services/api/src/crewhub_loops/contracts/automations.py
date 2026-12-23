@@ -78,7 +78,7 @@ class MissedAutomationOut(Response):
     sequence: int
     ticket: str | None  # its key, None when the ticket is gone
     moment: str
-    reason: Literal["changed", "expired"]
+    reason: Literal["changed", "expired", "unreadable"]
 
 
 class AutomationRecoveryOut(Response):
@@ -86,6 +86,7 @@ class AutomationRecoveryOut(Response):
 
     paused: bool
     waiting: int
+    first_expires: str | None  # when the first waiting event is too old to run
     missed: list[MissedAutomationOut]
     revision: int
 

@@ -31,11 +31,12 @@ function Row({ plugin }: { plugin: Builtin }) {
         <Chip.Dot tone={STATE[plugin.state]}>{t(`settings.builtin.state.${plugin.state}`)}</Chip.Dot>
         {removed && plugin.pending !== "restore" ? (
           <Button disabled={change.isPending} onClick={() => send({ removed: false, reason: "", revision: plugin.revision })}>{t("settings.builtin.restore")}</Button>
-        ) : (
+        ) : !plugin.removable ? null : (
           <Button variant="danger" disabled={change.isPending} onClick={() => { change.reset(); setReason(""); setAsking(plugin); }}>{t("settings.builtin.remove")}</Button>
         )}
       </div>
       {removed && plugin.removedAt ? <p className="hint">{t("settings.builtin.removedBy", { who, date: formatDay(plugin.removedAt), reason: plugin.reason })}</p> : null}
+      {plugin.waits ? <Card variant="notice" state="attention" role="alert"><Card.Body><p className="notice-text">{t(`settings.builtin.waits.${plugin.id}`)}</p></Card.Body></Card> : null}
       {plugin.pending ? <p className="hint">{t(`settings.builtin.pending.${plugin.pending}`)}</p> : null}
       {error ? <p role="alert">{error}</p> : null}
       {asking ? (
@@ -92,7 +93,7 @@ export function WhoDecides() {
 
 export function BuiltinPlugins() {
   const { t } = useT();
-  const list = (usePlugins().data?.builtins ?? []).filter((b) => b.removable);
+  const list = (usePlugins().data?.builtins ?? []).filter((b) => b.removable || b.waits);
   if (list.length === 0) return null;
   return (
     <Card as="section" aria-labelledby="settings-builtin-title" data-testid="settings-builtin-plugins">

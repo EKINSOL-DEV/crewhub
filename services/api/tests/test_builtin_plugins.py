@@ -20,7 +20,6 @@ from crewhub_loops.domain.feature_catalogue import project_catalogue
 from crewhub_loops.domain.nudge_switch import intervenes, intervening_projects
 from crewhub_loops.plugins import bundled, fit
 from crewhub_loops.plugins.bundled import BuiltinState
-from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.loader import PluginRegistry, setup_plugins
 from crewhub_loops.watchdog import scheduled_setup
 from crewhub_loops.watchdog.shadow_setup import wire_builtins
@@ -119,13 +118,37 @@ def start(db: Database, folder: Path, name: str) -> tuple[Any, PluginRegistry]:
     return app, setup_plugins(FastAPI(docs_url=None, redoc_url=None, openapi_url=None), app)
 
 
-@pytest.mark.parametrize("name", list(DECIDES))
-def test_a_missing_folder_without_a_removal_stops_the_start(
-    project_db: Database, tmp_path: Path, name: str
+def test_without_the_automations_package_the_server_starts_and_its_rules_wait(
+    project_db: Database, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    with pytest.raises(PluginError) as stopped:
-        start(project_db, tmp_path, name)
-    assert stopped.value.reason == "bundled_missing"
+    app = state_for(tmp_path, project_db)
+    app.settings.automations_plugin = "on"
+    registry = setup_plugins(FastAPI(docs_url=None, redoc_url=None, openapi_url=None), app)
+    try:
+        assert automation_decider.paused(project_db)
+        assert "automations: not in this program; no automation rule runs" in caplog.text
+        found = builtins(project_db, registry)["automations"]
+        assert (found.state, found.reason) == ("unavailable", "bundled_missing")
+        app.services["plugins"] = registry
+        (shown,) = [b for b in list_plugins(app, ADA).builtins if b.id == "automations"]
+        assert (shown.waits, shown.removable) == (True, False)
+    finally:
+        automation_decider.use(project_db, None)
+
+
+def test_without_the_nudge_package_nobody_is_nudged_and_an_admin_sees_it(
+    project_db: Database, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    app, _ = start(project_db, tmp_path, "watchdog-nudge")
+    made = wire_builtins(app, app.settings)
+    assert made is not None
+    try:
+        assert new_work_waits(app, "watchdog-nudge")  # never core's own nudge beside it
+        assert "watchdog-nudge: not in this program; NOBODY IS NUDGED" in caplog.text
+        (shown,) = [b for b in list_plugins(app, ADA).builtins if b.id == "watchdog-nudge"]
+        assert (shown.state, shown.reason, shown.waits) == ("unavailable", "bundled_missing", True)
+    finally:
+        made.close(stopped=True, deadline=0.0)
 
 
 def test_with_the_nudges_removed_the_server_starts_and_nudges_nothing(
@@ -142,6 +165,36 @@ def test_with_the_nudges_removed_the_server_starts_and_nudges_nothing(
         assert not intervenes(db, "pr_1")
         entry = next(e for e in project_catalogue(db, registry, "pr_1") if e.id == "watchdog-nudge")
         assert (entry.reason, entry.removed and entry.removed.reason) == ("plugin_removed", "loud")
+    finally:
+        made.close(stopped=True, deadline=0.0)
+
+
+def test_without_the_report_package_a_report_waits_and_is_written_when_it_is_back(
+    state: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    db = state.db
+    _publish(db, None, _draft(db, monkeypatch))
+    monkeypatch.setattr(reports, "SYSTEM_REPORTS_PER_DAY", 5)
+    nick = Principal("nick", "user", "Nick", via="session", role="admin")
+    app, _ = start(db, tmp_path, "release-report")
+    made = wire_builtins(app, app.settings)
+    assert made is not None
+    try:
+        assert "release-report: not in this program; no release report" in caplog.text
+        (shown,) = [b for b in list_plugins(app, nick).builtins if b.id == "release-report"]
+        assert (shown.state, shown.waits) == ("unavailable", True)
+        _at(monkeypatch, 60)
+        reports.retry_due_release_report(db, None)
+        assert db.query("SELECT 1 FROM reports") == []  # and never by core's own words
+    finally:
+        made.close(stopped=True, deadline=0.0)
+    made = wire_builtins(state, app.settings)  # the package that ships
+    assert made is not None
+    try:
+        for minutes in (120, 180, 240):
+            _at(monkeypatch, minutes)
+            reports.retry_due_release_report(db, None)
+        assert db.query_one("SELECT count(*) FROM reports")[0] == 1
     finally:
         made.close(stopped=True, deadline=0.0)
 

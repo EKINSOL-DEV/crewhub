@@ -10,6 +10,9 @@ const team: Record<string, string> = {
   "team.loadError": "The team overview could not be loaded.",
   "team.empty": "No work sessions reported.",
   /* CL-416: the postman carries new tickets and messages to the agents; the state is one word the server gives (no name, pane or host). */
+  "nudges.wait.title": "Nobody is nudged: the package of the watchdog nudges is missing or does not work.",
+  "nudges.wait.why": "Agents are not woken for a ticket that stands still, so work can stop without anybody noticing. Look at the board yourself until this is repaired.",
+  "nudges.wait.todo": "Install or update crewhub again, so that its own plugins are whole, and start the server. A ticket that then still stands still gets one nudge.",
   "postman.title": "Message delivery is not running. New tickets and messages do not reach your agents.",
   "postman.setup.skipped": "Assistant setup was skipped. Your board works, but agents won’t receive tickets or messages yet.",
   "postman.setup.resume": "Resume assistant setup",

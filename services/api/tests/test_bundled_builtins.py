@@ -151,6 +151,7 @@ def test_a_discarded_bundled_builtin_is_never_silent(tmp_path, monkeypatch, capl
             "removable": True,
             "revision": 0,
             "pending": None,
+            "waits": False,
         }
     ]
     assert "SECRET-PLUGIN-TEXT" not in str(listed)

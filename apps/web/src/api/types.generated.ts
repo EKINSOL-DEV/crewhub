@@ -1412,13 +1412,15 @@ export interface MissedAutomationOut {
   /** its key, None when the ticket is gone */
   ticket: string | null
   moment: string
-  reason: 'changed' | 'expired'
+  reason: 'changed' | 'expired' | 'unreadable'
 }
 
 /** The events that wait for the automations plugin, and the ones that were missed. */
 export interface AutomationRecoveryOut {
   paused: boolean
   waiting: number
+  /** when the first waiting event is too old to run */
+  firstExpires: string | null
   missed: MissedAutomationOut[]
   revision: number
 }
@@ -3396,6 +3398,8 @@ interface BuiltinOut {
   revision: number
   /** recorded, and waiting for the next start of the server */
   pending: 'removal' | 'restore' | null
+  /** its package decides and does not work: what the feature does waits, core does not take over */
+  waits: boolean
 }
 
 /** CL-859: remove a built-in plugin for the whole installation, or restore it. */

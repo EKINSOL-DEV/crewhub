@@ -179,6 +179,8 @@ class BuiltinOut(Response):
     revision: int = 0  # of its last removal: what a removal or restore sends back
     # recorded, and waiting for the next start of the server
     pending: Literal["removal", "restore"] | None = None
+    # its package decides and does not work: what the feature does waits, core does not take over
+    waits: bool = False
 
 
 class PluginRemovalRequest(Request):

@@ -16,6 +16,19 @@ vi.mock("../../api/principals", () => ({ usePrincipals: () => ({ data: { princip
 
 import { BuiltinPlugins, HandOver, WhoDecides } from "./BuiltinPlugins";
 
+it("says in red what waits, also for one that cannot be removed", () => {
+  const rows = [builtins[0]!, builtins[2]!];
+  rows.forEach((b) => Object.assign(b, { state: "unavailable", waits: true }));
+  const { unmount } = render(<BuiltinPlugins />);
+  const automations = within(screen.getByTestId("builtin-automations"));
+  expect(automations.getByRole("alert")).toHaveTextContent("No automation rule runs");
+  expect(automations.getByRole("alert")).toHaveAttribute("data-state", "attention");
+  expect(automations.queryByRole("button")).toBeNull();
+  expect(within(screen.getByTestId("builtin-release-report")).getByRole("alert")).toHaveTextContent("No release report is written");
+  unmount();
+  rows.forEach((b) => Object.assign(b, { state: "ok", waits: false }));
+});
+
 it("removes with a reason and restores", () => {
   HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.open = true; };
   render(<BuiltinPlugins />);

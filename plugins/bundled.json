@@ -5,7 +5,7 @@
       "id": "automations",
       "version": "0.1.0",
       "sdk": 2,
-      "package_sha256": "4f9eaf19620284938af823638b9410f92580c719f4de75e7dec094d5cdbc30c4",
+      "package_sha256": "727eac7d42969fb70bd667e07a88f9b372a85336386f6ea69d8ff81b5771dd7f",
       "files": [
         "i18n/en.json",
         "plugin.json",

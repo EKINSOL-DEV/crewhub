@@ -89,7 +89,7 @@ def package_problem(settings: Settings, plugin_id: str) -> str | None:
     if not bundled.is_bundled(root / plugin_id, manifest):
         return "bundled_changed"
     # a start reads the plugins folder of the settings; one that is not the program's own never
-    # holds the genuine package, and a start that must let the plugin decide stops without it
+    # holds the genuine package, and when the plugin decides its work would wait without it
     decides = {
         plugin_answers.NUDGES: settings.builtin_nudges_decide,
         plugin_answers.REPORTS: settings.builtin_report_decides,

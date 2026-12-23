@@ -799,6 +799,13 @@ def _folder_names(directory: Path) -> set[str]:
         return set()
 
 
+def _not_there(registry: PluginRegistry, plugin_id: str, waits: str) -> None:
+    """The setting says that this package decides, and it is not in the program. The server starts,
+    core does not take over, and an admin sees it (`registry.builtins`)."""
+    registry.builtins.append(bundled.BuiltinState(plugin_id, "unavailable", "bundled_missing"))
+    log.error("built-in plugin %s: not in this program; %s", plugin_id, waits)
+
+
 def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
     """Validate every registration before migrating or mounting any plugin."""
     from crewhub_loops.api.security import (
@@ -888,29 +895,13 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
         # a left-out folder of that name is told, and its events wait: as after a removal
         known = {b.id for b in registry.builtins} | {p.id for p in registry.left_out}
         if mode == "on" and AUTOMATIONS_ID not in known:
-            raise PluginError(
-                "the automations plugin is not in this program:"
-                " set CHL_AUTOMATIONS_PLUGIN back to off",
-                reason="bundled_missing",
-            )
-        # CL-859: the same for these two; one an admin removed is in `builtins`: it starts
-        for decides, plugin_id, switch in (
-            (
-                state.settings.builtin_nudges_decide,
-                plugin_answers.NUDGES,
-                "CHL_BUILTIN_NUDGES_DECIDE",
-            ),
-            (
-                state.settings.builtin_report_decides,
-                plugin_answers.REPORTS,
-                "CHL_BUILTIN_REPORT_DECIDES",
-            ),
-        ):
-            if decides == "on" and plugin_id not in known:
-                raise PluginError(
-                    f"the {plugin_id} plugin is not in this program: set {switch} back to off",
-                    reason="bundled_missing",
-                )
+            _not_there(registry, AUTOMATIONS_ID, "no automation rule runs, its events wait")
+        nudges = state.settings.builtin_nudges_decide
+        if nudges == "on" and plugin_answers.NUDGES not in known:
+            _not_there(registry, plugin_answers.NUDGES, "NOBODY IS NUDGED, no agent is woken")
+        reports = state.settings.builtin_report_decides
+        if reports == "on" and plugin_answers.REPORTS not in known:
+            _not_there(registry, plugin_answers.REPORTS, "no release report is written, it waits")
         hook_load.install_automations(state.services, state.db, state.feature_states, mode)
         registry.hand_over = hook_load.hand_over_lifecycles(
             state.services,

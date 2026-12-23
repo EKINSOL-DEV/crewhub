@@ -36,9 +36,15 @@ from crewhub_loops.contracts.plugins import (
     PluginsResponse,
     PluginSwitchRequest,
 )
-from crewhub_loops.domain import builtin_plugins, plugin_reviews
+from crewhub_loops.domain import (
+    automation_decider,
+    builtin_plugins,
+    plugin_answers,
+    plugin_reviews,
+)
 from crewhub_loops.domain import plugins as plugin_service
 from crewhub_loops.domain.agent_access import require_human_admin
+from crewhub_loops.domain.feature_inventory import AUTOMATIONS_ID
 from crewhub_loops.domain.projects import get_project
 from crewhub_loops.plugins.bundled import BUNDLED_BUILT_INS
 from crewhub_loops.plugins.loader import Installed, PluginRegistry
@@ -95,6 +101,15 @@ def _out(
     )
 
 
+def _waits(state: StateDep, plugin: builtin_plugins.Builtin) -> bool:
+    """Its package decides and does not work, so what it does waits."""
+    if plugin.state not in ("unavailable", "left_out"):
+        return False
+    if plugin.id == AUTOMATIONS_ID:
+        return automation_decider.paused(state.db)
+    return plugin_answers.decides(plugin.id)
+
+
 def _builtins(state: StateDep, registry: PluginRegistry) -> list[BuiltinOut]:
     return [
         BuiltinOut(
@@ -106,6 +121,7 @@ def _builtins(state: StateDep, registry: PluginRegistry) -> list[BuiltinOut]:
             removable=b.id in builtin_plugins.REMOVABLE,
             revision=b.revision,
             pending=b.pending,  # type: ignore[arg-type]
+            waits=_waits(state, b),
         )
         for _, b in sorted(builtin_plugins.builtins(state.db, registry).items())
     ]

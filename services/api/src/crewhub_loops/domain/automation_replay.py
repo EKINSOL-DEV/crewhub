@@ -8,7 +8,7 @@ Quiet stretches always go back through the ordinary activity scanner.
 
 import json
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from crewhub_loops.domain import automation_run, automations
@@ -111,8 +111,8 @@ def capture(tx: Tx, candidate: dict[str, Any]) -> MissedEvent | None:
         " WHERE tl.ticket_id = ?",
         (ticket["id"],),
     )
-    # Include inactive rules in the change check. A new, edited or re-enabled
-    # rule cannot inherit an event that occurred before that revision existed.
+    # Kept with their state; only the ones that are on count (`_same`). A new, edited or
+    # re-enabled rule cannot inherit an event that occurred before that revision existed.
     revisions = tx.query(
         "SELECT id, version, position, state FROM automations WHERE project_id = ?"
         " AND deleted_at IS NULL AND state <> 'declined' ORDER BY id LIMIT ?",
@@ -136,6 +136,16 @@ def capture(tx: Tx, candidate: dict[str, Any]) -> MissedEvent | None:
         switch_version=switch["version"],
         rules=tuple((r["id"], r["version"], r["position"], r["state"]) for r in revisions),
     )
+
+
+def _same(now: MissedEvent | None, saved: MissedEvent) -> bool:
+    """Nothing changed since that the rules depend on: a draft, a proposal or a rule that is off
+    never runs, so what happens to one leaves the event as it was."""
+
+    def that_run(event: MissedEvent) -> MissedEvent:
+        return replace(event, rules=tuple(r for r in event.rules if r[3] == "on"))
+
+    return now is not None and that_run(now) == that_run(saved)
 
 
 def admission(tx: Tx, saved: MissedEvent, *, available: bool) -> Admission:
@@ -196,6 +206,6 @@ def _recover(tx: Tx, saved: MissedEvent) -> tuple[Admission, dict[str, Any] | No
         "actor_id": row["actor_id"],
         "payload": payload,
     }
-    if capture(tx, candidate) != saved:
+    if not _same(capture(tx, candidate), saved):
         return "missed", None
     return "eligible", candidate

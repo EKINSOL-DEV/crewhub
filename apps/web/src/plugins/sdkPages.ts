@@ -28,7 +28,7 @@ export { useProjectPageCrumbs } from "../components/projectCrumbs";
 export { ProjectNotFound } from "../components/ProjectNotFound";
 export { ScheduledMissing } from "../components/MissingHint";
 export { Time } from "../components/Time";
-export { formatFuture } from "../lib/time";
+export { formatDay, formatFuture } from "../lib/time";
 export { LoadError } from "../components/LoadError";
 export { Notice, Unless } from "../components/Notice";
 export { useToast } from "../components/Toast";

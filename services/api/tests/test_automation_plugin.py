@@ -1,18 +1,25 @@
 """CL-860: the bundled plugin decides the rules, core acts. With the setting off nothing changes."""
 
 import json
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
-from crewhub_loops.domain import automation_decider, automation_recovery, automations
+from crewhub_loops.domain import (
+    automation_decider,
+    automation_recovery,
+    automation_recovery_store,
+    automations,
+)
 from crewhub_loops.domain.feature_enablement import Graph
 from crewhub_loops.domain.feature_states import FeatureStateStore
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.hooks.nudge_views import AutomationDecision
 from crewhub_loops.plugins import automation_host
+from crewhub_loops.timeutil import parse_iso, to_iso
 from test_automation_candidate import ROOT, stored_event
 from test_automation_candidate import dispatcher as dispatcher
 
@@ -116,6 +123,83 @@ def test_an_event_of_a_changed_ticket_is_missed_and_only_an_admin_takes_it_off(p
     assert dismiss(ADMIN, found["revision"])["missed"] == []
     automation_recovery.tick(project_db, None)
     assert effects(project_db)[:2] == ([], 0)
+
+
+@pytest.mark.parametrize(("days", "runs"), [(6, True), (8, False)])
+def test_an_event_waits_a_week_and_is_then_listed_as_missed(
+    project_db, plugin, monkeypatch, days, runs
+):
+    stored_event(project_db)
+    plugin.mode("on")
+    plugin.gone()
+    seq = change(project_db)
+    at = parse_iso(project_db.query_one("SELECT ts FROM events WHERE seq = ?", (seq,))["ts"])
+    assert recovery(project_db)["first_expires"] == to_iso(at + timedelta(days=7))
+    monkeypatch.setattr(automation_recovery_store, "utcnow", lambda: at + timedelta(days=days))
+    expired = [{"sequence": seq, "ticket": "AL-1", "moment": "created", "reason": "expired"}]
+    away = recovery(project_db)  # also while the package is still gone
+    assert (away["waiting"], away["missed"]) == ((1, []) if runs else (0, expired))
+    plugin.back()
+    automation_recovery.tick(project_db, None)
+    automation_recovery.tick(project_db, None)
+    assert len(effects(project_db)[0]) == (1 if runs else 0)
+    found = recovery(project_db)
+    assert (found["waiting"], found["first_expires"]) == (0, None)
+    assert found["missed"] == ([] if runs else expired)
+
+
+@pytest.mark.parametrize("state", ["proposed", "draft", "off", "on"])
+def test_only_a_rule_that_is_on_makes_a_waiting_event_missed(project_db, plugin, state):
+    stored_event(project_db)
+    plugin.mode("on")
+    plugin.gone()
+    change(project_db)
+    with write_tx(project_db) as tx:
+        columns = [c["name"] for c in tx.query("PRAGMA table_info(automations)")]
+        rule = dict(tx.query_one("SELECT * FROM automations"))
+        rule |= {"id": "atm_later", "state": state, "position": 9, "name": "Later"}
+        marks = ",".join("?" * len(columns))
+        tx.execute(f"INSERT INTO automations VALUES ({marks})", [rule[c] for c in columns])
+    plugin.back()
+    automation_recovery.tick(project_db, None)
+    found = recovery(project_db)
+    assert found["waiting"] == 0
+    assert [m["reason"] for m in found["missed"]] == (["changed"] if state == "on" else [])
+    assert len(effects(project_db)[0]) == (0 if state == "on" else 1)
+
+
+@pytest.mark.parametrize("refs", ["{}", '["later"]', '{"rules": ["later"], "sequence": 1}'])
+def test_an_event_that_cannot_be_read_holds_up_no_other(project_db, plugin, refs):
+    stored_event(project_db)
+    plugin.mode("on")
+    plugin.gone()
+    first = change(project_db)
+    raw = project_db.query_one("SELECT * FROM automation_recovery")
+    with write_tx(project_db) as tx:  # as a later version may have written it
+        guard = tx.query_one(
+            "SELECT sql FROM sqlite_master WHERE name = 'automation_recovery_fixed_update'"
+        )
+        tx.execute("DROP TRIGGER automation_recovery_fixed_update")
+        tx.execute("UPDATE automation_recovery SET event_refs = ?", (refs,))
+        tx.execute(guard["sql"])
+    assert raw["event_seq"] == first
+    with write_tx(project_db) as tx:
+        ticket = tx.query_one("SELECT id FROM tickets")["id"]
+        second = tx.emit("ticket.created", actor_id="ada", ticket_id=ticket)
+    assert recovery(project_db)["waiting"] == 2  # the page still opens
+    plugin.back()
+    automation_recovery.tick(project_db, None)
+    found = recovery(project_db)
+    assert found["waiting"] == 0
+    assert [(m["sequence"], m["reason"]) for m in found["missed"]] == [(first, "unreadable")]
+    assert found["missed"][0]["ticket"] is not None and found["missed"][0]["moment"] == "created"
+    assert [r["event_seq"] for r in project_db.query("SELECT event_seq FROM automation_runs")] == [
+        second
+    ]
+    done = automation_recovery.dismiss(
+        project_db, None, principal=ADMIN, slug="alpha", sequence=first, revision=found["revision"]
+    )
+    assert done["missed"] == []
 
 
 def test_a_wrong_answer_applies_nothing_and_the_event_waits(project_db, plugin, monkeypatch):

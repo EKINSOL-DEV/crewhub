@@ -150,6 +150,37 @@ def test_a_stall_is_nudged_as_core_does_it_and_not_at_all_without_an_answer(
     assert seen[2] == (0, [(0,)], [("stalled",)])  # the stall stays visible, nobody is told
 
 
+def test_when_the_package_is_back_a_ticket_gets_one_nudge_and_never_a_wave(
+    nudges: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One nudge waits in the queue when the package goes. For a day nothing goes out."""
+    cfg = watchdog.WatchdogConfig(mode="nudge")
+    states = "SELECT state FROM deliveries WHERE reason = 'stalled' ORDER BY created_at, id"
+    with closing(stalled_world(monkeypatch)) as db:
+        wired(SimpleNamespace(), builtin_nudges_decide="on")
+        watchdog.tick(db, None, now=NOW, cfg=cfg)
+        assert rows(db, states) == [("pending",)]
+
+        def claim(at: Any) -> Any:
+            return deliveries.claim(
+                db, None, public_url="http://x", actor_id="lead", now=at, watchdog_cfg=cfg
+            )
+
+        nudges["silent"] = True
+        for hour in range(1, 25):
+            at = NOW + watchdog.timedelta(hours=hour)
+            assert claim(at) is None
+            assert watchdog.tick(db, None, now=at, cfg=cfg).nudged == 0
+        assert rows(db, states) == [("obsolete",)]
+        nudges["silent"] = False
+        made = [
+            watchdog.tick(db, None, now=at + watchdog.timedelta(minutes=m), cfg=cfg).nudged
+            for m in range(1, 6)
+        ]
+        assert made == [1, 0, 0, 0, 0]
+        assert rows(db, states) == [("obsolete",), ("pending",)]
+
+
 def test_the_planned_notices_are_the_plugins_choice(nudges: dict[str, Any]) -> None:
     cfg = watchdog.WatchdogConfig(mode="nudge")
     late = to_iso(PLANNED_NOW - watchdog.timedelta(minutes=200))

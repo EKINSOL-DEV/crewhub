@@ -37,7 +37,14 @@ def tick(db: Database, bus: Bus | None) -> None:
         return
     until = time.monotonic() + BUDGET_S
     for project in store.projects(db):
-        for record in store.records(db, project):
+        try:
+            records = store.records(db, project)
+        except sqlite3.ProgrammingError:  # the database closed: the server stops
+            raise
+        except Exception:
+            logger.exception("automations: the waiting events of a project could not be read")
+            continue
+        for record in records:
             if time.monotonic() >= until:
                 return
             try:
@@ -51,7 +58,7 @@ def tick(db: Database, bus: Bus | None) -> None:
 
 
 def _again(tx: Tx, record: store.OpenRecord) -> None:
-    if store.reconcile(tx, record) != "eligible":
+    if store.reconcile(tx, record) != "eligible" or record.event is None:
         return
     _, candidate = replay.recover(tx, record.event, available=True)
     if candidate is None or not automation_run.run_again(tx, candidate):
@@ -60,25 +67,37 @@ def _again(tx: Tx, record: store.OpenRecord) -> None:
         store.no_action(tx, record)
 
 
+def _why(record: store.OpenRecord, threshold: str) -> str:
+    if record.event is None:
+        return "unreadable"
+    return "expired" if record.expired(threshold) else "changed"
+
+
 def view(reader: Reader, project_id: str, *, paused: bool) -> dict[str, Any]:
     threshold = store.cutoff()
     missed = []
     for record in store.records(reader, project_id, missed_by=threshold):
+        event = record.event
         row = reader.query_one(
-            "SELECT key FROM tickets WHERE id = ? AND project_id = ? AND held_at IS NULL",
-            (record.event.ticket, project_id),
+            "SELECT t.key, e.type FROM events e LEFT JOIN tickets t ON t.id = e.ticket_id"
+            " AND t.project_id = e.project_id AND t.held_at IS NULL WHERE e.seq = ?",
+            (record.sequence,),
         )
+        # an assignment is kept as `ticket.updated`; one that can be read says its own moment
+        kind = event.kind if event else "" if row is None else str(row["type"])
         missed.append(
             {
-                "sequence": record.event.sequence,
-                "ticket": None if row is None else str(row["key"]),
-                "moment": automation_run.WHEN_OF[record.event.kind],
-                "reason": "expired" if record.expired(threshold) else "changed",
+                "sequence": record.sequence,
+                "ticket": None if row is None or row["key"] is None else str(row["key"]),
+                "moment": automation_run.WHEN_OF.get(kind, "assigned"),
+                "reason": _why(record, threshold),
             }
         )
+    waiting, first_expires = store.waiting(reader, project_id, threshold)
     return {
         "paused": paused,
-        "waiting": store.waiting(reader, project_id, threshold),
+        "waiting": waiting,
+        "first_expires": first_expires,
         "missed": missed,
         "revision": store.revision(reader, project_id),
     }

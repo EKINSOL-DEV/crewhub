@@ -3,7 +3,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 
-const state = { recovery: { paused: false, waiting: 0, missed: [] as object[], revision: 0 } };
+const state = { recovery: { paused: false, waiting: 0, firstExpires: null as string | null, missed: [] as object[], revision: 0 } };
 const mutate = vi.fn();
 vi.mock("../../components/Toast", () => ({ useToast: () => ({ toast: vi.fn(), toastError: vi.fn() }) }));
 vi.mock("@plugins/automations/web/api", () => ({
@@ -21,9 +21,10 @@ it("says nothing without a reason, says why the rules are paused, and dismisses 
   expect(screen.queryByTestId("automation-recovery")).toBeNull();
   cleanup();
 
-  state.recovery = { paused: true, waiting: 2, revision: 7, missed: [{ sequence: 41, ticket: "AC-3", moment: "created", reason: "changed" }] };
+  state.recovery = { paused: true, waiting: 2, firstExpires: "2026-12-30T10:00:00Z", revision: 7, missed: [{ sequence: 41, ticket: "AC-3", moment: "created", reason: "changed" }] };
   render(<BuiltinContext.Provider value="automations"><RecoveryNotice slug="acme" /></BuiltinContext.Provider>);
-  expect(screen.getByRole("status")).toHaveTextContent("Automation rules are paused");
+  expect(screen.getByRole("alert")).toHaveTextContent("Automation rules are paused");
+  expect(screen.getByText(/^From 30 Dec.* on, the first waiting event is too old/)).toBeInTheDocument();
   expect(screen.getByText("2 waiting")).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Dismiss event 41" }));
   expect(mutate).not.toHaveBeenCalled();

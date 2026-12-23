@@ -432,6 +432,12 @@ With Docker Compose, put a setting in `.env` and run `docker compose up -d api`:
 
 A package only answers. The server still does every write and every delivery, and it checks each answer. When a package that decides gives no usable answer, the server does not fall back to its own rules for new work: no nudge goes out, a release report stays due, and an event waits for its automation rules while the ticket change itself goes on. The paragraphs below say it for the others.
 
+**A package that decides and is not in the program does not stop the server.** It starts, the log and an admin's pages say what waits, and the server does not take over. When the package is back, after the next start:
+
+- **Automations:** each waiting event runs once, the oldest first, if its ticket and the rules that are on did not change. An event waits seven days at most; an older one is listed as missed and never runs.
+- **Watchdog nudges:** what was queued is dropped, not sent late. A ticket that still stands still then gets one nudge, within the usual limits per round and per hour.
+- **Release reports:** the report of each release is written then, one after the other. A release published more than seven days before gets none any more.
+
 **Scheduled tasks.** The server owns the clock, the emergency brake, the limits, the delivery and the history. For a due slot it gathers the facts (is the agent there and free, is a run still open, how many runs were made) and decides whether the slot runs or is skipped. `CHL_SCHEDULED_DECIDER` says who decides:
 
 - `core` (the default): the server itself. The built-in `scheduled-tasks` plugin is not asked.
@@ -467,7 +473,7 @@ A person who starts something new then reads that it could not start and whom to
 
 Automations, Scheduled tasks, Deploy, Releases and Milestones can be switched off in each project, but they cannot be removed from the installation.
 
-The offline replay check accepts the original event sequence only while the ticket version, assignee, labels, project switch and active rules still match. A previous run prevents a retry. The host must recompute quiet periods from current activity. These checks do not install a live observer, queue missed work or switch the running planner.
+The offline replay check accepts the original event sequence only while the ticket version, assignee, labels, project switch and the rules that are on still match. A new or changed draft, proposal or rule that is off makes no difference. An event that this version cannot read is listed as missed and holds up no other. A previous run prevents a retry. The host must recompute quiet periods from current activity. These checks do not install a live observer, queue missed work or switch the running planner.
 
 A hook's kind is its failure policy: `veto` (the exception reaches the write), `isolate` (one savepoint per implementation: a failing feature loses only its own writes), `collect` (caught per implementation), `deferred` (after the commit). A feature's hooks run only in a project where the feature is effective (on, and everything it requires on at a version it allows); an installation hook (`on_unload`) has no project.
 

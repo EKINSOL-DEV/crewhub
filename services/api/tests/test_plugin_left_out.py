@@ -282,19 +282,18 @@ def test_a_left_out_automations_folder_lets_the_server_start_when_the_plugin_dec
     automation_decider.use(db, None)
 
 
-def test_an_automations_plugin_removed_on_purpose_lets_the_server_start_and_an_absent_one_does_not(
+def test_an_automations_plugin_that_is_absent_or_removed_lets_the_server_start_and_the_events_wait(
     tmp_path: Path, db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     state = state_for(tmp_path, db)
     state.settings.automations_plugin = "on"
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-    with pytest.raises(PluginError, match="not in this program"):
-        setup_plugins(app, state)
     record = bundled.Removal("automations", "owner", "2026-01-01T00:00:00Z", "not wanted", 1)
-    monkeypatch.setattr(bundled, "read_removals", lambda db: {"automations": record})
-    setup_plugins(app, state)
-    assert automation_decider.paused(db)  # the events wait, core does not take over
-    automation_decider.use(db, None)
+    for removals in ({}, {"automations": record}):
+        monkeypatch.setattr(bundled, "read_removals", lambda db, found=removals: found)
+        setup_plugins(app, state)
+        assert automation_decider.paused(db)  # the events wait, core does not take over
+        automation_decider.use(db, None)
 
 
 def test_our_own_plugins_are_the_folders_this_repository_ships() -> None:

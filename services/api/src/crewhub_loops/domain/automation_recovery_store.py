@@ -23,7 +23,11 @@ _WINDOW = timedelta(days=7)
 
 @dataclass(frozen=True, repr=False)
 class OpenRecord:
-    event: replay.MissedEvent
+    """`event` is None when this version cannot read what was kept of it: it never runs."""
+
+    project: str
+    sequence: int
+    event: replay.MissedEvent | None
     event_at: str
     result: str
 
@@ -45,7 +49,8 @@ def revision(reader: Reader, project: str) -> int:
 
 def _append(
     tx: Tx,
-    event: replay.MissedEvent,
+    project: str,
+    sequence: int,
     result: str,
     *,
     actor: str = automation_run.SYSTEM,
@@ -53,12 +58,12 @@ def _append(
     refs: str | None = None,
     run_at: str | None = None,
 ) -> None:
-    rev = revision(tx, event.project) + 1
+    rev = revision(tx, project) + 1
     actions = ("project.automations",)
     entry = Entry(
         "automation_recovery",
         "insert",
-        event.project,
+        project,
         key=str(rev),
         value=result,
         required_actions=actions,
@@ -69,9 +74,9 @@ def _append(
             " (project_id,revision,event_seq,event_at,event_refs,result,actor_id,saved_at)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
-                event.project,
+                project,
                 rev,
-                event.sequence,
+                sequence,
                 event_at,
                 refs,
                 result,
@@ -100,22 +105,25 @@ def retain(tx: Tx, event: replay.MissedEvent) -> None:
     refs = _REFS.dump_json(event, warnings="error")
     if len(refs) > 65536:
         raise ApiError("unavailable", "Automation recovery references exceed the size limit")
-    _append(tx, event, "waiting", event_at=stamp, refs=refs.decode())
+    _append(tx, event.project, event.sequence, "waiting", event_at=stamp, refs=refs.decode())
 
 
 # A host reservation may precede reconciliation. Both the read-only projection and
 # the writer use the same project, ticket and originally enabled rule IDs. Before
 # reconciliation the opening revision is the history cursor. The run time is stable.
+# A rule another version kept in another way is no rule here, and never an error for the rest.
 _RESERVED = (
     "SELECT a.revision, a.event_seq,"
     " CASE WHEN max(r.outcome = 'failed') THEN 'failed'"
     " WHEN max(r.outcome = 'partial') THEN 'partial' ELSE 'ran' END AS result,"
     " a.actor_id, max(r.ts) AS saved_at"
     " FROM automation_recovery a JOIN json_each(a.event_refs, '$.rules') rule"
-    " JOIN automation_runs r ON r.automation_id = json_extract(rule.value, '$[0]')"
+    " JOIN automation_runs r ON r.automation_id ="
+    " json_extract(CASE rule.type WHEN 'array' THEN rule.value ELSE '[]' END, '$[0]')"
     " AND r.event_seq = a.event_seq AND r.project_id = a.project_id"
     " AND r.ticket_id = json_extract(a.event_refs, '$.ticket')"
-    " WHERE a.project_id = ? AND a.result = 'waiting' AND json_extract(rule.value, '$[3]') = 'on'"
+    " WHERE a.project_id = ? AND a.result = 'waiting' AND"
+    " json_extract(CASE rule.type WHEN 'array' THEN rule.value ELSE '[]' END, '$[3]') = 'on'"
     " AND NOT EXISTS (SELECT 1 FROM automation_recovery more"
     " WHERE more.project_id = a.project_id AND more.event_seq = a.event_seq"
     " AND more.revision > a.revision)"
@@ -134,15 +142,18 @@ _OPEN = (
 )
 
 
-def waiting(reader: Reader, project: str, threshold: str) -> int:
+def waiting(reader: Reader, project: str, threshold: str) -> tuple[int, str | None]:
+    """How many events wait, and when the first of them is too old to run."""
     row = reader.query_one(
-        "SELECT count(*) AS n"
+        "SELECT count(*) AS n, min(first.event_at) AS oldest"
         + _OPEN
         + " AND last.result = 'waiting' AND first.event_at > ? AND "
         + _UNRESERVED,
         (project, threshold, project),
     )
-    return int(row["n"]) if row else 0
+    if row is None or row["oldest"] is None:
+        return 0, None
+    return int(row["n"]), to_iso(parse_iso(row["oldest"]) + _WINDOW)
 
 
 def records(
@@ -176,21 +187,27 @@ def records(
             automation_run.MAX_EVENTS,
         ),
     )
-    pending = []
-    for row in rows:
-        try:
-            event = _REFS.validate_json(row["event_refs"], strict=True)
-        except ValueError:
-            raise ApiError("unavailable", "Unreadable automation references") from None
-        if (
-            event.project != project
-            or event.sequence != row["event_seq"]
-            or event.kind not in automation_run.WHEN_OF
-            or event.kind == "ticket.quiet"
-        ):
-            raise ApiError("unavailable", "Inconsistent automation references")
-        pending.append(OpenRecord(event, row["event_at"], row["result"]))
-    return pending
+    return [
+        OpenRecord(
+            project,
+            int(row["event_seq"]),
+            _event(project, int(row["event_seq"]), row["event_refs"]),
+            row["event_at"],
+            row["result"],
+        )
+        for row in rows
+    ]
+
+
+def _event(project: str, sequence: int, refs: str) -> replay.MissedEvent | None:
+    try:
+        event = _REFS.validate_json(refs, strict=True)
+    except ValueError:
+        return None
+    ours = event.project == project and event.sequence == sequence
+    return (
+        event if ours and event.kind in automation_run.WHEN_OF.keys() - {"ticket.quiet"} else None
+    )
 
 
 def projects(reader: Reader) -> list[str]:
@@ -207,38 +224,36 @@ def projects(reader: Reader) -> list[str]:
 
 def dismiss(tx: Tx, record: OpenRecord, actor: str) -> None:
     if record.result == "waiting" and record.expired():
-        if confirm_reservation(tx, record.event) is not None:
+        if confirm_reservation(tx, record.project, record.sequence) is not None:
             return
-        _append(tx, record.event, "expired")
-    _append(tx, record.event, "dismissed", actor=actor)
+        _append(tx, record.project, record.sequence, "expired")
+    _append(tx, record.project, record.sequence, "dismissed", actor=actor)
 
 
 def no_action(tx: Tx, record: OpenRecord) -> None:
     """No rule had anything to do for it."""
-    _append(tx, record.event, "no_action")
+    _append(tx, record.project, record.sequence, "no_action")
 
 
-def confirm_reservation(tx: Tx, saved: replay.MissedEvent) -> str | None:
+def confirm_reservation(tx: Tx, project: str, sequence: int) -> str | None:
     """Close only a waiting record with a confirmed host result, even after expiry."""
-    row = tx.query_one(
-        _RESERVED + " AND a.event_seq = ? GROUP BY a.revision", (saved.project, saved.sequence)
-    )
+    row = tx.query_one(_RESERVED + " AND a.event_seq = ? GROUP BY a.revision", (project, sequence))
     if row is None:
         return None
     outcome = str(row["result"])
-    _append(tx, saved, outcome, run_at=row["saved_at"])
+    _append(tx, project, sequence, outcome, run_at=row["saved_at"])
     return outcome
 
 
 def reconcile(tx: Tx, record: OpenRecord) -> str:
     """Reconcile a waiting event without asking the package or starting any work."""
     saved = record.event
-    result = confirm_reservation(tx, saved)
+    result = confirm_reservation(tx, record.project, record.sequence)
     if result is not None:
         return result
     if record.expired():
         result = "expired"
-    elif not tx.query_one(
+    elif saved is None or not tx.query_one(
         "SELECT 1 FROM events e JOIN tickets t ON t.id = e.ticket_id"
         " WHERE e.seq = ? AND e.project_id = ? AND e.ts = ?"
         " AND t.project_id = e.project_id AND t.held_at IS NULL",
@@ -250,5 +265,5 @@ def reconcile(tx: Tx, record: OpenRecord) -> str:
         if status != "missed":
             return status
         result = "missed"
-    _append(tx, saved, result)
+    _append(tx, record.project, record.sequence, result)
     return result
