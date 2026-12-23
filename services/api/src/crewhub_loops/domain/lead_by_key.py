@@ -4,7 +4,7 @@ click of the owner (CL-236). Once the roles are on, being a lead gives rights.
 So with the roles on this takes the owner's click: for itself, for an agent that it made, gave a
 key or asked crewhub to start, and, until the owner has chosen, for every other agent too. An
 agent that it started by hand in a terminal crewhub does not see, so this stops a mistake and not
-intent. On `log` every such choice is counted apart, with who did it, and nothing is refused."""
+intent. On `log` nothing is refused."""
 
 import logging
 

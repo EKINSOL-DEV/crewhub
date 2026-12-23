@@ -68,7 +68,7 @@ def require_create(tx: Tx, actor_id: str, ticket: sqlite3.Row) -> None:
 
 
 def require_accept(tx: Tx, actor_id: str, ticket: sqlite3.Row) -> None:
-    """Accepting a request: whoever does it picks the status. Backlog asks nothing."""
+    """Accepting a request: whoever does it picks the status."""
     instead = " You can accept it into Backlog."
     _require_new(tx, actor_id, ticket, "accept a request into", "accept", instead)
 
