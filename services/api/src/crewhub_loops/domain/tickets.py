@@ -14,7 +14,7 @@ from crewhub_loops.api.errors import ApiError, version_conflict
 from crewhub_loops.auth.permission_transitions import actions_for_create
 from crewhub_loops.contracts.common import STATUSES, HistoryField
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import subtasks, table_sort, ticket_kind
+from crewhub_loops.domain import lifecycle, subtasks, table_sort, ticket_kind
 from crewhub_loops.domain.common import (
     NOT_DELIVERED,
     CheckTyped,
@@ -365,6 +365,7 @@ def create_ticket_in_tx(
     assignee_id: str | None = None,
     waiting_on_id: str | None = None,
     label_ids: Iterable[str] = (),
+    deploy_unavailable: bool = False,
     status: str = "backlog",
     seed_id: str | None = None,
     quick_ask: bool = False,
@@ -444,6 +445,8 @@ def create_ticket_in_tx(
         has_template=template is not None,
         has_wait=waiting_on_id is not None,
     )
+    if any(label["id"] == AWAITING_DEPLOY_ID for label in labels):
+        lifecycle.require_available("deploy", deploy_unavailable)
     sub_number: int | None = None
     if (
         parent_row is not None
@@ -561,6 +564,7 @@ def create_ticket(
     assignee_id: str | None = None,
     waiting_on_id: str | None = None,
     label_ids: Iterable[str] = (),
+    deploy_unavailable: bool = False,
     status: str = "backlog",
     seed_id: str | None = None,
     quick_ask: bool = False,
@@ -578,7 +582,7 @@ def create_ticket(
     writer never. It runs LAST in this transaction (`judged_last`): every answer of today comes
     first, and a refusal rolls the whole transaction back."""
     with write_tx(db, bus) as tx, judged_last(check_typed):
-        return create_ticket_in_tx(
+        ticket = create_ticket_in_tx(
             tx,
             actor_id=actor_id,
             project=project,
@@ -590,6 +594,7 @@ def create_ticket(
             assignee_id=assignee_id,
             waiting_on_id=waiting_on_id,
             label_ids=label_ids,
+            deploy_unavailable=deploy_unavailable,
             status=status,
             seed_id=seed_id,
             quick_ask=quick_ask,
@@ -600,6 +605,9 @@ def create_ticket(
             rule_overrides=rule_overrides,
             template=template,
         )
+        if milestone_id is not None:  # last, and nothing is committed yet
+            lifecycle.require_started(db, "milestones")
+        return ticket
 
 
 def require_may_edit_text(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> None:
@@ -769,6 +777,7 @@ def update_ticket(
     actor_id: str,
     version: int,
     changes: Mapping[str, Any],
+    deploy_unavailable: bool = False,
     extra: TicketHook | None = None,
     check_typed: CheckTyped | None = None,
 ) -> sqlite3.Row:
@@ -886,6 +895,8 @@ def update_ticket(
                         "tutorial_locked", "A tutorial ticket keeps its smoke and tutorial labels"
                     )
             changed_ids = wanted_ids ^ {str(r["id"]) for r in current}
+            if AWAITING_DEPLOY_ID in changed_ids and AWAITING_DEPLOY_ID in wanted_ids:
+                lifecycle.require_available("deploy", deploy_unavailable)
             if changed_ids:
                 label_change = wanted
                 history.append(
@@ -906,6 +917,8 @@ def update_ticket(
                 member_ops = members.plan(
                     tx, ticket, changes["milestone_id"], actor_id, detach_reason="cleared"
                 )
+                if member_ops and changes["milestone_id"] is not None:
+                    lifecycle.require_started(db, "milestones")
             if changes.get("held") is False:
                 if not members.release_allowed(tx, actor_id):
                     raise ApiError("forbidden", "Only a person releases a prepared ticket")

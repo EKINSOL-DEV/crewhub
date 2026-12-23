@@ -299,7 +299,7 @@ type BoundaryMode = 'off' | 'log' | 'on'
 
 type CatalogueKind = 'switch' | 'setting' | 'fact'
 
-type CatalogueReason = 'project_archived' | 'installation_paused' | 'dispatch_closed' | 'watchdog_off' | 'watchdog_not_nudging' | 'incompatible' | 'dependency_unavailable' | 'dependency_off'
+type CatalogueReason = 'project_archived' | 'installation_paused' | 'dispatch_closed' | 'watchdog_off' | 'watchdog_not_nudging' | 'incompatible' | 'package_unavailable' | 'dependency_unavailable' | 'dependency_off'
 
 type CatalogueScope = 'installation' | 'project'
 
@@ -1848,6 +1848,8 @@ export interface CatalogueEntryOut {
   reason: CatalogueReason | null
   /** the feature IDs behind a dependency reason; empty otherwise */
   blockedBy: string[]
+  /** a built-in's switch, on or off: the folder with its name is not crewhub's own package, so it was left out and nothing of it runs. `reason` says whether the feature itself still works. */
+  leftOut: LeftOutReason | null
 }
 
 export interface FeatureCatalogueResponse {

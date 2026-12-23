@@ -297,7 +297,6 @@ def test_the_three_real_plugins_are_declared_as_they_are_today(tmp_path: Path) -
     registry = state.services[hook_load.HOOKS_SERVICE_KEY].registry
     installed = registry.describe_installed()
     seen = [(r["feature"], r["method"], r["path"]) for r in installed["routes"]]
-    assert installed["declared"] == []  # none of the three registers an undo
     assert installed["capabilities"] == [  # what the three SDK 2 manifests declare, nothing else
         {
             "feature": "bitbucket",
@@ -561,7 +560,6 @@ def test_dependent_plugins_register_before_migration_and_the_registry_is_observi
             ("automations", "on_event", 0),  # the core's own, in observation (S5)
             ("new", "on_state_changed", 1),
         ]
-        assert data["declared"] == []
         assert [(r["feature"], r["method"], r["path"]) for r in data["routes"]] == [
             ("old", "GET", "/projects/{slug}/notes"),
         ]

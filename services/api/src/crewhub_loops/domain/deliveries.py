@@ -348,19 +348,6 @@ def report_comment_gone(reader: Reader, row: sqlite3.Row) -> str | None:
     return None if found is not None else REPORT_GONE
 
 
-def handoff_send_check(reader: Reader, row: sqlite3.Row) -> str | None:
-    """Pre-send revalidation of a hand-off's delivery (PLAN-milestones §4.4), against the CURRENT
-    state: the `last_error` code that ends it as `obsolete`, or `None` when it may go out (also for
-    a delivery no hand-off made).
-
-    `handoff_withdrawn`: a person undid the hand-off. `handoff_stale`: the ticket left the
-    milestone, is no longer Planned or no longer the recipient's, the project was archived or the
-    milestones feature was switched off. The recipient's own eligibility is T50's rule
-    (`recipient_ineligible`), asked after this one. Only a not-yet-started attempt is asked.
-    The kind of the delivery says what is asked (CL-592.4): `generic_send_check` is a ticket's."""
-    return _kind(row).send_check(reader, row)
-
-
 def generic_send_check(reader: Reader, row: sqlite3.Row) -> str | None:
     """The send-time check of a delivery about a ticket (and of a hand-off's delivery)."""
     from crewhub_loops.domain.features import MILESTONES, feature_enabled
@@ -792,13 +779,6 @@ def _alias_retarget(tx: Tx, row: sqlite3.Row) -> sqlite3.Row:
         (target, now_iso(), row["id"]),
     )
     return get_delivery(tx, str(row["id"]))
-
-
-def _scheduled_lane(reader: Reader, row: sqlite3.Row) -> str | None:
-    """CL-497 S5c: the worker lane a scheduled delivery's run goes to (None for a lead run)."""
-    from crewhub_loops.domain import scheduled_tasks
-
-    return scheduled_tasks.run_lane(reader, row["scheduled_run_id"])
 
 
 def _pointer_project(reader: Reader, row: sqlite3.Row, columns: str) -> sqlite3.Row | None:

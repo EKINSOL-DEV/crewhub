@@ -131,6 +131,39 @@ CHECK_SCHEDULED_TASK = HookSpec(
         " write."
     ),
 )
+PLAN_DEPLOY = HookSpec(
+    "plan_deploy",
+    Kind.COLLECT,
+    args=("facts",),
+    result=views.DeployDecision,
+    declared_only=True,
+    doc=(
+        "Plan a claim, owner cancellation or operator report for an existing deploy."
+        " Only the host checks authority, the pinned commit and ticket movement."
+    ),
+)
+PLAN_RELEASE = HookSpec(
+    "plan_release",
+    Kind.COLLECT,
+    args=("facts",),
+    result=views.ReleaseDecision,
+    declared_only=True,
+    doc=(
+        "Plan a publication request, withdrawal or publication from flags."
+        " The host retains all text, permissions and delivery control."
+    ),
+)
+PLAN_MILESTONE = HookSpec(
+    "plan_milestone",
+    Kind.COLLECT,
+    args=("facts",),
+    result=views.MilestoneDecision,
+    declared_only=True,
+    doc=(
+        "Plan a milestone state change or evaluate one hand-off candidate."
+        " The host retains ticket protection and revision checks."
+    ),
+)
 DECISION_SPECS = (
     ON_OBSERVATION,
     ON_PLANNED_SCAN,
@@ -140,5 +173,8 @@ DECISION_SPECS = (
     PLAN_AUTOMATIONS,
     PLAN_SCHEDULED_SLOT,
     CHECK_SCHEDULED_TASK,
+    PLAN_DEPLOY,
+    PLAN_RELEASE,
+    PLAN_MILESTONE,
 )
 SPECS = (ON_STATE_CHANGED, ON_UNLOAD, *EVENT_HOOKS, *DECISION_SPECS)

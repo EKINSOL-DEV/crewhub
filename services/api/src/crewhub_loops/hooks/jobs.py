@@ -4,9 +4,8 @@ for the scheduler of step 16, nothing enforces it yet).
 
 The cadence is checked against the same 60 to 86400 s as `ctx.every` for an ordinary plugin. The
 core's own registrations (`Registration(core=True)`, a built-in owner) may go down to 20 s, for the
-scheduler of step 16; no plugin loader sets `core`. Nothing here starts anything: the loader still
-starts its own timers, and the registry's start list is only COMPARED with them
-(`Dispatcher.observe_start_list`). This package imports nothing of the server."""
+scheduler of step 16; no plugin loader sets `core`. Nothing here starts anything: the loader
+starts the timers. This package imports nothing of the server."""
 
 from collections.abc import Callable
 from dataclasses import dataclass

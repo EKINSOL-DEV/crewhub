@@ -43,6 +43,7 @@ from door_checks import (
     half_door,
     move_to,
 )
+from lifecycle_world import package_gone, watch_answers
 from owner_id import OWNER_ID
 
 ANY_HUMAN = ("member", "another admin")
@@ -596,6 +597,41 @@ def test_a_stale_revision_deletes_nothing(real_door) -> None:  # type: ignore[no
     shown = _shown(owner, state)
     assert (shown["revision"], shown["tagSha"]) == (state["revision"], SHA)
     assert shown["publishRequest"] is not None
+
+
+@pytest.mark.parametrize("gone", [False, True], ids=["package", "package gone"])
+@pytest.mark.parametrize("real_door", [{"releases_decider": "plugin"}], ids=[""], indirect=True)
+def test_a_whole_release_where_the_package_decides(real_door, monkeypatch, gone) -> None:  # type: ignore[no-untyped-def]
+    """CL-862: the package judges the request and the publication. When it is gone after the request, the release that was asked for is still published, and
+    only new work waits, for whoever may ask for it."""
+    owner, o, _ = half_door(real_door, "owner")
+    lead = real_door.key(PROJECT_LEAD, "lead")
+    chl = real_door.app.state.chl
+    answers = watch_answers(chl, "releases", monkeypatch)
+    asked = _draft(real_door, owner, o, 0, request=True, notes=True)
+    if gone:
+        draft = _draft(real_door, owner, o, 1, notes=True)
+        package_gone(chl, "releases", monkeypatch)
+    published = lead.post(
+        f"{RELEASES}/{asked['id']}/publish", json={"revision": asked["revision"]}, headers=o
+    )
+    assert _json(published, 200)["release"]["state"] == "published"
+    assert [refusal for _, refusal in answers] == [None] * (1 if gone else 2)
+    if not gone:
+        return
+    ask, force = ROUTES["publish-request"].send, ROUTES["publish"].send
+    body = {"tickets": [{"id": "tk_000000000000", "version": 1}], "version": "2.0.0"}
+    new = lambda slug: owner.post(f"{PROJECTS}/{slug}/releases", json=body, headers=o)
+    for refused, status, code in (
+        (ask(lead, o, draft), 403, "forbidden"),
+        (ask(owner, o, draft), 503, "unavailable"),
+        (force(owner, o, draft), 503, "unavailable"),
+        (new("nothing-here"), 404, "not_found"),
+        (new(asked["slug"]), 503, "unavailable"),
+    ):
+        assert (refused.status_code, error_code(refused)) == (status, code), refused.text[:200]
+    shown = _shown(owner, draft)
+    assert (shown["state"], shown["publishRequest"]) == ("draft", None)
 
 
 # -- the guards show they bite ---------------------------------------------------------------------------------------------------------------------------------

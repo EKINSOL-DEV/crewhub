@@ -8,6 +8,8 @@ from typing import Any
 
 import pytest
 
+from crewhub_loops.plugins import fit
+
 ROOT = Path(__file__).resolve().parents[3]
 SCHEMA = json.loads((ROOT / "docs/plugin-api/plugin-manifest.schema.json").read_text())
 PROSE = {"$id", "$schema", "$defs", "title", "description", "default", "then"}  # `then`: with `if`
@@ -75,7 +77,7 @@ SHIPPED = {p.parent.name: json.loads(p.read_text()) for p in ROOT.glob("plugins/
 
 
 def test_our_own_plugins_and_the_examples_fit_the_published_schema() -> None:
-    assert len(SHIPPED) == 7
+    assert len(SHIPPED) == len(fit.SHIPPED_PLUGINS)
     shown = [(name, manifest) for name, manifest in SHIPPED.items()]
     for page in ("docs/plugins.md", "skills/crewhub-plugin/SKILL.md"):
         found = examples(page)

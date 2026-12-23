@@ -37,10 +37,23 @@ DECISION_HOOKS = frozenset(
         "plan_automations",
         "plan_scheduled_slot",
         "check_scheduled_task",
+        "plan_deploy",
+        "plan_release",
+        "plan_milestone",
     }
 )
 # Each genuine built-in may implement only its own decisions. Tests pin both lists.
-DECISION_OWNERS = frozenset({"watchdog-nudge", "release-report", "automations", "scheduled-tasks"})
+DECISION_OWNERS = frozenset(
+    {
+        "watchdog-nudge",
+        "release-report",
+        "automations",
+        "scheduled-tasks",
+        "deploy",
+        "releases",
+        "milestones",
+    }
+)
 # Being eligible for one decision never authorises another. Keep the names above reserved even
 # if a pair is omitted, so neither the generic caller nor a plugin can take an unowned decision.
 DECISION_OWNER_BY_HOOK = types.MappingProxyType(
@@ -53,6 +66,9 @@ DECISION_OWNER_BY_HOOK = types.MappingProxyType(
         "plan_automations": "automations",
         "plan_scheduled_slot": "scheduled-tasks",
         "check_scheduled_task": "scheduled-tasks",
+        "plan_deploy": "deploy",
+        "plan_release": "releases",
+        "plan_milestone": "milestones",
     }
 )
 
@@ -500,6 +516,133 @@ class ScheduledTaskCheck:
             raise ValueError("Invalid code of a broken rule")
 
 
+@dataclass(frozen=True, kw_only=True)
+class DeployFacts:
+    """One existing request. The host checks actor, revision and lease separately."""
+
+    operation: Literal["claim", "cancel", "report"]
+    current: str
+    report_state: str = ""
+    outcome: str | None = None
+    claimed_by_actor: bool = False
+    matches_pin: bool = False
+
+
+def _one_result(
+    action: str | None, refusal: str | None, allowed: set[str], errors: set[str]
+) -> None:
+    if action is None and type(refusal) is str and refusal in errors:
+        return
+    if refusal is None and type(action) is str and action in allowed:
+        return
+    raise ValueError("Expected one known transition or refusal")
+
+
+@dataclass(frozen=True, kw_only=True)
+class DeployDecision:
+    """The next deploy state or one refusal. Only the host can move tickets."""
+
+    state: str | None = None
+    refusal: str | None = None
+
+    def __post_init__(self) -> None:
+        _one_result(
+            self.state,
+            self.refusal,
+            {"running", "cancelling", "cancelled", "done", "failed", "refused"},
+            {
+                "not_requested",
+                "deploy_cancelling",
+                "deploy_closed",
+                "validation_error",
+                "not_claimer",
+                "not_cancelling",
+                "sha_mismatch",
+            },
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReleaseFacts:
+    """Publication prerequisites without notes, version text, contacts or repository details."""
+
+    operation: Literal["request", "withdraw", "publish"]
+    published: bool
+    open_request: bool
+    silent: bool = False
+    can_deliver: bool = False
+    admin_force: bool = False
+    has_notes: bool = False
+    has_members: bool = False
+    version_required: bool = False
+    has_version: bool = False
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReleaseDecision:
+    """One request or publication action. A repeated request can be unchanged."""
+
+    action: str | None = None
+    refusal: str | None = None
+
+    def __post_init__(self) -> None:
+        _one_result(
+            self.action,
+            self.refusal,
+            {"request", "request_silently", "withdraw", "publish", "unchanged"},
+            {
+                "release_published",
+                "no_release_lead",
+                "publish_not_requested",
+                "notes_required",
+                "nothing_to_release",
+                "version_required",
+            },
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class MilestoneFacts:
+    """A state change or one hand-off candidate after the host checks project and actor."""
+
+    operation: Literal["change", "handoff"]
+    current: str
+    wanted: str | None = None
+    edits: bool = False
+    archived: bool = False
+    ticket_status: str = ""
+    assigned_elsewhere: bool = False
+    waiting: bool = False
+    carrier: bool = False
+
+
+@dataclass(frozen=True, kw_only=True)
+class MilestoneDecision:
+    """The next milestone state, hand-off eligibility, or one exclusion reason."""
+
+    action: str | None = None
+    refusal: str | None = None
+
+    def __post_init__(self) -> None:
+        _one_result(
+            self.action,
+            self.refusal,
+            {"planned", "active", "done", "cancelled", "handoff"},
+            {
+                "transition",
+                "milestone_closed",
+                "archived",
+                "planned",
+                "in_progress",
+                "review",
+                "done",
+                "assigned_other",
+                "waiting",
+                "carrier",
+            },
+        )
+
+
 # The EXACT classes a decision hook may answer (CL-859 W3b): a bare answer base or any other
 # subclass
 # of it is refused by `run_targeted`, because a caller reads "not a Deny" as "send".
@@ -512,6 +655,9 @@ ANSWER_TYPES: dict[str, tuple[type, ...]] = {
     "plan_automations": (AutomationDecision,),
     "plan_scheduled_slot": (ScheduledDecision,),
     "check_scheduled_task": (ScheduledTaskCheck,),
+    "plan_deploy": (DeployDecision,),
+    "plan_release": (ReleaseDecision,),
+    "plan_milestone": (MilestoneDecision,),
 }
 
 
@@ -545,6 +691,12 @@ VIEW_CLASSES: tuple[type, ...] = (
     ScheduledTaskFacts,
     ScheduledProposalFacts,
     ScheduledTaskCheck,
+    DeployFacts,
+    DeployDecision,
+    ReleaseFacts,
+    ReleaseDecision,
+    MilestoneFacts,
+    MilestoneDecision,
 )
 # The classes a PLUGIN builds (its answers): a new REQUIRED field there would break a plugin that
 # builds one; a new field of a class core builds (a fact the plugin only reads) is an addition.
@@ -562,6 +714,9 @@ PLUGIN_BUILT: frozenset[str] = frozenset(
         "AutomationDecision",
         "ScheduledDecision",
         "ScheduledTaskCheck",
+        "DeployDecision",
+        "ReleaseDecision",
+        "MilestoneDecision",
     }
 )
 

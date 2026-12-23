@@ -43,13 +43,13 @@ def test_only_the_two_bundled_ids_in_the_program_folder_pass_the_reserved_id_che
 ):
     program = tmp_path / "program"
     monkeypatch.setattr(bundled, "program_plugins_dir", lambda: program)
-    shas = {i: make(program, i) for i in ("release-report", "watchdog-nudge", "releases")}
-    inventory(program, {i: sha for i, sha in shas.items() if i != "releases"})  # not on the list
+    shas = {i: make(program, i) for i in ("release-report", "watchdog-nudge", "intake")}
+    inventory(program, {i: sha for i, sha in shas.items() if i != "intake"})  # not on the list
     left = leave_out(discover_plugins(program), ())  # somebody else's: left out (CL-915)
-    assert [(p.id, p.reason) for p in left] == [("releases", "reserved_id")]
-    (program / "releases" / "plugin.json").unlink()
-    (program / "releases" / "plugin.py").unlink()
-    (program / "releases").rmdir()
+    assert [(p.id, p.reason) for p in left] == [("intake", "reserved_id")]
+    (program / "intake" / "plugin.json").unlink()
+    (program / "intake" / "plugin.py").unlink()
+    (program / "intake").rmdir()
     assert [m.id for _, m in discover_plugins(program)] == ["release-report", "watchdog-nudge"]
     # the same id from another folder (CHL_PLUGINS_DIR), or a manifest that differs: refused
     other = tmp_path / "other"

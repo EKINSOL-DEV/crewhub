@@ -40,12 +40,19 @@ from crewhub_loops.contracts.plugins import (
     SUPPORTED_SDKS,
     PluginManifest,
 )
-from crewhub_loops.domain import plugin_permissions
+from crewhub_loops.domain import lifecycle, plugin_permissions
 from crewhub_loops.domain.feature_inventory import AUTOMATIONS_ID, default_of
 from crewhub_loops.domain.plugins import tell_admins_left_out
 from crewhub_loops.domain.projects import get_project
 from crewhub_loops.domain.tickets import get_ticket
-from crewhub_loops.plugins import bundled, fit, hook_load, loader_state, migrations
+from crewhub_loops.plugins import (
+    bundled,
+    fit,
+    hook_load,
+    lifecycle_setup,
+    loader_state,
+    migrations,
+)
 from crewhub_loops.plugins.context import ContextBase
 from crewhub_loops.plugins.errors import PluginError, PluginOwnFailure
 from crewhub_loops.plugins.hook_context import Sdk2Context
@@ -116,9 +123,7 @@ class Installed:
 class PluginRegistry:
     installed: dict[str, Installed] = field(default_factory=dict)
     timers: list["_Timer"] = field(default_factory=list)  # CL-501 S2: the `ctx.every` timers
-    # CL-852 S6: set by `setup_plugins` from the hook loader. The first compares the registry's job
-    # list with the timers started; the second runs the registry's `on_unload` undos.
-    observe_start: Callable[[Iterable[tuple[str, int]]], None] | None = None
+    # CL-852 S6: set by `setup_plugins` from the hook loader: runs the registry's `on_unload` undos
     unload_registered: Callable[[], int] | None = None
     progress: hook_load.UnloadProgress = field(default_factory=hook_load.UnloadProgress)
     report_observation: Callable[[], None] | None = None  # S7: the one INFO line at shutdown
@@ -128,6 +133,10 @@ class PluginRegistry:
     enablement_graph: "Graph | None" = None
     # CL-915: installed here, and not running because they no longer fit this version
     left_out: tuple[fit.LeftOut, ...] = ()
+    # CL-862: the lifecycle features whose package decides here, and those of them whose package is
+    # not in the program's own folder
+    deciding_lifecycles: frozenset[str] = frozenset()
+    missing_lifecycles: frozenset[str] = frozenset()
 
     def list(self) -> list[Installed]:
         return [self.installed[k] for k in sorted(self.installed)]
@@ -212,7 +221,9 @@ def _read_checked(folder: Path) -> tuple[PluginManifest, fit.Misfit | None]:
         misfit = _check_fields(manifest)
     # after the misfit: another server's plugin may ask for an action this one does not know
     if manifest.access is not None and misfit is None:
-        if manifest.id in bundled.BUNDLED_BUILT_INS:
+        if manifest.id in bundled.BUNDLED_BUILT_INS and (
+            manifest.id not in fit.NOT_OURS_IS_LEFT_OUT or bundled.is_bundled(folder, manifest)
+        ):  # somebody else's under such a name is left out below
             raise PluginError(
                 f"plugin {name}: a built-in has its own switch",
                 reason="invalid_manifest",
@@ -387,11 +398,15 @@ def leave_out(found: Found, recorded: Collection[str]) -> tuple[fit.LeftOut, ...
 # What does not run when our own package of this name is left out: the setting that lets it decide,
 # the value for that, and the words for the log. With every other value the server does the work.
 _NEEDED_BY = {
-    "automations": ("automations_plugin", "on", "the server does not start"),
+    "automations": ("automations_plugin", "on", "no automation rule runs"),
+    "deploy": ("deploy_decider", "plugin", "no new deploy starts, one under way goes on"),
+    "milestones": ("milestones_decider", "plugin", "nothing new goes into a milestone"),
+    "releases": ("releases_decider", "plugin", "no new release starts, one under way goes on"),
     "scheduled-tasks": ("scheduled_decider", "plugin", "no scheduled task starts a new run"),
 }
-# A server with a plugins folder of its own goes on with its own rules for these (`make_decider`).
-_OPTIONAL_ELSEWHERE = frozenset({"scheduled-tasks"})
+# A server with a plugins folder of its own goes on with its own rules for these (`make_decider`,
+# `bundled.missing_lifecycles`).
+_OPTIONAL_ELSEWHERE = bundled.LIFECYCLES | {"scheduled-tasks"}
 
 
 def _tell_not_ours(found: Found, directory: Path, settings: Settings) -> None:
@@ -773,6 +788,10 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
             removed.keys(),
             [r["plugin_id"] for r in state.db.query("SELECT plugin_id FROM plugin_schema")],
         )
+        registry.deciding_lifecycles = lifecycle_setup.deciding(state.settings)
+        registry.missing_lifecycles = registry.deciding_lifecycles & bundled.missing_lifecycles(
+            directory, found.genuine
+        )
         _serve_bundled_from_source(found)  # before any plugin is imported
         for left in registry.left_out:  # one fixed line for each: it is counted
             log.error("plugin %s: left out (%s)", left.id, left.reason)
@@ -788,7 +807,8 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
             refuse_routes=lambda reviewed, ctx: _refuse_sdk2_routes(reviewed, ctx, guards),
             isolated=found.genuine,  # CL-859 R1a: the one verdict of discovery
             decisions_open=decisions_open,  # W3b: the decision hooks, only when removals were read
-            absent=removed.keys(),
+            absent=removed.keys() | registry.missing_lifecycles,
+            core_decides=bundled.LIFECYCLES - registry.deciding_lifecycles,
         )
         registry.enablement_graph = prepared.graph
         registry.builtins = bundled.builtin_states(found.genuine, removed, prepared.unavailable)
@@ -803,11 +823,20 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
             prepared, services=state.services, db=state.db, states=state.feature_states
         )
         mode = state.settings.automations_plugin
-        if mode == "on" and not any(b.id == AUTOMATIONS_ID for b in registry.builtins):
+        # a left-out folder of that name is told, and its events wait: as after a removal
+        known = {b.id for b in registry.builtins} | {p.id for p in registry.left_out}
+        if mode == "on" and AUTOMATIONS_ID not in known:
             raise PluginError(
                 "the automations plugin is not in this program", reason="bundled_missing"
             )
         hook_load.install_automations(state.services, state.db, state.feature_states, mode)
+        hook_load.install_lifecycles(
+            state.services,
+            state.db,
+            state.feature_states,
+            state.settings,
+            lifecycle.unavailable_features({"plugins": registry}),
+        )
     except PluginError as exc:
         # CL-262, CL-450: the log says which plugin stopped the start, a fixed reason word set by
         # our own code and the class; the sentence stays out (a migration error embeds the text
@@ -833,7 +862,6 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
         ", ".join(sorted(registry.installed)) or "none",
     )
     state.services["plugins"] = registry
-    registry.observe_start = hook_load.start_observer(state.services)
     registry.unload_registered = hook_load.unloader(state.services, registry.progress)
     registry.report_observation = hook_load.report_observer(state.services)
     assert_plain_inclusions(app)  # CL-610.19: also for a router a plugin included in its own
@@ -1214,11 +1242,6 @@ def start_plugin_timers(registry: PluginRegistry) -> None:
             timer = _Timer(installed.manifest.id, seconds, fn)
             timer.task = asyncio.get_running_loop().create_task(_timer_loop(timer))
             registry.timers.append(timer)
-    if registry.observe_start is not None:
-        try:  # observation only: the start list of the registry against what was just started
-            registry.observe_start([(t.plugin_id, t.seconds) for t in registry.timers])
-        except (Exception, asyncio.CancelledError):  # noqa: BLE001 - never stops a start
-            hook_load.observation_lost("the start list could not be compared")
 
 
 async def stop_plugin_timers(registry: PluginRegistry, *, deadline: float | None = None) -> bool:

@@ -16,7 +16,7 @@ from typing import Any
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, revision_conflict
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import table_sort, ticket_kind
+from crewhub_loops.domain import lifecycle, table_sort, ticket_kind
 from crewhub_loops.domain.agent_access import is_human_admin
 from crewhub_loops.domain.agent_validation import redact_copied, text_key_like
 from crewhub_loops.domain.archive import (
@@ -192,6 +192,7 @@ def create_release(
         project = _active_project(tx, slug)
         project_id = str(project["id"])
         require_feature(tx, project_id, RELEASES)
+        lifecycle.require_started(db, "releases")
         if is_tutorial_project(project):  # O8a: nothing of the tutorial is released
             raise ApiError("tutorial_locked", "A tutorial project has no releases")
         draft = draft_release(tx, project_id)

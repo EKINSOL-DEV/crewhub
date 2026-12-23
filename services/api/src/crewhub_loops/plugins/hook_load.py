@@ -43,12 +43,13 @@ from crewhub_loops.hooks.registry import (
 )
 from crewhub_loops.hooks.spec import MARK, ImplMark, Mode, hookimpl, spec_key
 from crewhub_loops.hooks.specs import ON_UNLOAD, SPECS
-from crewhub_loops.plugins import automation_host, loader_state
+from crewhub_loops.plugins import automation_host, lifecycle_setup, loader_state
 from crewhub_loops.plugins.contributions import registration
 from crewhub_loops.plugins.errors import CoreRefusal, PluginError, PluginOwnFailure
 from crewhub_loops.plugins.hook_context import SDK2_CTX_NAMES, Sdk2Context
 from crewhub_loops.plugins.reviewed import ReviewedManifest
 from crewhub_loops.plugins.window import WindowControl
+from crewhub_loops.settings import Settings
 
 log = logging.getLogger(__name__)
 HOOKS_SERVICE_KEY = "hooks"  # where the loader keeps the dispatcher in `state.services`
@@ -294,15 +295,6 @@ def report_observer(services: Mapping[str, object]) -> Callable[[], None]:
     return report
 
 
-def start_observer(services: Mapping[str, object]) -> Callable[[Iterable[tuple[str, int]]], None]:
-    """What the loader calls with the timers it started (feature, seconds): the registry's job list
-    is compared with them, in observation. Nothing when the registry is not there."""
-    dispatcher = services.get(HOOKS_SERVICE_KEY)
-    if isinstance(dispatcher, Dispatcher):
-        return dispatcher.observe_start_list
-    return lambda started: None
-
-
 def execute_unloads(services: Mapping[str, object]) -> None:
     """CL-858 S8, called by the lifecycle port when the app starts: `on_unload` is the one hook
     switched from observe to execute. Every other hook stays in observe. Nothing when the
@@ -377,6 +369,7 @@ def prepare(
     refuse_routes: Callable[[ReviewedManifest, Sdk2Context], None] = lambda reviewed, ctx: None,
     isolated: Collection[str] = (),
     absent: Collection[str] = (),
+    core_decides: Collection[str] = (),
     decisions_open: bool = False,
 ) -> Prepared:
     """Validate all plugins together without writing. Ranks come from the full dependency
@@ -448,7 +441,8 @@ def prepare(
             sdk2_ids - set(unavailable),
             # A failed decision package leaves the legacy automations observer in place.
             # Its own registration, context, manifest and routes are still discarded.
-            set(absent) | (set(unavailable) - {AUTOMATIONS_ID}),
+            # `core_decides` (CL-862): core does the work of these, with or without their package.
+            set(absent) | (set(unavailable) - {AUTOMATIONS_ID, *core_decides}),
         )
         # what it required (or was required by) no longer gives depth: rank and order again
         ordered = sorted(
@@ -591,6 +585,17 @@ def install_automations(
 ) -> None:
     """Who decides the automation rules from here on (`CHL_AUTOMATIONS_PLUGIN`)."""
     automation_host.install(db, services.get(HOOKS_SERVICE_KEY), states, mode)
+
+
+def install_lifecycles(
+    services: Mapping[str, object],
+    db: Database,
+    states: FeatureStateStore,
+    settings: Settings,
+    unavailable: Collection[str],
+) -> None:
+    """Who decides Deploy, Releases and Milestones from here on (CL-862)."""
+    lifecycle_setup.install(db, services.get(HOOKS_SERVICE_KEY), states, settings, unavailable)
 
 
 def load(

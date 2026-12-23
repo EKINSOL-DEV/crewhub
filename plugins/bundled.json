@@ -8,10 +8,28 @@
       "package_sha256": "4f9eaf19620284938af823638b9410f92580c719f4de75e7dec094d5cdbc30c4"
     },
     {
+      "id": "deploy",
+      "version": "0.1.0",
+      "sdk": 2,
+      "package_sha256": "41f791e9a25fe0c55673f9e84acbbbaff2e418abd9750cfc09f88902c55a77ef"
+    },
+    {
+      "id": "milestones",
+      "version": "0.1.0",
+      "sdk": 2,
+      "package_sha256": "7363fef9fb40e39344e662ea1344c2db2f1b712b1dbe9122070ae92591a71eb7"
+    },
+    {
       "id": "release-report",
       "version": "0.1.0",
       "sdk": 2,
       "package_sha256": "68cbe32a4590f24f083fc1474834594ecbbf15ae8bb61b789498395906950229"
+    },
+    {
+      "id": "releases",
+      "version": "0.1.0",
+      "sdk": 2,
+      "package_sha256": "769267794182918c42b7a8580f81ae09101cf2d5d722ddcdfbbfe7789aae4f7e"
     },
     {
       "id": "scheduled-tasks",

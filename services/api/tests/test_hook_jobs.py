@@ -1,5 +1,5 @@
-"""CL-852 (S6): jobs in observation mode. The registry's job list is only compared with the timers
-the loader starts; the cadence rule is the registry's; every undo of the registry runs. In memory;
+"""CL-852 (S6): jobs in observation mode. The registry names the timers the loader
+starts; the cadence rule is the registry's; every undo of the registry runs. In memory;
 three tests."""
 
 import asyncio
@@ -54,12 +54,12 @@ def _a_failed_observation_never_stops_a_start() -> None:
     original_dispatch = dispatch_module.log.warning
     dispatch_module.log.warning = cancelling_log  # type: ignore[method-assign]
     try:
-        dispatcher.observe_start_list([("zz", 60)])  # a mismatch: it warns, the log raises
+        dispatcher.warn_once("test", "a warning")  # the log raises
     finally:
         dispatch_module.log.warning = original_dispatch  # type: ignore[method-assign]
 
 
-def test_the_start_list_of_the_registry_equals_the_timers_the_loader_starts() -> None:
+def test_the_loader_starts_every_timer_and_the_registry_names_the_same_jobs() -> None:
     _a_failed_observation_never_stops_a_start()
     contexts = {
         "git": plugin_ctx("git", 60, 60, 300),
@@ -68,21 +68,11 @@ def test_the_start_list_of_the_registry_equals_the_timers_the_loader_starts() ->
     }
     table = Registry(SPECS)
     table.publish([Registration(i, jobs=timer_jobs(ctx)) for i, ctx in contexts.items()])
-    dispatcher = Dispatcher(table)
-    services: dict[str, object] = {"hooks": dispatcher}
-    forwarded: list[list[tuple[str, int]]] = []
-    observe = hook_load.start_observer(services)
-
-    def recording(started: Any) -> None:
-        forwarded.append(list(started))
-        observe(started)
-
     registry = loader.PluginRegistry(
         installed={
             i: loader.Installed(SimpleNamespace(id=i), Path("."), 1, c)  # type: ignore[arg-type]
             for i, c in contexts.items()
         },
-        observe_start=recording,
     )
 
     async def start_and_stop() -> None:
@@ -90,22 +80,10 @@ def test_the_start_list_of_the_registry_equals_the_timers_the_loader_starts() ->
         started = [(t.plugin_id, t.seconds) for t in registry.timers]
         # the loader's own list is unchanged: every timer, the cadences as given, in its order
         assert started == [("bb", 120), ("bb", 60), ("git", 60), ("git", 60), ("git", 300)]
-        assert forwarded == [started]  # and the observation got exactly that list
+        assert sorted(started) == sorted((j.feature_id, j.cadence) for j in table.table.jobs)
         await loader.stop_plugin_timers(registry)
 
     asyncio.run(start_and_stop())
-    assert dispatcher.observation.snapshot()["mismatches"] == {}  # the same set: silence
-    dispatcher.observe_start_list(
-        [("git", 60), ("git", 300), ("bb", 120), ("bb", 60)]
-    )  # one timer missing
-    dispatcher.observe_start_list(
-        [("git", 60), ("git", 60), ("git", 300), ("bb", 120), ("bb", 60), ("x", 60)]
-    )
-    seen: Any = dispatcher.observation.snapshot()["mismatches"]
-    assert set(seen) == {
-        ("job_start 60s", "git", None),
-        ("job_start 60s", "x", None),
-    }  # counted, no raise
 
 
 def test_the_twenty_second_minimum_is_the_cores_alone_and_a_cadence_outside_the_range_is_refused() -> (

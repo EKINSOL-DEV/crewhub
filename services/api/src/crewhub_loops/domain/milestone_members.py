@@ -19,6 +19,7 @@ from typing import Any, Literal
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import lifecycle
 from crewhub_loops.domain.common import CheckTyped, Reader, get_principal, judged_last
 from crewhub_loops.domain.features import MILESTONES, require_feature
 from crewhub_loops.domain.milestones import (
@@ -279,6 +280,7 @@ def attach_tickets(
         check_revision(target, revision)
         require_organiser(tx, actor_id, target)
         rows = _snapshot(tx, target, tickets, attaching=True)
+        lifecycle.require_started(db, "milestones")
         ops_by_ticket: dict[str, list[Op]] = {}
         moved_from: dict[str, sqlite3.Row] = {}
         for row in rows:
@@ -408,6 +410,7 @@ def create_held_ticket(
     kind: str = "task",
     priority: str = "normal",
     label_ids: Sequence[str] = (),
+    deploy_unavailable: bool = False,
     extra: Any = None,
     check_typed: CheckTyped | None = None,
 ) -> sqlite3.Row:
@@ -422,7 +425,7 @@ def create_held_ticket(
         milestone = get_active_milestone(tx, milestone_id)
         require_active_project(tx, str(milestone["project_id"]))
         project = get_project_by_id(tx, str(milestone["project_id"]))
-        return create_ticket_in_tx(
+        ticket = create_ticket_in_tx(
             tx,
             actor_id=actor_id,
             project=str(project["slug"]),
@@ -432,12 +435,15 @@ def create_held_ticket(
             kind=kind,
             priority=priority,
             label_ids=label_ids,
+            deploy_unavailable=deploy_unavailable,
             status="backlog",
             milestone_id=milestone_id,
             held=True,
             creation_road="milestone.members",
             extra=extra,
         )
+        lifecycle.require_started(db, "milestones")  # last, and nothing is committed yet
+        return ticket
 
 
 def release_allowed(reader: Reader, actor_id: str) -> bool:

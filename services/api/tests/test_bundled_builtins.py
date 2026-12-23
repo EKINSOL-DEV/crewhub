@@ -56,7 +56,7 @@ def test_a_removal_is_a_recorded_state_that_cannot_be_replaced_and_absence_is_fa
     conn.row_factory = sqlite3.Row
     conn.executescript(MIGRATION.read_text())
     removal(conn, "r1", "release-report", 1)
-    assert set(bundled.live_removals(FakeDb(conn))) == {"release-report"}  # type: ignore[arg-type]
+    assert set(bundled.read_removals(FakeDb(conn)) or ()) == {"release-report"}  # type: ignore[arg-type]
     for (
         sql
     ) in (  # a REPLACE on the id, the revision or the LIVE key would silently restore the built-in
@@ -78,8 +78,8 @@ def test_a_removal_is_a_recorded_state_that_cannot_be_replaced_and_absence_is_fa
     )  # a restore, once
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute("UPDATE bundled_removals SET reason = 'again' WHERE id = 'r1'")
-    assert bundled.live_removals(FakeDb(conn)) == {}  # type: ignore[arg-type]
-    assert bundled.live_removals(BrokenDb()) == {}  # type: ignore[arg-type]  # an unreadable table removes nothing
+    assert bundled.read_removals(FakeDb(conn)) == {}  # type: ignore[arg-type]
+    assert bundled.read_removals(BrokenDb()) is None  # type: ignore[arg-type]  # an unreadable table removes nothing
     with pytest.raises(PluginError) as caught:  # L5: enforced and absent, no record
         bundled.require_present(["hello"], [], {"release-report"})
     assert caught.value.reason == "bundled_missing"

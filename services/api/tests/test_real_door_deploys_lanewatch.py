@@ -47,6 +47,7 @@ from door_checks import (
     error_code,
     half_door,
 )
+from lifecycle_world import package_gone, watch_answers
 from owner_id import OWNER_ID
 
 HUMAN_ADMINS = ("another admin",)  # the owner is a caller of the successes too
@@ -582,6 +583,39 @@ def test_only_the_owner_reads_what_would_go_live(real_door) -> None:  # type: ig
     denied(lambda c: c.get(url), {"member": member}, 403, "owner_only")
     lead = real_door.key(PROJECT_LEAD, "lead")
     denied(lambda c: c.get(url), {"project lead key": lead}, 403, "forbidden")
+
+
+@pytest.mark.parametrize("gone", [False, True], ids=["package", "package gone"])
+@pytest.mark.parametrize("real_door", [{"deploy_decider": "plugin"}], ids=[""], indirect=True)
+def test_a_whole_deploy_where_the_package_decides(real_door, monkeypatch, gone) -> None:  # type: ignore[no-untyped-def]
+    """CL-862: the package judges the claim and the reports. When it is gone after the press, the deploy that was asked for still runs to its end, and only
+    a new one waits, for whoever may ask for it."""
+    owner, o, member = half_door(real_door, "member")
+    lead = real_door.key(PROJECT_LEAD, "lead")
+    chl = real_door.app.state.chl
+    answers = watch_answers(chl, "deploy", monkeypatch)
+    slug, seen, _ = _ready(real_door, owner, o, 0)
+    press = lambda who: who.post(f"/api/projects/{slug}/deploys", json=seen, headers=o)
+    deploy = press(owner).json()["deploy"]
+    if gone:
+        package_gone(chl, "deploy", monkeypatch)
+    end = ("failed", "check_red") if gone else ("done", "check_ok")
+    for what, body in (
+        ("claim", {}),
+        ("report", {"state": "running", "report": "gate passed"}),
+        ("report", {"state": end[0], "outcome": end[1], "deployedSha": None if gone else SHA}),
+    ):
+        got = lead.post(
+            f"{DEPLOYS}/{deploy['id']}/{what}", json={"revision": deploy["revision"], **body}
+        )
+        assert got.status_code == 200, (what, got.status_code, got.text[:200])
+        deploy = got.json()["deploy"]
+    shown = _deploy(owner, deploy)
+    assert (shown["state"], shown["outcome"]) == end
+    assert [refusal for _, refusal in answers] == [None] * (0 if gone else 3)
+    if gone:
+        denied(press, {"member": member}, 403, "owner_only")
+        denied(press, {"owner": owner}, 503, "unavailable")
 
 
 def _github(status: int, body: object, asked: list[httpx.Request]) -> httpx.MockTransport:

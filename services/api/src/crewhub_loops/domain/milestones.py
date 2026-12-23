@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, revision_conflict
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import delegations, request_ends, schedule
+from crewhub_loops.domain import delegations, lifecycle, request_ends, schedule
 from crewhub_loops.domain.common import (
     Reader,
     decode_cursor,
@@ -246,6 +246,7 @@ def create_milestone(
         require_feature(tx, project_id, MILESTONES)
         require_active_project(tx, project_id)
         _require_owner(tx, owner_id)
+        lifecycle.require_started(db, "milestones")
         number = int(project["next_milestone_number"])
         tx.execute(
             "UPDATE projects SET next_milestone_number = ? WHERE id = ?", (number + 1, project_id)
@@ -284,6 +285,17 @@ def create_milestone(
     return row
 
 
+def change_choices(current: str, wanted: str | None, *, edits: bool) -> lifecycle.Choices:
+    """What a change of state or of the text may do. Core's own order: the step first."""
+    target = wanted or current
+    refusals: list[str] = []
+    if target != current and target not in _TRANSITIONS[current]:
+        refusals.append("transition")
+    if current in _CLOSED and target != "active" and edits:
+        refusals.append("milestone_closed")
+    return lifecycle.Choices(target, tuple(refusals))
+
+
 @delegated_write("milestones.patch", "ref")
 def patch_milestone(
     db: Database,
@@ -313,14 +325,27 @@ def patch_milestone(
         current = str(row["state"])
         wanted = changes.get("state")
         reopening = wanted == "active" and current in _CLOSED
-        if wanted is not None and wanted != current and wanted not in _TRANSITIONS[current]:
+        edits = {k for k in ("title", "description", "target_date", "owner_id") if k in changes}
+        # A milestone can always be cancelled, also without its package. Anything else is new work
+        new_work = changes != {"state": "cancelled"}
+        if new_work:
+            lifecycle.require_started(db, "milestones")
+        refusal = lifecycle.decide(
+            db,
+            tx,
+            "milestones",
+            str(row["project_id"]),
+            {"operation": "change", "current": current, "wanted": wanted, "edits": bool(edits)},
+            change_choices(current, wanted, edits=bool(edits)),
+            new_work=new_work,
+        )
+        if refusal == "transition":
             raise ApiError(
                 "validation_error",
                 f"A {current} milestone cannot become {wanted}",
                 {"field": "state", "reason": "transition"},
             )
-        edits = {k for k in ("title", "description", "target_date", "owner_id") if k in changes}
-        if current in _CLOSED and not reopening and edits:
+        if refusal is not None:
             raise ApiError("milestone_closed", "This milestone is closed: reopen it to edit it")
         if "owner_id" in changes:
             _require_owner(tx, changes["owner_id"])
@@ -424,11 +449,11 @@ def move_milestone(
             (row["project_id"], row["id"]),
         )
         ids = [str(r["id"]) for r in others]
+        if after_id is not None and after_id not in ids:
+            raise ApiError("bad_anchor", "afterId is not another milestone of this project")
         if after_id is None:
             position = float(others[0]["position"]) - POSITION_GAP if others else POSITION_GAP
         else:
-            if after_id not in ids:
-                raise ApiError("bad_anchor", "afterId is not another milestone of this project")
             at = ids.index(after_id)
             anchor = float(others[at]["position"])
             if at + 1 == len(others):

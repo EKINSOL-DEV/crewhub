@@ -24,8 +24,8 @@ class Contributor(Protocol):
 
 
 def timer_jobs(ctx: Contributor) -> tuple[Job, ...]:
-    """The `ctx.every` timers as jobs, for the start-list comparison only (the handler is the
-    plugin's own function and is never called through the registry). The ONE place a timer is
+    """The `ctx.every` timers as jobs, for the inventory only (the handler is the plugin's own
+    function and is never called through the registry). The ONE place a timer is
     named: `every 60s`, then `every 60s #2`."""
     seen: dict[int, int] = {}
     out: list[Job] = []

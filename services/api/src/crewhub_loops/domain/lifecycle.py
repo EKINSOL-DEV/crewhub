@@ -1,0 +1,183 @@
+"""CL-862: who decides the steps of Deploy, Releases and Milestones, and whether new work can start.
+
+Each of the three has one setting, `CHL_<FEATURE>_DECIDER`, read ONCE at the start:
+- `core` (the default): the rules in the feature's own module; its built-in package is not asked;
+- `compare`: core decides, the package is asked the same question and a difference is logged;
+- `plugin`: the package decides. Core still owns the clock, the rights, the revisions, the limits
+  and every write, and it refuses an answer that the facts do not support.
+
+With `plugin` and a package that is missing, removed or did not start, NEW work of that feature
+alone is refused with a 503. Work under way, the ways back (cancel, withdraw, detach, delete),
+clearing up (archive, order, the text of what is published) and history go on, with core's own
+rules. With `core` and `compare` nothing is refused."""
+
+import logging
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Literal, get_args
+from weakref import WeakKeyDictionary
+
+from crewhub_loops.api.errors import ApiError
+from crewhub_loops.db.connection import Database
+from crewhub_loops.domain.common import Reader
+
+log = logging.getLogger(__name__)
+
+Feature = Literal["deploy", "releases", "milestones"]
+_NAMES: dict[Feature, str] = {
+    "deploy": "Deploy",
+    "releases": "Releases",
+    "milestones": "Milestones",
+}
+FEATURES: tuple[Feature, ...] = get_args(Feature)
+
+
+@dataclass(frozen=True)
+class Choices:
+    """What the facts support: every refusal that is true, core's own first, and the one step that
+    is right when there is none."""
+
+    action: str
+    refusals: tuple[str, ...] = ()
+
+
+class AnswerError(Exception):
+    """No answer, or one the facts do not support. It carries a fixed word, no text of a package."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+# (reader, project id, facts) -> (action, refusal), exactly one of them
+Ask = Callable[[Reader, str, Mapping[str, object]], tuple[str | None, str | None]]
+
+
+class Decider:
+    """One built-in package as the judge. `ask` None: it is not there."""
+
+    def __init__(self, feature: Feature, ask: Ask | None, *, decides: bool) -> None:
+        self.feature = feature
+        self._ask = ask
+        self.decides = decides
+        self.asked = self.differed = 0
+
+    @property
+    def missing(self) -> bool:
+        return self.decides and self._ask is None
+
+    def judge(
+        self, reader: Reader, project_id: str, facts: Mapping[str, object], own: Choices
+    ) -> str | None:
+        """The package's refusal, or None: go on with `own.action`. It may name any refusal that is
+        true, and may go on only when there is none."""
+        if self._ask is None:
+            raise AnswerError("unavailable")
+        action, refusal = self._ask(reader, project_id, facts)
+        if refusal is None:
+            supported = action == own.action and not own.refusals
+        else:
+            supported = action is None and refusal in own.refusals
+        if not supported:
+            raise AnswerError("not_supported")
+        return refusal
+
+    def compare(
+        self, reader: Reader, project_id: str, facts: Mapping[str, object], own: Choices
+    ) -> None:
+        """Never raises: core has already decided."""
+        self.asked += 1
+        try:
+            same = self.judge(reader, project_id, facts, own) == next(iter(own.refusals), None)
+        except Exception:  # noqa: BLE001 - no answer is a difference, never an agreement
+            same = False
+        if not same:
+            self.differed += 1
+            log.warning(
+                "%s: the package differs from core (%d of %d)",
+                self.feature,
+                self.differed,
+                self.asked,
+            )
+
+
+_deciders: WeakKeyDictionary[Database, dict[Feature, Decider]] = WeakKeyDictionary()
+
+
+def use(db: Database, deciders: Mapping[Feature, Decider]) -> None:
+    """The loader's, once at every start. Kept by database, not passed along: every argument of a
+    delegated write is part of what a person confirms."""
+    _deciders[db] = dict(deciders)
+
+
+def require_started(db: Database, feature: Feature) -> None:
+    """`require_new` for a function that has the database and not the services."""
+    decider = _deciders.get(db, {}).get(feature)
+    require_available(feature, decider is not None and decider.missing)
+
+
+def decide(
+    db: Database,
+    reader: Reader,
+    feature: Feature,
+    project_id: str,
+    facts: Mapping[str, object],
+    own: Choices,
+    *,
+    new_work: bool,
+) -> str | None:
+    """The refusal to raise, or None: go on with `own.action`. Call it after every check of rights,
+    revision and state that is not in `facts`. Without a usable answer, new work is refused and
+    anything else goes on with core's own rules: a package never blocks a way back."""
+    decider = _deciders.get(db, {}).get(feature)
+    first = next(iter(own.refusals), None)
+    if decider is None:
+        return first
+    if not decider.decides:
+        decider.compare(reader, project_id, facts, own)
+        return first
+    try:
+        return decider.judge(reader, project_id, facts, own)
+    except AnswerError as exc:
+        log.error("%s: no usable answer of the package (%s)", feature, exc.reason)
+    except Exception as exc:  # noqa: BLE001 - whatever is wrong, a way back stays open
+        log.error("%s: no usable answer of the package (%s)", feature, type(exc).__name__)
+    if new_work:
+        raise ApiError(
+            "unavailable",
+            f"{_NAMES[feature]} gave no usable answer, so nothing was changed. Try again later.",
+            {"feature": feature},
+            status=503,
+        )
+    return first
+
+
+def unavailable(services: Mapping[str, object], feature: Feature) -> bool:
+    """Whether new work of this feature is refused: its package decides and is not there."""
+    registry = services.get("plugins")
+    if feature not in getattr(registry, "deciding_lifecycles", ()):
+        return False
+    if feature in getattr(registry, "missing_lifecycles", ()):
+        return True
+    return any(s.id == feature and s.state != "ok" for s in getattr(registry, "builtins", ()))
+
+
+def unavailable_features(services: Mapping[str, object]) -> frozenset[str]:
+    """The lifecycle features that refuse new work now."""
+    return frozenset(feature for feature in FEATURES if unavailable(services, feature))
+
+
+def require_available(feature: Feature, blocked: bool) -> None:
+    if blocked:
+        raise ApiError(
+            "unavailable",
+            f"{_NAMES[feature]} could not start on this server, so new work is paused."
+            " History stays readable and clearing up still works."
+            " Ask the person who runs this server.",
+            {"feature": feature},
+            status=503,
+        )
+
+
+def require_new(services: Mapping[str, object], feature: Feature) -> None:
+    require_available(feature, unavailable(services, feature))

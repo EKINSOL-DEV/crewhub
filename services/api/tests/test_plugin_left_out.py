@@ -20,12 +20,12 @@ from crewhub_loops.api.stream import EventFilter, fetch_events
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import feature_catalogue
+from crewhub_loops.domain import automation_decider, feature_catalogue
 from crewhub_loops.domain.notifications import update_prefs
 from crewhub_loops.hooks.nudge_views import DECISION_HOOKS
 from crewhub_loops.hooks.spec import Kind
 from crewhub_loops.hooks.specs import SPECS
-from crewhub_loops.plugins import fit, loader, loader_state
+from crewhub_loops.plugins import bundled, fit, loader, loader_state
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.hook_load import HOOKS_SERVICE_KEY
 from crewhub_loops.plugins.loader import PluginRegistry, setup_plugins
@@ -124,7 +124,9 @@ def test_the_server_starts_without_a_plugin_that_no_longer_fits(
     assert registry.list() == [] and registry.timers == []
     assert [(p.id, p.reason) for p in registry.left_out] == [(plugin_id, reason)]
     # the exact line: a release check counts it
-    assert [r.getMessage() for r in caplog.records] == [f"plugin {plugin_id}: left out ({reason})"]
+    counted, *more = [r.getMessage() for r in caplog.records]
+    assert counted == f"plugin {plugin_id}: left out ({reason})"
+    assert len(more) == (plugin_id in fit.NOT_OURS_IS_LEFT_OUT)  # which folder, what does not run
     # it did not migrate, and what was kept is still there
     assert db.query("SELECT name FROM sqlite_master WHERE name GLOB 'p_*_notes'") == []
     assert [r[0] for r in db.query("SELECT plugin_id FROM plugin_schema")] == ["notes"]
@@ -222,6 +224,7 @@ def test_a_plugin_that_needs_a_left_out_one_is_left_out_with_the_chain() -> None
             manifest_of("hello", "deploy"),  # one of ours keeps running
         ],
         {},
+        foreign={"deploy"},
     )
     assert [(p.id, p.reason, p.chain) for p in out] == [
         ("aaa", "requires_left_out", ("middle", "deploy")),
@@ -245,7 +248,7 @@ def test_a_plugin_of_ours_that_does_not_fit_stops_the_start(tmp_path: Path, db: 
     assert db.query("SELECT 1 FROM events WHERE type = 'plugin.left_out'") == []
 
 
-@pytest.mark.parametrize("name", ["automations", "scheduled-tasks"])
+@pytest.mark.parametrize("name", sorted(fit.NOT_OURS_IS_LEFT_OUT))
 def test_a_folder_with_one_of_our_names_that_is_not_ours_is_left_out(
     tmp_path: Path, db: Database, name: str
 ) -> None:
@@ -254,10 +257,40 @@ def test_a_folder_with_one_of_our_names_that_is_not_ours_is_left_out(
     registry = load(tmp_path, db)
     assert [(p.id, p.reason) for p in registry.left_out] == [(name, "reserved_id")]
     assert not registry.installed and not registry.builtins
+    rows = feature_catalogue.project_catalogue(db, registry, "no-project")
+    (row,) = [e for e in rows if e.kind == "switch" and e.id == name]
+    assert row.left_out == "reserved_id"  # and a person sees it beside the switch
     assert db.query("SELECT 1 FROM plugin_schema") == []
     too_new = fit.Misfit("hook_version", PluginError("too new", reason="hook_version", plugin=name))
     with pytest.raises(PluginError, match="too new"):
         fit.left_out([manifest_of(name)], {name: too_new}, genuine={name})
+
+
+def test_a_left_out_automations_folder_lets_the_server_start_when_the_plugin_decides(
+    tmp_path: Path, db: Database
+) -> None:
+    add(tmp_path, "automations")
+    state = state_for(tmp_path, db)
+    state.settings.automations_plugin = "on"
+    registry = setup_plugins(FastAPI(docs_url=None, redoc_url=None, openapi_url=None), state)
+    assert [p.id for p in registry.left_out] == ["automations"]
+    assert automation_decider.paused(db)  # the events wait, core does not take over
+    automation_decider.use(db, None)
+
+
+def test_an_automations_plugin_removed_on_purpose_lets_the_server_start_and_an_absent_one_does_not(
+    tmp_path: Path, db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = state_for(tmp_path, db)
+    state.settings.automations_plugin = "on"
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    with pytest.raises(PluginError, match="not in this program"):
+        setup_plugins(app, state)
+    record = bundled.Removal("automations", "owner", "2026-01-01T00:00:00Z", "not wanted", 1)
+    monkeypatch.setattr(bundled, "read_removals", lambda db: {"automations": record})
+    setup_plugins(app, state)
+    assert automation_decider.paused(db)  # the events wait, core does not take over
+    automation_decider.use(db, None)
 
 
 def test_our_own_plugins_are_the_folders_this_repository_ships() -> None:
@@ -392,11 +425,7 @@ def test_a_folder_in_our_name_is_told_with_what_does_not_run(
     if needed:
         setattr(state.settings, setting, value)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-    if stops == "the server does not start" and needed:
-        with pytest.raises(PluginError, match="not in this program"):
-            setup_plugins(app, state)
-    else:
-        setup_plugins(app, state)
+    setup_plugins(app, state)
     (said,) = [r.getMessage() for r in caplog.records if str(tmp_path / name) in r.getMessage()]
     if not ours and name in loader._OPTIONAL_ELSEWHERE:
         needed = False

@@ -1,0 +1,161 @@
+"""CL-862: what the tests of the built-in lifecycle packages share: the real package behind a real dispatcher, a
+start in which one package fails or is missing. In memory."""
+
+import importlib.util
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+
+from crewhub_loops.api.bus import Bus
+from crewhub_loops.api.errors import ApiError
+from crewhub_loops.api.state import AppState
+from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import feature_catalogue, lifecycle
+from crewhub_loops.domain.feature_states import FeatureStateStore
+from crewhub_loops.hooks import Dispatcher
+from crewhub_loops.plugins import bundled, hook_load, lifecycle_setup, loader
+from test_decision_owner import OWNERS, Unit, marked, module_calling, prepare_with
+from test_hooks_loading import bare
+
+HOOKS = {owner: hook for hook, owner in OWNERS.items() if owner in bundled.LIFECYCLES}
+
+
+DISPATCHERS: dict[str, Dispatcher] = {}
+
+
+def dispatcher_of(feature: str) -> Dispatcher:
+    """The package that ships, through the loader's own steps; read once per test process."""
+    if feature in DISPATCHERS:
+        return DISPATCHERS[feature]
+    folder = bundled.program_plugins_dir() / feature
+    manifest = loader.read_manifest(folder)
+    assert bundled.is_bundled(folder, manifest)
+
+    def load(manifest: Any, folder: Path) -> Any:
+        name = f"_checked_{manifest.id}"
+        source = loader._SourceOnly(name, str(folder / "plugin.py"))
+        entry = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, source))  # type: ignore[arg-type]
+        source.exec_module(entry)
+        return entry
+
+    prepared = hook_load.prepare(
+        manifests=[manifest],
+        sdk2=[(folder, manifest)],
+        make_context=bare,
+        load_module=load,
+        isolated={feature},
+        decisions_open=True,
+    )
+    made = DISPATCHERS[feature] = Dispatcher(prepared.registry)
+    made.enablement_graph = prepared.graph
+    return made
+
+
+def asker(feature: str) -> Callable[[object], object]:
+    """Ask the package that ships, without a database."""
+
+    def ask(facts: object) -> object:
+        with dispatcher_of(feature).session(Unit({"p": {feature}})) as session:
+            answer = session.run_targeted(HOOKS[feature], feature, project_id="p", facts=facts)
+        assert answer.status == "ok"
+        return answer.value
+
+    return ask
+
+
+def decide_with(db: Database, feature: str, mode: str = "plugin", ask: Any = None) -> Any:
+    """This server lets the package judge (or `ask`, a made-up answer). Returns the judge."""
+    if ask is not None:
+        judge = lifecycle.Decider(feature, ask, decides=mode == "plugin")  # type: ignore[arg-type]
+        lifecycle.use(db, {feature: judge})  # type: ignore[dict-item]
+        return judge
+    settings = SimpleNamespace(
+        **{f"{f}_decider": mode if f == feature else "core" for f in bundled.LIFECYCLES}
+    )
+    lifecycle_setup.install(db, dispatcher_of(feature), FeatureStateStore(), settings, ())  # type: ignore[arg-type]
+    return lifecycle._deciders[db][feature]  # type: ignore[index]
+
+
+def failed(feature: str) -> dict[str, object]:
+    """The services of a server on which this one package failed in its own `register`."""
+
+    def register(ctx: Any) -> None:
+        ctx.hooks.register(marked(HOOKS[feature]))
+        raise RuntimeError("unpublished")
+
+    prepared = prepare_with(feature, {feature}, module=module_calling(register))
+    assert prepared.unavailable == {feature: "register_failed"}
+    assert HOOKS[feature] not in prepared.registry.table.impls
+    states = bundled.builtin_states({feature}, {}, prepared.unavailable)
+    return {
+        "plugins": loader.PluginRegistry(builtins=states, deciding_lifecycles=frozenset({feature}))
+    }
+
+
+def check_failure_is_local(feature: str) -> None:
+    services = failed(feature)
+    for other in bundled.LIFECYCLES - {feature}:
+        lifecycle.require_new(services, other)  # type: ignore[arg-type]
+    lifecycle.require_new({"plugins": loader.PluginRegistry()}, feature)  # type: ignore[arg-type]
+    with pytest.raises(ApiError) as refused:
+        lifecycle.require_new(services, feature)  # type: ignore[arg-type]
+    assert (refused.value.status, refused.value.detail) == (503, {"feature": feature})
+    assert "History" in refused.value.message and "unpublished" not in refused.value.message
+
+
+def start_without(
+    feature: str, db: Database, monkeypatch: pytest.MonkeyPatch
+) -> tuple[loader.PluginRegistry, list[Any]]:
+    """The real start on the program's own folder from which one lifecycle package is gone."""
+    shipped = bundled.program_plugins_dir()
+    assert not bundled.missing_lifecycles(shipped / "override", set())  # an operator's own folder
+    packages = (bundled.LIFECYCLES - {feature}) | {"release-report"}
+    iterdir = Path.iterdir
+    monkeypatch.setattr(
+        Path,
+        "iterdir",
+        lambda p: iter(p / name for name in packages) if p == shipped else iterdir(p),
+    )
+    monkeypatch.setattr(sys, "meta_path", sys.meta_path.copy())
+    monkeypatch.setattr(loader, "_FINDER", loader._PackageSourceOnly())
+    monkeypatch.setattr(loader, "_load_module", lambda *_: module_calling(lambda ctx: None))
+    store = SimpleNamespace(reader_for=lambda *_: lambda _: pytest.fail("a secret was read"))
+    monkeypatch.setattr(loader, "SecretStore", lambda *_: store)
+    settings = SimpleNamespace(
+        plugins_dir=shipped,
+        plugin_secrets_key_file=None,
+        automations_plugin="off",
+        **{f"{f}_decider": "plugin" if f == feature else "core" for f in bundled.LIFECYCLES},
+    )
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    registry = loader.setup_plugins(app, AppState(settings, db, Bus()))  # type: ignore[arg-type]
+    assert registry.missing_lifecycles == {feature}
+    assert {row.id for row in registry.builtins} == packages
+    assert lifecycle.unavailable({"plugins": registry}, feature)  # type: ignore[arg-type]
+    return registry, feature_catalogue.project_catalogue(db, registry, "pr_1")
+
+
+def watch_answers(state: AppState, feature: str, monkeypatch: pytest.MonkeyPatch) -> list[object]:
+    """What the package of this started server answers from now on."""
+    judge = lifecycle._deciders[state.db][feature]  # type: ignore[index]
+    ask, seen = judge._ask, []
+
+    def asked(reader: Any, project_id: str, facts: Any) -> Any:
+        seen.append(answer := ask(reader, project_id, facts))  # type: ignore[misc]
+        return answer
+
+    assert judge.decides and ask is not None
+    monkeypatch.setattr(judge, "_ask", asked)
+    return seen
+
+
+def package_gone(state: AppState, feature: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same server as after a start without this package (that start: `start_without`)."""
+    monkeypatch.setattr(state.services["plugins"], "missing_lifecycles", frozenset({feature}))
+    judge = lifecycle.Decider(feature, None, decides=True)  # type: ignore[arg-type]
+    monkeypatch.setitem(lifecycle._deciders[state.db], feature, judge)  # type: ignore[arg-type]

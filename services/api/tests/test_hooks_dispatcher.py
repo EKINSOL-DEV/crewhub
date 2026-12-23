@@ -245,7 +245,6 @@ def test_the_rank_comes_from_the_caller_and_routes_are_plain_data() -> None:
         ]
     )
     installed = registry.describe_installed()
-    assert installed["declared"] == []
     assert installed["routes"] == [
         {"feature": "b", "method": method, "path": "/x"} for method in ("GET", "GET", "POST")
     ]
@@ -667,6 +666,9 @@ SHADOW_SETUP = "services/api/src/crewhub_loops/watchdog/shadow_setup.py"
 # the exact imports of each of these files.
 BUNDLED_BUILT_IN_FILES = {
     "plugins/automations/plugin.py",
+    "plugins/milestones/plugin.py",
+    "plugins/releases/plugin.py",
+    "plugins/deploy/plugin.py",
     "plugins/release-report/plugin.py",
     "plugins/scheduled-tasks/plugin.py",
     "plugins/watchdog-nudge/plugin.py",
@@ -835,6 +837,7 @@ def test_only_the_plugin_loaders_helpers_import_the_hooks_package() -> None:
         SHADOW_SETUP,
         projector,
         f"{SERVER_PLUGINS}/automation_host.py",
+        f"{SERVER_PLUGINS}/lifecycle_setup.py",
         "services/api/src/crewhub_loops/watchdog/scheduled_setup.py",
     }
     # `hook_load.py` is imported by `loader.py` alone
@@ -842,6 +845,7 @@ def test_only_the_plugin_loaders_helpers_import_the_hooks_package() -> None:
     # the dispatcher sits in `state.services`: only the helpers name the key, by any object
     assert keyed <= LOADER_HELPERS | {
         SHADOW_SETUP,
+        f"{SERVER_PLUGINS}/lifecycle_setup.py",
         "services/api/src/crewhub_loops/watchdog/scheduled_setup.py",
     }
     # and nothing in the three files opens a session or calls a hook: no request path dispatches

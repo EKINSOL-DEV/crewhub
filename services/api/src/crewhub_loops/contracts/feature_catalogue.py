@@ -8,7 +8,7 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, StrictBool, StrictInt, model_validator
 
 from crewhub_loops.contracts.common import Request, Response
-from crewhub_loops.contracts.plugins import Channel, SemVer
+from crewhub_loops.contracts.plugins import Channel, LeftOutReason, SemVer
 
 CatalogueSystem = Literal["features", "plugins", "automations", "scheduledTasks"]
 CatalogueScope = Literal["installation", "project"]
@@ -19,7 +19,7 @@ CatalogueKind = Literal["switch", "setting", "fact"]
 # why a switch that is ON does not work now (CL-849; CL-844 analysis 2.5). The saved decision stays;
 # only an existing condition that really stops the feature is a reason. One reason per entry, in
 # this order of precedence: the project is archived, the installation stops it (the brake, the
-# dispatch gate, the watchdog mode), it is incompatible,
+# dispatch gate, the watchdog mode), it is incompatible, its own package is unavailable,
 # a dependency is unavailable, a dependency is not effectively on.
 CatalogueReason = Literal[
     "project_archived",
@@ -28,6 +28,7 @@ CatalogueReason = Literal[
     "watchdog_off",  # the watchdog is off: its scheduling threads do not start, so no task runs
     "watchdog_not_nudging",  # the watchdog mode is `observe` or `off`: nothing is sent
     "incompatible",
+    "package_unavailable",  # its own package is missing or did not start: no new work
     "dependency_unavailable",  # a dependency is missing or at a version that is not accepted
     "dependency_off",  # a dependency is off, or is itself on but not working
 ]
@@ -84,6 +85,9 @@ class CatalogueEntryOut(Response):
     can_change: bool | None = None
     reason: CatalogueReason | None = None
     blocked_by: list[str] = []  # the feature IDs behind a dependency reason; empty otherwise
+    # a built-in's switch, on or off: the folder with its name is not crewhub's own package, so it
+    # was left out and nothing of it runs. `reason` says whether the feature itself still works.
+    left_out: LeftOutReason | None = None
 
     @model_validator(mode="after")
     def _kind_decides_the_shape(self) -> Self:

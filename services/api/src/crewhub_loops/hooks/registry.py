@@ -282,7 +282,7 @@ class Registry:
     def describe_installed(self) -> dict[str, Any]:
         """What THIS installation registered, as plain, sorted data (for the observation and for
         operations; it changes with every plugin installed). `routes` is the inventory of what
-        every plugin mounts. The former declarations list stays empty for older readers."""
+        every plugin mounts."""
         return {
             "impls": [
                 {
@@ -298,7 +298,6 @@ class Registry:
                 for impls in self._table.impls.values()
                 for i in impls
             ],
-            "declared": [],
             "routes": [
                 {"feature": fid, "method": r.method, "path": r.path}
                 for fid, r in self._table.routes

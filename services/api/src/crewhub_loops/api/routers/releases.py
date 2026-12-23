@@ -170,7 +170,11 @@ def request_publish(
 ) -> ReleaseResponse:
     """A person asks the requested lead to publish. Repeating it changes nothing."""
     row = actions.request_publish(
-        state.db, state.bus, release_id, actor_id=principal.id, revision=body.revision
+        state.db,
+        state.bus,
+        release_id,
+        actor_id=principal.id,
+        revision=body.revision,
     )
     return ReleaseResponse(release=release_out(state.db, row))
 

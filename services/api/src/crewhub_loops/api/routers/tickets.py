@@ -47,10 +47,10 @@ from crewhub_loops.contracts.tickets import (
 from crewhub_loops.domain import board as board_service
 from crewhub_loops.domain import checklists as checklist_service
 from crewhub_loops.domain import history as history_service
+from crewhub_loops.domain import lifecycle, scheduled_tasks, table_sort, typed_text, waits
 from crewhub_loops.domain import park as park_service
 from crewhub_loops.domain import progress as progress_service
 from crewhub_loops.domain import ready_for_deploy as ready_service
-from crewhub_loops.domain import scheduled_tasks, table_sort, typed_text, waits
 from crewhub_loops.domain import tickets as ticket_service
 from crewhub_loops.domain.board import KEEP_WAIT
 from crewhub_loops.domain.links import add_link_tx
@@ -239,6 +239,7 @@ def create_ticket(
         assignee_id=body.assignee_id,
         waiting_on_id=body.waiting_on_id,
         label_ids=body.labels,
+        deploy_unavailable=lifecycle.unavailable(state.services, "deploy"),
         extra=add_links_and_attachments,
         milestone_id=body.milestone_id,
         held=body.held,
@@ -363,6 +364,7 @@ def patch_ticket(
         actor_id=principal.id,
         version=body.version,
         changes=changes,
+        deploy_unavailable=lifecycle.unavailable(state.services, "deploy"),
         extra=extra,
         check_typed=typed_text.check_typed(typed),
     )
@@ -420,7 +422,13 @@ def ready_for_deploy(
     """CL-128: mark or unmark an In progress ticket for the next deploy (a person, or the project's
     lead)."""
     row = ready_service.set_ready(
-        state.db, state.bus, ref, actor_id=principal.id, version=body.version, ready=body.ready
+        state.db,
+        state.bus,
+        ref,
+        actor_id=principal.id,
+        version=body.version,
+        ready=body.ready,
+        deploy_unavailable=lifecycle.unavailable(state.services, "deploy"),
     )
     return TicketResponse(ticket=ticket_detail(state.db, row))
 

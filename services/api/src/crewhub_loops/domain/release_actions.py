@@ -12,14 +12,14 @@ only go into events; notes never do.
 """
 
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import urlsplit
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, revision_conflict
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import body_revisions, report_input, ticket_kind
+from crewhub_loops.domain import body_revisions, lifecycle, report_input, ticket_kind
 from crewhub_loops.domain.archive import archive_ticket_tx, new_batch_id
 from crewhub_loops.domain.common import (
     Reader,
@@ -85,6 +85,13 @@ def _cas(release: sqlite3.Row, revision: int) -> None:
 
 def _request_open(release: sqlite3.Row) -> bool:
     return release["publish_requested_at"] is not None and release["published_at"] is None
+
+
+def _require_package(db: Database, release: sqlite3.Row) -> None:
+    """A draft that nobody asked to publish is new work, and new work waits for the package of
+    Releases. What was asked goes on, and so does the care of a release that is published."""
+    if release["state"] == "draft" and not _request_open(release):
+        lifecycle.require_started(db, "releases")
 
 
 def _made_a_delivery(tx: Tx, carrier_id: str) -> bool:
@@ -278,6 +285,9 @@ def patch_release(
             raise ApiError("forbidden", "Only an admin can reassign the lead")
         if (ticket_ids is not None or lead_id is not None) and release["state"] != "draft":
             raise ApiError("release_published", "The release is already published")
+        _require_package(db, release)
+        if ticket_ids is not None or lead_id is not None:
+            lifecycle.require_started(db, "releases")
         _cas(release, revision)
 
         sets: dict[str, object] = {}
@@ -368,8 +378,84 @@ def patch_release(
 # -- publish request ------------------------------------------------------------------------------
 
 
+def release_facts(
+    tx: Tx, release: sqlite3.Row, operation: str, *, admin_force: bool = False
+) -> dict[str, object]:
+    """What decides one step of a release (`ReleaseFacts`): yes or no, never notes, a version, a
+    name or a repository."""
+    lead = load_party(tx, str(release["requested_lead_id"]))
+    return {
+        "operation": operation,
+        "published": release["state"] == "published",
+        "open_request": _request_open(release),
+        # a smoke release wakes no lane
+        "silent": not _made_a_delivery(tx, str(release["ticket_id"])),
+        "can_deliver": lead is not None and lead.receives_deliveries,
+        "admin_force": admin_force,
+        "has_notes": bool(str(release["notes_text"]).strip()),
+        "has_members": bool(release_members(tx, str(release["id"]))),
+        "version_required": release["repo_release_scheme"] is not None,
+        "has_version": release["version"] is not None,
+    }
+
+
+def release_choices(facts: Mapping[str, Any]) -> lifecycle.Choices:
+    """Core's own rules for one step, the first refusal first."""
+    if facts["published"]:
+        if facts["operation"] == "publish":
+            return lifecycle.Choices("unchanged")
+        return lifecycle.Choices("", ("release_published",))
+    if facts["operation"] == "withdraw":
+        return lifecycle.Choices("withdraw" if facts["open_request"] else "unchanged")
+    if facts["operation"] == "request":
+        if facts["open_request"]:
+            return lifecycle.Choices("unchanged")
+        if facts["silent"]:
+            return lifecycle.Choices("request_silently")
+        return lifecycle.Choices("request", () if facts["can_deliver"] else ("no_release_lead",))
+    refusals = []
+    if not (facts["open_request"] or facts["admin_force"]):
+        refusals.append("publish_not_requested")
+    if not facts["has_notes"]:
+        refusals.append("notes_required")
+    if not facts["has_members"]:
+        refusals.append("nothing_to_release")
+    if facts["version_required"] and not facts["has_version"]:
+        refusals.append("version_required")
+    return lifecycle.Choices("publish", tuple(refusals))
+
+
+_REFUSED = {
+    "release_published": "The release is already published",
+    "no_release_lead": "The release has no lead agent to publish it",
+    "publish_not_requested": "No person has asked for this publish",
+    "notes_required": "Write the release notes first",
+    "nothing_to_release": "The release has no tickets",
+    "version_required": "This project needs a version to publish",
+}
+
+
+def _decide(
+    db: Database, tx: Tx, release: sqlite3.Row, facts: dict[str, object], *, new_work: bool
+) -> str:
+    """The step to take, or its refusal. Asked after the rights, the revision and every answer that
+    changes nothing; those are core's."""
+    own = release_choices(facts)
+    refusal = lifecycle.decide(
+        db, tx, "releases", str(release["project_id"]), facts, own, new_work=new_work
+    )
+    if refusal is not None:
+        raise ApiError(refusal, _REFUSED[refusal])
+    return own.action
+
+
 def request_publish(
-    db: Database, bus: Bus | None, release_id: str, *, actor_id: str, revision: int
+    db: Database,
+    bus: Bus | None,
+    release_id: str,
+    *,
+    actor_id: str,
+    revision: int,
 ) -> sqlite3.Row:
     """A person asks the requested lead to publish: one `release` delivery (event code
     `publish_requested`). Already open: nothing changes. 409 `release_published` once published;
@@ -381,12 +467,11 @@ def request_publish(
             raise ApiError("release_published", "The release is already published")
         if _request_open(release):
             return release
+        lifecycle.require_started(db, "releases")
         _cas(release, revision)
         carrier_id = str(release["ticket_id"])
         lead = load_party(tx, str(release["requested_lead_id"]))
-        silent = not _made_a_delivery(tx, carrier_id)  # a smoke release wakes no lane
-        if not silent and (lead is None or not lead.receives_deliveries):
-            raise ApiError("no_release_lead", "The release has no lead agent to publish it")
+        action = _decide(db, tx, release, release_facts(tx, release, "request"), new_work=True)
         new_revision = int(release["revision"]) + 1
         _bump(
             tx,
@@ -397,7 +482,7 @@ def request_publish(
         seq = _emit_updated(
             tx, release, actor_id, new_revision, ["publishRequest"], code="publish_requested"
         )
-        if not silent:
+        if action == "request":
             _deliver(tx, seq, carrier_id, route_release(actor=actor, lead=lead))
         return get_release(tx, release_id)
 
@@ -414,6 +499,7 @@ def withdraw_publish_request(
         if not _request_open(release):
             return release
         _cas(release, revision)
+        _decide(db, tx, release, release_facts(tx, release, "withdraw"), new_work=False)
         withdraw_publish_request_tx(tx, release, actor_id)
         return get_release(tx, release_id)
 
@@ -545,15 +631,13 @@ def publish_release(
             return release
         if party.kind != "user" and not _request_open(release):
             raise ApiError("publish_not_requested", "No person has asked for this publish")
+        _require_package(db, release)
         _cas(release, revision)
         project = tx.query_one("SELECT * FROM projects WHERE id = ?", (release["project_id"],))
         assert project is not None
-        if not str(release["notes_text"]).strip():
-            raise ApiError("notes_required", "Write the release notes first")
-        if not release_members(tx, release_id):
-            raise ApiError("nothing_to_release", "The release has no tickets")
-        if release["repo_release_scheme"] is not None and release["version"] is None:
-            raise ApiError("version_required", "This project needs a version to publish")
+        facts = release_facts(tx, release, "publish", admin_force=party.kind == "user")
+        # what a person asked for is work under way; a forced publication is new
+        _decide(db, tx, release, facts, new_work=not _request_open(release))
         now = now_iso()
         new_revision = int(release["revision"]) + 1
         sets: dict[str, object] = {
@@ -665,6 +749,7 @@ def record_tag(
             if (release["github_tag_url"], release["tag_sha"]) == (url, sha):
                 return release
             raise ApiError("conflict", "This release is already tagged with other values")
+        _require_package(db, release)
         _cas(release, revision)
         new_revision = int(release["revision"]) + 1
         now = now_iso()
@@ -735,6 +820,7 @@ def record_app_note(
             raise ApiError("bad_app_note", "This project keeps no app note of its own")
         if (release["app_note_url"], release["app_note_skipped"]) == (good_url, reason):
             return release
+        _require_package(db, release)
         _cas(release, revision)
         new_revision = int(release["revision"]) + 1
         _bump(

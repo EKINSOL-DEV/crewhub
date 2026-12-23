@@ -29,6 +29,7 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.common import STATUSES, PrincipalRef
 from crewhub_loops.contracts.milestones import HandoffOut, HandoffTicket
 from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import lifecycle
 from crewhub_loops.domain.board import move_ticket_in_tx
 from crewhub_loops.domain.common import (
     Reader,
@@ -106,21 +107,28 @@ def resolve_recipient(reader: Reader, milestone: sqlite3.Row, recipient_id: str 
     return chosen
 
 
-def exclusion(ticket: sqlite3.Row, recipient_id: str) -> str | None:
-    """Why a ticket of the milestone is not handed off, or `None` when it is eligible: attached,
-    unarchived, in Backlog, nobody's or the recipient's, waiting on nobody and not a release's
-    carrier (held or not). A ticket that started is never taken back."""
+def exclusions(ticket: sqlite3.Row, recipient_id: str) -> tuple[str, ...]:
+    """Why a ticket of the milestone is not handed off: every reason that is true, core's own first.
+    None of them: it is eligible, so attached, unarchived, in Backlog, nobody's or the recipient's,
+    waiting on nobody and not a release's carrier (held or not). A ticket that started is never
+    taken back."""
+    found: list[str] = []
     if ticket["archived_at"] is not None:
-        return "archived"
+        found.append("archived")
     if ticket["status"] != "backlog":
-        return str(ticket["status"])
+        found.append(str(ticket["status"]))
     if ticket["assignee_id"] is not None and ticket["assignee_id"] != recipient_id:
-        return "assigned_other"
+        found.append("assigned_other")
     if ticket["waiting_on_id"] is not None:
-        return "waiting"
+        found.append("waiting")
     if ticket["is_carrier"]:
-        return "carrier"
-    return None
+        found.append("carrier")
+    return tuple(found)
+
+
+def exclusion(ticket: sqlite3.Row, recipient_id: str) -> str | None:
+    """Core's own reason, or None: the ticket may go."""
+    return next(iter(exclusions(ticket, recipient_id)), None)
 
 
 def _require_open_for_handoff(reader: Reader, milestone: sqlite3.Row) -> None:
@@ -173,7 +181,11 @@ def request_hash(
 
 
 def _snapshot(
-    tx: Tx, milestone: sqlite3.Row, pairs: Sequence[tuple[str, int]], recipient_id: str
+    db: Database,
+    tx: Tx,
+    milestone: sqlite3.Row,
+    pairs: Sequence[tuple[str, int]],
+    recipient_id: str,
 ) -> list[sqlite3.Row]:
     """The tickets of `pairs` in the given order, every rule checked before anything is written:
     the milestone's project (400 `other_project`), and eligible at exactly the version the caller
@@ -202,7 +214,23 @@ def _snapshot(
         elif int(row["version"]) != version:
             reasons[ticket_id] = "changed"
         else:
-            reason = exclusion(row, recipient_id)
+            reason = lifecycle.decide(
+                db,
+                tx,
+                "milestones",
+                str(milestone["project_id"]),
+                {
+                    "operation": "handoff",
+                    "current": milestone["state"],
+                    "archived": row["archived_at"] is not None,
+                    "ticket_status": row["status"],
+                    "assigned_elsewhere": row["assignee_id"] not in (None, recipient_id),
+                    "waiting": row["waiting_on_id"] is not None,
+                    "carrier": bool(row["is_carrier"]),
+                },
+                lifecycle.Choices("handoff", exclusions(row, recipient_id)),
+                new_work=True,
+            )
             if reason is not None:
                 reasons[ticket_id] = reason
     if reasons:
@@ -354,7 +382,8 @@ def hand_off(
         ):  # O8a: nothing of it is handed off
             raise ApiError("tutorial_locked", "A tutorial project has no hand-offs")
         recipient = resolve_recipient(tx, milestone, recipient_id)
-        rows = _snapshot(tx, milestone, tickets, recipient)
+        lifecycle.require_started(db, "milestones")
+        rows = _snapshot(db, tx, milestone, tickets, recipient)
 
         handoff_id = new_id(PREFIXES["milestone_handoff"])
         now = now_iso()

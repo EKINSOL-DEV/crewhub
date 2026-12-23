@@ -200,6 +200,11 @@ class Settings(BaseSettings):
     # bundled plugin is asked after the commit. `on`: the bundled plugin, checked by core. Read ONCE
     # at start.
     automations_plugin: Literal["off", "compare", "on"] = "off"
+    # CL-862: who decides the steps of each of these three (`domain/lifecycle.py`), read ONCE at
+    # start. `compare` logs where the built-in package differs from core.
+    deploy_decider: Literal["core", "compare", "plugin"] = "core"
+    releases_decider: Literal["core", "compare", "plugin"] = "core"
+    milestones_decider: Literal["core", "compare", "plugin"] = "core"
     # W9: a restart whose last committed run is at most this old keeps the continuity (a deploy);
     # 0 = every restart clears it.
     watchdog_restart_grace_s: Annotated[int, Field(ge=0)] = 300

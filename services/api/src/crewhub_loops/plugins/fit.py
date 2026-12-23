@@ -27,9 +27,12 @@ SHIPPED_PLUGINS = frozenset(
     {
         "automations",
         "bitbucket",
+        "deploy",
         "git",
         "hello",
+        "milestones",
         "release-report",
+        "releases",
         "scheduled-tasks",
         "watchdog-nudge",
     }
@@ -78,7 +81,9 @@ class LeftOut:
 
 # A folder with one of these names that is not our genuine package (`plugins/bundled.py`) is left
 # out and the server starts, in any plugins folder. Our genuine package that does not fit stops it.
-NOT_OURS_IS_LEFT_OUT = frozenset({"automations", "scheduled-tasks"})
+NOT_OURS_IS_LEFT_OUT = frozenset(
+    {"automations", "deploy", "milestones", "releases", "scheduled-tasks"}
+)
 
 
 def refuse_reserved(ids: Iterable[str]) -> None:

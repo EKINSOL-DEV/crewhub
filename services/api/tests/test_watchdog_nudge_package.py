@@ -48,7 +48,20 @@ PACKAGE = ROOT / "plugins" / "watchdog-nudge"
 REPORT_PACKAGE = ROOT / "plugins" / "release-report"
 AUTOMATION_PACKAGE = ROOT / "plugins" / "automations"
 SCHEDULED_PACKAGE = ROOT / "plugins" / "scheduled-tasks"
-SHIPPED = ("automations", "release-report", "scheduled-tasks", "watchdog-nudge")
+SHIPPED = (
+    "automations",
+    "deploy",
+    "milestones",
+    "release-report",
+    "releases",
+    "scheduled-tasks",
+    "watchdog-nudge",
+)
+LIFECYCLES = {  # CL-862: the package, and the one decision it answers
+    "deploy": "plan_deploy",
+    "milestones": "plan_milestone",
+    "releases": "plan_release",
+}
 WATCHDOG_HOOKS = frozenset({"on_observation", "on_planned_scan", "delivery_check", "compose_nudge"})
 NOW = datetime(2026, 12, 19, 12, 0, tzinfo=UTC)
 LOGGER = "crewhub_loops.plugins.bundled"
@@ -142,6 +155,15 @@ def test_the_inventory_entries_are_the_hashes_of_the_complete_packages():
             "version": manifest["version"],
             "sdk": 2,
             "package_sha256": bundled.package_sha256(PACKAGE),
+        },
+        **{
+            feature: {
+                "id": feature,
+                "version": "0.1.0",
+                "sdk": 2,
+                "package_sha256": bundled.package_sha256(ROOT / "plugins" / feature),
+            }
+            for feature in LIFECYCLES
         },
     }, "the package changed: commit it, then run scripts/bundled_inventory.py --write"
 
@@ -324,10 +346,7 @@ def test_the_shipped_package_is_genuine_loads_says_ok_once_and_registers_nothing
         state = started(bundled.program_plugins_dir(), tmp_path)
     lines = [(r.name, r.levelname, r.getMessage()) for r in caplog.records if r.name == LOGGER]
     assert lines == [
-        (LOGGER, "INFO", "built-in plugin automations: ok (genuine)"),
-        (LOGGER, "INFO", "built-in plugin release-report: ok (genuine)"),
-        (LOGGER, "INFO", "built-in plugin scheduled-tasks: ok (genuine)"),
-        (LOGGER, "INFO", "built-in plugin watchdog-nudge: ok (genuine)"),
+        (LOGGER, "INFO", f"built-in plugin {feature}: ok (genuine)") for feature in SHIPPED
     ]
     registry = state.services["plugins"]
     assert [(b.id, b.state) for b in registry.builtins] == [(name, "ok") for name in SHIPPED]
@@ -344,6 +363,14 @@ def test_the_shipped_package_is_genuine_loads_says_ok_once_and_registers_nothing
     assert all(item.feature_id != "automations" for item in table.jobs)
     assert not [r for feature, r in table.routes if feature == "automations"]
     assert registry.installed["automations"].version_applied == 0
+    for feature, hook in LIFECYCLES.items():
+        (decision,) = table.impls[hook]
+        assert decision.feature_id == feature and decision.params == {"facts"}
+        assert not (decision.core or decision.wrapper)
+        assert feature not in table.capabilities
+        assert all(item.feature_id != feature for item in table.jobs)
+        assert not [r for source, r in table.routes if source == feature]
+        assert registry.installed[feature].version_applied == 0
     (report,) = table.impls["compose_release_report"]
     assert report.feature_id == "release-report" and report.params == {"facts"}
     assert not (report.core or report.wrapper)
@@ -430,16 +457,13 @@ def test_absent_report_does_not_change_the_watchdog_start_line(
 ):
     with caplog.at_level(logging.INFO, logger=LOGGER):
         bundled.report_shipped(
-            bundled.program_plugins_dir(),
-            {"automations", "scheduled-tasks", "watchdog-nudge"},
-            removed,
-            (),
+            bundled.program_plugins_dir(), set(SHIPPED) - {"release-report"}, removed, ()
         )
     assert [(r.name, r.levelname, r.getMessage()) for r in caplog.records] == [
-        (LOGGER, "INFO", "built-in plugin automations: ok (genuine)"),
-        (LOGGER, level, f"built-in plugin release-report: {message}"),
-        (LOGGER, "INFO", "built-in plugin scheduled-tasks: ok (genuine)"),
-        (LOGGER, "INFO", "built-in plugin watchdog-nudge: ok (genuine)"),
+        (LOGGER, level, f"built-in plugin release-report: {message}")
+        if feature == "release-report"
+        else (LOGGER, "INFO", f"built-in plugin {feature}: ok (genuine)")
+        for feature in SHIPPED
     ]
 
 
@@ -481,6 +505,8 @@ def _program(tmp_path: Path, layout: str) -> tuple[Path, Path]:
     shutil.copytree(SCHEDULED_PACKAGE, plugins / "scheduled-tasks")
     shutil.copytree(PACKAGE, plugins / "watchdog-nudge")
     shutil.copytree(REPORT_PACKAGE, plugins / "release-report")
+    for feature in LIFECYCLES:
+        shutil.copytree(ROOT / "plugins" / feature, plugins / feature)
     shutil.copy(ROOT / "plugins" / "bundled.json", plugins / "bundled.json")
     return plugins, site / MODULE
 
@@ -512,10 +538,7 @@ def test_the_start_line_is_said_for_the_same_folder_however_it_is_spelled(
         with caplog.at_level(logging.INFO, logger=LOGGER):
             bundled.report_shipped(spelled, SHIPPED, {}, {})
         assert [r.getMessage() for r in caplog.records] == [
-            "built-in plugin automations: ok (genuine)",
-            "built-in plugin release-report: ok (genuine)",
-            "built-in plugin scheduled-tasks: ok (genuine)",
-            "built-in plugin watchdog-nudge: ok (genuine)",
+            f"built-in plugin {feature}: ok (genuine)" for feature in SHIPPED
         ], spelled
     caplog.clear()
     with caplog.at_level(logging.INFO, logger=LOGGER):
@@ -1158,6 +1181,7 @@ def test_only_the_shadow_setup_calls_run_targeted():
                 used.append(path.relative_to(src).as_posix())
     assert sorted(used) == [
         "plugins/automation_host.py",
+        "plugins/lifecycle_setup.py",
         "watchdog/scheduled_setup.py",
         "watchdog/scheduled_setup.py",
         "watchdog/shadow_setup.py",

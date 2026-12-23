@@ -18,6 +18,7 @@ with a compare-and-swap on `revision`; events and audit carry ids and states onl
 import json
 import re
 import sqlite3
+from collections.abc import Mapping
 from typing import Any
 
 from crewhub_loops.api.bus import Bus
@@ -32,7 +33,7 @@ from crewhub_loops.contracts.deploys import (
     PressRequest,
 )
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit
+from crewhub_loops.domain import audit, lifecycle
 from crewhub_loops.domain.agent_access import is_owner
 from crewhub_loops.domain.board import move_ticket_in_tx
 from crewhub_loops.domain.common import Reader, principal_ref
@@ -203,6 +204,7 @@ def request_deploy(
     db, bus = state.db, state.bus
     _require_owner(db, actor_id, owner_user_id)
     project, repo = _precheck(db, slug)
+    lifecycle.require_new(state.services, "deploy")
     if None in (seen.repo, seen.branch, seen.sha, seen.tickets):
         raise ApiError(
             "page_outdated",
@@ -264,6 +266,67 @@ def _cas(row: sqlite3.Row, revision: int) -> None:
         raise version_conflict(int(row["revision"]))
 
 
+def deploy_facts(
+    row: sqlite3.Row,
+    operation: str,
+    *,
+    actor_id: str = "",
+    state: str = "",
+    outcome: str | None = None,
+    deployed_sha: str | None = None,
+) -> dict[str, object]:
+    """What decides one step of a deploy (`DeployFacts`): states and yes or no, never a commit id or
+    a person."""
+    return {
+        "operation": operation,
+        "current": str(row["state"]),
+        "report_state": state,
+        "outcome": outcome,
+        "claimed_by_actor": row["claimed_by"] is not None and row["claimed_by"] == actor_id,
+        "matches_pin": deployed_sha is not None and deployed_sha == row["sha"],
+    }
+
+
+def deploy_choices(facts: Mapping[str, Any]) -> lifecycle.Choices:
+    """Core's own rules for one step, the first refusal first. What a person cancelled or an
+    operator reports is work under way: it never waits for the package."""
+    current, target = facts["current"], facts["report_state"]
+    if facts["operation"] == "claim":
+        return lifecycle.Choices("running", () if current == "requested" else ("not_requested",))
+    if current not in OPEN:
+        return lifecycle.Choices("", ("deploy_closed",))
+    if facts["operation"] == "cancel":
+        if current == "cancelling":
+            return lifecycle.Choices("", ("deploy_cancelling",))
+        return lifecycle.Choices("cancelled" if current == "requested" else "cancelling")
+    refusals = []
+    unclaimed_refusal = current == "requested" and target == "refused"
+    if not unclaimed_refusal and (current not in HELD or not facts["claimed_by_actor"]):
+        refusals.append("not_claimer")
+    if current == "cancelling" and target == "running":
+        refusals.append("deploy_cancelling")
+    if target == "cancelled" and current != "cancelling":
+        refusals.append("not_cancelling")
+    if target == "done" and not facts["matches_pin"]:
+        refusals.append("sha_mismatch")
+    return lifecycle.Choices(target, tuple(refusals))
+
+
+def _decide(
+    db: Database,
+    tx: Tx,
+    row: sqlite3.Row,
+    facts: dict[str, object],
+    words: Mapping[str, str],
+) -> str:
+    """The deploy's next state, or the refusal in the words of this step."""
+    own = deploy_choices(facts)
+    refusal = lifecycle.decide(db, tx, "deploy", str(row["project_id"]), facts, own, new_work=False)
+    if refusal is not None:
+        raise ApiError(refusal, words[refusal], status=409)
+    return own.action
+
+
 def claim_deploy(
     db: Database, bus: Bus | None, ident: str, *, actor_id: str, revision: int
 ) -> sqlite3.Row:
@@ -272,12 +335,17 @@ def claim_deploy(
     with write_tx(db, bus) as tx:
         row = get_deploy(tx, ident)
         _cas(row, revision)
-        if row["state"] != "requested":
-            raise ApiError("not_requested", "This deploy is not waiting to be claimed", status=409)
+        state = _decide(
+            db,
+            tx,
+            row,
+            deploy_facts(row, "claim", actor_id=actor_id),
+            {"not_requested": "This deploy is not waiting to be claimed"},
+        )
         tx.execute(
-            "UPDATE deploys SET state = 'running', claimed_by = ?, claimed_at = ?,"
+            "UPDATE deploys SET state = ?, claimed_by = ?, claimed_at = ?,"
             " lease_expires_at = ?, revision = revision + 1 WHERE id = ?",
-            (actor_id, now_iso(), iso_after(LEASE_S), ident),
+            (state, actor_id, now_iso(), iso_after(LEASE_S), ident),
         )
         row = get_deploy(tx, ident)
         _announce(tx, actor_id, row, "claimed")
@@ -379,6 +447,15 @@ def _move_snapshot(tx: Tx, row: sqlite3.Row) -> tuple[int, int]:
     return moved, skipped
 
 
+_REPORT_REFUSED = {
+    "deploy_closed": "This deploy has ended",
+    "not_claimer": "Only the operator that claimed this deploy reports on it",
+    "deploy_cancelling": "The owner cancelled this deploy: stop, and report `cancelled`",
+    "not_cancelling": "Only a deploy the owner cancelled ends as cancelled",
+    "sha_mismatch": "A deploy is done only for the sha the request pinned",
+}
+
+
 def report_deploy(
     db: Database,
     bus: Bus | None,
@@ -407,30 +484,16 @@ def report_deploy(
     with write_tx(db, bus) as tx:
         row = get_deploy(tx, ident)
         _cas(row, revision)
-        current = str(row["state"])
-        if current not in OPEN:
-            raise ApiError("deploy_closed", "This deploy has ended", status=409)
-        unclaimed_refusal = current == "requested" and state == "refused"
-        if not unclaimed_refusal and (current not in HELD or row["claimed_by"] != actor_id):
-            raise ApiError(
-                "not_claimer",
-                "Only the operator that claimed this deploy reports on it",
-                status=409,
-            )
-        if current == "cancelling" and state == "running":
-            raise ApiError(
-                "deploy_cancelling",
-                "The owner cancelled this deploy: stop, and report `cancelled`",
-                status=409,
-            )
-        if state == "cancelled" and current != "cancelling":
-            raise ApiError(
-                "not_cancelling", "Only a deploy the owner cancelled ends as cancelled", status=409
-            )
-        if state == "done" and deployed_sha != row["sha"]:
-            raise ApiError(
-                "sha_mismatch", "A deploy is done only for the sha the request pinned", status=409
-            )
+        facts = deploy_facts(
+            row,
+            "report",
+            actor_id=actor_id,
+            state=state,
+            outcome=outcome,
+            deployed_sha=deployed_sha,
+        )
+        _decide(db, tx, row, facts, _REPORT_REFUSED)
+        unclaimed_refusal = row["state"] == "requested"  # only a refusal comes this far unclaimed
         text, names = _clean_report(report), _clean_failing(failing)
         ended = state != "running"
         now = now_iso()
@@ -479,27 +542,26 @@ def cancel_deploy(
         _require_owner(tx, actor_id, owner_user_id)
         row = get_deploy(tx, ident)
         _cas(row, revision)
-        current = str(row["state"])
-        if current not in OPEN:
-            raise ApiError("deploy_closed", "This deploy has ended", status=409)
-        if current == "requested":
+        code = _decide(
+            db,
+            tx,
+            row,
+            deploy_facts(row, "cancel", actor_id=actor_id),
+            {
+                "deploy_closed": "This deploy has ended",
+                "deploy_cancelling": "Already cancelling: waiting for the operator to stop",
+            },
+        )
+        if code == "cancelled":  # nobody has taken it
             tx.execute(
                 "UPDATE deploys SET state = 'cancelled', outcome = 'cancelled', finished_at = ?,"
                 " lease_expires_at = NULL, revision = revision + 1 WHERE id = ?",
                 (now_iso(), ident),
             )
-            code = "cancelled"
-        elif current == "running":
+        else:
             tx.execute(
                 "UPDATE deploys SET state = 'cancelling', revision = revision + 1 WHERE id = ?",
                 (ident,),
-            )
-            code = "cancelling"
-        else:
-            raise ApiError(
-                "deploy_cancelling",
-                "Already cancelling: waiting for the operator to stop",
-                status=409,
             )
         row = get_deploy(tx, ident)
         _announce(tx, actor_id, row, code)

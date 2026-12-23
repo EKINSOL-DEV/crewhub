@@ -10,6 +10,15 @@ import { useToast } from "../../Toast";
 
 const CHANNEL_TONE = { stable: "ink", beta: "circle", alpha: "tangerine", nightly: "mist", experimental: "coral" } as const;
 
+const LEFT_OUT_WAITS = "project.features.leftOut.waits";
+/** The line for a built-in whose package was left out. A feature that goes on says that first; one that waits for its package says both in one line, in the place of the reason. */
+export function leftOutKey(entry: Pick<CatalogueEntryOut, "leftOut" | "value" | "reason">): string | null {
+  if (entry.leftOut == null) return null;
+  if (entry.value !== true) return "project.features.leftOut.folder";
+  if (entry.reason == null) return "project.features.leftOut.works";
+  return entry.reason === "package_unavailable" ? LEFT_OUT_WAITS : "project.features.leftOut.folder";
+}
+
 function FeatureStateRow({ slug, entry, labels, readOnly }: { slug: string; entry: CatalogueEntryOut; labels: Map<string, string>; readOnly: boolean }) {
   const { t } = useT();
   const { toast } = useToast();
@@ -22,6 +31,7 @@ function FeatureStateRow({ slug, entry, labels, readOnly }: { slug: string; entr
   const needs = (entry.blockedBy ?? []).map((id) => labels.get(id) ?? id).join(", ");
   const reasonKey = `project.features.reason.${entry.reason}`;
   const reasonText = entry.reason == null ? null : t(reasonKey, { needs }) !== reasonKey ? t(reasonKey, { needs }) : t("project.features.reason.other");
+  const leftOut = leftOutKey(entry);
   const toggle = () =>
     put.mutate({ entry, enabled: !on }, {
       onSuccess: () => toast(t("project.features.saved", { label: entry.label, state: t(on ? "project.features.off" : "project.features.on") })),
@@ -38,7 +48,8 @@ function FeatureStateRow({ slug, entry, labels, readOnly }: { slug: string; entr
     <tr data-feature={entry.id}>
       <td data-label={t("project.features.col.feature")}>
         {entry.label}
-        {inactive && reasonText ? <p className="hint">{reasonText}</p> : null}
+        {inactive && reasonText && leftOut !== LEFT_OUT_WAITS ? <p className="hint">{reasonText}</p> : null}
+        {leftOut ? <p className="hint">{t(leftOut, { id: entry.id })}</p> : null}
       </td>
       <td data-label={t("project.features.col.value")}>
         <Field

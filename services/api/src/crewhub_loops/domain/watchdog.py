@@ -1911,12 +1911,6 @@ def drop_stale_planned_notices(tx: Tx, *, now: str | None = None) -> int:
     return dropped
 
 
-def forget_planned_records(tx: Tx, notification_id: str) -> None:
-    """A Planned notice that was not said (its outcome is not `sent`): its tickets are not reported,
-    so they can be reported again."""
-    tx.execute("DELETE FROM planned_notice WHERE notification_id = ?", (notification_id,))
-
-
 def _planned_told(tx: Tx, ids: list[str]) -> set[tuple[str, str, str, str]]:
     found: set[tuple[str, str, str, str]] = set()
     for chunk in _chunks(ids):

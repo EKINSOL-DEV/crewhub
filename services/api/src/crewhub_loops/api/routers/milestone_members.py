@@ -28,9 +28,9 @@ from crewhub_loops.contracts.milestones import (
     TransferredTicket,
 )
 from crewhub_loops.contracts.tickets import TicketResponse, TicketsResponse
+from crewhub_loops.domain import lifecycle, typed_text
 from crewhub_loops.domain import milestone_members as members
 from crewhub_loops.domain import tickets as ticket_service
-from crewhub_loops.domain import typed_text
 from crewhub_loops.domain.milestones import get_active_milestone, milestone_key
 from crewhub_loops.domain.projects import get_project_by_id
 from crewhub_loops.domain.tickets import TicketFilter
@@ -78,6 +78,7 @@ def create_held_ticket(
         body=None if sanitized is None else sanitized.envelope,
         body_text="" if sanitized is None else sanitized.body_text,
         label_ids=body.labels,
+        deploy_unavailable=lifecycle.unavailable(state.services, "deploy"),
         extra=bind_attachments,
         check_typed=typed_text.check_typed(
             typed_text.plain("title", body.title)

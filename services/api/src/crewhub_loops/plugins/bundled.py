@@ -1,9 +1,8 @@
 """CL-859 R1a: the bundled built-ins, and the one exemption the loader makes for them.
 
-Automations, release reports, scheduled tasks and watchdog nudges already have catalogued built-in
-features (`domain/feature_inventory.py`), so the loader refuses any plugin carrying one
-(`reserved_id`). The packages shipped under those ids are the ONE exception, and it is a
-closed list, not a pattern:
+The built-in features are catalogued already (`domain/feature_inventory.py`), so the loader refuses
+any plugin carrying the id of one (`reserved_id`). The packages shipped under those ids are the ONE
+exception, and it is a closed list, not a pattern:
 
 - the id is one of the names of `BUNDLED_BUILT_INS` (exact strings: no prefix, no other
   catalogue id);
@@ -43,7 +42,15 @@ from crewhub_loops.plugins.errors import PluginError
 log = logging.getLogger(__name__)
 
 BUNDLED_BUILT_INS: frozenset[str] = frozenset(
-    {"automations", "release-report", "scheduled-tasks", "watchdog-nudge"}
+    {
+        "automations",
+        "deploy",
+        "milestones",
+        "release-report",
+        "releases",
+        "scheduled-tasks",
+        "watchdog-nudge",
+    }
 )
 # The built-ins whose package the loader REQUIRES (§1.3, L5: absent without a removal record is a
 # broken release and stops the start). No bundled decision is enforced during observation.
@@ -52,7 +59,24 @@ ENFORCED_BUNDLED: frozenset[str] = frozenset()
 # it is there and genuine (`report_shipped`). The operator's smoke reads these lines, so their texts
 # are pinned by a test. A closed list: it grows with the package that ships.
 SHIPPED_BUNDLED: frozenset[str] = frozenset(
-    {"automations", "release-report", "scheduled-tasks", "watchdog-nudge"}
+    {
+        "automations",
+        "deploy",
+        "milestones",
+        "release-report",
+        "releases",
+        "scheduled-tasks",
+        "watchdog-nudge",
+    }
+)
+# CL-862: the lifecycles whose NEW work pauses while their own package is missing or did not start.
+# What is under way, the history and the ways back do not ask (`domain/lifecycle.py`).
+LIFECYCLES: frozenset[str] = frozenset(
+    {
+        "deploy",
+        "releases",
+        "milestones",
+    }
 )
 INVENTORY_FILE = "bundled.json"
 MAX_INVENTORY_BYTES = 64 * 1024
@@ -280,17 +304,12 @@ class Removal:
     revision: int
 
 
-def live_removals(db: Database) -> dict[str, Removal]:
-    """`read_removals`, with an unreadable table as no removal (R1a's fail-closed start)."""
-    return read_removals(db) or {}
-
-
 def read_removals(db: Database) -> dict[str, Removal] | None:
-    """None when the table could not be read (`live_removals` turns that into "none removed"); a
-    dict (possibly empty) when it was. The live records of `bundled_removals`, by plugin id. FAILS
-    CLOSED: a table that cannot be read removes nothing (a present package then loads, an absent
-    one is fatal); a read failure never removes a built-in. Read BEFORE the package checks (the
-    migrations ran before the plugins load)."""
+    """None when the table could not be read; a dict (possibly empty) when it was.
+    The live records of `bundled_removals`, by plugin id. FAILS CLOSED: a table that cannot be read
+    removes nothing (a present package then loads, an absent one is fatal); a read failure never
+    removes a built-in. Read BEFORE the package checks (the migrations ran before the plugins
+    load)."""
     try:
         rows = db.query(
             "SELECT plugin_id, removed_by, removed_at, reason, revision FROM bundled_removals"
@@ -369,6 +388,14 @@ def builtin_states(
         elif plugin_id in genuine:
             states.append(BuiltinState(plugin_id, "ok"))
     return states
+
+
+def missing_lifecycles(directory: Path, genuine: Collection[str]) -> frozenset[str]:
+    """The lifecycle packages this program ships that are not there. An operator's own plugins
+    folder without them is no fault: the server keeps deciding by itself."""
+    if same_folder(directory, program_plugins_dir()):
+        return LIFECYCLES.difference(genuine)
+    return frozenset()
 
 
 def report_shipped(

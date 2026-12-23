@@ -13,6 +13,7 @@ from typing import Any
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, version_conflict
 from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import lifecycle
 from crewhub_loops.domain.common import Reader, is_project_lead, load_party
 from crewhub_loops.domain.features import DEPLOY, feature_enabled, require_feature
 from crewhub_loops.domain.labels import (
@@ -67,7 +68,14 @@ def ready_tickets(reader: Reader, project_id: str) -> list[sqlite3.Row]:
 
 
 def set_ready(
-    db: Database, bus: Bus | None, ref: str, *, actor_id: str, version: int, ready: bool
+    db: Database,
+    bus: Bus | None,
+    ref: str,
+    *,
+    actor_id: str,
+    version: int,
+    ready: bool,
+    deploy_unavailable: bool = False,
 ) -> sqlite3.Row:
     """Mark (`ready=True`) or unmark the ticket. A person or the project's lead; only an In progress
     ticket is marked (409 `not_in_progress`); the feature must be on (409 `feature_off`); a stale
@@ -93,6 +101,10 @@ def set_ready(
         ticket_id = str(ticket["id"])
         actions = ("ticket.mark_ready",)
         if ready:
+            if deploy_unavailable:
+                if ticket_id in ready_ids(tx, [ticket_id]):
+                    return ticket
+                lifecycle.require_available("deploy", deploy_unavailable)
             label = Entry(
                 "ticket_labels", "insert", ticket_id, key=AWAITING_DEPLOY_ID, actions=actions
             )
