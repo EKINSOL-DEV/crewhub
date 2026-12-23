@@ -1570,13 +1570,11 @@ def test_a_summary_that_cannot_be_built_is_a_counted_loss(monkeypatch: pytest.Mo
     monkeypatch.setattr(
         watchdog.ShadowPlanned, "__init__", lambda self, **kw: (_ for _ in ()).throw(KeyError("x"))
     )
-    queried: list[str] = []
-    tx = SimpleNamespace(query=lambda sql, params=(): queried.append(sql) or [])  # a working stub
+    tx = SimpleNamespace(query=lambda sql, params=(): [])  # a working stub
     watchdog._shadow_planned(  # type: ignore[arg-type]
         tx, sink, now=NOW, cfg=watchdog.WatchdogConfig(), by_agent={}, made_parts=[],
         late=[{"key": "CL-1", "since": "s"}], lead="", windows={}, nudging=set(),
     )  # fmt: skip
-    assert len(queried) == 2  # both early reads ran: the loss comes from the constructor
     assert sink == [watchdog.ShadowLost("on_planned_scan", "planned")]
 
 

@@ -625,7 +625,7 @@ def test_a_cancelled_request_still_commits_and_reconciles_as_one_step(
                 await release.wait()
             return fn(*args, **kwargs)
 
-        monkeypatch.setattr(db.workers, "offload", in_memory)
+        monkeypatch.setattr(db.workers, "run_sync", in_memory)
         port = FakeSharing()
         port.listening = True
         off = asyncio.create_task(_unsplit(_change(state, port, OWNER_ID, OWNER_ID, None)))

@@ -318,48 +318,38 @@ def threads(monkeypatch):
     return queued
 
 
-def test_cancelled_sharing_write_stays_tracked_without_the_default_executor(
-    db, threads, monkeypatch
-):
+def test_cancelled_sharing_write_stays_tracked_on_the_shared_pool(db, threads, monkeypatch):
     state = SimpleNamespace(db=db, bus=None)
-    monkeypatch.setattr(
-        shutdown,
-        "asyncio",
-        SimpleNamespace(wrap_future=handoff, CancelledError=asyncio.CancelledError),
-    )
+    monkeypatch.setattr(shutdown.anyio.to_thread, "run_sync", handoff)
 
     def write(*args, **kwargs):
-        assert future.running()
         with pytest.raises(asyncio.CancelledError):
             step.throw(asyncio.CancelledError())
         still_in_use(db)
 
     monkeypatch.setattr(desktop_sharing.desktop_sharing, "set_host", write)
     step = desktop_sharing._change(state, Mock(), "owner", "owner", None)
-    future = step.send(None)
+    work = step.send(None)
     still_in_use(db)
-    threads["service-work"]()
-    assert future.result() is None
+    work()
+    assert not threads  # CL-917: it starts no thread of its own
     closes(db)
 
 
 def test_cancelled_sharing_read_never_touches_a_closed_connection(db, threads, monkeypatch):
-    monkeypatch.setattr(
-        shutdown,
-        "asyncio",
-        SimpleNamespace(wrap_future=handoff, CancelledError=asyncio.CancelledError),
-    )
+    monkeypatch.setattr(shutdown.anyio.to_thread, "run_sync", handoff)
     port = sharing_port.SharingPort(None, "127.0.0.1", 0, workers=db.workers)
     read = Mock()
     step = port.reconcile(read)
-    pending = step.send(None)
+    work = step.send(None)
     still_in_use(db)
     with pytest.raises(asyncio.CancelledError):
         step.throw(asyncio.CancelledError())
     closes(db)
-    threads["service-work"]()
+    with pytest.raises(asyncio.CancelledError):
+        work()
     read.assert_not_called()
-    assert isinstance(pending.exception(), asyncio.CancelledError)
+    assert not threads
 
 
 @pytest.mark.parametrize(

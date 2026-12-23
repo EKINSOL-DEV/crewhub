@@ -91,7 +91,7 @@ class SharingPort:
             if self._workers is None:
                 wanted = await run_daemon(want)
             else:
-                wanted = await self._workers.offload(want)
+                wanted = await self._workers.run_sync(want)
             if self._closing:  # the engine began to stop while the database was read
                 await self._close()
                 return

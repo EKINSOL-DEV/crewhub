@@ -191,9 +191,6 @@ class DatabaseWorkers:
 
         return await self._run(run_in_threadpool, partial(fn, *args, **kwargs))
 
-    async def offload[T, **P](self, fn: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
-        return await self._run(run_daemon, partial(fn, *args, **kwargs))
-
     async def _run[T](
         self, launch: Callable[[Callable[[], T]], Awaitable[T]], fn: Callable[[], T]
     ) -> T:

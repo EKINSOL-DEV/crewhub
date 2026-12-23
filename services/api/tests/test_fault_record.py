@@ -189,12 +189,11 @@ def _bounded(work: Callable[[], bool]) -> None:
         (_submit, False),
         (_bounded, False),
         (lambda work: asyncio.run(run_daemon(work)), True),
-        (lambda work: asyncio.run(DatabaseWorkers().offload(work)), True),
         (lambda work: asyncio.run(DatabaseWorkers().run_sync(work)), True),
         (lambda work: asyncio.run(DatabaseWorkers().run_in_threadpool(work)), True),
         (lambda work: asyncio.run(asyncio.to_thread(work)), True),
     ],
-    ids=["submit", "bounded", "run_daemon", "offload", "run_sync", "in_threadpool", "to_thread"],
+    ids=["submit", "bounded", "run_daemon", "run_sync", "in_threadpool", "to_thread"],
 )
 def test_the_record_goes_along_to_another_thread(
     road: Callable[[Callable[[], bool]], None], whole: bool

@@ -1157,7 +1157,8 @@ def tick(
     `sink` (CL-859 W3e-2): the shadow's list. When given, the tick only APPENDS to it what the
     shadow will ask the built-in later (the question and core's own answer); it reads and changes
     nothing else, and an item that cannot be built is dropped. Whoever passes it hands it over
-    after the commit; a rolled-back tick's list is thrown away."""
+    after the commit; a rolled-back tick's list is thrown away. What the shadow wants to know of
+    Planned tickets that are not due yet is read here after the commit (CL-917)."""
     began = time.perf_counter()
     _persist_reset_intent(db, now=now, cfg=cfg, first_tick=first_tick, force_reset=force_reset)
     with write_tx(db, bus) as tx:
@@ -1174,6 +1175,8 @@ def tick(
         _record_run(
             tx, result, finished_at=now + took
         )  # the real duration: finished_at > started_at
+    if sink is not None:
+        _look_up_early(db, sink)
     return result
 
 
@@ -1675,7 +1678,7 @@ _PLANNED_DUE = """SELECT t.id, t.key, t.assignee_id, t.status_changed_at AS sinc
 # The two levels have independent cutoffs and eligibility. The extra row
 # records overflow without counting an excluded ticket towards either limit.
 MAX_EARLY = 200
-# Bound comparison work inside the writer even if every candidate is parked.
+# Bound comparison work even if every candidate is parked.
 # An incomplete scan is always recorded as lost and cannot qualify a switch.
 _MAX_EARLY_PAGES = 4
 # Filter already notified tickets by their exact episode and recipient before
@@ -1704,19 +1707,24 @@ _EARLY_PAGE = """SELECT t.id, t.key, t.assignee_id, t.status_changed_at AS since
     ORDER BY ordered.status_changed_at, ordered.id""".replace("{EXCLUSION}", _PLANNED_EXCLUSION)
 _AGENT_PAGE = _EARLY_PAGE.replace("{UNTOLD}", _EARLY_AGENT).replace("{TELLABLE}", _TELLABLE)
 _COORD_PAGE = _EARLY_PAGE.replace("{UNTOLD}", _EARLY_COORD).replace("{TELLABLE}", "1")
-_EARLY_FIRST = "t.status_changed_at > :cut"
-_EARLY_NEXT = "(t.status_changed_at, t.id) > (:since, :after_id)"
+# `:park_now` is the time of the tick. This is read after its commit: a ticket that came into
+# Planned since then is not of this pass.
+_EARLY_FIRST = "t.status_changed_at > :cut AND t.status_changed_at <= :park_now"
+_EARLY_NEXT = (
+    "(t.status_changed_at, t.id) > (:since, :after_id) AND t.status_changed_at <= :park_now"
+)
 
 
-def _early_rows(tx: Tx, params: dict[str, object], *, coordinator: bool) -> list[sqlite3.Row]:
-    """Collect the first eligible tickets and one overflow row, even across empty pages."""
+def _early_rows(db: Database, params: dict[str, object], *, coordinator: bool) -> list[sqlite3.Row]:
+    """Collect the first eligible tickets and one overflow row, even across empty pages. Every page
+    is a read of its own, so a write never waits for more than one."""
     page = _COORD_PAGE if coordinator else _AGENT_PAGE
     most = MAX_EARLY + 1
     bound = _EARLY_FIRST
     bindings = {**params, "page_size": most}
     eligible: list[sqlite3.Row] = []
     for _ in range(_MAX_EARLY_PAGES):
-        rows = tx.query(page.replace("{BOUND}", bound), bindings)
+        rows = db.query(page.replace("{BOUND}", bound), bindings)
         for row in rows:
             if row["eligible"]:
                 eligible.append(row)
@@ -1956,41 +1964,8 @@ def _shadow_planned(
             for r in items
         )
         coordinator = who_is(lead) if lead else ""
-        shared = {"nudging": _ids_json(nudging), "park_now": to_iso(now)}
-        young_agent = _early_rows(
-            tx,
-            {**shared, "cut": to_iso(now - timedelta(minutes=cfg.planned_agent_min))},
-            coordinator=False,
-        )
-        young_coord = _early_rows(
-            tx,
-            {
-                **shared,
-                "cut": to_iso(now - timedelta(minutes=cfg.planned_coordinator_min)),
-                "lead": lead,
-            },
-            coordinator=True,
-        )
-        over = len(young_agent) > MAX_EARLY or len(young_coord) > MAX_EARLY
-        early_agent = tuple(
-            (str(r["key"]), str(r["since"]), who_is(str(r["assignee_id"])))
-            for r in young_agent[:MAX_EARLY]
-        )
-        early_coordinator = tuple(
-            (str(r["key"]), str(r["since"]), coordinator) for r in young_coord[:MAX_EARLY]
-        )
         coordinator_due = tuple((str(r["key"]), str(r["since"]), coordinator) for r in late)
         made = frozenset((str(r["key"]), level) for level, rows in made_parts for r in rows)
-        # A blocked recipient hides the threshold from the built-in. Keep the eligible
-        # levels on the same question so each pass asks the built-in exactly once.
-        early_kinds = tuple(
-            kind
-            for kind, rows, reserved in (
-                ("planned_early_agent", early_agent, set()),
-                ("planned_early_coord", early_coordinator, {r for _, _, r in agent}),
-            )
-            if any(_free(r, windows, cfg.planned_window_min, now, reserved) for _, _, r in rows)
-        )
         base = ShadowPlanned(
             now=now,
             agent_min=cfg.planned_agent_min,
@@ -2000,17 +1975,86 @@ def _shadow_planned(
             coordinator=coordinator_due,
             windows=windows,
             made=made,
+        )
+        sink.append(_EarlyLater(base, lead, coordinator, _ids_json(nudging)))
+    except Exception:  # noqa: BLE001 - counted, never raised
+        sink.append(ShadowLost("on_planned_scan", "planned"))
+
+
+@dataclass(frozen=True)
+class _EarlyLater:
+    """The question of a Planned pass that still lacks the tickets that are not due yet: `tick`
+    reads them after its commit (CL-917), for that can be many pages."""
+
+    base: ShadowPlanned
+    lead: str
+    coordinator: str  # the lead as `notify` stores it
+    nudging: str  # the projects of the pass, as JSON
+
+
+def _look_up_early(db: Database, sink: list[Any]) -> None:
+    """Puts the whole question where the pass left an `_EarlyLater`. Never raises: a question that
+    cannot be completed is a counted loss, as it was inside the pass."""
+    for at in reversed(range(len(sink))):
+        if isinstance(later := sink[at], _EarlyLater):
+            try:
+                sink[at : at + 1] = _with_early(db, later)
+            except _IncompleteEarlyScanError:
+                sink[at] = ShadowLost("on_planned_scan", "planned_early_overflow")
+            except Exception:  # noqa: BLE001 - counted, never raised
+                sink[at] = ShadowLost("on_planned_scan", "planned")
+
+
+def _with_early(db: Database, later: _EarlyLater) -> list[Any]:
+    base = later.base
+    shared = {"nudging": later.nudging, "park_now": to_iso(base.now)}
+    young_agent = _early_rows(
+        db,
+        {**shared, "cut": to_iso(base.now - timedelta(minutes=base.agent_min))},
+        coordinator=False,
+    )
+    young_coord = _early_rows(
+        db,
+        {
+            **shared,
+            "cut": to_iso(base.now - timedelta(minutes=base.coordinator_min)),
+            "lead": later.lead,
+        },
+        coordinator=True,
+    )
+    # one alias lookup per distinct person, not per ticket
+    people = {str(r["assignee_id"]) for r in young_agent[:MAX_EARLY]}
+    with db.reading() as reader:
+        stored = {person: _resolved(reader, person) for person in people}
+    early_agent = tuple(
+        (str(r["key"]), str(r["since"]), stored[str(r["assignee_id"])])
+        for r in young_agent[:MAX_EARLY]
+    )
+    early_coordinator = tuple(
+        (str(r["key"]), str(r["since"]), later.coordinator) for r in young_coord[:MAX_EARLY]
+    )
+    # A blocked recipient hides the threshold from the built-in. Keep the eligible
+    # levels on the same question so each pass asks the built-in exactly once.
+    early_kinds = tuple(
+        kind
+        for kind, rows, reserved in (
+            ("planned_early_agent", early_agent, set()),
+            ("planned_early_coord", early_coordinator, {r for _, _, r in base.agent}),
+        )
+        if any(_free(r, base.windows, base.window_min, base.now, reserved) for _, _, r in rows)
+    )
+    whole: list[Any] = [
+        replace(
+            base,
             early_agent=early_agent,
             early_coordinator=early_coordinator,
             early_kinds=early_kinds,
         )
-        sink.append(base)
-        if over:  # more than the cap: the comparison is incomplete, so the boot is not clean
-            sink.append(ShadowLost("on_planned_scan", "planned_early_overflow"))
-    except _IncompleteEarlyScanError:
-        sink.append(ShadowLost("on_planned_scan", "planned_early_overflow"))
-    except Exception:  # noqa: BLE001 - counted, never raised
-        sink.append(ShadowLost("on_planned_scan", "planned"))
+    ]
+    if len(young_agent) > MAX_EARLY or len(young_coord) > MAX_EARLY:
+        # more than the cap: the comparison is incomplete, so the boot is not clean
+        whole.append(ShadowLost("on_planned_scan", "planned_early_overflow"))
+    return whole
 
 
 def _free(
@@ -2058,10 +2102,10 @@ def _planned_recent(tx: Tx, now: datetime, window: timedelta) -> set[str]:
     return recent
 
 
-def _resolved(tx: Tx, agent_id: str) -> str:
+def _resolved(reader: Reader, agent_id: str) -> str:
     from crewhub_loops.domain import identity_migration  # it reaches back into this package
 
-    return identity_migration.resolve_alias(tx, agent_id) or agent_id
+    return identity_migration.resolve_alias(reader, agent_id) or agent_id
 
 
 def drop_stale_planned_notices(tx: Tx, *, now: str | None = None) -> int:

@@ -1861,6 +1861,8 @@ def test_identity_on_planned_scan_the_pass_writes_the_same_with_and_without_the_
         planned_world(db, ("CL-1", "2026-12-19T09:00:00.000Z"))
         with write_tx(db, None) as tx:
             results.append(watchdog.planned_pass(tx, now=NOW, cfg=cfg, nudging={"pr_1"}, sink=sink))
+        if sink is not None:
+            watchdog._look_up_early(db, sink)
         columns = "recipient_id, code, dedupe_key, ticket_id, created_at"
         sql = f"SELECT {columns} FROM notifications ORDER BY code"  # noqa: S608
         notes.append([tuple(r) for r in db.query(sql)])
@@ -1880,6 +1882,7 @@ def test_the_planned_pass_and_the_built_in_make_the_same_notices(pkg: SimpleName
     planned_world(db, ("CL-1", "2026-12-19T09:00:00.000Z"))
     with write_tx(db, None) as tx:
         made = watchdog.planned_pass(tx, now=NOW, cfg=cfg, nudging={"pr_1"}, sink=sink)
+    watchdog._look_up_early(db, sink)
     assert made == (1, 1)
     (first,) = sink
     item = shadow_setup.planned_item(first)
@@ -1899,6 +1902,7 @@ def test_the_planned_pass_and_the_built_in_make_the_same_notices(pkg: SimpleName
         again = watchdog.planned_pass(
             tx, now=NOW + timedelta(minutes=10), cfg=cfg, nudging={"pr_1"}, sink=sink
         )
+    watchdog._look_up_early(db, sink)
     assert again == (0, 0)
     item = shadow_setup.planned_item(sink[0])
     assert freeze_item(item).core == item.core  # what the shadow's submit would keep
@@ -1911,6 +1915,7 @@ def test_the_planned_pass_and_the_built_in_make_the_same_notices(pkg: SimpleName
         some = watchdog.planned_pass(
             tx, now=NOW + timedelta(minutes=11), cfg=cfg, nudging={"pr_1"}, sink=sink
         )
+    watchdog._look_up_early(db, sink)
     assert some == (1, 0)
     item = shadow_setup.planned_item(sink[0])
     assert freeze_item(item).core == item.core  # what the shadow's submit would keep
@@ -1933,6 +1938,7 @@ def planned_pass_items(db: Database, minutes: dict[str, int], *, who: dict[str, 
         made = watchdog.planned_pass(
             tx, now=NOW, cfg=watchdog.WatchdogConfig(mode="nudge"), nudging={"pr_1"}, sink=sink
         )
+    watchdog._look_up_early(db, sink)
     return made, sink
 
 
@@ -2252,6 +2258,7 @@ def test_an_empty_pass_and_tickets_below_their_threshold_are_asked_of_the_built_
         watchdog.planned_pass(
             tx, now=NOW, cfg=WatchdogConfig(mode="nudge"), nudging={"pr_1"}, sink=sink
         )
+    watchdog._look_up_early(db, sink)
     assert sink[0].early_agent == () and [k for k, _, _ in sink[0].early_coordinator] == ["CL-2"]
 
 
@@ -2320,6 +2327,7 @@ def test_planned_limits_keep_global_time_and_id_order_across_projects(
                 nudging={"pr_1", "pr_2", "pr_3"},
                 sink=sink,
             )
+        watchdog._look_up_early(db, sink)
         assert [key for key, _, _ in sink[0].agent] == ["AA-2", "AA-3"]
         assert [key for key, _, _ in sink[0].early_agent] == ["CL-5", "AA-6"]
         assert [key for key, _, _ in sink[0].early_coordinator] == ["CL-5", "AA-6"]
@@ -2363,10 +2371,44 @@ def test_equal_age_planned_tickets_after_prior_notices_keep_independent_limits(
             assert watchdog.planned_pass(
                 tx, now=NOW, cfg=WatchdogConfig(mode="nudge"), nudging={"pr_1"}, sink=sink
             ) == (0, 0)
+        watchdog._look_up_early(db, sink)
         assert [r[0] for r in sink[0].early_agent] == ["CL-4", "CL-8"]
         assert [r[0] for r in sink[0].early_coordinator] == ["CL-6", "CL-8"]
         lost = watchdog.ShadowLost("on_planned_scan", "planned_early_overflow")
         assert (lost in sink) is extra
+    finally:
+        db.close()
+
+
+def test_the_tickets_that_are_not_due_yet_are_read_after_the_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CL-917: up to eight pages that no write may wait for; and only what the pass itself saw."""
+    db = Database(":memory:")
+    try:
+        migrated(db)
+        planned_world(db, ("CL-1", to_iso(NOW - timedelta(minutes=10))))
+        read, in_a_write = watchdog._early_rows, []
+
+        def early(reader: Any, params: dict[str, object], *, coordinator: bool) -> Any:
+            with db.exclusive("test") as conn:
+                in_a_write.append(conn.in_transaction)
+                if not coordinator:  # another write comes in between
+                    conn.execute(
+                        "UPDATE tickets SET status_changed_at = ? WHERE key = 'CL-2'",
+                        (to_iso(NOW + timedelta(seconds=1)),),
+                    )
+            return read(reader, params, coordinator=coordinator)
+
+        planned_world(db, ("CL-2", to_iso(NOW - timedelta(minutes=5))))
+        monkeypatch.setattr(watchdog, "_early_rows", early)
+        monkeypatch.setattr(watchdog.nudge_switch, "intervening_projects", lambda tx: {"pr_1"})
+        sink: list[Any] = []
+        watchdog.tick(db, None, now=NOW, cfg=WatchdogConfig(mode="nudge"), sink=sink)
+        (raw,) = [r for r in sink if isinstance(r, watchdog.ShadowPlanned)]
+        assert in_a_write == [False, False]
+        assert [r[0] for r in raw.early_agent] == ["CL-1"]
+        assert [r[0] for r in raw.early_coordinator] == ["CL-1"]
     finally:
         db.close()
 
@@ -2401,6 +2443,7 @@ def test_a_band_of_told_tickets_cannot_starve_the_young_ones_and_an_overflow_is_
         watchdog.planned_pass(
             tx, now=NOW, cfg=watchdog.WatchdogConfig(mode="nudge"), nudging={"pr_1"}, sink=sink
         )
+    watchdog._look_up_early(db, sink)
     base = sink[0]
     assert {k for k, _, _ in base.early_agent} == {"CL-5", "CL-6"}  # every young one is asked
     assert len(base.early_coordinator) == 3  # the cap of the coordinator level
@@ -2741,6 +2784,7 @@ def test_every_item_reaches_the_real_dispatcher_with_every_field_it_was_built_wi
     praws: list[Any] = []
     with write_tx(pdb, None) as tx:
         watchdog.planned_pass(tx, now=NOW, cfg=cfg, nudging={"pr_1"}, sink=praws)
+    watchdog._look_up_early(pdb, praws)
     built.append(shadow_setup.planned_item(praws[0]))
     raws: list[Any] = []  # 2c: one rendered line
     shadow_tap.arm(raws.append)
@@ -2851,6 +2895,7 @@ def test_a_long_parked_run_exhausts_the_comparison_budget_without_sending(
             assert watchdog.planned_pass(
                 tx, now=NOW, cfg=WatchdogConfig(mode="nudge"), nudging={"pr_1"}, sink=sink
             ) == (0, 0)
+        watchdog._look_up_early(db, sink)
         assert sink == [watchdog.ShadowLost("on_planned_scan", "planned_early_overflow")]
     finally:
         db.close()
