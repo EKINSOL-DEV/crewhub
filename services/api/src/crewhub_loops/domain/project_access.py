@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -293,16 +294,34 @@ def revisions(reader: Reader, project_id: str) -> list[Revision]:
     ]
 
 
-def live_roles(reader: Reader, project_id: str) -> list[RoleRow]:
-    """The project's live role rows (the effective set is their union over the sources)."""
+def _role_rows(found: Iterable[sqlite3.Row]) -> list[RoleRow]:
     return [
         RoleRow(str(r["principal_id"]), str(r["role"]), str(r["source"]), int(r["from_rev"]))
-        for r in reader.query(
+        for r in found
+    ]
+
+
+def live_roles(reader: Reader, project_id: str) -> list[RoleRow]:
+    """The project's live role rows (the effective set is their union over the sources)."""
+    return _role_rows(
+        reader.query(
             "SELECT principal_id, role, source, from_rev FROM project_roles"
             " WHERE project_id = ? AND to_rev IS NULL ORDER BY principal_id, role, source",
             (project_id,),
         )
-    ]
+    )
+
+
+def live_roles_of(reader: Reader, principal_id: str, project_id: str) -> list[RoleRow]:
+    """Those of one account: there can be thousands of others. A function of its own, so a name
+    that was forgotten never gives everybody's: without one, or with an empty one, it is none."""
+    return _role_rows(
+        reader.query(
+            "SELECT principal_id, role, source, from_rev FROM project_roles"
+            " WHERE project_id = ? AND principal_id = ? AND to_rev IS NULL ORDER BY role, source",
+            (project_id, principal_id),
+        )
+    )
 
 
 def restricted_ids(reader: Reader) -> list[str]:

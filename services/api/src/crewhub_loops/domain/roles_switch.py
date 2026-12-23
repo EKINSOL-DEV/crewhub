@@ -1,22 +1,231 @@
-"""CL-853: the owner turns the project roles off.
+"""CL-853: the owner turns the project roles off, puts them on Log, or turns them on.
 
 Off is the way out when something about the roles is wrong. So it asks one thing, whether this is
 the owner, and reads no role, no project, no rule and no list. It also works when nobody can read
 where the switch stands. The value and its audit line go together. The event for other open screens
-comes after them, in a transaction of its own, and may fail."""
+comes after them, in a transaction of its own, and may fail.
+
+Log and On are the other way round: they look at everything first, in the transaction that writes,
+and one thing missing refuses. The answer names all that is missing, not only the first."""
 
 import logging
 import sqlite3
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from typing import Literal
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth.agents import FREEZE_KEY
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit, project_access, settings_store
+from crewhub_loops.db.reading import ReadTx
+from crewhub_loops.domain import (
+    audit,
+    features,
+    held_roles,
+    project_access,
+    roles_open,
+    settings_store,
+)
 from crewhub_loops.domain.agent_access import require_owner
 from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.timeutil import now_iso
 
 log = logging.getLogger(__name__)
+
+CHANGED = "The switch of the project roles was changed by someone else"
+DAYS = 7
+To = Literal["log", "on"]
+
+
+@dataclass(frozen=True)
+class Missing:
+    id: str
+    sentence: str
+    holds: To
+
+
+def days_on_log(_: Tx | ReadTx) -> int:
+    """Whole days counted on Log. Nothing keeps these counts yet, so it is none. Whoever fills this
+    in counts from the click that the audit log holds: a value that somebody wrote by hand counts
+    for nothing."""
+    return 0
+
+
+def good_journal_days(_: Tx | ReadTx) -> int:
+    """Days of the write journal without an uncovered write. Nothing keeps these counts yet.
+    Whoever fills this in also asks whether the journal is on NOW."""
+    return 0
+
+
+def shown(reader: ReadTx) -> dict[str, object]:
+    """For the page of On: the revision that its click sends back (None: it cannot be read) and all
+    that is missing. The page of Off does not ask this, so Off waits for nothing."""
+    try:
+        now: int | None = revision(reader)
+    except sqlite3.Error:
+        now = None
+    found = [{"id": m.id, "sentence": m.sentence, "holds": m.holds} for m in missing(reader)]
+    return {"revision": now, "missing": found}
+
+
+def revision(reader: Tx | ReadTx) -> int:
+    row = reader.query_one(
+        "SELECT revision FROM global_features WHERE key = ?", (project_access.ENFORCED_KEY,)
+    )
+    return 0 if row is None else int(row["revision"])
+
+
+def _no_first_version(reader: Tx | ReadTx) -> str | None:
+    if not project_access.is_seeded(reader):
+        return None  # then no project has one, and that is said already
+    try:
+        project_access.require_first_versions(reader)
+    except ApiError as exc:
+        return f"{exc.message}."
+    return None
+
+
+def _boundary_on(reader: Tx | ReadTx) -> bool:
+    """Its own setting: what it does now also hangs on the roles."""
+    return features.get_global_feature(reader, features.AGENT_WRITE_BOUNDARY).value == "on"
+
+
+def _looks(reader: Tx | ReadTx) -> Iterator[tuple[str, To, Callable[[], str | None]]]:
+    """What the server can see itself, and what it holds back. Each look answers the sentence, or
+    None when it is right."""
+
+    def unless(good: Callable[[], bool], sentence: str) -> Callable[[], str | None]:
+        return lambda: None if good() else sentence
+
+    def days(count: Callable[[Tx | ReadTx], int], sentence: str) -> Callable[[], str | None]:
+        return lambda: None if (n := count(reader)) >= DAYS else sentence.format(n=n, all=DAYS)
+
+    at = project_access.position_or_none(reader)
+    yield (
+        "switch",
+        "log",
+        unless(
+            lambda: at is not None,
+            "crewhub cannot read whether the project roles are on.",
+        ),
+    )
+    yield (
+        "filled",
+        "log",
+        unless(
+            lambda: project_access.is_seeded(reader),
+            "The project roles have not been filled in yet.",
+        ),
+    )
+    yield "first_version", "log", lambda: _no_first_version(reader)
+    yield (
+        "readable",
+        "log",
+        unless(lambda: held_roles.all_readable(reader), "The project roles cannot be read now."),
+    )
+    yield (
+        "migration",
+        "log",
+        unless(
+            lambda: reader.query_one("SELECT 1 FROM meta WHERE key = ?", (FREEZE_KEY,)) is None,
+            "An identity migration runs now. Wait until it is done.",
+        ),
+    )
+    yield (
+        "on_log",
+        "on",
+        unless(
+            lambda: at != "off",
+            "The project roles do not stand on Log. Put them on Log first.",
+        ),
+    )
+    yield (
+        "boundary",
+        "on",
+        unless(
+            lambda: _boundary_on(reader),
+            "The agent write boundary is not On. Turn it on first.",
+        ),
+    )
+    yield "log_days", "on", days(days_on_log, "Log has counted {n} of the {all} whole days.")
+    yield (
+        "journal_days",
+        "on",
+        days(good_journal_days, "The write journal has {n} of its {all} good days."),
+    )
+
+
+def missing(reader: Tx | ReadTx) -> list[Missing]:
+    """Everything that is not right yet; what holds back Log holds back On too. What cannot be
+    looked at is not right either."""
+    found = []
+    for name, holds, look in _looks(reader):
+        try:
+            sentence = look()
+        except Exception as exc:
+            if isinstance(reader, Tx) and project_access.ended(reader):
+                raise
+            log.warning("Whether the roles can go on: %s failed (%s)", name, type(exc).__name__)
+            sentence = "crewhub could not look at everything that this needs."
+        if sentence is not None:
+            found.append(Missing(name, sentence, holds))
+    return found + [Missing(line.id, line.sentence, line.holds) for line in roles_open.OPEN]
+
+
+def _refusal(to: To, found: list[Missing]) -> ApiError:
+    first = (
+        "The project roles cannot go on Log yet."
+        if to == "log"
+        else "The project roles cannot be turned on yet."
+    )
+    said = dict.fromkeys(m.sentence for m in found)  # the same sentence once
+    return ApiError(
+        "conflict",
+        " ".join((first, *said)),
+        {
+            "reason": "roles_not_ready",
+            "missing": [{"id": m.id, "sentence": m.sentence} for m in found],
+        },
+    )
+
+
+def turn(
+    db: Database, bus: Bus | None, to: To, *, expected: int, actor_id: str, owner_user_id: str
+) -> int:
+    """To Log or On. `expected` is the revision that the page showed. Returns the new one."""
+    key = project_access.ENFORCED_KEY
+    with write_tx(db, bus) as tx:
+        require_owner(tx, actor_id, owner_user_id)
+        current = revision(tx)
+        if current != expected:
+            raise ApiError("version_conflict", CHANGED, {"currentRevision": current})
+        before = project_access.position_or_none(tx)
+        if before == to:
+            return current  # it stands there already: nothing is asked and nothing is written
+        if found := [m for m in missing(tx) if to == "on" or m.holds == "log"]:
+            raise _refusal(to, found)
+        after = settings_store.cas_write(
+            tx,
+            "global_features",
+            {"key": key},
+            "true" if to == "on" else '"log"',
+            expected=expected,
+            actor_id=actor_id,
+            now=now_iso(),
+            conflict=CHANGED,
+        )
+        audit.record(
+            tx,
+            actor_id=actor_id,
+            action=audit.GLOBAL_FEATURE_SET,
+            target_id=key,
+            evidence={"revision": after, "value": True if to == "on" else "log"},
+            transition=f"{before} -> {to}",
+            outcome="set",
+        )
+        tx.emit("feature.updated", actor_id=actor_id, payload={"key": key, "revision": after})
+    return after
 
 
 def _write_off(tx: Tx, actor_id: str) -> int:
@@ -32,7 +241,7 @@ def _write_off(tx: Tx, actor_id: str) -> int:
             expected=0 if row is None else int(row["revision"]),
             actor_id=actor_id,
             now=now_iso(),
-            conflict="The switch of the project roles was changed by someone else",
+            conflict=CHANGED,
         )
     except sqlite3.Error as exc:
         raise ApiError(

@@ -168,6 +168,26 @@ While the state is not `active`, roles allow and refuse nothing. The answers say
 and not off. Then it refuses what the roles decide, except to an admin in their own browser session;
 a lead can still take somebody out of its own project.
 
+### Putting the roles on Log, and turning them on
+
+`POST /api/project-access/enforcing` takes `{"to": "log" | "on", "revision": n}`. Only the owner can
+do it, in their own browser session, and nobody can ask for it with a request that waits for a click.
+`revision` is the one that `GET /api/access/state?missing=true` shows; when the switch was changed since, the
+answer is `version_conflict`. It answers the position and the new revision.
+
+Log judges and writes down what the roles would refuse, and refuses nothing. It asks that crewhub can
+read where the switch stands, that the roles were filled in, that every project has a first version
+of its roles, and that the roles can be read. On asks all that, and that the roles stand on Log now,
+that the write boundary for agents is on by its own setting, and that seven whole days were counted
+on Log and seven good days of the write journal. Nothing keeps those days yet, so they count as none.
+
+What only people can say (something was reviewed, tried or chosen) stands in
+`domain/roles_open.py`, one sentence each. A line that is left refuses On, and some lines refuse Log
+too. While something is missing the answer is `conflict` with the reason `roles_not_ready`; it names
+everything that is missing and nothing is written. `GET /api/access/state?missing=true` shows the same
+list in `missing`, with in `holds` whether a line holds back Log (and so On too) or only On. Both
+refuse while an identity migration runs. Asking for what stands there already changes nothing. As it is now, neither Log nor On can be reached.
+
 ### Turning the roles off
 
 `POST /api/project-access/enforcing/off` turns the project roles off, from `on` and from `log`. There

@@ -177,8 +177,8 @@ def _held(reader: Reader, principal_id: str, project_id: str) -> tuple[Role, ...
         return ()
     held = {
         row.role
-        for row in project_access.live_roles(reader, project_id)
-        if row.principal_id == principal_id and row.role in now.carried[row.source]
+        for row in project_access.live_roles_of(reader, principal_id, project_id)
+        if row.role in now.carried[row.source]
     }
     if LEAD_TRIAGE.id not in now.carried["auto"]:  # given by hand too: only for the lead here
         held.discard(LEAD_TRIAGE.id)
@@ -249,6 +249,22 @@ def held_roles(reader: Tx | ReadTx, principal_id: str, project_id: str) -> tuple
         _note(principal_id, project_id)
         log.exception("The roles of %s in project %s could not be read", principal_id, project_id)
         return ()
+
+
+def all_readable(reader: Tx | ReadTx) -> bool:
+    """Can the roles be read in every project, for its lead and for a person? For whoever puts them
+    in force. Archived projects count too: their roles are asked as well."""
+    try:
+        people = reader.query("SELECT principal_id FROM users WHERE disabled = 0 LIMIT 1")
+        for project in reader.query("SELECT id, lead_id FROM projects"):
+            for who in {str(project["lead_id"]), *(str(r["principal_id"]) for r in people)}:
+                _kinds(reader, who, str(project["id"]))
+                _held(reader, who, str(project["id"]))
+            role_contents.in_project(reader, str(project["id"]))
+    except Exception as exc:  # noqa: BLE001 - whatever it is, the roles cannot be read
+        log.warning("The project roles cannot be read (%s)", type(exc).__name__)
+        return False
+    return True
 
 
 # -- does the reading work at all (what an admin is told) ------------------------------------------

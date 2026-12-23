@@ -35,6 +35,7 @@ from crewhub_loops.contracts.auth import (
     RoleContentsRequest,
     RoleContentsResponse,
     RoleContentsSaved,
+    RolesSwitchRequest,
 )
 from crewhub_loops.db.reading import ReadTx
 from crewhub_loops.domain import (
@@ -97,16 +98,33 @@ def _state_or_none(reader: ReadTx) -> str | None:
 
 
 @router.get("/access/state")
-def access_state(_: _AdminSession, state: StateDep) -> dict[str, object]:
+def access_state(_: _AdminSession, state: StateDep, missing: bool = False) -> dict[str, object]:
     """The installation's access state, where the switch of the roles stands (null: that cannot be
-    read), the restricted people and the newest restriction event."""
+    read), the restricted people and the newest restriction event. `?missing=true` adds the
+    revision of the switch and what is missing before the roles can go on: a question of its own,
+    because it looks at every project."""
     with state.db.reading() as reader:
         return {
+            **(roles_switch.shown(reader) if missing else {}),
             "state": _state_or_none(reader),
             "position": project_access.position_or_none(reader),
             "restricted": project_access.restricted_ids(reader),
             "lastRestrictionSeq": project_access.last_restriction_seq(reader),
         }
+
+
+@router.post("/project-access/enforcing", dependencies=[Depends(require_admin)])
+def roles_on(body: RolesSwitchRequest, owner: _OwnerSession, state: StateDep) -> dict[str, object]:
+    """The owner puts the project roles on Log or turns them on, when nothing is missing."""
+    revision = roles_switch.turn(
+        state.db,
+        state.bus,
+        body.to,
+        expected=body.revision,
+        actor_id=owner.id,
+        owner_user_id=state.settings.owner_user_id,
+    )
+    return {"position": body.to, "revision": revision}
 
 
 @router.post("/project-access/enforcing/off", dependencies=[Depends(require_admin)])

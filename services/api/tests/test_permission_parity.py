@@ -32,6 +32,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import pytest
 from fastapi import FastAPI
@@ -52,7 +53,11 @@ from crewhub_loops.auth.deps import (
     restricted_routes,
 )
 from crewhub_loops.auth.service import SESSION_COOKIE, token_hash
-from crewhub_loops.domain import features, plugins
+from crewhub_loops.domain import (
+    features,
+    plugins,
+    roles_open,
+)
 from crewhub_loops.plugins.hook_load import HOOKS_SERVICE_KEY
 from owner_id import OWNER_ID
 from permission_parity_world import (
@@ -2940,6 +2945,7 @@ ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
         ("POST", "/api/projects/{slug}/releases"): "release.draft:create-and-withdraw-roads",
     },
     "settings.global_feature": {
+        ("POST", "/api/project-access/enforcing"): "settings.global_feature:roles-on-road",
         ("POST", "/api/project-access/enforcing/off"): "settings.global_feature:roles-off-road",
     },
     "settings.users": {
@@ -4263,6 +4269,27 @@ def _roles_off(w: World, who: Principal, state: str | None, road: Road) -> Any:
     return got
 
 
+def _roles_on(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    """To Log, with nothing left in the list of what only people can say."""
+    with first_version(w), mock.patch.object(roles_open, "OPEN", ()):
+        db = w.client.app.state.chl.db
+        with db.write() as conn:  # every other project has one too
+            conn.execute(
+                "INSERT INTO project_access_revisions SELECT id,1,'parity','seed',?,'t','' FROM"
+                " projects WHERE slug<>?",
+                (OWNER_ID, PROJECT),
+            )
+        now = w.admin("GET", "/api/access/state?missing=true").json()
+        assert now["position"] == "off" and not [m for m in now["missing"] if m["holds"] == "log"]
+        got = w.send(who, *road, json={"to": "log", "revision": now["revision"]})
+        wrote(got, lambda b: b == {"position": "log", "revision": now["revision"] + 1})
+        after = w.admin("GET", "/api/access/state").json()["position"]
+        assert after == ("log" if got.status_code == 200 else "off")
+        with db.write() as conn:
+            conn.execute("DELETE FROM global_features WHERE key='roles_enforced'")
+    return got
+
+
 VARIANT_PROBES: dict[str, VariantProbe] = {
     "automation.propose:scheduled-task-road": _scheduled_proposal,
     "card.answer:send-road": _send_answers,
@@ -4290,6 +4317,7 @@ VARIANT_PROBES: dict[str, VariantProbe] = {
     "release.delete:published": _delete_published,
     "release.draft:create-and-withdraw-roads": _create_or_withdraw_release,
     "settings.global_feature:roles-off-road": _roles_off,
+    "settings.global_feature:roles-on-road": _roles_on,
     "settings.users:change-road": _change_person,
     "settings.users:restriction-roads": _restrict_or_convert,
     ADMIN_VARIANT: functools.partial(_change_admin, disable=False),

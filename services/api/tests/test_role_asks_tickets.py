@@ -320,7 +320,7 @@ def test_an_ordinary_agent_makes_a_ticket_that_waits_on_a_person_and_is_ready_wi
     body = {"project": PROJECT, "waitingOnId": person.id, "labels": [AWAITING_DEPLOY_ID]}
     rows: list[project_access.RoleRow] = []
     monkeypatch.setattr(project_access, "position", lambda _: "on")
-    monkeypatch.setattr(project_access, "live_roles", lambda *_: rows)
+    monkeypatch.setattr(project_access, "live_roles_of", lambda *_: rows)
     refused = world.send(who, "POST", T, json=body | {"title": "Without a role"})
     assert refused.status_code == 403, refused.text
     assert refused.json()["error"]["detail"] == {"reason": "no_role", "action": "ticket.create"}
@@ -361,7 +361,7 @@ def unreadable(world: World, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]
         raise RuntimeError("no such table: project_roles in /state/x.db")
 
     monkeypatch.setattr(project_access, "position", lambda _: "on")
-    monkeypatch.setattr("crewhub_loops.domain.project_access.live_roles", broken)
+    monkeypatch.setattr("crewhub_loops.domain.project_access.live_roles_of", broken)
     yield world
 
 
@@ -400,7 +400,7 @@ def test_roles_that_cannot_be_read_refuse_with_one_sentence_and_save_nothing(
     ("place", "about_roles"),
     [
         ("held_roles.kinds", True),
-        ("project_access.live_roles", True),
+        ("project_access.live_roles_of", True),
         ("role_asks._confirmed", False),
         ("comments.require_active_project", False),
         ("tx.Tx.emit", False),

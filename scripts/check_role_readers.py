@@ -2,7 +2,7 @@
 """CL-917: a stored project role alone allows nothing. `domain/held_roles.py` is the one place that
 says which roles an account may use, because it also looks at the account, the membership and the
 lead. This check finds every function that names the table `project_roles`, uses
-`project_access.live_roles` or `restriction._live_rows`, or asks `decide_by_roles` or
+`project_access.live_roles`, `live_roles_of` or `restriction._live_rows`, or asks `decide_by_roles` or
 `role_contents.decide_change`, and compares it with `scripts/role-readers.txt` (place | what | why), both ways: a new place and a line without
 a place are both refused. It reads the text of the code and
 does not replace a review. A few planted cases run first.
@@ -19,7 +19,7 @@ from files_in import files_in
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "services" / "api" / "src" / "crewhub_loops"
 LISTED = Path(__file__).resolve().parent / "role-readers.txt"
-USES = ("live_roles", "_live_rows", "decide_by_roles", "decide_change")
+USES = ("live_roles", "live_roles_of", "_live_rows", "decide_by_roles", "decide_change")
 
 
 def _uses(node: ast.AST) -> str | None:
@@ -107,6 +107,7 @@ def bites() -> list[str]:
         "class C:\n    def f(self):\n        return access.live_roles(1, 2)\n": {
             ("m::C.f", "live_roles")
         },
+        "def f(tx):\n    return access.live_roles_of(tx, 1, 2)\n": {("m::f", "live_roles_of")},
         "def f(tx):\n    return restriction._live_rows(tx, 1)\n": {("m::f", "_live_rows")},
         "from x import live_roles as r\n": {("m::-", "live_roles")},
         "def f():\n    return check.decide_by_roles()\n": {("m::f", "decide_by_roles")},

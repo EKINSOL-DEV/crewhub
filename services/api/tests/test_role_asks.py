@@ -364,7 +364,7 @@ def test_off_reads_nothing_log_refuses_nothing_and_on_refuses(db: Database) -> N
         ask("worker", "ticket.typo")
 
 
-@pytest.mark.parametrize("damaged", ["project_access.live_roles", "role_contents.in_project"])
+@pytest.mark.parametrize("damaged", ["project_access.live_roles_of", "role_contents.in_project"])
 def test_roles_that_cannot_be_read_stop_only_who_needs_one_and_only_when_on(
     db: Database,
     monkeypatch: pytest.MonkeyPatch,

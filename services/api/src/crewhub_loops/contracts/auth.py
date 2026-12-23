@@ -300,6 +300,11 @@ class FirstVersionRequest(Request):
     hash: PreviewHash
 
 
+class RolesSwitchRequest(Request):
+    to: Literal["log", "on"]
+    revision: Annotated[int, Field(ge=0, strict=True)]
+
+
 class FirstVersionResponse(Response):
     project_id: str
     slug: str

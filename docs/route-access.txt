@@ -665,6 +665,8 @@ GET	/api/policy-overrides	guard	auth.authorize.require_admin_or_lead, auth.deps.
 GET	/api/postman	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
 GET	/api/principals	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
 GET	/api/principals	viewer-read	-	all
+POST	/api/project-access/enforcing	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.require_owner_session, auth.deps.scoped_principal	all
+POST	/api/project-access/enforcing	write-boundary	person-only	all
 POST	/api/project-access/enforcing/off	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.require_owner_session, auth.deps.scoped_principal	all
 POST	/api/project-access/enforcing/off	write-boundary	person-only	all
 GET	/api/project-types	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
