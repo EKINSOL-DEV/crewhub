@@ -9,7 +9,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, revision_conflict
 from crewhub_loops.contracts.common import STATUSES
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import delegations
+from crewhub_loops.domain import delegations, delivery_wait
 from crewhub_loops.domain.common import (
     Reader,
     get_principal,
@@ -42,7 +42,7 @@ from crewhub_loops.domain.rights import (
 from crewhub_loops.domain.tx import Tx, dumps, write_tx
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.settings import Settings
-from crewhub_loops.timeutil import now_iso
+from crewhub_loops.timeutil import now_iso, utcnow
 
 INBOX_SLUG = "inbox"
 # The quick-ask receiver "the Inbox": the neutral wire token is "inbox" (the Inbox project's own
@@ -640,8 +640,10 @@ def project_busy(reader: Reader, project_id: str) -> dict[str, Any]:
         "SELECT count(*) AS n FROM deliveries d"  # noqa: S608
         " WHERE (d.ticket_id IN (SELECT id FROM tickets WHERE project_id = ?)"
         " OR d.report_id IN (SELECT id FROM reports WHERE project_id = ?))"  # CL-498
-        f" AND d.state IN ({states})",
-        (project_id, project_id),
+        f" AND d.state IN ({states})"
+        # CL-925: a full input field, however long, does not keep a project from its archive
+        " AND d.id NOT IN (SELECT value FROM json_each(?))",
+        (project_id, project_id, json.dumps(delivery_wait.outwaited(reader, utcnow()))),
     )
     draft = reader.query_one(
         "SELECT id FROM releases WHERE project_id = ? AND state = 'draft' AND deleted_at IS NULL",
@@ -719,6 +721,21 @@ def check_archivable(tx: Tx, row: sqlite3.Row, *, revision: int | None = None) -
         raise ApiError("project_busy", "The project still has work in flight", busy)
 
 
+def _end_waiting(tx: Tx, project_id: str, actor_id: str) -> None:
+    """CL-925: what still waited for a recipient that is in the way ends now, visibly. Its recipient
+    is held, so no claim would find it soon."""
+    from crewhub_loops.domain import deliveries  # noqa: PLC0415 - import cycle
+
+    now = utcnow()
+    rows = tx.query(
+        "SELECT * FROM deliveries WHERE id IN (SELECT value FROM json_each(?))"
+        " AND (ticket_id IN (SELECT id FROM tickets WHERE project_id = ?)"
+        " OR report_id IN (SELECT id FROM reports WHERE project_id = ?)) ORDER BY rowid",
+        (json.dumps(delivery_wait.outwaited(tx, now)), project_id, project_id),
+    )
+    deliveries.give_up(tx, rows, deliveries.PROJECT_ARCHIVED, actor_id, now)
+
+
 def archive_in_tx(tx: Tx, row: sqlite3.Row, actor_id: str, *, emit: bool = True) -> None:
     """Make the project read-only (after `check_archivable`). `emit=False`: a rolled-back trial."""
     now = now_iso()
@@ -728,6 +745,7 @@ def archive_in_tx(tx: Tx, row: sqlite3.Row, actor_id: str, *, emit: bool = True)
         (now, actor_id, now, row["id"]),
     )
     if emit:
+        _end_waiting(tx, str(row["id"]), actor_id)
         delegations.emit(
             tx,
             "project.archived",

@@ -95,7 +95,7 @@ class LaneKind(BaseKind):
     reasons = ("lane",)
     leaves_with_agent = "keeps"  # belongs to no project
     lead_busy_allowed = True
-    retry_at_once = True  # a wake behind another typer's lock is due at once too
+    retry_at_once = True  # at `/started`: a busy lead is held by its own lane state
 
     def line(
         self, reader: Reader, row: sqlite3.Row, public_url: str, now: datetime | None, cfg: object

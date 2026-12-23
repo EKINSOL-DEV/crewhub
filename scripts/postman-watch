@@ -18,7 +18,10 @@ Runs as `postman` (CREWHUB_AGENT=postman) on the client library `clients/crewhub
     (5 s debounce). It never prompts twice for the same due deliveries: a wake-up whose line may not
     have been submitted is uncertain, and an automatic second prompt could type over it; it waits until
     they are consumed (no longer due) or something new is due, and the probe's unsent-input report and
-    The coordinator's notice cover a stuck line. While postman is working or herdr does not answer it retries
+    The coordinator's notice cover a stuck line;
+  - delivers itself what an IDLE postman left lying (CL-925): a delivery it was woken for that is still due IGNORED_AFTER (2 minutes) later is
+    forwarded by the watcher, with everything else that is due, by the same `crewhub deliver next` as direct mode. The server's claim keeps the
+    two apart: a delivery is handed to one of them only. While postman is working or herdr does not answer it retries
     every 30 s while anything is due.
 
 POSTMAN_MODE=direct (CL-43 O6b) is the mode for a machine WITHOUT a postman lane: the watcher forwards the ordinary due deliveries itself too,
@@ -26,7 +29,7 @@ by the same single-flight `crewhub deliver next --json` it already runs for DMs 
 lane. Same receipts, same `uncertain` handling: the CLI claims with attempt ids, a row it could not settle is `uncertain` and the server never
 hands it out again, and a receipt left by a kill between the send and its confirmation is flushed by the next run, the first of which is made on
 start. A direct watcher takes a non-blocking flock on `<receipts parent>/locks/postman-watch.lock`: a second one exits 3 and forwards nothing.
-The default, `POSTMAN_MODE=lane`, is exactly the behaviour above (the pc's unit).
+The default, `POSTMAN_MODE=lane`, is the behaviour above (the pc's unit).
 
 Environment: CREWHUB_SOCKET, CREWHUB_SECRETS_DIR, CREWHUB_AGENT (see crewhub.py), POSTMAN_MODE (lane | direct, default lane);
 POSTMAN_HERDR_SESSION (defaults to the installation name from CHL_INSTANCE). The client is always `clients/crewhub.py` of this checkout (CL-610.8: no
@@ -54,6 +57,7 @@ POSTMAN = "postman"
 DEBOUNCE = 5.0
 BUSY_RETRY = 30.0
 PERIODIC = 60.0
+IGNORED_AFTER = 120.0  # an idle postman that left a delivery this long after its wake-up ignored it: the watcher delivers
 FAIL_BACKOFF = 5.0
 DM_POLL = 3.0  # how often a due DM is looked for (the event stream does not carry DMs to the postman)
 LANE_POLL = 2.0  # how often a due lane wake is looked for: a poll plus one run stays inside 3 s
@@ -182,6 +186,7 @@ class Nudger:
         # the due ids the last attempted wake-up was for; remembered across a restart, so a wake-up
         # whose line may not have been submitted is not repeated by a fresh process either
         self.prompted: frozenset[str] | None = load_prompted(self.state)
+        self.woken_at: dict[str, float] = {}  # a due id -> when postman was first woken for it (after a restart: when it was first seen again)
         self.retry_at: float | None = None
         self.backoff = FAIL_BACKOFF
         self.said_waiting = False
@@ -300,7 +305,7 @@ class Nudger:
         self.last_prompt = now
 
     def forward_direct(self, now: float) -> None:
-        """Direct mode: forward the due deliveries now, with no lane in between. One `deliver next` run at a time, rounds and time capped
+        """Direct mode, and an ignored wake-up in lane mode: forward the due deliveries now, with no lane in between. One `deliver next` run at a time, rounds and time capped
         like the DM path. A run that fails (the API or herdr, a receipt it could not confirm: the next run flushes it first) or finds nothing
         although something is due holds this path for BUSY_RETRY seconds. Nothing here sends: the CLI claims, types, takes the receipt, and
         ends an unclear send `uncertain`, which the server never hands out again."""
@@ -377,9 +382,21 @@ class Nudger:
                 save_prompted(self.state, None)
             self.said_waiting = False
             return
+        self.woken_at = {i: self.woken_at.get(i, now) for i in due & (self.prompted or frozenset())}
         status = self.status()
         if status not in ("idle", "done"):  # working, blocked, missing or herdr down: try again later
             self.retry_at = now + BUSY_RETRY
+            return
+        if self.woken_at and now - min(self.woken_at.values()) >= IGNORED_AFTER:
+            # Idle, and what it was woken for still lies there: it ignored the wake-up, or never got it. The line is not
+            # typed again (it may still stand in the box); the watcher delivers. This also empties a full window of the
+            # 20 oldest, which no newer delivery could otherwise enter.
+            if self.direct_hold_until is None or now >= self.direct_hold_until:
+                log("postman is idle and left its deliveries: the watcher delivers them itself")
+                self.forward_direct(now)
+            else:
+                self.soon(self.direct_hold_until)
+            self.soon(now + PERIODIC)
             return
         if self.prompted is not None and due <= self.prompted:
             # Nothing new since the last wake-up and postman is idle again: the line may not have been
@@ -387,13 +404,14 @@ class Nudger:
             if not self.said_waiting:
                 log("the wake-up was sent but the deliveries are still due: not prompting again")
                 self.said_waiting = True
-            self.retry_at = now + PERIODIC
+            self.retry_at = min(now + PERIODIC, min(self.woken_at.values()) + IGNORED_AFTER)
             return
         if self.last_prompt is not None and now - self.last_prompt < DEBOUNCE:
             self.retry_at = self.last_prompt + DEBOUNCE
             return
         save_prompted(self.state, due)  # first: a crash or a restart after this must not prompt again
         self.prompted = due
+        self.woken_at = {i: self.woken_at.get(i, now) for i in due}
         self.prompt(now)
         self.said_waiting = False
         self.retry_at = now + PERIODIC

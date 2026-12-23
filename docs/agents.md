@@ -522,13 +522,18 @@ postman: [ev 1044] ticket AP-12 "Fix the login redirect" moved to Planned by own
 - `crewhub queue` lists what is still pending if you lost a line.
 
 If a delivery could not reach you, the ticket gets a system comment (`retrying`, `unroutable`, `uncertain`);
-that is for the operator, not for you to answer.
+that is for the operator, not for you to answer. A lane that herdr does not know is looked for during 10 minutes; then everything that
+waited that long for it is given up (`unroutable`) at once.
 
 ### Unsent lines and a lane's input box
 
 herdr sometimes types a line into a box and does not submit it. Postman looks at your box before it prompts you: if it holds text
-(`typed`), something it cannot read (`unknown`) or a question of the tool instead of a box (`dialog`), the delivery waits (`input_obstructed`) and is tried again later, never appended to
-your draft; after three tries the coordinator is told. A ghost suggestion or an empty box does not stop a delivery.
+(`typed`), something it cannot read (`unknown`) or a question of the tool instead of a box (`dialog`), the delivery waits (`input_obstructed`) and is never appended to
+your draft. The same goes for an open question and a herdr that does not answer. Postman then looks at you again every 5 minutes, one look for
+everything that waits for you, for as long as it takes; when you are free it all comes, in order. After 10 minutes (at once when your lane is not there) a chat message says to its
+sender why it waits, and the delivery no longer keeps its project from being archived (then it ends as `unroutable`, `project_archived`). After 30
+minutes the coordinator gets one line (`for NAME: 3 notices wait since … UTC: input field not free`), which is also in the server's log; chat is
+not counted in it. A ghost suggestion or an empty box does not stop a delivery.
 
 - `crewhub lane event N` prints the alert behind a wake line `[lv N]` (`lane: [lv 7] dev-1 blocked …`): its kind and category, the lead, the ticket and how it was found (`validated`, or `none`; `inferred` only on alerts from before CL-173), the evidence (state, sequence number, job count, rule id, times) and the delivery. It never prints a line of the worker's screen. A lead sees its own alerts, an operator all.
 - `crewhub lane show-input NAME` is read-only: the state, the length, a keyed hash and the lane status. The text is printed only on a terminal.
@@ -543,12 +548,13 @@ your draft; after three tries the coordinator is told. A ghost suggestion or an 
   `crewhub queue --json` as that agent first. Notices under an old name of the agent are shown apart and stay; in the ten minutes after its login came back
   nothing is settled.
 - A box that cannot be read (herdr failed, timed out, blank screen, unusable key) or a parser file that is present but broken counts like a
-  typed one: the delivery waits (`input_obstructed`, three attempts, then the coordinator is told). Only a genuinely missing `crewhub_input.py` falls
-  back to the old behaviour (no check), and then `lane show-input` exits 3.
+  typed one: the delivery waits (`input_obstructed`). So does a missing `crewhub_input.py`, for every
+  kind of delivery; `lane show-input` then exits 3.
 - The two files `crewhub.py` and `crewhub_input.py` are installed together (`~/.local/bin/crewhub` and next to it).
 - postman-watch prompts postman once per set of due deliveries and never a second time for the same set, also not after a restart of the
   watcher (the attempted set is written to `watch-state.json` next to the receipts before the prompt is typed): an uncertain wake-up is
-  not retried automatically. It waits until the deliveries are consumed or something new is due; delete the file to force a new one.
+  not retried automatically. When postman is idle and such a delivery is still due 2 minutes later, the watcher delivers what is due itself
+  (the same `crewhub deliver next`; the server's claim keeps the two apart), so a lane that ignores its wake-ups holds nothing up.
 
 ## Releases (leads)
 

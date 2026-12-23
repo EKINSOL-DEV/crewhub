@@ -33,6 +33,7 @@ function SystemLine({ c, highlight }: { c: CommentOut; highlight: boolean }) {
     prompt_stalled: t("ticket.system.detail.prompt_stalled"),
     crashed: t("ticket.system.detail.crashed"),
     agent_missing: t("ticket.system.detail.agent_missing"),
+    route_refused: t("ticket.system.detail.route_refused"),
   };
   const info = isSystemBody(c.body) ? c.body.system : null;
   const code = info?.code ?? c.systemCode;

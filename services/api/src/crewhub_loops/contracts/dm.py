@@ -44,6 +44,8 @@ class DmMessage(Response):
     delivery_error: str | None
     answered_at: str | None
     state: Literal["queued", "delivered", "answered"]
+    # CL-925: why this message still waits, after 10 minutes (no lane: at once); null: no word
+    delivery_wait: Literal["input", "question", "unreachable", "missing"] | None = None
     kind: Literal["terminal_wait"] | None = None  # CL-532 G: an agent waits on its terminal
 
 

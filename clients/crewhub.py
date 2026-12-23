@@ -3411,8 +3411,8 @@ def herdr_agent_get(session: str, agent: str, timeout: float = 10.0) -> dict[str
 
 
 # -- the input box of a lane (W6b; PLAN-watchdog §5.4-§5.6) ------------------------------------
-# The parser is `crewhub_input.py`, loaded lazily from next to this file. Without it postman runs as
-# it always did (no input check) and the `lane` commands fail closed (exit 3).
+# The parser is `crewhub_input.py`, loaded lazily from next to this file. Without it nothing is
+# typed (CL-925) and the `lane` commands fail closed (exit 3).
 
 _INPUT: list[Any] = []  # [module | None (missing) | ParserBroken]: decided once
 
@@ -3423,8 +3423,7 @@ class ParserBroken(Exception):
 
 
 def input_module() -> Any | None:
-    """The parser module; `None` only when the file is genuinely missing (postman then runs as it always
-    did); `ParserBroken` for everything else that goes wrong while loading it."""
+    """The parser module; `None` only when the file is genuinely missing; `ParserBroken` for everything else that goes wrong while loading it."""
     if not _INPUT:
         found: Any
         try:
@@ -3453,7 +3452,7 @@ class BoxUnreadable(Exception):
 def read_box(session: str, agent: str) -> Any | None:
     """The lane's input box as an `InputState` from ONE fresh read (`herdr agent read`, argv, bounded).
 
-    `None` only when the parser module is missing (postman then runs as it always did). Every other
+    `None` only when the parser module is missing: nobody types then. Every other
     failure raises `BoxUnreadable`: a blank or failed read is not evidence that the box is empty."""
     try:
         module = input_module()
@@ -3594,6 +3593,23 @@ def _post_quietly(api: Api, path: str, body: dict[str, Any]) -> bool:
         return False
 
 
+def _not_sent(api: Api, base: str, attempt: dict[str, str], code: str) -> str:
+    """Report a delivery that could not be typed and say what the SERVER made of it (CL-925): `retry-later` (it waits), `unroutable` (given up)
+    or `unreported` (no answer: the claim runs out and it is due again)."""
+    missing = code in ("agent_missing", "route_refused")
+    try:
+        answer = api.request("POST", f"{base}/{'unroutable' if missing else 'retry-later'}", {**attempt, "code": code})
+    except CliError as exc:
+        if exc.code == EXIT_AUTH:
+            raise
+        print(f"crewhub: {base}: {exc}", file=sys.stderr)
+        return "unreported"
+    state = answer.get("state") if isinstance(answer, dict) else None
+    if state is None:  # an older server: it ended a missing lane at once
+        state = "unroutable" if missing else "pending"
+    return "unroutable" if state == "unroutable" else "retry-later"
+
+
 class LockUnsafe(Exception):
     """The lock directory or file is not ours alone (a symlink, another owner): never send then."""
 
@@ -3721,7 +3737,7 @@ def acquire_recipient_lock(session: str, agent: str) -> int | None:
 
 def mark_forwarded(session: str, agent: str) -> None:
     """Right after a prompt was typed to the recipient: stamp the moment (the stamp file's mtime), so a
-    host action that wants a quiet lead can hold off for a moment (herdr may still show the recipient idle, CL-100; nothing reads the stamp today). Best effort, and never an
+    host action that wants a quiet lead can hold off for a moment (herdr may still show the recipient idle, CL-100), and the next delivery knows whose line may stand in the box (`_typed_just_now`). Best effort, and never an
     error AFTER the prompt was typed (that would misreport a delivery that happened): the lock, not the stamp,
     is what keeps two typists apart. The stamp is opened O_NOFOLLOW|O_NONBLOCK (a FIFO must not hang the postman
     while it holds the recipient lock) and must be a regular file of ours, else it is left alone and a line
@@ -3754,6 +3770,26 @@ def mark_forwarded(session: str, agent: str) -> None:
         os.close(fd)
 
 
+OWN_LINE_S = 20.0  # this long after a line of our own the box may still show it
+OWN_LINE_WAIT_S = 10.0  # and this long at most it is looked at again, every second
+
+
+def _typed_just_now(session: str, agent: str) -> bool:
+    """Did a postman type a line to this recipient less than `OWN_LINE_S` ago (the stamp of `mark_forwarded`, so also in the run before this
+    one)? Only used to look again: nothing is ever typed because of it. No stamp, or one that cannot be read: no."""
+    try:
+        directory = open_lanes_dir(create=False)
+        if directory is None:
+            return False
+        try:
+            info = os.stat(f"{session}--{agent}.forwarded", dir_fd=directory, follow_symlinks=False)
+        finally:
+            os.close(directory)
+    except (OSError, LockUnsafe):
+        return False
+    return 0 <= _wall_now() - info.st_mtime < OWN_LINE_S
+
+
 def release_recipient_lock(fd: int) -> None:
     try:
         fcntl.flock(fd, fcntl.LOCK_UN)
@@ -3778,8 +3814,7 @@ def deliver_one(api: Api, got: dict[str, Any]) -> tuple[str, str]:
         and not message.startswith("-")
         and "\0" not in message
     ):
-        _post_quietly(api, f"{base}/unroutable", {**attempt, "code": "agent_missing"})
-        return delivery_id, "unroutable"
+        return delivery_id, _not_sent(api, base, attempt, "route_refused")  # nobody asked herdr: it says nothing about the lane
     try:
         lock = acquire_recipient_lock(str(session), str(agent))
     except (LockUnsafe, OSError) as exc:  # no lock, no send: the server retries in 10 s, no attempt
@@ -3787,12 +3822,35 @@ def deliver_one(api: Api, got: dict[str, Any]) -> tuple[str, str]:
         _post_quietly(api, f"{base}/retry-later", {**attempt, "code": "recipient_busy"})
         return delivery_id, "lock-unsafe"  # loud: the command exits non-zero, the watcher logs it
     if lock is None:  # another process is typing to this recipient
-        _post_quietly(api, f"{base}/retry-later", {**attempt, "code": "recipient_busy"})
-        return delivery_id, "retry-later"
+        return delivery_id, _not_sent(api, base, attempt, "recipient_busy")
     try:
         return _deliver_locked(api, got, delivery_id, attempt, session, agent, message)
     finally:
         release_recipient_lock(lock)
+
+
+def _in_the_way(session: str, agent: str, reason: object, *, sure: bool = False) -> str | None:
+    """One look at the recipient, its status first and then its input box: the code of what keeps a line from being typed, None when nothing
+    does. It never appends to somebody's draft, never answers a question the tool asks (`dialog`: the folder-trust or login screen of a
+    starting Claude) and never guesses; a ghost or an empty box is no obstruction. `sure`: a status herdr does not know is in the way too."""
+    try:
+        status = herdr_agent_status(session, agent)
+    except HerdrDown:
+        return "session_down"
+    if status is None:
+        return "agent_missing"  # a lane that restarts is gone for a moment: the server decides when it is given up
+    if status == "blocked":  # never press through an approval dialog
+        return "agent_blocked"
+    if sure and status in ("", "unknown"):
+        return "input_obstructed"
+    if reason in ("lane", "scheduled") and status not in ("idle", "done"):
+        return "lead_busy"  # both wait for a lead at rest (herdr's `done` is as ready as `idle`): not a failed attempt
+    try:
+        box = read_box(session, agent)
+    except BoxUnreadable:
+        return "input_obstructed"  # a failed, timed-out or blank read is not an empty box
+    # box None: the parser module is missing, so nobody can tell what stands there
+    return "input_obstructed" if box is None or box.state in ("typed", "unknown", "dialog") else None
 
 
 def _deliver_locked(
@@ -3806,37 +3864,23 @@ def _deliver_locked(
 ) -> tuple[str, str]:
     """The send itself, with the recipient's lock held."""
     base = f"/api/deliveries/{delivery_id}"
-    lane = got["delivery"].get("reason") in ("lane", "scheduled")  # both wait for a lead at rest
-    try:
-        status = herdr_agent_status(session, agent)
-    except HerdrDown:
-        _post_quietly(api, f"{base}/retry-later", {**attempt, "code": "session_down"})
-        return delivery_id, "retry-later"
-    if status is None:
-        _post_quietly(api, f"{base}/unroutable", {**attempt, "code": "agent_missing"})
-        return delivery_id, "unroutable"
-    if status == "blocked":  # never press through an approval dialog
-        _post_quietly(api, f"{base}/retry-later", {**attempt, "code": "agent_blocked"})
-        return delivery_id, "retry-later"
-    if lane and status not in ("idle", "done"):
-        # a wake waits for a lead at rest (herdr's `done` is as ready as `idle`): not a failed attempt
-        _post_quietly(api, f"{base}/retry-later", {**attempt, "code": "lead_busy"})
-        return delivery_id, "retry-later"
-    try:
-        box = read_box(session, agent)  # None only without the parser module: as before
-    except BoxUnreadable:
-        box = "unreadable"  # a failed, timed-out or blank read is not an empty box
-    if (
-        (box is None and got["delivery"].get("reason") in ("dm", "lane"))
-        or box == "unreadable"
-        or (box is not None and box.state in ("typed", "unknown", "dialog"))
-    ):
-        # never append to somebody's draft, never answer a question the tool asks (`dialog`: the
-        # folder-trust or login screen of a starting Claude) and never on a guess (a ghost or an
-        # empty box is no obstruction); the third attempt ends `unroutable` and the coordinator is told, as
-        # for any retry
-        _post_quietly(api, f"{base}/retry-later", {**attempt, "code": "input_obstructed"})
-        return delivery_id, "retry-later"
+    reason = got["delivery"].get("reason")
+    why = _in_the_way(session, agent, reason)
+    if why == "input_obstructed" and _typed_just_now(session, agent):
+        # the line of ours before this one may still stand in the box: look again, for a few seconds at most. Each look is a whole one: the
+        # line leaves the box because the agent starts on it, and then it may ask for permission
+        end = _now() + OWN_LINE_WAIT_S  # also with a slow herdr: others wait behind this one
+        limit = _START_DEADLINE.set(end)  # each call to herdr gets only what is left of it
+        try:
+            while why == "input_obstructed" and end - _now() > 1:
+                _sleep(1.0)
+                found = _in_the_way(session, agent, reason, sure=True)
+                if _now() < end:  # else it was cut short and says nothing
+                    why = found
+        finally:
+            _START_DEADLINE.reset(limit)
+    if why is not None:  # it waits as long as it takes; the coordinator hears it after 30 minutes (CL-925)
+        return delivery_id, _not_sent(api, base, attempt, why)
     try:
         api.request("POST", f"{base}/started", attempt)  # persisted before the side effect
     except CliError as exc:
@@ -4040,7 +4084,7 @@ def drain_notifications(api: Api) -> int:
                                 moved_lock = None
                             if moved_lock is None or not _recipient_ready(*target):
                                 target = None
-                if planned:  # checked again at the claim: type what is still true, not what was listed
+                if planned or claimed.get("line"):  # checked again at the claim: type what is still true, not what was listed
                     line = _plain_line(claimed.get("line"))
             except CliError as exc:
                 if exc.code == EXIT_AUTH:

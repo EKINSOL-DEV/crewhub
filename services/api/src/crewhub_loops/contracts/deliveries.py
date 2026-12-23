@@ -120,10 +120,12 @@ class UncertainRequest(Request):
 
 class UnroutableRequest(Request):
     attempt_id: str
-    code: Literal["agent_missing"]
+    code: Literal["agent_missing", "route_refused"]
 
 
 class NoticeResponse(Response):
+    # after this report; CL-925: `unroutable` answers `pending` while it waits for the lane
+    state: DeliveryState
     # True when this report wrote a NEW notice (to the coordinator; for a DM, to its author)
     notified: bool
     # @deprecated the old name of `notified`, with the same value; it goes after release 2

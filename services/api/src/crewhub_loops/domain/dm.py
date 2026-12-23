@@ -8,7 +8,7 @@ from typing import Any
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit
+from crewhub_loops.domain import audit, delivery_wait
 from crewhub_loops.domain.agent_access import is_human_admin, require_human_admin
 from crewhub_loops.domain.agent_validation import key_like
 from crewhub_loops.domain.common import Reader, clip, get_principal
@@ -155,9 +155,7 @@ def _name_the_attachments(node: object, rows: dict[str, sqlite3.Row]) -> None:
 
 
 def message_out(reader: Reader, row: sqlite3.Row) -> dict[str, Any]:
-    delivery = reader.query_one(
-        "SELECT state, last_error FROM deliveries WHERE id = ?", (row["delivery_id"],)
-    )
+    delivery = reader.query_one("SELECT * FROM deliveries WHERE id = ?", (row["delivery_id"],))
     author = get_principal(reader, str(row["author_id"]))
     assert author is not None
     body = json.loads(row["body"])
@@ -202,6 +200,7 @@ def message_out(reader: Reader, row: sqlite3.Row) -> dict[str, Any]:
         "deliveryId": row["delivery_id"],
         "deliveryState": None if delivery is None else delivery["state"],
         "deliveryError": None if delivery is None else delivery["last_error"],
+        "deliveryWait": delivery_wait.for_sender(reader, delivery, utcnow()),
         "answeredAt": row["answered_at"],
         "kind": row["kind"],
         "state": "answered"
