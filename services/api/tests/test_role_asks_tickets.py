@@ -272,6 +272,43 @@ def test_the_ready_label_by_an_ordinary_edit_is_counted_apart_and_never_refused(
     assert seen == []
 
 
+def test_a_new_ticket_that_waits_on_a_person_is_counted_apart_for_who_would_lose_it(
+    world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On `log` only: an agent that is neither lead nor operator, and a person who is waited on."""
+    seen: list[role_asks.Answer] = []
+    remember = role_asks.replace
+
+    def listen(answer: Any, **more: Any) -> Any:
+        made_one = remember(answer, **more)
+        seen.extend([made_one] if made_one.apart else [])
+        return made_one
+
+    monkeypatch.setattr(role_asks, "replace", listen)
+    monkeypatch.setattr(project_access, "position", lambda _: "log")
+    monkeypatch.setattr(held_roles, "roles_or_fault", lambda *_: ())  # nobody holds a role
+    agent, person = WHO["agent"], WHO["member"].id
+
+    def make(who: Any, **more: Any) -> None:
+        made(world.send(who, "POST", T, json={"project": PROJECT, "title": "P"} | more))
+
+    make(agent, waitingOnId=person)
+    make(agent, waitingOnId=person, assigneeId=agent.id)
+    assert [(a.apart, a.actor_id, a.action) for a in seen] == [
+        ("new wait", agent.id, "ticket.set_wait"),
+        ("new wait: own ticket", agent.id, "ticket.set_wait"),
+    ]
+    seen.clear()
+    make(agent)  # waits on nobody
+    make(agent, waitingOnId=WHO["designated_lead"].id)  # on an agent
+    for who in ("designated_lead", "operator", "admin"):  # they keep it, and a person is no agent
+        make(WHO[who], waitingOnId=person)
+    monkeypatch.setattr(project_access, "position", lambda _: "off")
+    make(agent, waitingOnId=person)
+    assert seen == []
+
+
 def test_an_ordinary_agent_makes_a_ticket_that_waits_on_a_person_and_is_ready_with_the_roles_on(
     world: World,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,

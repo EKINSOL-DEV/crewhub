@@ -15,6 +15,7 @@ asked, on the same thing, in the project where that thing stands now."""
 from __future__ import annotations
 
 import logging
+import sqlite3
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Literal
@@ -77,7 +78,14 @@ _ABSENT = {"absent": True}  # how `delegated_write` stores a field that was not 
 
 Why = Literal["role", "confirmed", "no role", "fault"]  # a fault is no answer, only its trace
 Apart = Literal[
-    "ready set", "ready taken", "lead: itself", "lead: its own", "lead: another", "lead: unreadable"
+    "ready set",
+    "ready taken",
+    "new wait",
+    "new wait: own ticket",
+    "lead: itself",
+    "lead: its own",
+    "lead: another",
+    "lead: unreadable",
 ]
 Bond = Literal["itself", "its own", "another", "unreadable"]  # of a new lead with who chose it
 Door = Literal["move", "create", "accept"]
@@ -192,6 +200,26 @@ def note_ready_label(tx: Tx, actor_id: str, project_id: str, *, on: bool) -> Non
     if actor_id == SYSTEM or project_access.position_for(tx, actor_id) != "log":
         return
     _apart(tx, actor_id, "ticket.mark_ready", project_id, "ready set" if on else "ready taken")
+
+
+def note_new_wait(tx: Tx, actor_id: str, ticket: sqlite3.Row) -> None:
+    """An agent made a ticket that waits on a person. On a ticket that exists only its assignee,
+    the lead or an operator may ask that (`waits.may_ask`); on a new one any agent may. On `log`
+    it is remembered apart, with who did it, for an agent that is neither lead nor operator, and
+    by itself when the agent has the new ticket. It never refuses."""
+    waits_on, project_id = ticket["waiting_on_id"], str(ticket["project_id"])
+    if waits_on is None or actor_id == SYSTEM or project_access.position_for(tx, actor_id) != "log":
+        return
+    ordinary = tx.query_one(
+        "SELECT 1 FROM agents WHERE principal_id = ? AND is_operator = 0"
+        " AND EXISTS (SELECT 1 FROM users WHERE principal_id = ?)"
+        " AND NOT EXISTS (SELECT 1 FROM projects WHERE id = ? AND lead_id = agents.principal_id)",
+        (actor_id, waits_on, project_id),
+    )
+    if ordinary is not None:
+        own = ticket["assignee_id"] == actor_id
+        name: Apart = "new wait: own ticket" if own else "new wait"
+        _apart(tx, actor_id, "ticket.set_wait", project_id, name)
 
 
 def note_lead(tx: Tx, actor_id: str, project_id: str, whose: Bond) -> None:

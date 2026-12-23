@@ -661,6 +661,7 @@ def create_ticket(
         status_rules.require_create(tx, actor_id, ticket)
         _ask_create(tx, actor_id, ticket, quick_ask=quick_ask, overrides=bool(rule_overrides))
         note_ready_at_creation(tx, actor_id, ticket, label_ids)
+        role_asks.note_new_wait(tx, actor_id, ticket)
         if milestone_id is not None:  # last, and nothing is committed yet
             lifecycle.require_started(db, "milestones")
         return ticket
