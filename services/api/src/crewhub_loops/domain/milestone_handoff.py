@@ -54,6 +54,7 @@ from crewhub_loops.domain.projects import get_project_by_id, require_active_proj
 from crewhub_loops.domain.routing import Route
 from crewhub_loops.domain.subtasks import open_children
 from crewhub_loops.domain.ticket_write import TicketChange, change_ticket
+from crewhub_loops.domain.tickets import POSITION_GAP, top_position
 from crewhub_loops.domain.tx import Tx, dumps, write_tx
 from crewhub_loops.domain.write_journal import Entry, authorize
 from crewhub_loops.ids import PREFIXES, new_id
@@ -292,9 +293,9 @@ def _hand_off_ticket(
     recipient_id: str,
     milestone_id: str,
     handoff_id: str,
-    after_id: str | None,
+    place: float,
 ) -> None:
-    """One ticket: the recipient's, no longer held, into Planned below `after_id`, one `planned`
+    """One ticket: the recipient's, no longer held, into Planned at `place`, one `planned`
     delivery, and the row an undo restores from. One version bump (the move's)."""
     ticket_id = str(ticket["id"])
     # The snapshot admitted only unassigned tickets and the recipient's own.
@@ -319,7 +320,8 @@ def _hand_off_ticket(
         actor_id=actor_id,
         version=int(ticket["version"]),
         status="planned",
-        after_id=after_id,
+        after_id=None,
+        place=place,
         route=False,
         extra={"code": HANDOFF_CODE, "milestoneId": milestone_id, "handoffId": handoff_id},
     )
@@ -395,8 +397,11 @@ def hand_off(
             " VALUES (?, ?, ?, ?, ?, '{}', ?, ?)",
             (handoff_id, milestone_id, recipient, request_id, digest, actor_id, now),
         )
-        previous: str | None = None
-        for row in rows:
+        # Their places are chosen before the first one moves: a whole gap apart, above the top of
+        # Planned. One below the other would halve the same gap until the column is renumbered.
+        top = top_position(tx, str(milestone["project_id"]), "planned")
+        first = top - (len(rows) - 1) * POSITION_GAP
+        for index, row in enumerate(rows):
             _hand_off_ticket(
                 tx,
                 row,
@@ -404,9 +409,8 @@ def hand_off(
                 recipient_id=recipient,
                 milestone_id=milestone_id,
                 handoff_id=handoff_id,
-                after_id=previous,
+                place=first + index * POSITION_GAP,
             )
-            previous = str(row["id"])
 
         starting = milestone["state"] == "planned"
         tx.execute(

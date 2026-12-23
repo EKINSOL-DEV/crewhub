@@ -189,6 +189,7 @@ def move_ticket_in_tx(
     extra: Mapping[str, Any] | None = None,
     resolution: str | None = KEEP_RESOLUTION,
     reason: str | None = None,
+    place: float | None = None,
 ) -> tuple[sqlite3.Row, int]:
     """`move_ticket` inside the caller's transaction: the moved ticket and the seq of its
     `ticket.moved` event.
@@ -196,6 +197,9 @@ def move_ticket_in_tx(
     `route=False` writes no deliveries (the caller adds its own, e.g. a milestone hand-off) and
     `extra` joins the event's payload (`code`, ids). Rows, history and the event are those of
     `move_ticket`; a caller that raises rolls all of them back with its own writes.
+
+    `place` is the position itself, for a caller that moves many tickets in one write and chose
+    free places for all of them first: `after_id` is then not looked at and nothing is renumbered.
     """
     require_human_for_done(tx, actor_id, status)
     ticket = get_ticket(tx, ref)
@@ -219,7 +223,9 @@ def move_ticket_in_tx(
         require_room_to_reopen(tx, ticket)  # a reopened subtask is open work: the limit holds
     renumbered = False
     renumber_after: str | None = None
-    if after_id is None:
+    if place is not None:
+        position = place
+    elif after_id is None:
         position = top_position(tx, project_id, status, parent_id)
         # the ticket itself may be the current top: it then stays where it is
         if ticket["status"] == status:
