@@ -308,6 +308,10 @@ then protects those files, but only for a while:
 - **A CrewHub version from before this protection removes such files at its first start.** When you
   go back to an older version, your own copy of the uploads folder is the only protection.
 
+After you put a backup back, look in the log for STOPPED before anybody adds new files. As long as it says that,
+crewhub removes no uploaded files: they may belong to the database you had before. Do not add files until you know
+which database is the right one. The log: `~/.local/bin/crewhub service logs`.
+
 What you find afterwards depends on what you put back:
 
 - **The database and the uploads:** newer attachments are only in `backup/replaced-<time>/uploads`, where

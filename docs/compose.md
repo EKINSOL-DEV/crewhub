@@ -235,6 +235,10 @@ then protects those files, but only for a while:
 - **A CrewHub version from before this protection removes such files at its first start.** When you
   go back to an older version, your own copy of the uploads folder is the only protection.
 
+After you put a backup back, look in the log for STOPPED before anybody adds new files. As long as it says that,
+crewhub removes no uploaded files: they may belong to the database you had before. Do not add files until you know
+which database is the right one. The command that shows the log is at the end of this part (`logs api`).
+
 What you find afterwards depends on what you put back:
 
 - **The database and the uploads:** newer attachments are only in the folder you moved aside, so keep it.
