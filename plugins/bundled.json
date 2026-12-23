@@ -5,7 +5,7 @@
       "id": "automations",
       "version": "0.1.0",
       "sdk": 2,
-      "package_sha256": "15648994de08d7a488d33c8b6b62ddcd563dd2e6b9491dcdcc0660470716883c"
+      "package_sha256": "4f9eaf19620284938af823638b9410f92580c719f4de75e7dec094d5cdbc30c4"
     },
     {
       "id": "release-report",

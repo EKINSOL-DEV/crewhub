@@ -1136,7 +1136,10 @@ def test_only_the_shadow_setup_calls_run_targeted():
             name = node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", "")
             if name == "run_targeted":
                 used.append(path.relative_to(src).as_posix())
-    assert used == ["watchdog/shadow_setup.py"]
+    assert sorted(used) == [
+        "plugins/automation_host.py",
+        "watchdog/shadow_setup.py",
+    ]
 
 
 # ---- round 2 (the six points of the second review, and the frozen folder) ---------------------------

@@ -23,6 +23,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.db.connection import Database, commit_guard
 from crewhub_loops.domain import (
     automation_quiet,
+    automation_recovery,
     consistency,
     reader_log,
     report_archive,
@@ -125,6 +126,7 @@ class Watchdog:
             self._report_retention(moment)
             reader_log.flush(self._db)  # F4: the viewer keys' counted minute, one transaction
             automation_quiet.tick(self._db, self._bus, now=moment)  # CL-312 7a: never raises
+            self._waiting_automations()  # CL-860: never raises
             self._scheduled(moment)  # CL-497 S4: never raises
             # Finish the ordinary round even during shutdown. Recovery can wait
             # for another tick and must yield the daily quota to current work.
@@ -139,6 +141,14 @@ class Watchdog:
                 self._stop.set()
             except Exception:
                 log.exception("watchdog could not record its error")
+
+    def _waiting_automations(self) -> None:
+        try:
+            automation_recovery.tick(self._db, self._bus)
+        except sqlite3.ProgrammingError:
+            self._stop.set()
+        except Exception:
+            log.warning("automations: the waiting events were not looked at", exc_info=True)
 
     def _scheduled(self, moment: datetime) -> None:
         """CL-497 S4: the normal cadence of the scheduled tasks (every tick of 120 s): the sweep,

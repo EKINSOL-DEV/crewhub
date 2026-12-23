@@ -5,11 +5,11 @@ reads the raw object and reports every problem with its path, a stable code and 
 person sees the same words from POST, PUT and validate. The responses are typed here.
 """
 
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
-from crewhub_loops.contracts.common import Response
+from crewhub_loops.contracts.common import Request, Response
 
 
 class AutomationOut(Response):
@@ -72,6 +72,30 @@ class AutomationsResponse(Response):
 
 class AutomationSettingsResponse(Response):
     settings: AutomationSettingsOut
+
+
+class MissedAutomationOut(Response):
+    sequence: int
+    ticket: str | None  # its key, None when the ticket is gone
+    moment: str
+    reason: Literal["changed", "expired"]
+
+
+class AutomationRecoveryOut(Response):
+    """The events that wait for the automations plugin, and the ones that were missed."""
+
+    paused: bool
+    waiting: int
+    missed: list[MissedAutomationOut]
+    revision: int
+
+
+class AutomationRecoveryResponse(Response):
+    recovery: AutomationRecoveryOut
+
+
+class DismissMissedAutomationRequest(Request):
+    revision: Annotated[int, Field(ge=0)]  # the revision that was read
 
 
 class AutomationSchemaResponse(Response):

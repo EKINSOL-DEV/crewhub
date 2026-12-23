@@ -7,6 +7,7 @@ contains no action payload and can never be passed to the host's action writer.
 
 import sqlite3
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
@@ -162,6 +163,53 @@ def _allowed(rule: automations.RuleView) -> bool:
     return True
 
 
+@dataclass(frozen=True)
+class Question:
+    """What the plugin is asked about one event, and the answer the host expects."""
+
+    facts: AutomationFacts
+    expected: tuple[tuple[int, str, tuple[bool, ...]], ...]
+
+
+def question(
+    enabled: list[automations.RuleView],
+    event: automations.EventView,
+    ticket: automations.TicketView,
+    project: automations.ProjectView,
+) -> Question | None:
+    """None: a rule or the event is outside what the plugin can be asked."""
+    try:
+        if len(enabled) > automations.PER_PROJECT or event.type not in automations.WHEN_TYPES:
+            return None
+        ordered = sorted(enabled, key=lambda rule: rule.id)
+        index = {r.id: i for i, r in enumerate(ordered)}
+        if len(index) != len(ordered) or not all(_allowed(r) for r in ordered):
+            return None
+        expected = tuple(
+            (index[item.rule.id], item.result, tuple(a.verdict == "would" for a in item.actions))
+            for item in automations.plan(enabled, event, ticket, project)
+        )
+        return Question(_facts(ordered, event, ticket, project), expected)
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return None
+
+
+def answer(asked: Question, ask: Callable[[AutomationFacts], object]) -> Comparison:
+    try:
+        reply = ask(asked.facts)
+    except Exception:  # noqa: BLE001 - a failed comparison cannot fail the caller
+        return "unavailable"
+    if reply is None:
+        return "unavailable"
+    if type(reply) is not AutomationDecision:
+        return "malformed"
+    try:
+        reply.__post_init__()
+    except (AttributeError, TypeError, ValueError):
+        return "malformed"
+    return "match" if reply.rules == asked.expected else "difference"
+
+
 def compare(
     enabled: list[automations.RuleView],
     event: automations.EventView,
@@ -174,33 +222,8 @@ def compare(
     The caller has already checked the project switch. A skipped or failed targeted
     read returns None. Never count that as parity, even for an empty plan.
     """
-    try:
-        if len(enabled) > automations.PER_PROJECT or event.type not in automations.WHEN_TYPES:
-            return "refused"
-        ordered = sorted(enabled, key=lambda rule: rule.id)
-        index = {r.id: i for i, r in enumerate(ordered)}
-        if len(index) != len(ordered) or not all(_allowed(r) for r in ordered):
-            return "refused"
-        facts = _facts(ordered, event, ticket, project)
-        expected = tuple(
-            (index[item.rule.id], item.result, tuple(a.verdict == "would" for a in item.actions))
-            for item in automations.plan(enabled, event, ticket, project)
-        )
-    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
-        return "refused"
-    try:
-        reply = ask(facts)
-    except Exception:  # noqa: BLE001 - a failed comparison cannot fail the caller
-        return "unavailable"
-    if reply is None:
-        return "unavailable"
-    if type(reply) is not AutomationDecision:
-        return "malformed"
-    try:
-        reply.__post_init__()
-    except (AttributeError, TypeError, ValueError):
-        return "malformed"
-    return "match" if reply.rules == expected else "difference"
+    asked = question(enabled, event, ticket, project)
+    return "refused" if asked is None else answer(asked, ask)
 
 
 def compare_candidate(

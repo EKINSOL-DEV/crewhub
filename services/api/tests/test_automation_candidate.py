@@ -107,7 +107,8 @@ def test_only_the_reviewed_builtin_receives_conditions_and_indices(monkeypatch, 
     assert manifest.requires.hooks == ">=2.6.0 <3.0.0" and not manifest.requires.features
     assert not (manifest.commands or manifest.host_tasks or manifest.hosts or manifest.secrets)
     assert not (manifest.contributes.project_tabs or manifest.contributes.ticket_cards)
-    assert {p.name for p in PACKAGE.iterdir()} == {"plugin.json", "plugin.py"}
+    assert {p.name for p in PACKAGE.iterdir()} == {"plugin.json", "plugin.py", "i18n", "web"}
+    assert [p.name for p in PACKAGE.rglob("*.py")] == ["plugin.py"]  # the only server code
     imports = {
         ast.unparse(node)
         for node in ast.walk(ast.parse((PACKAGE / "plugin.py").read_bytes()))

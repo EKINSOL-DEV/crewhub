@@ -964,6 +964,7 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", f"{_P}/automations/drafts/install"): ("project.automations",),
     ("PUT", f"{_P}/automations/{{automation_id}}"): ("project.automations",),
     ("DELETE", f"{_P}/automations/{{automation_id}}"): ("project.automations",),
+    ("POST", f"{_P}/automations/recovery/{{sequence}}/dismiss"): ("project.automations",),
     ("POST", f"{_P}/automations/proposals/{{proposal_id}}/open"): ("project.automations",),
     ("POST", f"{_P}/automations/proposals/{{proposal_id}}/decline"): ("project.automations",),
     ("POST", f"{_P}/scheduled-tasks"): ("project.automations",),

@@ -1,0 +1,50 @@
+/* One automation as one sentence (CL-312 S1b): "When a ticket is created with the label social, send it to social-specialist." Plain TEXT only: a name, a label or an instruction is shown as it is,
+   never as markup (the server refuses `<`, `>` and `](` in an instruction, and this page never interprets one). All words come through i18n. */
+import { type AutomationAction, type AutomationFilters, type AutomationMoment, type AutomationOut, type AutomationWhen } from "@crewhub/plugin-sdk/pages";
+
+type T = (key: string, vars?: Record<string, string | number>) => string;
+
+/** The moments in the order the tab shows them when the schema is not (yet) known; the server's `schema.moments` wins. */
+export const MOMENT_FALLBACK: AutomationMoment[] = ["created", "planned", "in_progress", "review", "done", "archived", "release"];
+
+const agentWord = (t: T, agent: string) => (agent === "@lead" ? t("automations.agent.lead") : agent);
+
+export function whenText(t: T, when: AutomationWhen): string {
+  if (when.type === "moved") {
+    return when.from ? t("automations.when.movedFrom", { from: t(`status.${when.from}`), to: t(`status.${when.to}`) }) : t("automations.when.movedTo", { to: t(`status.${when.to}`) });
+  }
+  if (when.type === "quiet") return t("automations.when.quietFor", { minutes: String(when.minutes), status: t(`status.${when.in}`) });
+  return t(`automations.when.${when.type}`);
+}
+
+export function filterParts(t: T, f: AutomationFilters): string[] {
+  const out: string[] = [];
+  if (f.kind) out.push(t("automations.filter.kind", { kind: t(`kind.${f.kind}`) }));
+  if (f.priority) out.push(t("automations.filter.priority", { priority: t(`priority.${f.priority}`) }));
+  if (f.label) out.push(t("automations.filter.label", { label: f.label }));
+  if (f.to) out.push(f.to.role ? t("automations.filter.to.role", { role: f.to.role }) : t(`automations.filter.to.${f.to.kind ?? "agent"}`));
+  if (f.by) out.push("id" in f.by ? t("automations.filter.by.id", { id: f.by.id }) : t(`automations.filter.by.${f.by.kind}`));
+  if (f.template) out.push(t("automations.filter.template", { template: f.template }));
+  if (f.madeBy) out.push("id" in f.madeBy ? t("automations.filter.madeById", { id: f.madeBy.id }) : t(`automations.filter.madeBy.${f.madeBy.kind}`));
+  return out;
+}
+
+export function actionText(t: T, a: AutomationAction): string {
+  if (a.type === "add_label") return t("automations.action.addLabel", { label: a.label });
+  if (a.type === "send_to") return t("automations.action.sendTo", { agent: agentWord(t, a.agent) });
+  if (a.type === "add_checklist") return t("automations.action.addChecklist", { title: a.title || t("checklist.defaultTitle"), count: a.items.length });
+  if (a.type === "write_report") return t("automations.action.writeReport", { title: a.title });
+  if (a.type === "ask_person") return t("automations.action.askPerson", { person: a.person === "@creator" ? t("automations.person.creator") : a.person, question: a.question });
+  return a.skill
+    ? t("automations.action.askSkill", { agent: agentWord(t, a.agent), skill: a.skill, instruction: a.instruction })
+    : t("automations.action.ask", { agent: agentWord(t, a.agent), instruction: a.instruction });
+}
+
+export function sentenceOf(t: T, a: Pick<AutomationOut, "when" | "filters" | "actions" | "stopAfter">): string {
+  const head = [whenText(t, a.when), ...filterParts(t, a.filters)].join(", ");
+  const tail = a.actions.map((x) => actionText(t, x)).join("; ");
+  return `${t("automations.sentence", { when: head, then: tail })}${a.stopAfter ? ` ${t("automations.stopAfter")}` : ""}`;
+}
+
+/** The automations of one moment, in the server's order (position, id). */
+export const inMoment = (list: AutomationOut[], moment: AutomationMoment): AutomationOut[] => list.filter((a) => a.moment === moment);

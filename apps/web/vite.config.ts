@@ -17,10 +17,13 @@ const pluginsDir = fileURLToPath(new URL("../../plugins", import.meta.url));
 const configDir = fileURLToPath(new URL("../../config", import.meta.url)); // CL-369: a unit test reads the starter ticket templates
 const docsDir = fileURLToPath(new URL("../../docs", import.meta.url)); // CL-423: the Help section on crewhub mcp reads docs/mcp.md
 const sdk = fileURLToPath(new URL("./src/plugins/sdk.ts", import.meta.url));
+/* CL-860: what only the pages of a built-in plugin use. A longer name stands before the shorter one it starts with. */
+const sdkPages = fileURLToPath(new URL("./src/plugins/sdkPages.ts", import.meta.url));
+const sdkGraph = fileURLToPath(new URL("./src/plugins/sdkGraph.ts", import.meta.url));
 
 export default defineConfig({
   plugins: [react()],
-  resolve: { alias: { "@plugins": pluginsDir, "@crewhub/plugin-sdk": sdk }, dedupe: ["react", "react-dom"] },
+  resolve: { alias: { "@plugins": pluginsDir, "@crewhub/plugin-sdk/pages": sdkPages, "@crewhub/plugin-sdk/graph": sdkGraph, "@crewhub/plugin-sdk": sdk }, dedupe: ["react", "react-dom"] },
   server: { host: "127.0.0.1", port: webPort, proxy, fs: { allow: [".", pluginsDir, configDir, docsDir] } },
   preview: { host: "127.0.0.1", port: previewPort, proxy },
   test: {

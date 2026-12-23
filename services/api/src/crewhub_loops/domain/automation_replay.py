@@ -7,16 +7,17 @@ Quiet stretches always go back through the ordinary activity scanner.
 """
 
 import json
+import sqlite3
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from crewhub_loops.domain import automation_run, automations
 from crewhub_loops.domain.tx import Tx
 
-Admission = Literal["paused", "missed", "already_run", "eligible"]
+Admission = Literal["paused", "missed", "already_run", "eligible", "unavailable"]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class MissedEvent:
     sequence: int
     kind: str
@@ -24,9 +25,54 @@ class MissedEvent:
     ticket: str
     ticket_version: int
     assignee: str | None
+    project_lead: str | None
+    assignee_kind: str | None
+    assignee_role: str | None
+    actor_kind: str | None
     labels: frozenset[tuple[str, str]]
+    label_targets: frozenset[tuple[str, int, str | None]]
     switch_version: int
-    rules: tuple[tuple[str, int, int], ...]
+    rules: tuple[tuple[str, int, int, str], ...]
+
+
+def _triggered(row: sqlite3.Row, event: automations.EventView) -> automations.RuleView | None:
+    # Broken rows cannot hide another rule, regardless of iteration order.
+    # A partial plan is still ineligible for replay.
+    try:
+        rule = automations._rule_view(row)
+        return rule if automations._when_matches(rule, event) else None
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, RecursionError):
+        return None
+
+
+def _label_targets(
+    tx: Tx, project: str, triggered: list[automations.RuleView]
+) -> frozenset[tuple[str, int, str | None]]:
+    """Bind the host's exact project-first label resolution, including absence.
+
+    Only action positions and chosen IDs survive the lookup. Never store the
+    action text. A new shadowing label or a same-name replacement changes the
+    binding. An unrelated label does not.
+    """
+    targets: dict[tuple[str, int], str] = {}
+    for rule in triggered:
+        if len(rule.actions) > automations.ACTIONS_MAX:
+            continue  # never eligible for a full comparison
+        for index, action in enumerate(rule.actions):
+            if isinstance(action, dict) and action.get("type") == "add_label":
+                name = action.get("label")
+                if isinstance(name, str) and 0 < len(name) <= automations.LABEL_MAX:
+                    targets[rule.id, index] = name
+    if not targets:
+        return frozenset()
+    selected: dict[str, str] = {}
+    for row in tx.query(
+        "SELECT id, name FROM labels WHERE name IN (SELECT value FROM json_each(?))"
+        " AND (project_id = ? OR project_id IS NULL) ORDER BY project_id IS NULL, id",
+        (json.dumps(sorted(set(targets.values()))), project),
+    ):
+        selected.setdefault(row["name"], row["id"])
+    return frozenset((rule, index, selected.get(name)) for (rule, index), name in targets.items())
 
 
 def capture(tx: Tx, candidate: dict[str, Any]) -> MissedEvent | None:
@@ -47,7 +93,12 @@ def capture(tx: Tx, candidate: dict[str, Any]) -> MissedEvent | None:
     ticket, project, event, rows = context
     if candidate["project_id"] != project["id"] or len(rows) > automations.PER_PROJECT:
         return None
-    if not any(automations._when_matches(automations._rule_view(r), event) for r in rows):
+    # A second assignment in the same transaction may have overtaken this
+    # candidate. Never authorize a retry for an earlier assignee.
+    if event.type == "assigned" and event.assignee_id != ticket["assignee_id"]:
+        return None
+    triggered = [rule for row in rows if (rule := _triggered(row, event)) is not None]
+    if not triggered:
         return None
     switch = tx.query_one(
         "SELECT version FROM automation_settings WHERE project_id = ? AND enabled = 1",
@@ -60,6 +111,15 @@ def capture(tx: Tx, candidate: dict[str, Any]) -> MissedEvent | None:
         " WHERE tl.ticket_id = ?",
         (ticket["id"],),
     )
+    # Include inactive rules in the change check. A new, edited or re-enabled
+    # rule cannot inherit an event that occurred before that revision existed.
+    revisions = tx.query(
+        "SELECT id, version, position, state FROM automations WHERE project_id = ?"
+        " AND deleted_at IS NULL AND state <> 'declined' ORDER BY id LIMIT ?",
+        (project["id"], automations.PER_PROJECT + 1),
+    )
+    if len(revisions) > automations.PER_PROJECT:
+        return None
     return MissedEvent(
         sequence=event.seq,
         kind=candidate["type"],
@@ -67,55 +127,75 @@ def capture(tx: Tx, candidate: dict[str, Any]) -> MissedEvent | None:
         ticket=ticket["id"],
         ticket_version=ticket["version"],
         assignee=ticket["assignee_id"],
+        project_lead=project["lead_id"],
+        assignee_kind=event.assignee_kind,
+        assignee_role=event.assignee_role,
+        actor_kind=event.actor_kind,
         labels=frozenset((r["id"], r["name"]) for r in labels),
+        label_targets=_label_targets(tx, project["id"], triggered),
         switch_version=switch["version"],
-        rules=tuple(sorted((r["id"], r["version"], r["position"]) for r in rows)),
+        rules=tuple((r["id"], r["version"], r["position"], r["state"]) for r in revisions),
     )
 
 
 def admission(tx: Tx, saved: MissedEvent, *, available: bool) -> Admission:
-    """A missing or changed event stays missed for an administrator to inspect.
+    return recover(tx, saved, available=available)[0]
 
-    Read the original event, never a new candidate supplied by a plugin. Check each
-    reservation by the indexed pair before comparing the current views. A successful
-    or partial run may itself have changed the ticket.
+
+def recover(
+    tx: Tx, saved: MissedEvent, *, available: bool
+) -> tuple[Admission, dict[str, Any] | None]:
+    """Recover a host event from the current transaction, never from a plugin.
+
+    Every failure withholds the candidate. A read failure is retryable. A missing
+    event or changed snapshot instead requires an administrator's attention.
     """
     if not available:
-        return "paused"
+        return "paused", None
+    try:
+        return _recover(tx, saved)
+    except (sqlite3.Error, OSError):
+        return "unavailable", None
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return "missed", None
+
+
+def _recover(tx: Tx, saved: MissedEvent) -> tuple[Admission, dict[str, Any] | None]:
     row = tx.query_one(
         "SELECT type, ticket_id, project_id, actor_id, payload FROM events WHERE seq = ?",
         (saved.sequence,),
     )
     if row is None or row["project_id"] != saved.project or row["ticket_id"] != saved.ticket:
-        return "missed"
-    kind = "ticket.assigned" if row["type"] == "ticket.updated" else row["type"]
-    if kind != saved.kind or kind not in automation_run.WHEN_OF:
-        return "missed"
+        return "missed", None
+    # An assignment is a derived candidate of ticket.updated, never its own stored event.
+    original = "ticket.updated" if saved.kind == "ticket.assigned" else saved.kind
+    if row["type"] != original or saved.kind not in automation_run.WHEN_OF:
+        return "missed", None
+    # A successful or partial run may itself have changed the ticket.
     if any(
         tx.query_one(
             "SELECT 1 FROM automation_runs WHERE automation_id = ? AND event_seq = ?",
             (rule, saved.sequence),
         )
-        for rule, _, _ in saved.rules
+        for rule, _, _, state in saved.rules
+        if state == "on"
     ):
-        return "already_run"
-    try:
-        payload = json.loads(row["payload"])
-        if not isinstance(payload, dict) or (
-            kind == "ticket.moved" and payload.get("from") == payload.get("to")
-        ):
-            return "missed"
-        snapshot = capture(
-            tx,
-            {
-                "type": kind,
-                "seq": saved.sequence,
-                "project_id": saved.project,
-                "ticket_id": saved.ticket,
-                "actor_id": row["actor_id"],
-                "payload": payload,
-            },
-        )
-    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
-        return "missed"
-    return "eligible" if snapshot == saved else "missed"
+        return "already_run", None
+    payload = json.loads(row["payload"])
+    if not isinstance(payload, dict) or (
+        saved.kind == "ticket.moved" and payload.get("from") == payload.get("to")
+    ):
+        return "missed", None
+    if saved.kind == "ticket.assigned" and automations.assigned_new(payload) is None:
+        return "missed", None
+    candidate = {
+        "type": saved.kind,
+        "seq": saved.sequence,
+        "project_id": saved.project,
+        "ticket_id": saved.ticket,
+        "actor_id": row["actor_id"],
+        "payload": payload,
+    }
+    if capture(tx, candidate) != saved:
+        return "missed", None
+    return "eligible", candidate

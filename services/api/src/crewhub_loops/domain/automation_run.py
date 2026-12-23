@@ -27,8 +27,8 @@ from typing import Any
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.progress import checked_progress_text
+from crewhub_loops.domain import automation_decider, subtasks, waits
 from crewhub_loops.domain import automations as rules
-from crewhub_loops.domain import subtasks, waits
 from crewhub_loops.domain.activity import excerpt
 from crewhub_loops.domain.agent_validation import redact_copied, redact_key_like
 from crewhub_loops.domain.ticket_write import (
@@ -88,14 +88,7 @@ def run(tx: Tx) -> None:
             if tx.automation_deadline is not None and time.monotonic() >= tx.automation_deadline:
                 logger.info("automations: out of time; the rest is offered again next tick")
                 break
-            tx.execute("SAVEPOINT automation_event")
-            try:
-                _run_event(tx, candidate)
-                tx.execute("RELEASE SAVEPOINT automation_event")
-            except Exception:
-                logger.exception("automations: an event could not be handled; the write goes on")
-                tx.execute("ROLLBACK TO SAVEPOINT automation_event")
-                tx.execute("RELEASE SAVEPOINT automation_event")
+            _run_one(tx, candidate)
         if len(candidates) > MAX_EVENTS:
             tx.execute("SAVEPOINT automation_event")
             try:
@@ -105,6 +98,43 @@ def run(tx: Tx) -> None:
                 logger.exception("automations: the overflow was not recorded; the write goes on")
                 tx.execute("ROLLBACK TO SAVEPOINT automation_event")
                 tx.execute("RELEASE SAVEPOINT automation_event")
+    finally:
+        tx.in_automation = False
+
+
+def _run_one(tx: Tx, candidate: dict[str, Any]) -> bool:
+    """One event as one unit. False: nothing of it is applied."""
+    try:
+        with tx.savepoint():
+            _run_event(tx, candidate)
+        return True
+    except automation_decider.UndecidedError:
+        _keep(tx, candidate)
+    except Exception:
+        logger.exception("automations: an event could not be handled; the write goes on")
+    return False
+
+
+def _keep(tx: Tx, candidate: dict[str, Any]) -> None:
+    """The plugin gave no right answer: the event waits. A quiet ticket is found again by the quiet
+    job, so it is never kept."""
+    from crewhub_loops.domain import automation_recovery_store as store  # noqa: PLC0415 - a cycle
+    from crewhub_loops.domain import automation_replay  # noqa: PLC0415 - the same cycle
+
+    try:
+        with tx.savepoint():
+            saved = automation_replay.capture(tx, candidate)
+            if saved is not None:
+                store.retain(tx, saved)
+    except Exception:
+        logger.exception("automations: a waiting event was not recorded; the write goes on")
+
+
+def run_again(tx: Tx, candidate: dict[str, Any]) -> bool:
+    """A waiting event, with its original number, so no rule can run twice for it."""
+    tx.in_automation = True
+    try:
+        return _run_one(tx, candidate)
     finally:
         tx.in_automation = False
 
@@ -277,6 +307,7 @@ def _skip_events(tx: Tx, candidates: list[dict[str, Any]]) -> None:
 
 
 def _run_event(tx: Tx, candidate: dict[str, Any]) -> None:
+    decider = tx.automation_decider
     context = _context(tx, candidate)
     if context is None:
         return
@@ -292,6 +323,8 @@ def _run_event(tx: Tx, candidate: dict[str, Any]) -> None:
         if not rules._when_matches(view, event):
             continue
         bad = next((why for a in view.actions if (why := _refused(a)) is not None), None)
+        if bad is None and decider is not None and decider.decides and not decider.accepts(view):
+            bad = "refused: the automation plugin cannot read this rule"
         if bad is not None:  # the never list at run time: a failed run, nothing is done
             parts = [{"action": "refused", "ok": False, "reason": bad}]
             run_id = _record(tx, view, project, ticket_row, event, "failed", parts, False)
@@ -313,7 +346,14 @@ def _run_event(tx: Tx, candidate: dict[str, Any]) -> None:
     finished: set[str] = set()
     excluded: set[str] = set()
     while True:
-        planned = rules.plan([r for r in runnable if r.id not in excluded], event, ticket, facts)
+        live = [r for r in runnable if r.id not in excluded]
+        if live and decider is not None:
+            question = (str(project["id"]), live, event, ticket, facts)
+            if decider.decides:
+                decider.check(tx, *question)
+            else:
+                tx.automation_questions.append(decider.question(*question))
+        planned = rules.plan(live, event, ticket, facts)
         for item in planned:
             if item.result != "would_act" or item.rule.id in finished:
                 continue

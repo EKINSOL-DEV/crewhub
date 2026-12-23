@@ -47,6 +47,7 @@ NEVER_ACTIONS = frozenset(
         "automations.layout",  # CL-496 S1: an admin's own session saves it, never delegated
         "automations.open",  # CL-312 S5: a person opens or declines a proposal, never delegated
         "automations.decline",
+        "automations.dismiss_missed",  # CL-860: an admin takes a missed event off the list
         "scheduled_tasks.create",  # CL-497: a person's own save, never delegated
         "scheduled_tasks.update",
         "scheduled_tasks.delete",

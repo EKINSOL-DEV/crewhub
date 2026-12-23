@@ -613,6 +613,11 @@ def test_every_governed_table_journals_a_real_insert_update_and_delete() -> None
             ("update", "UPDATE tickets SET title = 'zz' WHERE id = 'tk_zz'"),
             ("delete", "DELETE FROM tickets WHERE id = 'tk_zz'"),
         ),
+        "automation_recovery": (
+            ("insert", "INSERT INTO automation_recovery (project_id,revision,event_seq,event_at,event_refs,result,actor_id,saved_at) SELECT project_id,1,seq,ts,'{}','waiting','system',ts FROM events WHERE ticket_id=? LIMIT 1"),
+            ("update", "UPDATE automation_recovery SET actor_id='nick'"),
+            ("delete", "DELETE FROM automation_recovery"),
+        ),
         "plugin_permission_receipts": (
             ("insert", "INSERT INTO plugin_permission_receipts (project_id,receipt_id,plugin_id,channel,revision,decision,actor_id,saved_at) SELECT id,'demo:stable:1','demo','stable',1,'revoke','nick','t' FROM projects WHERE slug='demo'"),
             ("update", "UPDATE plugin_permission_receipts SET actor_id='nick'"),
@@ -672,8 +677,12 @@ def test_every_governed_table_journals_a_real_insert_update_and_delete() -> None
         for op, sql in ops:
             with write_tx(db, None) as tx:
                 with db.authorizing(observe):
-                    if table == "plugin_permission_receipts" and op in {"update", "delete"}:
-                        with pytest.raises(sqlite3.IntegrityError, match="plugin_receipt_fixed"):
+                    fixed = {
+                        "plugin_permission_receipts": "plugin_receipt_fixed",
+                        "automation_recovery": "automation_recovery_fixed",
+                    }
+                    if table in fixed and op in {"update", "delete"}:
+                        with pytest.raises(sqlite3.IntegrityError, match=fixed[table]):
                             tx.execute(sql)
                         assert not tx.query("SELECT tbl, op FROM temp.write_journal")
                         continue

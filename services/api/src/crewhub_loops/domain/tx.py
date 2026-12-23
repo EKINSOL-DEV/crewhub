@@ -80,6 +80,9 @@ class Tx:
         # CL-424: the quiet job's deadline (time.monotonic): the hook starts no event after it; an
         # event it did not reach is offered again by the job next tick
         self.automation_deadline: float | None = None
+        self.automation_decider: Any = None  # who plans the rules, None: core
+        # what the automations plugin is asked after the commit, while it is only compared
+        self.automation_questions: list[Any] = []
         self._savepoints = 0
         # S5: the database's event observer (None: nothing subscribed), set by `write_tx`
         self.observer: Callable[..., None] | None = None
@@ -578,10 +581,12 @@ def write_tx(
             if (
                 tx.automation_candidates
             ):  # CL-312 S4: the ONE hook: after the body, before COMMIT, same transaction
-                from crewhub_loops.domain import (
-                    automation_run,  # noqa: PLC0415 - only when an event qualified
+                from crewhub_loops.domain import (  # noqa: PLC0415 - only when an event qualified
+                    automation_decider,
+                    automation_run,
                 )
 
+                tx.automation_decider = automation_decider.of(db)
                 automation_run.run(tx)
             write_journal.observe(tx)  # CL-853 S4: only counts and logs, never refuses
         finally:
@@ -597,6 +602,14 @@ def write_tx(
             after_commit()
         except Exception:
             logger.exception("after_commit hook failed; the change is committed")
+    if tx.automation_questions:
+        from crewhub_loops.domain import automation_decider  # noqa: PLC0415 - only while compared
+
+        try:
+            if (decider := automation_decider.of(db)) is not None:
+                decider.compare(tx.automation_questions)
+        except Exception:
+            logger.exception("the automations plugin was not compared; the change is committed")
     # Wake the streams.
     if bus is not None and tx.max_seq:
         bus.notify(tx.max_seq)

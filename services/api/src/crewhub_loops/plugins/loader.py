@@ -41,7 +41,7 @@ from crewhub_loops.contracts.plugins import (
     PluginManifest,
 )
 from crewhub_loops.domain import plugin_permissions
-from crewhub_loops.domain.feature_inventory import default_of
+from crewhub_loops.domain.feature_inventory import AUTOMATIONS_ID, default_of
 from crewhub_loops.domain.plugins import tell_admins_left_out
 from crewhub_loops.domain.projects import get_project
 from crewhub_loops.domain.tickets import get_ticket
@@ -761,6 +761,12 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
         hook_load.activate(
             prepared, services=state.services, db=state.db, states=state.feature_states
         )
+        mode = state.settings.automations_plugin
+        if mode == "on" and not any(b.id == AUTOMATIONS_ID for b in registry.builtins):
+            raise PluginError(
+                "the automations plugin is not in this program", reason="bundled_missing"
+            )
+        hook_load.install_automations(state.services, state.db, state.feature_states, mode)
     except PluginError as exc:
         # CL-262, CL-450: the log says which plugin stopped the start, a fixed reason word set by
         # our own code and the class; the sentence stays out (a migration error embeds the text

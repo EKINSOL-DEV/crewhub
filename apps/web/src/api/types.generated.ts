@@ -1053,6 +1053,31 @@ export interface AutomationSettingsResponse {
   settings: AutomationSettingsOut
 }
 
+export interface MissedAutomationOut {
+  sequence: number
+  /** its key, None when the ticket is gone */
+  ticket: string | null
+  moment: string
+  reason: 'changed' | 'expired'
+}
+
+/** The events that wait for the automations plugin, and the ones that were missed. */
+export interface AutomationRecoveryOut {
+  paused: boolean
+  waiting: number
+  missed: MissedAutomationOut[]
+  revision: number
+}
+
+export interface AutomationRecoveryResponse {
+  recovery: AutomationRecoveryOut
+}
+
+export interface DismissMissedAutomationRequest {
+  /** the revision that was read */
+  revision: number
+}
+
 export interface AutomationSchemaResponse {
   /** `schema` is a BaseModel attribute */
   schema: AutomationSchema

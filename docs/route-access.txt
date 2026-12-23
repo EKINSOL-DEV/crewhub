@@ -672,6 +672,10 @@ POST	/api/projects/{slug}/automations/proposals/{proposal_id}/decline	guard	api.
 POST	/api/projects/{slug}/automations/proposals/{proposal_id}/decline	write-boundary	person-only	all
 POST	/api/projects/{slug}/automations/proposals/{proposal_id}/open	guard	api.routers.automations.refuse_admin_key, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
 POST	/api/projects/{slug}/automations/proposals/{proposal_id}/open	write-boundary	person-only	all
+GET	/api/projects/{slug}/automations/recovery	admin-scope	refused by api.routers.automations.refuse_admin_key: 403 forbidden	all
+GET	/api/projects/{slug}/automations/recovery	guard	api.routers.automations.refuse_admin_key, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
+POST	/api/projects/{slug}/automations/recovery/{sequence}/dismiss	guard	api.routers.automations.refuse_admin_key, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
+POST	/api/projects/{slug}/automations/recovery/{sequence}/dismiss	write-boundary	person-only	all
 GET	/api/projects/{slug}/automations/settings	admin-scope	refused by api.routers.automations.refuse_admin_key: 403 forbidden	all
 GET	/api/projects/{slug}/automations/settings	guard	api.routers.automations.refuse_admin_key, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
 PUT	/api/projects/{slug}/automations/settings	guard	api.routers.automations.refuse_admin_key, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all

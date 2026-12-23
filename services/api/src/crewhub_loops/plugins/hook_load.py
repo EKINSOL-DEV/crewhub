@@ -43,7 +43,7 @@ from crewhub_loops.hooks.registry import (
 )
 from crewhub_loops.hooks.spec import MARK, ImplMark, Mode, hookimpl, spec_key
 from crewhub_loops.hooks.specs import ON_UNLOAD, SPECS
-from crewhub_loops.plugins import loader_state
+from crewhub_loops.plugins import automation_host, loader_state
 from crewhub_loops.plugins.contributions import registration
 from crewhub_loops.plugins.errors import CoreRefusal, PluginError, PluginOwnFailure
 from crewhub_loops.plugins.hook_context import SDK2_CTX_NAMES, Sdk2Context
@@ -584,6 +584,13 @@ def activate(
     services[HOOKS_SERVICE_KEY] = dispatcher
     if db is not None and states is not None:
         _observe_events(dispatcher, db, states, prepared.graph)
+
+
+def install_automations(
+    services: Mapping[str, object], db: Database, states: FeatureStateStore, mode: str
+) -> None:
+    """Who decides the automation rules from here on (`CHL_AUTOMATIONS_PLUGIN`)."""
+    automation_host.install(db, services.get(HOOKS_SERVICE_KEY), states, mode)
 
 
 def load(

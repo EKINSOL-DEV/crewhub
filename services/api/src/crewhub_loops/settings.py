@@ -193,6 +193,10 @@ class Settings(BaseSettings):
     # records the comparison; it never acts. Read ONCE at start. Off until the coordinator's deploy
     # word; nothing reads it yet.
     watchdog_shadow: Literal["off", "on"] = "off"
+    # CL-860: who decides what the automation rules do. `off`: core. `compare`: core, and the
+    # bundled plugin is asked after the commit. `on`: the bundled plugin, checked by core. Read ONCE
+    # at start.
+    automations_plugin: Literal["off", "compare", "on"] = "off"
     # W9: a restart whose last committed run is at most this old keeps the continuity (a deploy);
     # 0 = every restart clears it.
     watchdog_restart_grace_s: Annotated[int, Field(ge=0)] = 300

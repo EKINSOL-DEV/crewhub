@@ -830,7 +830,11 @@ def test_only_the_plugin_loaders_helpers_import_the_hooks_package() -> None:
         "nudge_views.AutomationDecision",
     }
     assert not _dispatches(source) and b"run_targeted" not in source
-    assert callers == LOADER_HELPERS | BUNDLED_BUILT_IN_FILES | {SHADOW_SETUP, projector}
+    assert callers == LOADER_HELPERS | BUNDLED_BUILT_IN_FILES | {
+        SHADOW_SETUP,
+        projector,
+        f"{SERVER_PLUGINS}/automation_host.py",
+    }
     # `hook_load.py` is imported by `loader.py` alone
     assert helper_importers == {f"{SERVER_PLUGINS}/loader.py"}
     # the dispatcher sits in `state.services`: only the helpers name the key, by any object

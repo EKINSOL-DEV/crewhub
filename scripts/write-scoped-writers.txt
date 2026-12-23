@@ -27,6 +27,7 @@ domain/agents.py::_delete_agent_rows | agents | - | -
 domain/agents.py::_delete_principal | principals | - | -
 domain/agents.py::register_first_key_in_tx | agent_keys | - | -
 domain/agents.py::write_lane_in_tx | agents | - | -
+domain/automation_recovery_store.py::_append | automation_recovery | - | -
 domain/automation_run.py::_apply_add_label | ticket_labels | - | -
 domain/board.py::_apply_move | tickets | domain/board.py::move_ticket_in_tx | domain/board.py::_move_scope
 domain/board.py::_renumber | tickets | domain/board.py::move_ticket_in_tx | domain/board.py::_renumber_scope

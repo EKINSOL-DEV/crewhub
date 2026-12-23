@@ -37,6 +37,7 @@ class Exempt:
 
 # THE governed tables. A table joins here in the slice that wraps ALL its writers in a scope.
 GOVERNED: dict[str, Governed] = {
+    "automation_recovery": Governed("project_id", "revision", "result"),
     "plugin_permission_receipts": Governed("project_id", "receipt_id", "decision"),
     "tickets": Governed(
         "id",

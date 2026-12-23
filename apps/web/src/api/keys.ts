@@ -173,6 +173,7 @@ export const automationKeys = {
   project: (slug: string) => ["automations", slug] as const,
   drafts: (slug: string) => ["automations", slug, "drafts"] as const,
   layout: (slug: string) => ["automations", slug, "layout"] as const,
+  recovery: (slug: string) => ["automations", slug, "recovery"] as const,
   typeDrafts: (type: string) => ["automation-drafts", "type", type] as const,
 };
 export const projectTypeKeys = {

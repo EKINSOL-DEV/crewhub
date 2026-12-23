@@ -25,3 +25,9 @@
 .automations-page[data-view="graph"] .automations-switch { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-4); }
 .automations-page[data-view="graph"] .automations-switch-hint { font-size: var(--text-xs); }
 .page:has(.graph-fill) { padding-bottom: 0; }
+.automation-recovery { display: grid; flex: 1 1 100%; min-width: 0; grid-template-columns: repeat(auto-fit, minmax(min(100%, 25rem), 1fr)); gap: var(--space-4); overflow-wrap: anywhere; }
+.automation-recovery > div { display: grid; align-content: start; gap: var(--space-2); }
+.automation-recovery-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.automation-recovery p, .automation-recovery ul { margin: 0; }
+.automation-recovery ul { padding: 0; list-style: none; }
+.automation-recovery li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); flex-wrap: wrap; }

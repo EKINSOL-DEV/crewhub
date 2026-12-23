@@ -1,0 +1,56 @@
+/* `@crewhub/plugin-sdk/pages` (CL-860): what the pages of a built-in plugin share with the app, besides the SDK itself. For the plugins of this program only: it is not part of the promise to outside
+   plugins, and it may change with the app. No new components: each name is the app's own. */
+export * from "./sdk";
+export { useCore, useT } from "./builtinPage";
+export { lazy, Suspense, useLayoutEffect } from "react";
+export type { ComponentType, CSSProperties, MouseEvent, ReactNode, RefObject } from "react";
+export { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+
+// who and where
+export { useAgentNames } from "../api/automations";
+export { useProjectLeads } from "../api/agents";
+export { useProjectLabels } from "../api/labels";
+export { useProjectTypes } from "../api/projectTypes";
+export { useAuthed } from "../api/session";
+export { useProjectsAuthed } from "../components/board/queries";
+export { useSession } from "../state/session";
+
+// reading and writing: the query keys core's live events refresh, and the rules for an error
+export { isConflict } from "../api/errors";
+export { retryOnce } from "../api/client";
+export { automationKeys, featureStateKeys } from "../api/keys";
+
+// the page around the content
+export { ArchivedBanner, ProjectLookupError, useProjectState } from "../components/board/ArchivedProject";
+export { ProjectTabs } from "../components/board/ProjectHeader";
+export { ProjectNotFound } from "../components/ProjectNotFound";
+export { LoadError } from "../components/LoadError";
+export { Notice, Unless } from "../components/Notice";
+export { useToast } from "../components/Toast";
+export { Icon } from "../components/Icon";
+export type { MenuItem } from "../components/primitives";
+
+// the phone
+export { usePageLayout } from "../mobile/layout";
+export { NO_ACTION, useAppBar } from "../mobile/appbar";
+export { useProjectBar } from "../mobile/projectBar";
+export { FormActions, StepBar, type StepState } from "../mobile/flow";
+export { ProposalSheet, RowSheet, useRowSheets } from "../mobile/RowSheets";
+
+// lists of rules
+export { ConflictNotice } from "../components/automations/ConflictNotice";
+export { DeleteConfirm, ProposalButtons } from "../components/automations/RuleButtons";
+export { useConflictFail, useRuleList } from "../components/automations/useRuleList";
+
+// a line in the chat; the person sends it
+export { useAssistant } from "../api/assistant";
+export { useAskInChat } from "../components/bubbles/queries";
+
+// the shapes of core's own routes (generated from the contracts): each plugin adds what its road answers
+export type {
+  AutomationAction, AutomationErrorItem, AutomationFilters, AutomationLayoutOut, AutomationLayoutPoint, AutomationLayoutResponse, AutomationMoment, AutomationOut,
+  AutomationRecoveryResponse, AutomationResponse, AutomationSchema, AutomationSchemaResponse, AutomationSettingsResponse, AutomationStatus, AutomationWhen,
+  AutomationsResponse, CreateAutomationRequest, DismissMissedAutomationRequest, MissedAutomationOut, PreviewOut, ProjectDraftsOut, ProjectRuleDraftsResponse,
+  ProposalDecisionRequest, PutAutomationRequest, PutAutomationSettingsRequest, ValidateAutomationRequest, ValidateAutomationResponse,
+} from "../api/types";
+export { STATUSES } from "../api/types";
