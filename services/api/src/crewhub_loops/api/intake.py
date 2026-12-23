@@ -6,7 +6,7 @@ The host is core's own authority, never a plugin object. Without one every route
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Annotated
 from uuid import uuid4
 
@@ -249,18 +249,6 @@ def human_routes(
             if row.proposal:
                 row.proposal.classes.sort()
         return page
-
-    @router.get("/tickets/{ticket_id}/follow-ups")
-    def ticket_followups(
-        ticket_id: str, api: Annotated[Endpoint, Depends(endpoint)]
-    ) -> list[dto.IntakeMessageOut]:
-        # Number these public messages independently of the private triage history.
-        return api.run(
-            lambda s: [
-                dto.IntakeMessageOut.model_validate(replace(m, revision=i), from_attributes=True)
-                for i, m in enumerate(s.ticket_followups(ticket_id), 1)
-            ]
-        )
 
     @router.post("/questions")
     def ask(body: dto.IntakeMessageRequest, api: Annotated[Endpoint, Depends(endpoint)]) -> int:

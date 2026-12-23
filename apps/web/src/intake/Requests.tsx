@@ -37,11 +37,12 @@ function Conversation({ row, triage }: { row: IntakeRequestOut; triage?: { item:
           <Messages rows={[message]} />
           {onTicket.has(message.revision) && <div className="cluster"><Chip>{t("intake.onTicket")}</Chip></div>}
           {triage?.item.waitingModeration.includes(message.revision) && (triage.item.own ? <p className="muted">{t("intake.ownReply")}</p> :
-            <div className="cluster">
-              <Button disabled={triage.work.busy} wrap onClick={() => triage.work.run((api) =>
+            <div className="stack">
+              <p className="muted">{t("intake.moderateReads")}</p>
+              <div className="cluster"><Button disabled={triage.work.busy} wrap onClick={() => triage.work.run((api) =>
                 api.moderate({ scope: triage.item.scope, replyRevision: message.revision }))}>
                 {t("intake.moderate")}
-              </Button>
+              </Button></div>
             </div>
           )}
         </div>)}
@@ -160,6 +161,7 @@ export function Requests({ rows, unreadable = [], work }: { rows: IntakeRequestO
         }}>
           <Field label={t("intake.title")} name="title" required maxLength={200} disabled={work.busy} />
           <Field control="textarea" label={t("intake.body")} name="body" required rows={3} maxLength={4000} disabled={work.busy} />
+          <p className="muted">{t("intake.whoReads")}</p>
           <div className="cluster">{attach.control}<Button type="submit" variant="accent" disabled={work.busy || attach.uploading}>{t("intake.submit")}</Button></div>
         </form>
       </Card.Body>
@@ -260,6 +262,7 @@ function Triage({ item, work }: { item: IntakeTriageOut; work: Work }) {
   const decide = !clarify && !item.pending && item.refused.length === 0 && item.needsSensitive.length === 0;
   return <div ref={box} className="intake-section">
     {access.canClassify && item.own && <p>{t("intake.own")}</p>}
+    {decide && access.destinations.length > 0 && <p className="muted">{t("intake.willRead")}</p>}
     {decide && access.destinations.length > 0 && <div className="cluster">
       {access.destinations.map((destination) => (
         <Button key={destination} variant="primary" disabled={work.busy} wrap onClick={() => work.run((api) => api.accept({ scope, destination }))}>

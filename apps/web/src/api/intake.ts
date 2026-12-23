@@ -1,6 +1,6 @@
 /** Everything the Intake screens ask the server. Each call names its project. */
 import type {
-  IntakeAcceptRequest, IntakeClassesRequest, IntakeDeclineRequest, IntakeInboxOut, IntakeMessageOut, IntakeMessageRequest,
+  IntakeAcceptRequest, IntakeClassesRequest, IntakeDeclineRequest, IntakeInboxOut, IntakeMessageRequest,
   IntakeModerateRequest, IntakeOwnerNoticesOut, IntakeOwnOut, IntakePolicyOut, IntakePolicyRequest, IntakeReplyRequest,
   IntakePreviewOut, IntakePreviewRequest, IntakePromptRequest, IntakePromptsOut, IntakeRestoreRequest,
   IntakeRefuseRequest, IntakeReviewOut, IntakeScopeRequest, IntakeSubmitRequest, IntakeUploadOut, IntakeVisibilityRequest,
@@ -27,8 +27,6 @@ export function intakeClient(projectId: string, send: Transport) {
     submit: (body: IntakeSubmitRequest) => post("/requests", body),
     reply: (id: string, body: IntakeReplyRequest) => post("/requests/" + encodeURIComponent(id) + "/reply", body),
     withdraw: (id: string) => post("/requests/" + encodeURIComponent(id) + "/withdraw", undefined),
-    ticketFollowups: (ticketId: string) =>
-      send<IntakeMessageOut[]>("GET", root + "/tickets/" + encodeURIComponent(ticketId) + "/follow-ups"),
     inbox: () => send<IntakeInboxOut>("GET", root + "/inbox"),
     /** A page of the requests that ended, newest first; `before`: the ones older than this request. */
     closed: (before?: string) =>

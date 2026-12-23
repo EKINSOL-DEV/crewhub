@@ -616,29 +616,6 @@ class Intake(Session):
             raise InvalidDecisionError("Somebody else than the requester reviews a follow-up")
         return self._append(scope, "ask", audience="ticket", reply_revision=reply_revision)
 
-    def ticket_followups(self, ticket_id: str) -> tuple[views.Message, ...]:
-        """Only approved follow-ups to the original accepted ticket, for inbox readers."""
-        if self.actor.restricted:
-            raise ApiError("forbidden", "Triage access is required")
-        self.require_inbox()
-        source = self.tx.query_one(
-            "SELECT r.request_id FROM tickets t JOIN p_intake_requests r"
-            " ON r.project_id=t.project_id AND r.number=t.number"
-            " WHERE t.id=? AND t.project_id=? AND t.parent_id IS NULL",
-            (ticket_id, self.project_id),
-        )
-        if source is None:
-            return ()
-        history = self._request(source["request_id"])
-        decision = views.decision(history)
-        if (
-            decision is None
-            or decision.kind != "accept"
-            or decision.payload.get("ticket_id") != ticket_id
-        ):
-            return ()
-        return views.followups(self.tx, self.project_id, source["request_id"], history)
-
     def publish_policy(self, rules: dict[str, Rule], expected_revision: int) -> int:
         self.require("intake.policy_publish")
         if self.host is None:

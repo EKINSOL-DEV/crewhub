@@ -216,6 +216,21 @@ def answered(history: tuple[StoredEvent, ...]) -> bool:
     return last is not None and last.kind == "reply"
 
 
+def shared(history: tuple[StoredEvent, ...]) -> tuple[StoredEvent, ...]:
+    """What was said after the request itself, for everybody who can open its ticket: the questions
+    to the requester and their replies. A reply after the acceptance once a triager approved it."""
+    terminal, visible = decision(history), approved(history)
+    return tuple(
+        e
+        for e in history
+        if (e.kind == "ask" and e.payload.get("audience") == "requester")
+        or (
+            e.kind == "reply"
+            and (terminal is None or e.revision < terminal.revision or e.revision in visible)
+        )
+    )
+
+
 def followups(
     reader: Reader, project: str, request: str, history: tuple[StoredEvent, ...]
 ) -> tuple[Message, ...]:

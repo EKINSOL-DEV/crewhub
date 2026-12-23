@@ -50,7 +50,7 @@ test("a draft from triage needs review before becoming a moderated follow-up eve
   fireEvent.change(reply, { target: { value: "Totals" } });
   refresh([request("R1", 2, true)]);
   expect(reply).toHaveValue("Totals");
-  expect(view.getByText("A triager reads your reply before it is kept with the ticket.")).toBeInTheDocument();
+  expect(view.getByText("A triager reads your reply first. Only if they keep it with the ticket, everybody who can open the ticket can read it, with its files.")).toBeInTheDocument();
   expect(view.getByText("Send reply")).toBeDisabled();
   fireEvent.submit(reply.closest("form")!);
   expect(calls).toEqual([]);

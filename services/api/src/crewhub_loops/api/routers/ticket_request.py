@@ -1,0 +1,54 @@
+"""What a person from outside asked, on the ticket it became (CL-856).
+
+    GET /api/tickets/{ref}/request                  P  the request, its files and its conversation
+    GET /api/tickets/{ref}/request/files/{file_id}  P  one of those files
+
+For whoever may read the ticket, also when Intake was switched off since. A restricted person has
+the page of their own requests instead. Internal notes, classes and reasons are never here."""
+
+from fastapi import APIRouter, Depends, Response
+from fastapi.responses import StreamingResponse
+
+from crewhub_loops.api.errors import ApiError
+from crewhub_loops.api.routers.attachments import UploadsDep, file_response
+from crewhub_loops.api.shows_outside import ShowsOutside, refuse_unmarked
+from crewhub_loops.api.state import StateDep
+from crewhub_loops.auth.deps import PrincipalDep, require_user
+from crewhub_loops.auth.write_boundary import write_boundary
+from crewhub_loops.contracts.intake_api import TicketRequestOut
+from crewhub_loops.domain import intake_files, intake_on_ticket
+from crewhub_loops.domain import tickets as ticket_service
+
+MOUNT_ORDER = 305  # right after the tickets router
+router = APIRouter(
+    prefix="/api/tickets/{ref}/request",
+    dependencies=[Depends(require_user), Depends(write_boundary)],
+)
+
+
+@router.get("")
+def ticket_request(
+    ref: str, state: StateDep, principal: PrincipalDep, shows: ShowsOutside, response: Response
+) -> TicketRequestOut:
+    ticket = ticket_service.get_ticket(state.db, ref)
+    found = intake_on_ticket.of_ticket(state.db, ticket, names=principal.is_human)
+    refuse_unmarked(shows, bool(found.messages))
+    response.headers["Cache-Control"] = "private, no-store"
+    return TicketRequestOut.model_validate(found, from_attributes=True)
+
+
+@router.get("/files/{file_id}")
+def ticket_request_file(
+    ref: str, file_id: str, state: StateDep, service: UploadsDep, shows: ShowsOutside
+) -> StreamingResponse:
+    ticket = ticket_service.get_ticket(state.db, ref)
+    found = intake_on_ticket.of_ticket(state.db, ticket, names=False)
+    said = next((m for m in found.messages if any(f.id == file_id for f in m.files)), None)
+    row = intake_files.stored(state.db, str(ticket["project_id"]), file_id) if said else None
+    if said is None or row is None:
+        raise ApiError("not_found", "File not found")
+    refuse_unmarked(shows, said.from_outside)
+    response = file_response(service, row, download=True)
+    if said.from_outside:
+        response.headers["X-Crewhub-From-Outside"] = "1"
+    return response

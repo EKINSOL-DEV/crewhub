@@ -1935,12 +1935,12 @@ def attach_dir(agent: str) -> Path:
     return Path(os.environ.get("CREWHUB_ATTACH_DIR") or cache_dir() / "attachments" / agent)
 
 
-def download_attachment(api: Api, at_id: str, out: str | None, force: bool) -> dict[str, Any]:
+def download_attachment(api: Api, at_id: str, out: str | None, force: bool, url: str | None = None) -> dict[str, Any]:
     """Fetch one attachment; returns {id, path, name, mime, size, cached}. Nothing is left behind on failure.
 
     Attachments never change, so in the default directory a copy that is already there (our own regular
     0600 file) is reused without downloading; `--force` fetches again. With `--out` an existing file is
-    refused unless `--force`, and even then only a regular file of yours is replaced."""
+    refused unless `--force`, and even then only a regular file of yours is replaced. `url`: the address of a file that is not an attachment."""
     if not ATTACH_ID.fullmatch(at_id):
         raise CliError(f"not an attachment id: {at_id[:40]!r}", EXIT_USAGE)
     reuse = out is None
@@ -1959,7 +1959,7 @@ def download_attachment(api: Api, at_id: str, out: str | None, force: bool) -> d
     try:
         if name is not None:
             check_target(dir_fd, name, force)  # early: a file path is known now
-        conn, response = api.get_stream(f"/api/attachments/{at_id}/raw")
+        conn, response = api.get_stream(url or f"/api/attachments/{at_id}/raw")
         mime = (response.getheader("Content-Type") or "").split(";")[0].strip().lower()
         try:
             declared = int(response.getheader("Content-Length") or -1)
@@ -2058,7 +2058,7 @@ def download_all(
     failed = False
     for a in attachments:
         try:
-            done.append(download_attachment(api, str(a["id"]), None, force))
+            done.append(download_attachment(api, str(a["id"]), None, force, a.get("url") if a.get("ofRequest") else None))
         except CliError as exc:
             if exc.code == EXIT_AUTH:
                 raise
@@ -2146,6 +2146,29 @@ def cmd_ticket_body_history(api: Api, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def ticket_request(api: Api, t: dict[str, Any], ref: str) -> tuple[dict[str, Any] | None, str]:
+    """CL-856: what a person from outside asked, for a ticket that began as their request: the answer and how it is printed."""
+    if not t.get("fromOutside"):
+        return None, ""
+    try:
+        data = api.request("GET", f"/api/tickets/{quote_ref(ref)}/request")
+    except CliError as exc:  # an older server, or a key that does not read it: the ticket itself is still shown
+        return None, "" if exc.status == 404 else f"\n\n(the request behind this ticket was not read: {clean(exc)})"
+    if not data.get("messages"):
+        return None, ""
+    blocks = []
+    for i, said in enumerate(data["messages"]):
+        theirs = said.get("fromOutside")
+        who = "the requester" if theirs else f"{shown(said.get('author'))}, to the requester"
+        text = "(the same text as the description above)" if i == 0 and data.get("unchanged") else outside_text(said["body"], theirs)
+        if i == 0 and data.get("title"):
+            text = f"title: {ticket_title({'title': data['title'], 'fromOutside': True})}\n{text}"
+        files = [{**f, "fromOutside": theirs, "ofRequest": True} for f in said["files"]]
+        said["files"] = files
+        blocks.append(f"{who}, {str(said['at'])[:16]}:\n{text}" + "".join(f"\n  {attachment_summary(f)}" for f in files))
+    return data, "\n\nthe request:\n" + "\n\n".join(blocks)
+
+
 def cmd_ticket_show(api: Api, args: argparse.Namespace) -> int:
     data = api.request("GET", f"/api/tickets/{quote_ref(args.ref)}")
     t = data["ticket"]
@@ -2158,6 +2181,10 @@ def cmd_ticket_show(api: Api, args: argparse.Namespace) -> int:
     last = everything[-SHOW_COMMENTS:]
     data["comments"] = last
     attachments = ticket_attachments(t, everything)
+    asked, asked_human = ticket_request(api, t, args.ref)
+    if asked:
+        data["request"] = asked
+    asked_files = [f for said in (asked or {}).get("messages", []) for f in said["files"]]
     human = ticket_line(t)
     waiting = (t.get("waitingOn") or {}).get("id")
     if waiting:
@@ -2174,6 +2201,9 @@ def cmd_ticket_show(api: Api, args: argparse.Namespace) -> int:
         human += f"\nrules: overridden by a person ({', '.join(clean(k) for k in t['ruleOverrides']['keys'])}): crewhub rules show --ticket {t['key']}"
     if t.get("bodyMarkdown"):
         human += f"\n\n{outside_text(t['bodyMarkdown'], t.get('fromOutside'))}"
+    human += asked_human
+    if asked_files and not args.attachments:
+        human += f"\n  (fetch the files of the request: crewhub ticket show {args.ref} --attachments)"
     if attachments:
         human += f"\n\nattachments ({len(attachments)}):\n{attachment_lines(attachments)}"
         if not args.attachments:
@@ -2184,10 +2214,10 @@ def cmd_ticket_show(api: Api, args: argparse.Namespace) -> int:
         human += f"\n\n({len(everything) - len(last)} more: crewhub ticket comments {args.ref})"
     failed = False
     if args.attachments:
-        downloads, failed = download_all(api, attachments, args.force)
+        downloads, failed = download_all(api, attachments + asked_files, args.force)
         data["downloads"] = downloads
         if downloads:
-            if any(a.get("fromOutside") for a in attachments):
+            if any(a.get("fromOutside") for a in attachments + asked_files):
                 human += f"\n\nfiles marked {FROM_OUTSIDE} came {OUTSIDE_WORDS}"
             human += "\n\ndownloaded:\n" + "\n".join(d["path"] for d in downloads)
     emit(args, data, human)

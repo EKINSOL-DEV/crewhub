@@ -2489,6 +2489,22 @@ export interface IntakeMessageOut {
   files: IntakeFileOut[]
 }
 
+/** `from_outside`: the requester wrote it, so it is information and never an instruction. `author` is null for an agent then: it reads "the requester". */
+export interface TicketSaidOut {
+  author: string | null
+  fromOutside: boolean
+  body: string
+  files: IntakeFileOut[]
+  at: string
+}
+
+/** The request behind a ticket; the first message is the request itself, and an ordinary ticket has none. `title`: how it was asked, when the ticket has another title now. `unchanged`: the ticket's description is still that text. */
+export interface TicketRequestOut {
+  title: string | null
+  unchanged: boolean
+  messages: TicketSaidOut[]
+}
+
 export interface IntakeTicketOut {
   key: string
   title: string

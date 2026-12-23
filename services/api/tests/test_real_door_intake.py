@@ -324,8 +324,11 @@ def accepted(real_door: Any, person: Any, tess: Any) -> list[str]:
     _ok(tess, "POST", f"{ref}/comments", json=said)
     with write_tx(real_door.db) as tx:
         tx.execute("UPDATE attachments SET uploader_id='rina' WHERE id=?", (file["id"],))
+    [asked] = _ok(tess, "GET", f"{ref}/request")["messages"]
     return [
         ref,
+        f"{ref}/request",
+        asked["files"][0]["url"],
         f"{ref}/comments",
         f"{ref}/body-revisions",
         f"{ref}/body-revisions/{old['id']}",
@@ -335,7 +338,7 @@ def accepted(real_door: Any, person: Any, tess: Any) -> list[str]:
 
 
 def test_a_program_that_does_not_say_it_shows_the_mark_gets_no_text_from_outside(
-    real_door: Any, tess: Any, accepted: list[str]
+    real_door: Any, person: Any, tess: Any, accepted: list[str]
 ) -> None:
     """An agent with an older command line would read it as if one of us wrote it."""
     agent = real_door.key("boss", "lead")
@@ -344,6 +347,7 @@ def test_a_program_that_does_not_say_it_shows_the_mark_gets_no_text_from_outside
         assert (refused.status_code, refused.json()["error"]["code"]) == (409, "client_too_old")
         assert agent.get(road, headers={shows_outside.HEADER: "1"}).status_code == 200, road
         assert tess.get(road).status_code == 200, road  # a person reads it on the page
+        assert person.get(road).status_code in (403, 404), road  # they have their own page
     for headers, excerpt in (({}, None), ({shows_outside.HEADER: "1"}, "theirs")):
         items = _ok(agent, "GET", "/api/activity", headers=headers)["items"]
         assert [i["excerpt"] for i in items if i["excerptFromOutside"]] == [excerpt]

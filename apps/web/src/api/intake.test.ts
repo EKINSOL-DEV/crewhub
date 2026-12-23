@@ -49,9 +49,3 @@ test("owner notices keep their project and independent publication cursors", asy
     ["GET", "/api/intake/design/owner-notices?setting=prompt", undefined],
   ]);
 });
-
-test("the ticket reads only reviewed follow-ups from its own Intake project", async () => {
-  const { client, calls } = fixture();
-  await client.ticketFollowups("T#2");
-  expect(calls).toEqual([["GET", "/api/intake/design/tickets/T%232/follow-ups", undefined]]);
-});

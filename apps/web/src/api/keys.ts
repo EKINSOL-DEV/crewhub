@@ -19,6 +19,7 @@ export const ticketKeys = {
   history: (ref: string) => ["ticket", ref, "history"] as const,
   progress: (ref: string) => ["ticket", ref, "progress"] as const,
   grill: (ref: string) => ["ticket", ref, "grill"] as const,
+  request: (ref: string) => ["ticket", ref, "request"] as const,
   subtasks: (parentKey: string) => ["ticket", parentKey, "subtasks"] as const,
   latestProgress: (ref: string) => ["ticket", ref, "progress", "latest"] as const,
   latestHistory: (ref: string) => ["ticket", ref, "history", "latest"] as const,

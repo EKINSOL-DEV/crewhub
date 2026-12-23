@@ -137,37 +137,6 @@ def test_decision_is_bound_to_the_actual_status_and_second_reviewer(api, routes)
     assert routes.own(api).requests[0].ticket.followups[0].body == "Follow-up"
 
 
-def test_only_inbox_readers_get_approved_messages_on_the_original_ticket(api, routes):
-    routes.submit(FORM, api)
-    [own] = routes.own(api).requests
-    assess(api, own.request_id, "copy")
-    triager = replace(api, actor=TRIAGER)
-    [item] = routes.inbox(triager).requests
-    routes.note(dto.IntakeMessageRequest(scope=item.scope, body="Internal"), triager)
-    [item] = routes.inbox(triager).requests
-    routes.accept(dto.IntakeAcceptRequest(scope=item.scope, destination="planned"), triager)
-    ticket = api.app.db.query_one("SELECT id FROM tickets WHERE project_id=?", (PROJECT,))["id"]
-    routes.reply(own.request_id, dto.IntakeReplyRequest(revision=4, body="First"), api)
-    routes.reply(own.request_id, dto.IntakeReplyRequest(revision=5, body="Still private"), api)
-    assert routes.ticket_followups(ticket, triager) == []
-    [item] = routes.inbox(triager).requests
-    routes.moderate(dto.IntakeModerateRequest(scope=item.scope, reply_revision=5), triager)
-    [visible] = routes.ticket_followups(ticket, triager)
-    assert visible.body == "First" and visible.revision == 1
-    assert set(visible.dump()) == {"author", "body", "revision", "files"}
-    assert routes.ticket_followups("another", triager) == []
-    for denied, answer in (
-        (api, "not_found: Project not found"),
-        (replace(api, actor=SECOND), "forbidden"),
-        (replace(triager, actor=replace(TRIAGER, restricted=True)), "not_found: Project not found"),
-    ):
-        with pytest.raises(ApiError, match=answer):
-            routes.ticket_followups(ticket, denied)
-    api.host.ready = False
-    with pytest.raises(ApiError, match="forbidden"):
-        routes.ticket_followups(ticket, triager)
-
-
 def test_publication_requires_a_current_admin_and_keeps_settings_separate(api, routes):
     admin = replace(api, actor=ADMIN)
     [default] = routes.history(admin)

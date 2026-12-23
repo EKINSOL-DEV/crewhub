@@ -8,6 +8,7 @@ import { useProjects } from "../api/projects";
 import { ApiError } from "../api/client";
 import { Avatar } from "../components/Avatar";
 import { Activity, type ActivityTab } from "../components/ticket/Activity";
+import { RequestCard } from "../intake/RequestCard";
 import { tabOf } from "../components/ticket/activityTab";
 import { AttachmentList } from "../components/ticket/AttachmentList";
 import { GrillCard } from "../components/ticket/GrillCard";
@@ -171,6 +172,8 @@ function TicketView() {
   const rulesNode = ticket.ruleOverrides ? <RulesCard ticket={ticket} /> : null;
   /* CL-245: a grill ticket shows its questions with their answer boxes right under the text; CL-272: so does any ticket an agent asked questions on. */
   const grillNode = <GrillCard ticketRef={ref} kind={ticket.kind} />; /* CL-272: any ticket with questions; the card hides itself when an ordinary ticket has none */
+  /* CL-856: what a person from outside asked, right under the text it became. */
+  const requestNode = <RequestCard ticket={ticket} />;
   /* CL-259: the cards of the plugins that are ON for this project. */
   const pluginsNode = <PluginTicketCards slug={ticket.project.slug} ticketRef={ref} place="main" />;
   const pluginsSideNode = <PluginTicketCards slug={ticket.project.slug} ticketRef={ref} place="side" />; /* CL-521: a card that asks for the side column (the Git card) */
@@ -196,7 +199,7 @@ function TicketView() {
         nextTarget={target}
         onPark={() => setParkOpen(true)}
         parkNode={parkNode}
-        details={<>{grillNode}{connectionsNode}{subtasksNode}{checklistNode}{rulesNode}{pluginsNode}{pluginsSideNode}</>}
+        details={<>{requestNode}{grillNode}{connectionsNode}{subtasksNode}{checklistNode}{rulesNode}{pluginsNode}{pluginsSideNode}</>}
       />
     );
 
@@ -238,6 +241,8 @@ function TicketView() {
           <TicketNotices ticket={ticket} onReply={focusComposer} />
 
           <BodyEdit ticketRef={ref} ticket={ticket} />
+
+          {requestNode}
 
           {grillNode}
 
