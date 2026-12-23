@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from anyio import to_thread
 from fastapi import APIRouter, Depends, Query, Request, Response
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.intake_notices import add_owner_notices
@@ -179,7 +179,7 @@ def removals_out(
     return out
 
 
-def _traces(api: Endpoint, rows: list[dto.IntakeRequestOut]) -> None:
+def _traces(api: Endpoint, rows: list[dto.IntakeRequestOut] | list[dto.IntakeDamagedOut]) -> None:
     for row in rows:
         row.gone = removals_out(api.app.db, row.gone, (api.project_id, row.request_id))
 
@@ -314,30 +314,41 @@ def human_routes(
             raise absent()
         return file_response(service, row, download=True)
 
-    def gone(api: Endpoint, call: Callable[[Intake], None]) -> None:
+    def gone[T](api: Endpoint, call: Callable[[Intake], T]) -> T:
         left, asked = erase_traces.of(api.app.db), False
         try:
             with api.service() as s:
                 left.later()  # before anybody can read the line
-                call(s)
+                said = call(s)
                 left.files_left, asked = None, True  # until somebody looked at the disk
         finally:
             # Only now: it goes by the lines that were saved, so an erase that the last look
             # refused touches no file, and what was gone before is found gone again
             if asked:
                 intake_janitor.finish(api.app.db, api.app.settings.uploads_dir)
+        return said
 
-    @router.post("/requests/{request_id}/erase", status_code=204)
+    @router.post(
+        "/requests/{request_id}/erase",
+        status_code=204,
+        response_model=None,
+        responses={200: {"model": dto.IntakeStayedOut}},
+    )
     def erase(
         request_id: str,
         body: dto.IntakeEraseRequest,
         api: Annotated[Endpoint, Depends(endpoint)],
-    ) -> None:
-        """The words of the request, for good, and its files when asked. An admin of the project."""
-        gone(
+    ) -> Response:
+        """The words of the request, for good, and its files when asked. An admin of the project.
+        204: all of it. 200: something damaged stayed, and which kinds."""
+        stays = gone(
             api,
             lambda s: intake_erase.erase_request(s, request_id, body.revision, files=body.files),
         )
+        if stays == intake_erase.Stayed():
+            return Response(status_code=204)
+        said = dto.IntakeStayedOut.model_validate(stays, from_attributes=True)
+        return JSONResponse(said.model_dump(mode="json", by_alias=True))
 
     @router.post("/requests/{request_id}/files/{attachment_id}/remove", status_code=204)
     def remove_file(
@@ -365,6 +376,7 @@ def human_routes(
             )
         )
         _traces(api, [row.request for row in page.requests])
+        _traces(api, page.damaged)
         for row in page.requests:
             row.classes.sort()
             if row.pending:

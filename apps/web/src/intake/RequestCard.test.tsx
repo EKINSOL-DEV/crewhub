@@ -14,7 +14,7 @@ const show = (ticket: Partial<Ticket>, answer: TicketRequestOut) => {
 };
 const file = { id: "at_1", filename: "screen.png", mime: "image/png", size: 4, url: "/api/tickets/tk_1/request/files/at_1" };
 const answer: TicketRequestOut = {
-  erase: null, gone: { erased: null, files: [], traces: false, failed: null }, unchanged: true, title: "Totals are cut off",
+  erase: null, gone: { erased: null, files: [], traces: false, failed: null, stays: { text: false, files: 0, name: false } }, unchanged: true, title: "Totals are cut off",
   messages: [
     { author: "Mira", fromOutside: true, body: "Twice", files: [file], at: "2026-12-01T10:00:00Z" },
     { author: "Jo", fromOutside: false, body: "<b>Which page?</b>", files: [], at: "2026-12-01T11:00:00Z" },

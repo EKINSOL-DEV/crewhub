@@ -19,13 +19,17 @@ export function ErasedText() {
 /** Who took something out, and when. While a copy can still stand in the files of the server it does not say that it is gone. */
 export function Gone({ gone }: { gone: IntakeRequestOut["gone"] }) {
   const { t } = useT();
-  const { erased, files, traces, failed } = gone;
+  const { erased, files, traces, failed, stays } = gone;
   if (!erased && !files.length) return null;
   const line = (what: "text" | "file", by: string | null) => t(`intake.${traces ? "going" : "gone"}.${what}`, { name: by ?? t("intake.gone.person") });
   return <div className="intake-line" role="status">
     {erased && <span><strong>{line("text", erased.by)}</strong> · <Time iso={erased.at} /></span>}
     {files.map((file, i) => <span key={i}>{line("file", file.by)} · <Time iso={file.at} /></span>)}
     {traces && <p className="muted">{t(`intake.going.${failed ?? "traces"}`)}</p>}
+    {stays.text && <p>{t("intake.stays.text")}</p>}
+    {stays.files > 0 && <p>{t(stays.files === 1 ? "intake.stays.file.one" : "intake.stays.file.other", { count: stays.files })}</p>}
+    {stays.name && <p>{t("intake.stays.name")}</p>}
+    {(stays.text || stays.files > 0) && <p>{t("intake.stays.who")}</p>}
   </div>;
 }
 

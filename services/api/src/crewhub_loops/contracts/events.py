@@ -391,6 +391,7 @@ class IntakeNoticePayload(Response):
         "correction_confirmed",
         "correction_refused",
         "correction_lapsed",
+        "correction_erased",
         "policy_published",
         "prompt_published",
         "rules_looser",

@@ -44,6 +44,7 @@ What = Literal[
     "correction_confirmed",
     "correction_refused",
     "correction_lapsed",
+    "correction_erased",
     "policy_published",
     "prompt_published",
     "rules_looser",
@@ -181,6 +182,25 @@ def proposal_gone(tx: Tx, project: str, request_id: str, by: str, asked: str) ->
     """The proposer took it back: who had to decide on it."""
     people = holders(tx, project, "sensitive_reviewer")
     _tell_all(tx, project, request_id, "correction_retracted", people, (by, asked))
+
+
+def proposal_erased(
+    tx: Tx, project: str, request_id: str, by: str, proposer: str, never: Collection[str]
+) -> None:
+    """An admin erased the request, so its open proposal is gone: who proposed it and who could
+    decide on it, each once and only while they may still see it. `never` as in `decision_waits`.
+    It never stops the erase."""
+    try:
+        with tx.savepoint():
+            people = {p for p in holders(tx, project, "sensitive_reviewer") if p not in never}
+            people |= {proposer} & set(holders(tx, project, "triager"))
+            _tell_all(tx, project, request_id, "correction_erased", sorted(people), (by,))
+    except Exception as exc:
+        if not tx.conn.in_transaction:
+            raise
+        # only the kind of fault: an error can quote what it could not read
+        kind = type(exc).__name__
+        log.error("intake: an ended proposal could not be told (%s); the erase goes on", kind)
 
 
 def proposal_ended(tx: Tx, project: str, request_id: str, proposer: str, what: What) -> None:

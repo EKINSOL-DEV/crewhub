@@ -1,6 +1,6 @@
 # Intake: erasing a request and removing a file
 
-A request can hold something that should never have been sent: a password, or details of a person. An admin of the project, or a human admin of the installation, can then erase the text or remove a file. The button **Erase or remove…** stands with the request on the Intake page, and on the ticket when the request was accepted. It works in your own web session only: never for an agent, a key or a plugin. It also works after Intake was switched off in the project. In an archived project nobody can erase: take the project out of the archive first.
+A request can hold something that should never have been sent: a password, or details of a person. An admin of the project, or a human admin of the installation, can then erase the text or remove a file. The button **Erase or remove…** stands with the request on the Intake page, and on the ticket when the request was accepted. It also stands under the line that says that a request cannot be read: a damaged request can be erased too. It works in your own web session only: never for an agent, a key or a plugin. It also works after Intake was switched off in the project. In an archived project nobody can erase: take the project out of the archive first.
 
 **Erase before you take Intake itself out of the installation.** Without the package of Intake nobody can erase any more, while the texts stay in the database and the files on the disk. Is it out already? Put the same version of the package back, restart crewhub, and erase then. To stop using Intake, switch it off in the project: then you can still erase.
 
@@ -41,6 +41,19 @@ crewhub knows the folder by an empty file in it, `intake/.crewhub-files`, or, wh
 crewhub cannot promise anything about the disk itself. An SSD, a file system with snapshots or a synchronised folder can keep an older version of a block. If that matters to you, encrypt the disk, and count snapshots as backups.
 
 If a password was in the text, change the password as well.
+
+## When the database is damaged
+
+A request that cannot be read can be erased too. If the damage took away a message itself, crewhub cannot erase the text or the file that came with it. The page then says that something stayed, and which kind: a text, a file, or a file of which crewhub does not know the request any more. Only whoever runs the server can take that away, in the database itself.
+
+### What an erase cannot see when the database was damaged
+
+crewhub checks that every message still has its own text and its own file. If one is missing, the page says that something stayed. Two things it cannot see:
+
+- **A file that came to stand with another request of the same person.** crewhub sees that only when the two messages were sent more than a minute apart, or have another place in their request. If not, it thinks that the file belongs there. You then find it with that other request, and can remove it there.
+- **Two damages at once.** If a message was lost, and its text came to stand with another request too, nothing shows any more where it came from.
+
+This only happens when the database file itself was damaged or changed by hand, never by using crewhub. If you are not sure, whoever runs the server can search the database for the words.
 
 ## An open request
 

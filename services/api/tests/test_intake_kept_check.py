@@ -63,7 +63,7 @@ class Desk:
         with write_tx(self.app.db) as tx:
             at = store.history(tx, PROJECT, request)[-1].revision
             bound = {"request_revision": at, "policy_revision": self.published} | binding
-            body = {"classes": list(classes), "prompt_revision": 0} | bound
+            body = {"classes": list(classes), "evidence": {}, "prompt_revision": 0} | bound
             store.append(tx, PROJECT, request, at, "assess", "leader", body)
 
     def name(self, road: str, *classes: str, who: Principal = TRIAGER) -> Any:

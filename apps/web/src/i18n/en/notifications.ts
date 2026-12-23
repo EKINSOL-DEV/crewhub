@@ -121,6 +121,7 @@ const notifications: Record<string, string> = {
   "notify.intake.correction_confirmed": "The second person said yes to your correction",
   "notify.intake.correction_refused": "The second person said no to your correction",
   "notify.intake.correction_lapsed": "The requester replied, so your correction no longer counts. Look again and propose it anew",
+  "notify.intake.correction_erased": "An admin erased request {key}, so the proposed change of its classes no longer counts. Nothing to decide any more",
   "notify.intake.policy_published": "New guardrails, published by {who}",
   "notify.intake.rules_looser": "The rules ask less for {classes}. Open requests with a class that still asks for a person: {held}",
   "notify.intake.record_stopped": "Nothing can be changed in Intake: this server keeps no record of changes any more. Restart crewhub.",

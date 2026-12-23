@@ -29,7 +29,7 @@ export function Closed({ api }: { api: IntakeClient }) {
       {found.isError && <p role="alert">{t("intake.loadError")}</p>}
       {found.isLoading && <p role="status">{t("common.loading")}</p>}
       {found.isSuccess && rows.length + unreadable.length === 0 && <Card.State>{t("intake.closed.none")}</Card.State>}
-      <Unreadable keys={unreadable} />
+      <Unreadable keys={unreadable} damaged={found.data?.pages.flatMap((page) => page.damaged)} />
       {rows.map((item) => <ClosedRequest key={item.request.requestId} item={item} />)}
       {found.hasNextPage && <div className="cluster"><Button size="sm" disabled={found.isFetchingNextPage} onClick={() => void found.fetchNextPage()}>{t("intake.closed.more")}</Button></div>}
     </>}

@@ -17,7 +17,7 @@ export const DEVICE_EVENT = "chl:notify-device";
 
 /** CL-856: what an Intake notice says, and the page its click opens. Null: the first page this person has, for the second person their request. */
 export const INTAKE_PAGES = {
-  request: "inbox", answered: "inbox", followup: "inbox", person_needed: "inbox", correction_waiting: null, correction_retracted: null, withdrawn: null, question: "requests", accepted: "requests", declined: "requests", reply: "requests", correction_confirmed: "inbox", correction_refused: "inbox", correction_lapsed: "inbox", policy_published: "policies", prompt_published: "prompts", rules_looser: null, record_stopped: null, record_off: null, erase_waits: null,
+  request: "inbox", answered: "inbox", followup: "inbox", person_needed: "inbox", correction_waiting: null, correction_retracted: null, withdrawn: null, question: "requests", accepted: "requests", declined: "requests", reply: "requests", correction_confirmed: "inbox", correction_refused: "inbox", correction_lapsed: "inbox", correction_erased: null, policy_published: "policies", prompt_published: "prompts", rules_looser: null, record_stopped: null, record_off: null, erase_waits: null,
 } as const;
 type IntakePageName = (typeof INTAKE_PAGES)[keyof typeof INTAKE_PAGES];
 const goToIntake = (slug: string, name: IntakePageName) => window.location.assign(intakePath(slug, name ? { name } : undefined));
@@ -136,7 +136,7 @@ export function createNotifier(env: NotifierEnv): Notifier {
         const tag = `intake-${e.seq}`;
         unread.add(tag);
         env.setUnread(unread.size);
-        const body = translate("en", `notify.intake.${what}`, { who: e.actor.id, classes: Array.isArray(classes) ? classes.join(", ") : "", held: Number(held ?? 0) });
+        const body = translate("en", `notify.intake.${what}`, { who: e.actor.id, key: typeof key === "string" ? key : "", classes: Array.isArray(classes) ? classes.join(", ") : "", held: Number(held ?? 0) });
         if (env.shouldShow()) env.show({ kind: e.notify, title: typeof key === "string" ? key : projectKey, body, tag, onClick: () => env.openIntake?.(slug, INTAKE_PAGES[what as keyof typeof INTAKE_PAGES]) });
         return;
       }

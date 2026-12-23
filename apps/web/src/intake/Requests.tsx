@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation } from "react-router-dom";
-import type { IntakeMessageOut, IntakePolicyOut, IntakeRequestOut, IntakeReviewOut, IntakeTriageOut } from "../api/types";
+import type { IntakeDamagedOut, IntakeMessageOut, IntakePolicyOut, IntakeRequestOut, IntakeReviewOut, IntakeTriageOut } from "../api/types";
 import { Button, Card, Chip, Field } from "../components/primitives";
 import { ConfirmRow, useConfirm } from "../components/settings/confirm";
 import { Time } from "../components/Time";
@@ -336,20 +336,29 @@ function Accepted({ item }: { item: IntakeTriageOut }) {
   return item.accepted && <p><strong>{t(item.accepted.own ? "intake.acceptedOwn" : "intake.acceptedBy", { name: item.accepted.author })}</strong> · <Time iso={item.accepted.at} /></p>;
 }
 
-/** Requests that the server could not read: only their numbers are known. */
-export function Unreadable({ keys, own = false }: { keys: string[]; own?: boolean }) {
+/** Requests that the server could not read: only their numbers are known. Whoever may erase one has the same button as at any other request. */
+export function Unreadable({ keys, damaged = [], own = false }: { keys: string[]; damaged?: IntakeDamagedOut[]; own?: boolean }) {
   const { t } = useT();
-  return keys.map((key) => <p key={key}><Chip tone="warn" className="chip-wrap">{t(own ? "intake.unreadable.own" : "intake.unreadable", { key })}</Chip></p>);
+  return keys.map((key) => {
+    const found = damaged.find((one) => one.key === key);
+    return <div key={key} className="stack">
+      <p><Chip tone="warn" className="chip-wrap">{t(own ? "intake.unreadable.own" : "intake.unreadable", { key })}</Chip></p>
+      {found && <>
+        <Gone gone={found.gone} />
+        <Erase key={found.erase?.revision} at={found.erase} files={[]} ticket={found.ticket ? key : null} erased={!!found.gone.erased && !!found.erase?.files} />
+      </>}
+    </div>;
+  });
 }
 
-export function Inbox({ rows, unreadable = [], work }: { rows: IntakeTriageOut[]; unreadable?: string[]; work: Work }) {
+export function Inbox({ rows, unreadable = [], damaged, work }: { rows: IntakeTriageOut[]; unreadable?: string[]; damaged?: IntakeDamagedOut[]; work: Work }) {
   const { t } = useT();
   const access = useContext(IntakeAccess);
-  if (!rows.length) return unreadable.length ? <Unreadable keys={unreadable} /> : <p className="muted">{t("intake.clear")}</p>;
+  if (!rows.length) return unreadable.length ? <Unreadable keys={unreadable} damaged={damaged} /> : <p className="muted">{t("intake.clear")}</p>;
   // Switched off here: everything stays readable, and nothing can be done with it.
   const off = access?.active === false;
   // One name for all of them: the browser closes the open request when another one opens.
-  return <WholeText.Provider value>{off && <p role="status">{t("intake.off")}</p>}<Unreadable keys={unreadable} />{rows.map((item) => <Card key={item.request.requestId} as="details" variant="accordion" name="intake-inbox">
+  return <WholeText.Provider value>{off && <p role="status">{t("intake.off")}</p>}<Unreadable keys={unreadable} damaged={damaged} />{rows.map((item) => <Card key={item.request.requestId} as="details" variant="accordion" name="intake-inbox">
     <Card.Summary className="intake-row">
       <Card.Title><Title row={item.request} /></Card.Title>
       <span className="intake-meta">

@@ -46,10 +46,10 @@ def finish(db: Database, uploads: Path) -> None:
     """Every removal line whose words or bytes are still there. It never fails: what could not be
     done now is done later, and until then no page says that it is gone."""
     left = erase_traces.of(db)
-    if ID not in verified_storage(db):
-        left.files_left, left.failed = None, True
-        return
     try:
+        if ID not in verified_storage(db):
+            left.files_left, left.failed = None, True
+            return
         with write_tx(db) as tx:
             for project, request, through in intake_erase.unfinished(tx):
                 intake_erase.blank(tx, project, request, through)
@@ -79,7 +79,9 @@ def _remove_files(tx: Tx, root: Path) -> frozenset[erase_traces.Request] | None:
         log.warning(_LOST)
         return None
     aside = [(key, path) for _, key, path in store.iter_aside(root) if key in gone]
-    tried = [(key, _still_there(path)) for key, path in [*((k, root / k) for k in gone), *aside]]
+    tried = [
+        (key, _still_there(key, path)) for key, path in [*((k, root / k) for k in gone), *aside]
+    ]
     if not _ours(tx, root):  # lost while it was looked at: then "not there" says nothing
         log.warning(_LOST)
         return None
@@ -98,8 +100,10 @@ def _ours(tx: Tx, root: Path) -> bool:
     return True
 
 
-def _still_there(path: Path) -> str | None:
+def _still_there(key: str, path: Path) -> str | None:
     """Why. None: it is gone, and only the disk itself says so."""
+    if not store.STORAGE_KEY_RE.fullmatch(key):  # damaged: it could name any file of the computer
+        return "its place is damaged"
     try:
         store.discard(path)
         path.lstat()
@@ -120,6 +124,7 @@ def clean(db: Database, uploads: Path, since: date | None = date.min) -> None:
     person last let a stopped one go on; the days in `.aside` begin again there. None: it is
     stopped. Then a file the database knows comes back and what a person erased is finished."""
     root = store.intake_root(uploads)
+    erase_traces.of(db).again()
     finish(db, uploads)
     if not root.is_dir():
         return

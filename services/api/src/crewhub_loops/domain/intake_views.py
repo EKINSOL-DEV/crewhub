@@ -7,7 +7,7 @@ from typing import Final, Literal
 from crewhub_loops.contracts.intake import Accepted, Declined, IntakeViewV1, Waiting, Withdrawn
 from crewhub_loops.domain import comments, intake_advice
 from crewhub_loops.domain.common import Reader
-from crewhub_loops.domain.intake_erase import EraseAt, Removals, of_request
+from crewhub_loops.domain.intake_erase import Damaged, EraseAt, Removals, of_request
 from crewhub_loops.domain.intake_files import File, of_comment, of_message
 from crewhub_loops.domain.intake_history import Rule, Scope
 from crewhub_loops.domain.intake_store import ENDINGS, StoredEvent
@@ -73,6 +73,7 @@ class Own:
 class Page:
     requests: tuple["Triage", ...]
     unreadable: tuple[str, ...]  # the numbers, and nothing else, of what could not be read
+    damaged: tuple[Damaged, ...]  # of those: the ones this reader may erase
     next: str | None  # of the closed ones: the request to go on before
 
 

@@ -71,7 +71,17 @@ class Traces:
             self._timer.cancel()
         self._timer = threading.Timer(seconds, self.empty)
         self._timer.daemon = True
-        self._timer.start()
+        try:
+            self._timer.start()
+        except RuntimeError:  # no thread to be had: that stops no erase, the clean-up asks again
+            self._timer = None
+            log.exception("Intake: the emptying after an erase could not be planned")
+
+    def again(self) -> None:
+        """Every hour: plan it when something waits and nothing is planned."""
+        with self._lock:
+            if self.since is not None and self._timer is None:
+                self._start(QUIET)
 
     def empty(self) -> None:
         db = self._db()

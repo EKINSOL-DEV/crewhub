@@ -1,10 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render } from "@testing-library/react";
+import { fireEvent, render, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { expect, test } from "vitest";
-import { ApiError } from "../api/client";
+import { expect, test, vi } from "vitest";
+import { ApiError, api as http } from "../api/client";
 import { intakeClient } from "../api/intake";
-import type { IntakeProjectOut, IntakeRequestOut, IntakeTriageOut } from "../api/types";
+import type { IntakeDamagedOut, IntakeProjectOut, IntakeRequestOut, IntakeTriageOut } from "../api/types";
 import { IntakeAccess } from "./Directory";
 import { Intake, type Work } from "./Intake";
 import { ClosedRequest, Inbox, Requests } from "./Requests";
@@ -17,7 +17,7 @@ const project: IntakeProjectOut = {
 
 function request(requestId: string, revision: number, accepted = false): IntakeRequestOut {
   return {
-    requestId, body: "Which label?", files: [], reason: null, messages: [], ticket: null, gone: { erased: null, files: [], traces: false, failed: null },
+    requestId, body: "Which label?", files: [], reason: null, messages: [], ticket: null, gone: { erased: null, files: [], traces: false, failed: null, stays: { text: false, files: 0, name: false } },
     view: {
       version: 1, key: requestId, title: "Labels", revision,
       outcome: accepted ? { status: "accepted", destination: "planned" } : { status: "intake" },
@@ -254,6 +254,26 @@ test("a request that cannot be read has a line with its number, also when nothin
   const view = render(<Inbox rows={[]} unreadable={["AL-7"]} work={work} />);
   expect(view.getByText("AL-7 cannot be read. Tell an admin.")).toBeInTheDocument();
   expect(view.queryByText("No requests need triage.")).toBeNull();
+});
+
+test("whoever may erase a request that cannot be read has the same button there, with the same question", async () => {
+  const { work } = transport();
+  const post = vi.spyOn(http, "post").mockResolvedValue(undefined);
+  const nothing = { erased: null, files: [], traces: false, failed: null, stays: { text: false, files: 0, name: false } };
+  const one = { key: "AL-7", requestId: "r7", gone: nothing, erase: { projectId: "design", requestId: "r7", revision: 5, files: 2 }, ticket: true };
+  const page = (damaged: IntakeDamagedOut[]) => <QueryClientProvider client={new QueryClient()}><Inbox rows={[]} unreadable={["AL-7", "AL-8"]} damaged={damaged} work={work} /></QueryClientProvider>;
+  const view = render(page([one]));
+  expect(view.getByText("AL-8 cannot be read. Tell an admin.")).toBeInTheDocument();
+  fireEvent.click(view.getByText("Erase or remove…")); // one only: AL-8 is not theirs to erase
+  expect(view.getByText(/Ticket AL-7 has its own copy/)).toBeInTheDocument();
+  fireEvent.click(view.getByText("Erase for good"));
+  expect(view.getByText("This cannot be undone. Erase it?")).toBeInTheDocument();
+  expect(post).not.toHaveBeenCalled();
+  fireEvent.click(view.getByText("Confirm"));
+  await waitFor(() => expect(post).toHaveBeenCalledWith("/api/intake/design/requests/r7/erase", { revision: 5, files: false }));
+  view.rerender(page([{ ...one, erase: null, gone: { ...nothing, erased: { by: "Ada", at: "2026-12-23T10:00:00Z" } } }]));
+  expect(view.getByText("The text was erased by Ada")).toBeInTheDocument();
+  expect(view.queryByText("Erase or remove…")).toBeNull();
 });
 
 test("before publishing the page says how many open requests lose their classes, and nothing when there are none", () => {

@@ -24,8 +24,8 @@ async function load(api: IntakeClient, page: Page) {
       return { name: page.name, rows, unreadable } as const;
     }
     case "inbox": {
-      const { requests: rows, unreadable } = await api.inbox();
-      return { name: page.name, rows, unreadable } as const;
+      const { requests: rows, unreadable, damaged } = await api.inbox();
+      return { name: page.name, rows, unreadable, damaged } as const;
     }
     case "review": return { name: page.name, proposal: await api.review(page.requestId) } as const;
     case "prompts": return { name: page.name, settings: await api.prompts() } as const;
@@ -39,7 +39,7 @@ function Body({ api, data, work, reload }: {
 }) {
   switch (data.name) {
     case "requests": return <Requests rows={data.rows} unreadable={data.unreadable} work={work} />;
-    case "inbox": return <><Inbox rows={data.rows} unreadable={data.unreadable} work={work} /><Closed api={api} /></>;
+    case "inbox": return <><Inbox rows={data.rows} unreadable={data.unreadable} damaged={data.damaged} work={work} /><Closed api={api} /></>;
     case "review": return <Review proposal={data.proposal} work={work} />;
     case "prompts": return <Prompts key={data.settings.versions.at(-1)?.revision} settings={data.settings} work={work} reload={reload} />;
     case "policies": return <Policies key={data.versions.at(-1)?.revision} versions={data.versions} work={work} />;

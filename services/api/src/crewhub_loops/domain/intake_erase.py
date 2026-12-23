@@ -6,14 +6,17 @@ are overwritten in place with as many blank bytes, in the same write as the line
 file go after it (`uploads/intake_janitor.finish`), and the copies in the write-ahead file when that
 is emptied (`domain/erase_traces.py`)."""
 
+import json
+import logging
+import sqlite3
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.domain import intake_notices, write_journal
 from crewhub_loops.domain import intake_store as store
-from crewhub_loops.domain import write_journal
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.intake_files import BLANK_NAME
 from crewhub_loops.domain.tx import Tx
@@ -23,6 +26,7 @@ from crewhub_loops.timeutil import now_iso
 if TYPE_CHECKING:
     from crewhub_loops.domain.intake_service import Intake
 
+log = logging.getLogger(__name__)
 ACTION = "intake.erase"
 _LINE = (
     "INSERT INTO p_intake_removals (project_id, removal_id, request_id, what, through, file_id,"
@@ -37,6 +41,17 @@ class Removal:
 
 
 @dataclass(frozen=True)
+class Stayed:
+    """What no erase can take away, because its place in the history is damaged: the rules of the
+    tables ask for that place. The kind only. `name`: the name of a file whose own line is gone, so
+    nobody knows with which request it was; only for whoever may erase."""
+
+    text: bool = False
+    files: int = 0
+    name: bool = False
+
+
+@dataclass(frozen=True)
 class Removals:
     """`traces`: a copy can still stand in the files of the server, so nobody says it is gone."""
 
@@ -44,6 +59,7 @@ class Removals:
     files: tuple[Removal, ...]
     traces: bool = False
     failed: Literal["files", "words"] | None = None  # what somebody has to do something about
+    stays: Stayed = Stayed()
 
 
 @dataclass(frozen=True)
@@ -52,6 +68,17 @@ class EraseAt:
     request_id: str
     revision: int
     files: int
+
+
+@dataclass(frozen=True)
+class Damaged:
+    """What can still be said of a request that cannot be read, for whoever may erase it."""
+
+    key: str
+    request_id: str
+    gone: Removals
+    erase: EraseAt | None  # None: nothing is left to erase
+    ticket: bool  # it became a ticket, which has a copy of its own
 
 
 def of_request(
@@ -76,8 +103,89 @@ def of_request(
     ]
     texts = [removal for what, removal in said if what == "text"]
     return Removals(
-        texts[-1] if texts else None, tuple(removal for what, removal in said if what == "file")
+        texts[-1] if texts else None,
+        tuple(removal for what, removal in said if what == "file"),
+        stays=stayed(reader, project, request) if said else Stayed(),
     )
+
+
+def _wordless(reader: Reader, project: str, request: str) -> bool:
+    """A message that always has words and has no line with them: that line can have come to name
+    another request, so nobody is sure that the words are gone."""
+    texts = reader.query(
+        "SELECT revision, field FROM p_intake_texts WHERE project_id = ? AND request_id = ?",
+        (project, request),
+    )
+    there = {(t["revision"], t["field"]) for t in texts}
+    for row in reader.query(
+        "SELECT revision, kind, payload FROM p_intake_history WHERE project_id = ?"
+        " AND stream_id = ? AND typeof(revision) = 'integer'",
+        (project, request),
+    ):
+        fields = store.TEXTS.get(row["kind"], {}).values()
+        if all((row["revision"], field) in there for field in fields):
+            continue
+        try:
+            payload = json.loads(row["payload"])
+        except ValueError:
+            return True
+        if not isinstance(payload, dict) or not (
+            payload.get("audience") == "ticket"  # shows a reply on the ticket: no words of its own
+            or (row["kind"] == "sensitive_review" and not payload.get("refused"))
+        ):
+            return True
+    return False
+
+
+def stayed(reader: Reader, project: str, request: str) -> Stayed:
+    """Whatever still has words up to the message that was erased, or after the last one there is.
+    When that cannot be read nobody is sure, and then something stayed."""
+    try:
+        row = reader.query_one(
+            "SELECT (SELECT count(*) FROM p_intake_texts t WHERE t.project_id = ?1"
+            " AND t.request_id = ?2 AND trim(t.text, ' ') != ''"
+            " AND (t.revision > ?3 OR t.revision <= ?4)) AS texts,"
+            " (SELECT count(*) FROM p_intake_files f WHERE f.project_id = ?1 AND f.request_id = ?2"
+            " AND NOT EXISTS (SELECT 1 FROM p_intake_history h WHERE h.project_id = f.project_id"
+            " AND h.stream_id = f.request_id AND h.revision = f.revision)) AS files",
+            (
+                project,
+                request,
+                store.last_revision(reader, project, request),
+                store.erased_through(reader, project, request),
+            ),
+        )
+        lost = _wordless(reader, project, request)
+    except sqlite3.Error as exc:
+        log.error("intake: what stayed of a request cannot be read (%s)", type(exc).__name__)
+        row = None
+    return Stayed(bool(row["texts"]) or lost, row["files"]) if row else Stayed(text=True)
+
+
+def with_lost_name(reader: Reader, project: str, request: str, stays: Stayed) -> Stayed:
+    """Only for whoever may erase here: it is about the project, not about this request. A name
+    without the line of its file, or a sent file that stands with another request and not with a
+    message of its sender from that moment: that line can have come from this request."""
+    lost = reader.query_one(
+        "SELECT 1 FROM p_intake_file_names n WHERE n.project_id = ?1"
+        " AND trim(n.filename, ' ') != ''"
+        " AND NOT EXISTS (SELECT 1 FROM p_intake_files f WHERE f.project_id = n.project_id"
+        " AND f.file_id = n.file_id)"
+        " UNION ALL SELECT 1 FROM p_intake_files f WHERE f.project_id = ?1"
+        " AND f.request_id IS NOT NULL AND f.request_id IS NOT ?2"
+        " AND NOT EXISTS (SELECT 1 FROM p_intake_history h WHERE h.project_id = f.project_id"
+        " AND h.stream_id = f.request_id AND h.revision = f.revision AND h.actor_id = f.uploader_id"
+        # both are written in one save: a minute is far more than that takes
+        " AND abs(julianday(f.sent_at) - julianday(h.created_at)) * 1440 < 1) LIMIT 1",
+        (project, request),
+    )
+    return replace(stays, name=lost is not None)
+
+
+def for_eraser(reader: Reader, project: str, request: str, gone: Removals) -> Removals:
+    if gone.erased is None and not gone.files:
+        return gone
+    return replace(gone, stays=with_lost_name(reader, project, request, gone.stays))
 
 
 def here(service: "Intake", request_id: str, revision: int) -> EraseAt | None:
@@ -90,19 +198,51 @@ def here(service: "Intake", request_id: str, revision: int) -> EraseAt | None:
     return EraseAt(service.project_id, request_id, revision, files)
 
 
-def erase_request(service: "Intake", request_id: str, revision: int, *, files: bool) -> None:
-    """Every text of the request up to the message that was read, and its files when asked."""
+def damaged(service: "Intake", request_id: str, key: str) -> Damaged | None:
+    """The button for a request that cannot be read, and what was erased of it. None for whoever
+    may not. Read from the lines about it only, never from the history."""
+    tx, project = service.tx, service.project_id
+    last = store.last_revision(tx, project, request_id)
+    at = here(service, request_id, last)
+    if at is None or not last:
+        return None
+    ticket = tx.query_one(
+        "SELECT 1 FROM tickets t JOIN p_intake_requests r ON r.project_id = t.project_id"
+        " AND r.number = t.number WHERE r.project_id = ? AND r.request_id = ?",
+        (project, request_id),
+    )
+    left = at.files or store.erased_through(tx, project, request_id) < last
+    gone = for_eraser(tx, project, request_id, of_request(tx, project, request_id))
+    return Damaged(key, request_id, gone, at if left else None, bool(ticket))
+
+
+def erase_request(service: "Intake", request_id: str, revision: int, *, files: bool) -> Stayed:
+    """Every text of the request up to the message that was read, and its files when asked. Returns
+    what could not go."""
     tx, project, actor = service.tx, service.project_id, service.actor.id
     _read(service, request_id, revision)
     sent = _sent(tx, project, request_id) if files else []
     worded = store.erased_through(tx, project, request_id) < revision
     if not worded and not sent:
         raise store.ConflictError("Erased already")
+    proposal = service.open_proposal(request_id) if worded else None
     with tx.savepoint():
         if worded:
             erase(tx, project, request_id, revision, actor)
+        if proposal:
+            intake_notices.proposal_erased(tx, project, request_id, actor, *proposal)
         for file_id in sent:
-            remove_file(tx, project, request_id, file_id, actor)
+            try:
+                with tx.savepoint():
+                    remove_file(tx, project, request_id, file_id, actor)
+            except sqlite3.IntegrityError:
+                if not worded:
+                    raise
+                log.error("intake: a file of an erased request is damaged, it stays")
+    stays = with_lost_name(tx, project, request_id, stayed(tx, project, request_id))
+    if stays != Stayed():
+        log.error("intake: something of an erased request stayed, its place is damaged: %s", stays)
+    return stays
 
 
 def remove_from(service: "Intake", request_id: str, file_id: str, revision: int) -> None:
@@ -128,11 +268,14 @@ def _recorded(tx: Tx) -> None:
 
 
 def _read(service: "Intake", request_id: str, revision: int) -> None:
-    """Bound to the version the person read: with a new message they look again first."""
+    """Bound to the version the person read: with a new message they look again first. It does not
+    read the history: a damaged request can be erased too."""
     service.require(ACTION)
     _recorded(service.tx)
-    events = service.kept(request_id)
-    if type(revision) is not int or events[-1].revision != revision:
+    last = store.last_revision(service.tx, service.project_id, request_id)
+    if not last:
+        raise ApiError("not_found", "Request not found")
+    if type(revision) is not int or last != revision:
         raise store.ConflictError("Stale Intake request")
 
 

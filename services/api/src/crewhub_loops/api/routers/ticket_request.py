@@ -38,17 +38,19 @@ def ticket_request(
     found = intake_on_ticket.of_ticket(state.db, ticket, names=principal.is_human)
     refuse_unmarked(shows, bool(found.messages))
     response.headers["Cache-Control"] = "private, no-store"
-    erase = None
+    erase, gone = None, found.gone
     if found.source and principal.is_human and (host := current_host(state)):
         with looking(state.db) as look:
             service = Intake(look, principal, str(ticket["project_id"]), host)
             erase = intake_erase.here(service, *found.source)
+            if erase:
+                gone = intake_erase.for_eraser(look, erase.project_id, erase.request_id, gone)
     request = (str(ticket["project_id"]), found.source[0]) if found.source else None
     return TicketRequestOut(
         title=found.title,
         unchanged=found.unchanged,
         messages=[TicketSaidOut.model_validate(m, from_attributes=True) for m in found.messages],
-        gone=removals_out(state.db, found.gone, request),
+        gone=removals_out(state.db, gone, request),
         erase=IntakeEraseAtOut.model_validate(erase, from_attributes=True) if erase else None,
     )
 

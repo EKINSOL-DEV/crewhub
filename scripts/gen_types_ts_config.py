@@ -193,6 +193,8 @@ MIRRORED: tuple[str, ...] = (
     "IntakeMessageRequest",
     "IntakeModerateRequest",
     "IntakeOwnerNoticesOut",
+    "IntakeDamagedOut",
+    "IntakeStayedOut",
     "IntakeInboxOut",
     "IntakeOwnOut",
     "IntakePolicyOut",

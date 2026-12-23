@@ -15,7 +15,7 @@ vi.mock("./Directory", async (original) => ({
 function closed(n: number): IntakeTriageOut {
   const requestId = "R" + n;
   return {
-    request: { requestId, body: "Text " + n, files: [], reason: "Not now", messages: [], ticket: null, gone: { erased: null, files: [], traces: false, failed: null }, view: { version: 1, key: "DE-" + n, title: "Title " + n, revision: 2, outcome: { status: n === 21 ? "withdrawn" : "declined" } } },
+    request: { requestId, body: "Text " + n, files: [], reason: "Not now", messages: [], ticket: null, gone: { erased: null, files: [], traces: false, failed: null, stays: { text: false, files: 0, name: false } }, view: { version: 1, key: "DE-" + n, title: "Title " + n, revision: 2, outcome: { status: n === 21 ? "withdrawn" : "declined" } } },
     requester: "Morgan", leadState: "closed", erase: null, notes: [], classes: [], refused: [], needsSensitive: [], needsOther: false, kept: {}, nobody: false, nobodyAfter: false, accepted: null, own: false, answer: null, pending: null, proposal: null, answered: false, evidence: [], waitingModeration: [],
     scope: { projectId: "design", requestId, revision: 2, promptRevision: 0, policyRevision: 0 },
   };
@@ -26,8 +26,8 @@ test("closed requests are read only when asked for, a page at a time, with the r
   const api = intakeClient("design", async <T,>(_: string, path: string) => {
     paths.push(path);
     return (path.includes("before")
-      ? { requests: [closed(1)], unreadable: [], next: null }
-      : { requests: Array.from({ length: 20 }, (_, i) => closed(21 - i)), unreadable: [], next: "R2" }) as T;
+      ? { requests: [closed(1)], unreadable: [], damaged: [], next: null }
+      : { requests: Array.from({ length: 20 }, (_, i) => closed(21 - i)), unreadable: [], damaged: [], next: "R2" }) as T;
   });
   const view = render(<QueryClientProvider client={new QueryClient()}><Closed api={api} /></QueryClientProvider>);
   expect(paths).toEqual([]);

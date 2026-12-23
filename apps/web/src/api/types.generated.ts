@@ -2609,12 +2609,20 @@ interface IntakeRemovalOut {
   at: string
 }
 
+/** What an erase could not take away, because its place in the history is damaged. `name`: the name of a file in this project, of nobody knows which request; only for whoever may erase. */
+export interface IntakeStayedOut {
+  text: boolean
+  files: number
+  name: boolean
+}
+
 /** What was taken out of a request. `erased`: its words. `traces`: a copy can still stand in the files of the server, so it is not gone yet. `failed`: what the server could not finish, so that somebody has to do something about it. */
 interface IntakeRemovalsOut {
   erased: IntakeRemovalOut | null
   files: IntakeRemovalOut[]
   traces: boolean
   failed: 'files' | 'words' | null
+  stays: IntakeStayedOut
 }
 
 /** For somebody who may erase it here: which request, in the version they read. */
@@ -2728,10 +2736,20 @@ export interface IntakeTriageOut {
   erase: IntakeEraseAtOut | null
 }
 
-/** `unreadable`: the numbers (AL-7) of requests that are here and cannot be read. `next`: of the closed ones, the value of `before` for the page after this one. */
+/** A request that cannot be read, for somebody who may erase it. `erase`: null when nothing is left to erase. `ticket`: it became a ticket, which has a copy of its own. */
+export interface IntakeDamagedOut {
+  key: string
+  requestId: string
+  gone: IntakeRemovalsOut
+  erase: IntakeEraseAtOut | null
+  ticket: boolean
+}
+
+/** `unreadable`: the numbers (AL-7) of requests that are here and cannot be read. `damaged`: of those, the ones the caller may erase. `next`: of the closed ones, the value of `before` for the page after this one. */
 export interface IntakeInboxOut {
   requests: IntakeTriageOut[]
   unreadable: string[]
+  damaged: IntakeDamagedOut[]
   next: string | null
 }
 

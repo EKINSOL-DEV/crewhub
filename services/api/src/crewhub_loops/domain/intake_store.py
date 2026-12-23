@@ -43,7 +43,7 @@ ENDINGS: Final = get_args(Ending.__value__)
 ENDINGS_SQL: Final = "(" + ",".join(f"'{kind}'" for kind in ENDINGS) + ")"
 # What somebody wrote, per kind of event: it stands in `p_intake_texts`, never in the history, so it
 # can be erased. `evidence` holds the literal quotes of a lead. Every other string is the server's.
-_TEXTS: Final[dict[str, dict[str, str]]] = {
+TEXTS: Final[dict[str, dict[str, str]]] = {
     "submit": {"title": "title", "body": "body"},
     "reply": {"body": "body"},
     "ask": {"body": "body"},
@@ -121,7 +121,7 @@ def _event(row: sqlite3.Row, words: dict[str, str], erased: bool) -> StoredEvent
     """Words that are not there and were not erased are left out: the reader finds the request
     damaged."""
     payload = json.loads(row["payload"])
-    for name, field in _TEXTS.get(row["kind"], {}).items():
+    for name, field in TEXTS.get(row["kind"], {}).items():
         if erased:
             payload[name] = {} if field == "quotes" else ""
         elif field in words:
@@ -129,6 +129,19 @@ def _event(row: sqlite3.Row, words: dict[str, str], erased: bool) -> StoredEvent
     return StoredEvent(
         row["revision"], row["kind"], row["actor_id"], payload, row["created_at"], erased
     )
+
+
+def last_revision(reader: Reader, project_id: str, request_id: str) -> int:
+    """The number of the last message, 0 for no request. It reads no content, so also when the
+    history itself cannot be read."""
+    if request_id.startswith("@"):  # the settings of the project have a history too
+        return 0
+    row = reader.query_one(
+        "SELECT max(revision) AS n FROM p_intake_history WHERE project_id = ? AND stream_id = ?"
+        " AND typeof(revision) = 'integer'",  # a damaged number is none
+        (project_id, request_id),
+    )
+    return int(row["n"] or 0) if row else 0
 
 
 def erased_through(reader: Reader, project_id: str, request_id: str) -> int:
@@ -153,7 +166,7 @@ def _record(
     if not actor_id or not isinstance(payload, dict):
         raise ValueError("An Intake event requires an actor and an object")
     kept, words = dict(payload), []
-    for name, field in _TEXTS.get(kind, {}).items():
+    for name, field in TEXTS.get(kind, {}).items():
         if name in kept:
             said = kept.pop(name)
             if field == "quotes":

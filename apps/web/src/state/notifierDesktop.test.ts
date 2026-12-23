@@ -110,6 +110,8 @@ test("an Intake notice shows the number and what happened, and opens its page", 
   notifier.handle(notice(501, "request", "AL-5"));
   notifier.handle(notice(502, "policy_published", null));
   notifier.handle(notice(503, "unknown", "AL-5"));
-  expect(shown).toEqual([["AL-5", "New request"], ["AL", "New guardrails, published by adam"]]);
-  expect(opened).toEqual([["alpha", "inbox"], ["alpha", "policies"]]);
+  notifier.handle(notice(504, "correction_erased", "AL-5"));
+  expect(shown).toEqual([["AL-5", "New request"], ["AL", "New guardrails, published by adam"],
+    ["AL-5", "An admin erased request AL-5, so the proposed change of its classes no longer counts. Nothing to decide any more"]]);
+  expect(opened).toEqual([["alpha", "inbox"], ["alpha", "policies"], ["alpha", null]]);
 });

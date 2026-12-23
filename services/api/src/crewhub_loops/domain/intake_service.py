@@ -107,9 +107,23 @@ class Intake(Session):
             len(self._events("@prompt")),
         )
 
-    def kept(self, request_id: str) -> Events:
-        """For erasing: whoever may do that decides nothing else with it."""
-        return self._request(request_id)
+    def open_proposal(self, request_id: str) -> tuple[str, frozenset[str]] | None:
+        """For erasing: who proposed other classes that a second person must still decide on, and
+        who cannot be that person. None also when it cannot be read: that never stops an erase."""
+        with self.tx.savepoint():  # its end fails when the database gave up the whole change
+            try:
+                events = self._request(request_id)
+                if views.decision(events):
+                    return None
+                pending = self._review(self._scope(request_id, events), events).pending
+            except Exception as exc:
+                log.warning(
+                    "intake: no proposal could be read at an erase (%s)", type(exc).__name__
+                )
+                return None
+        if pending is None:
+            return None
+        return pending.author.person_id, intake_rules.first_persons(events)
 
     def _current(
         self, scope: Scope, *, own: bool = False, accepted: bool = False, erased: bool = False
@@ -856,8 +870,13 @@ class Intake(Session):
                     views.person(self.tx, change.author.person_id),
                     change.author.person_id == self.actor.id,
                 )
+        request = self._render(request_id, events, team=True)
+        erase = intake_erase.here(self, request_id, scope.revision)
+        if erase:
+            gone = intake_erase.for_eraser(self.tx, self.project_id, request_id, request.gone)
+            request = replace(request, gone=gone)
         return views.Triage(
-            self._render(request_id, events, team=True),
+            request,
             scope,
             views.person(self.tx, events[0].actor_id),
             classes,
@@ -883,7 +902,7 @@ class Intake(Session):
             "no_lead" if state == "unanswered" and not self._lead_takes_part() else state,
             views.answered(events),
             intake_advice.evidence(events, scope),
-            intake_erase.here(self, request_id, scope.revision),
+            erase,
         )
 
     def waiting_for_me(self) -> int:
@@ -965,15 +984,18 @@ class Intake(Session):
         `before` that one. One that cannot be read is named by its number, and hides no other."""
         self.require_inbox()
         requests = self._closed(before) if closed else self._open()
-        items, unreadable = [], []
+        items, unreadable, damaged = [], [], []
         for request in requests:
             try:
                 items.append(self._triage(request))
             except intake_notices.DAMAGED:
                 log.warning("intake: a request cannot be read, project=%s", self.project_id)
-                unreadable.append(intake_notices.key_of(self.tx, self.project_id, request))
+                key = intake_notices.key_of(self.tx, self.project_id, request)
+                unreadable.append(key)
+                if found := intake_erase.damaged(self, request, key):
+                    damaged.append(found)
         more = requests[-1] if closed and len(requests) == CLOSED else None
-        return views.Page(tuple(items), tuple(unreadable), more)
+        return views.Page(tuple(items), tuple(unreadable), tuple(damaged), more)
 
     def inbox(self) -> tuple[views.Triage, ...]:
         return self.page().requests

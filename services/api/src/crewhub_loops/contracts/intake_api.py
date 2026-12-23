@@ -147,6 +147,15 @@ class IntakeRemovalOut(Response):
     at: str
 
 
+class IntakeStayedOut(Response):
+    """What an erase could not take away, because its place in the history is damaged. `name`: the
+    name of a file in this project, of nobody knows which request; only for whoever may erase."""
+
+    text: bool
+    files: int
+    name: bool
+
+
 class IntakeRemovalsOut(Response):
     """What was taken out of a request. `erased`: its words. `traces`: a copy can still stand in the
     files of the server, so it is not gone yet. `failed`: what the server could not finish,
@@ -156,6 +165,7 @@ class IntakeRemovalsOut(Response):
     files: list[IntakeRemovalOut]
     traces: bool
     failed: Literal["files", "words"] | None
+    stays: IntakeStayedOut
 
 
 class IntakeEraseAtOut(Response):
@@ -291,12 +301,25 @@ class IntakeTriageOut(Response):
     erase: IntakeEraseAtOut | None
 
 
+class IntakeDamagedOut(Response):
+    """A request that cannot be read, for somebody who may erase it. `erase`: null when nothing is
+    left to erase. `ticket`: it became a ticket, which has a copy of its own."""
+
+    key: str
+    request_id: str
+    gone: IntakeRemovalsOut
+    erase: IntakeEraseAtOut | None
+    ticket: bool
+
+
 class IntakeInboxOut(Response):
-    """`unreadable`: the numbers (AL-7) of requests that are here and cannot be read. `next`: of the
-    closed ones, the value of `before` for the page after this one."""
+    """`unreadable`: the numbers (AL-7) of requests that are here and cannot be read. `damaged`: of
+    those, the ones the caller may erase. `next`: of the closed ones, the value of `before` for the
+    page after this one."""
 
     requests: list[IntakeTriageOut]
     unreadable: list[str]
+    damaged: list[IntakeDamagedOut]
     next: str | None
 
 
