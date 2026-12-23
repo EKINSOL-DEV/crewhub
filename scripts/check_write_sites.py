@@ -23,6 +23,14 @@ journalled governed write. This check compares the two:
   line says the picture has a hole, and a check that fails new sites on a picture with a hole proves
   nothing. (Tested: FAIL_ON_NEW_SITES = True with such a line fails.)
 
+- A ROAD NO LONGER REACHED (CL-916): the comparison above is by FUNCTION, so it stays green when one road
+  to a writer loses its last test while another road still reaches that writer. A road is
+  `action | table | operation` of a covered write (no function name: a rename changes nothing).
+  `scripts/write-reached-roads.txt` holds every road the test run must reach. A line no test reaches any
+  more fails: bring the test back. A road that is not on it fails too, with the line to add. This list
+  works the other way round than the baselines: a line is ADDED without a word and REMOVED only with the
+  coordinator's (`check_baseline_growth.py`, REQUIRED).
+
 `scripts/write-generic-executors.txt` is the FIXED, pinned list of the functions that execute text that is
 data (a journal statement checked before it runs, a plugin's own SQL, migration files): one line each,
 `function | reason | guard | test | n=<count>`, where the test (`tests/<file>::<name>`, which must exist) shows the
@@ -59,6 +67,8 @@ import write_scan as ws  # noqa: E402
 
 BASELINE = Path(__file__).resolve().parent / "write-not-exercised-baseline.txt"
 GENERIC = Path(__file__).resolve().parent / "write-generic-executors.txt"
+ROADS = Path(__file__).resolve().parent / "write-reached-roads.txt"
+ROAD = re.compile(r"[a-z][a-z0-9_.-]* \| [a-z][a-z0-9_]* \| (?:insert|update|delete)")
 FAIL_ON_NEW_SITES = True
 SEEN_VERSION = 1
 MIN_COLLECTED = 1000
@@ -319,6 +329,20 @@ def seen_problems(doc: object, on_disk: int = 0, expected: set[str] | None = Non
     return out
 
 
+def road_problems(doc: object, lines: list[str]) -> tuple[list[str], str]:
+    """The roads the run reached beside the list of roads it must reach, in both directions."""
+    problems = [f"no road `action | table | operation`: {x[:80]}" for x in lines if not ROAD.fullmatch(x)]
+    if lines != sorted(set(lines)):
+        problems.append(f"{ROADS.name} is not sorted, or names a road twice")
+    roads = doc.get("roads") if isinstance(doc, dict) else None
+    if not isinstance(roads, list) or not roads or not all(isinstance(x, str) for x in roads):
+        return [*problems, "the seen file holds no list of roads"], "write roads: not compared"
+    seen, must = set(roads), set(lines)
+    problems += [f"NO LONGER REACHED {x}: bring back the test that takes this road" for x in sorted(must - seen)]
+    problems += [f"NEW ROAD, add this line to scripts/{ROADS.name}: {x}" for x in sorted(seen - must)]
+    return problems, f"write roads: {len(must)} must be reached, {len(must & seen)} are"
+
+
 def test_exists(tests_root: Path, ref: str) -> bool:
     path, _, name = ref.partition("::")
     if not re.fullmatch(r"tests/(?:[\w-]+/)*[\w-]+\.py", path) or not re.fullmatch(
@@ -431,6 +455,7 @@ def main(argv: list[str]) -> int:
     try:
         baseline, bad_baseline = parse_baseline(read_lines(BASELINE))
         generic, bad_generic = parse_generic(read_lines(GENERIC))
+        roads = read_lines(ROADS)
     except (OSError, ValueError) as error:
         print(f"write sites: a pinned list cannot be read: {error}")
         return 1
@@ -452,8 +477,10 @@ def main(argv: list[str]) -> int:
         generic,
         ROOT / "services" / "api",
     )
-    problems += found
+    off_road, road_summary = road_problems(doc, roads)
+    problems += found + off_road
     print(summary)
+    print(road_summary)
     for line in problems:
         print(f"  - {line}")
     return 1 if problems else 0

@@ -1,0 +1,4 @@
+# CL-916: the write roads the API test run must reach, `action | table | operation`, sorted.
+# WHAT THIS LIST DOES NOT SAY: a right on a road that no test takes stays invisible to it.
+# A line may be added without a word (check_write_sites.py names it). A line may be removed only with the coordinator's word.
+# `own` = no right decides: the caller's own row, or crewhub's own housekeeping.

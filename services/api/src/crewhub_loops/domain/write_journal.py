@@ -37,7 +37,7 @@ import sqlite3
 import sys
 import threading
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cached_property
@@ -122,6 +122,17 @@ def seen_issuers() -> list[str]:
     to a governed table in this process, covered or not, sorted."""
     with _lock:
         return sorted(_seen_issuers)
+
+
+# CL-916, strict test mode only: the roads the test run reached, `action | table | operation` of
+# every covered write a product function issued. Session-long, as the issuers are.
+_seen_roads: set[str] = set()
+
+
+def seen_roads() -> list[str]:
+    """Tests: the covered write roads this process reached, sorted."""
+    with _lock:
+        return sorted(_seen_roads)
 
 
 # (table, operation, "covered" | "uncovered" | "setup")
@@ -853,6 +864,31 @@ def authorize(
                 _fail(tx, "scope", exc)
 
 
+def _covering(
+    scope: Scope | None,
+    table: str,
+    op: str,
+    obj: str | None,
+    key: str | None,
+    cols: str,
+    val: str | None,
+) -> Iterator[Entry]:
+    """The entries of the scope that cover this row; none: the row is not covered."""
+    if scope is None or not (scope.actions or scope.own_state):
+        return
+    if not all(map(_known, scope.actions)):
+        return  # a word of nobody approves nothing: a slip shows as a write not covered
+    whole = cols == "*"  # an insert or a delete writes every group
+    written = frozenset(c for c in cols.split(",") if c and c != "*")
+    for e in scope.about(table, op, obj, key):
+        if (
+            (e.columns is None or (not whole and written <= e.columns))
+            and (e.value is None or e.value == val)
+            and e.permits(scope)
+        ):
+            yield e
+
+
 def _covered(
     scope: Scope | None,
     table: str,
@@ -862,20 +898,19 @@ def _covered(
     cols: str,
     val: str | None,
 ) -> bool:
-    if scope is None or not (scope.actions or scope.own_state):
-        return False
-    if not all(map(_known, scope.actions)):
-        return False  # a word of nobody approves nothing: a slip shows as a write not covered
-    whole = cols == "*"  # an insert or a delete writes every group
-    written = frozenset(c for c in cols.split(",") if c and c != "*")
-    for e in scope.about(table, op, obj, key):
-        if (
-            (e.columns is None or (not whole and written <= e.columns))
-            and (e.value is None or e.value == val)
-            and e.permits(scope)
-        ):
-            return True
-    return False
+    return next(_covering(scope, table, op, obj, key, cols, val), None) is not None
+
+
+def _roads(scope: Scope, covering: Iterable[Entry]) -> set[str]:
+    """Strict test mode: one road per action that let a row through; the caller's own row is `own`.
+    An action the request carries beside it for another row or table is no road of this one."""
+    return {
+        f"{action} | {e.table} | {e.operation}"
+        for e in covering
+        for action in scope.actions or ("own",)
+        if (e.actions is None and e.required_actions is None)
+        or action in (e.actions or ()) + (e.required_actions or ())
+    }
 
 
 def _note_word(word: object, module: str = "") -> None:
@@ -918,12 +953,15 @@ def observe(tx: Tx) -> None:
         strict = strict_on()  # once per transaction: the production path pays nothing per row
         with _lock:
             for table, op, obj, key, cols, val, scope_id, seq in rows:
-                covered = _covered(scopes.get(scope_id), table, op, obj, key, cols, val)
+                row = (scopes.get(scope_id), table, op, obj, key, cols, val)
+                covered = _covered(*row)
                 site = _issuer_of(tx, seq) if strict else ""
                 if strict and not _in_sandbox(tx):
                     issuer = site.partition(" > ")[2]  # `opener > issuer`; "" or unattributed: none
                     if "::" in issuer:
                         _seen_issuers.add(issuer)
+                        if covered:
+                            _seen_roads.update(_roads(scopes[scope_id], _covering(*row)))
                 if covered:
                     kind = "setup" if scopes[scope_id].actions == SETUP else "covered"
                     _counts[(table, op, kind)] += 1
