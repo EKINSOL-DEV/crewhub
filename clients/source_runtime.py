@@ -87,7 +87,7 @@ def read_config(path: Path) -> tuple[str, int]:
     return owner, port
 
 
-def copy_database(root: Path) -> None:
+def copy_database(root: Path, *, damaged: bool = False) -> None:
     """A checked copy of the database beside `data/state`, before a half update may change it.
     The function comes from `source/`: the installed program can be incomplete now."""
     database, folder = root / "data/state/crewhub.db", root / "data"
@@ -103,10 +103,12 @@ def copy_database(root: Path) -> None:
         fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)  # one copy at a time
         if copy.exists():
             raise FileExistsError(errno.EEXIST, "it exists already; try again")
-        checked_copy.copy(database, copy)
+        bad = folder / f"damaged-{copy.name}" if damaged else None
+        copy = checked_copy.copy(database, copy, if_damaged=bad)
     except checked_copy.Damaged:
         raise Refused(
-            "the database is damaged, so it was not copied. Nothing was started"
+            "the database is damaged, so it was not copied. Nothing was started. To go on all the"
+            " same, once, add --migrate-damaged: what is damaged can get lost for good"
         ) from None
     except (checked_copy.CopyFailed, OSError, sqlite3.Error) as exc:
         why = str(exc) or "the copy is not good, the database itself is"
@@ -116,6 +118,15 @@ def copy_database(root: Path) -> None:
     finally:
         os.close(held)
     print(f"The database is copied to {copy}")
+
+
+def migrate_first(env: dict[str, str], *, damaged: bool = False) -> None:
+    """CL-926: copy and migrate the database in view, before anything else opens it, and on a Mac
+    before the service is loaded: that start has 60 seconds. Nothing to migrate: it does nothing."""
+    argv = [sys.executable, "-m", "crewhub_loops.serve", "--migrate-only"]
+    argv += ["--migrate-damaged"] if damaged else []
+    if subprocess.run(argv, env=env, check=False).returncode:
+        raise Refused("nothing was started; the reason is above")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -133,6 +144,11 @@ def main(argv: list[str] | None = None) -> int:
         "--after-backup",
         action="store_true",
         help="after an update that stopped halfway: copy the database, then try to start",
+    )
+    start.add_argument(
+        "--migrate-damaged",
+        action="store_true",
+        help="migrate, this once, a database that was damaged already: more can get lost",
     )
     commands.add_parser("serve", help=argparse.SUPPRESS)
     service = commands.add_parser("service", help="manage the macOS background service")
@@ -183,6 +199,10 @@ def main(argv: list[str] | None = None) -> int:
     env = environment(root, owner, port)
     for path in (root / "data/state", root / "data/uploads", root / "run"):
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if after_backup:
+        env["CHL_MIGRATION_COPY"] = "off"  # copy_database makes the copy, below
+    elif args.command in ("users", "setup-code"):
+        migrate_first(env)
     if args.command == "users":
         os.execve(
             sys.executable,
@@ -206,7 +226,9 @@ def main(argv: list[str] | None = None) -> int:
                 ) from exc
             raise Refused(f"cannot listen on 127.0.0.1:{port}: {exc.strerror}") from exc
         if after_backup:
-            copy_database(root)
+            copy_database(root, damaged=args.migrate_damaged)
+        elif args.command == "start":
+            migrate_first(env, damaged=args.migrate_damaged)
     if args.command == "serve":
         # launchd redirects output to a log: never issue or print a setup code here.
         # The interactive installer/setup-code command issues it after readiness.
@@ -246,6 +268,8 @@ def main(argv: list[str] | None = None) -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
     except (Refused, OSError, subprocess.SubprocessError) as exc:
         print(f"crewhub: {exc}", file=sys.stderr)
         raise SystemExit(1) from None

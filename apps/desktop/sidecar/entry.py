@@ -611,6 +611,7 @@ def serve_environment(
         # script or document may (a guard test in the API's tests reads them).
         "CHL_OWNER_FROM_SETUP": "1",
         "CHL_DISPATCH_INITIAL": "gated",
+        "CHL_MIGRATION_COPY": "off",  # CL-926: the app made its own copy before this program was started
         "CHL_AGENT_HOME": str(
             Path.home()
         ),  # the generic profile refuses to start without the folder the agents work under

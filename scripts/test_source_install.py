@@ -51,6 +51,10 @@ class RuntimeTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="ch-", dir="/tmp")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
+        self.migrate_first = runtime.migrate_first
+        step = patch.object(runtime, "migrate_first")  # CL-926: a program of its own
+        step.start()
+        self.addCleanup(step.stop)
         self.call("init", "--owner", "test-owner", "--port", "18765")
 
     def call(self, *args):
@@ -301,6 +305,27 @@ class RuntimeTests(unittest.TestCase):
         )
         exists.return_value = False  # the environment is gone: `&&` must still get to the installer
         self.assertEqual(shlex.split(source_errors.way_out(root)[1])[0], sys.executable)
+
+    def test_the_database_is_copied_and_migrated_before_anything_else_opens_it(self):
+        """CL-926. `start --after-backup` makes its own copy, so there is no second one."""
+        self.built_web()
+        step = ["-m", "crewhub_loops.serve", "--migrate-only"]
+        for command, more in (
+            (["start"], []),
+            (["start", "--migrate-damaged"], ["--migrate-damaged"]),
+            (["setup-code"], []),
+            (["users", "list"], []),
+        ):
+            ran = Mock(return_value=subprocess.CompletedProcess([], 6))
+            with (
+                patch.object(runtime.socket, "socket"),
+                patch.object(runtime, "migrate_first", self.migrate_first),
+                patch.object(runtime.subprocess, "run", ran),
+                patch.object(runtime.os, "execve", side_effect=ReplacedProcess),
+                self.assertRaisesRegex(runtime.Refused, "nothing was started"),
+            ):
+                self.call(*command)
+            self.assertEqual([c.args[0][1:] for c in ran.call_args_list], [step + more])
 
     def test_a_whole_installation_is_never_blocked(self):
         self.built_web()
@@ -963,6 +988,17 @@ else:
             self.assertEqual(commands(said)[1], again)
             self.assertIn("instead of the two commands", said)
         self.assertEqual(self.run_install("--leave-out", "-old").returncode, 0)
+        plugins_only = (package / "check.py").read_text()
+        (package / "check.py").write_text(  # a version that knows the question about the database
+            "import sys\nassert sys.argv[3] == '--before-build', sys.argv\n"
+            "sys.exit(0 if '--migrate-damaged' in sys.argv else 6)\n"
+        )
+        self.assertIn("Go on: solve what is said above", refused())
+        damaged = self.run_install("--migrate-damaged")
+        self.assertEqual(damaged.returncode, 0, damaged.stderr)
+        self.assertIn("Only the first time, for the damaged database", damaged.stdout)
+        self.assertNotIn("start --migrate-damaged", damaged.stdout)  # nobody saves that line
+        (package / "check.py").write_text(plugins_only)
         self.assertEqual(self.installed(), "2" * 40)
         self.env["TEST_FAIL_BUILD"] = "1"  # half replaced: no commit is the installed one
         self.assertNotEqual(self.run_install("--leave-out=-old").returncode, 0)
@@ -1372,7 +1408,7 @@ class PublicationTests(unittest.TestCase):
         original = before + move + common + legacy.split(b"\n", 1)[1] + build
         self.assertEqual(
             hashlib.sha256(original).hexdigest(),
-            "f627a8c4b6944f212b6fbd2af8361e73dcdc9de9b41adf9dd249c69fc607a58d",
+            "31510478abff23590fd23127da3b8c3155d19940fc365c208d3700c83803bd9a",
         )
 
 

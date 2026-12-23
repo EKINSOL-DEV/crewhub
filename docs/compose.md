@@ -111,6 +111,97 @@ The new version can change the database in a way that an older version refuses. 
 stop crewhub (below) and copy your `CHL_STATE_HOME` folder first. Then start the new version with the
 command of step 4.
 
+### The copy before a migration
+
+When the new version, or a plugin with tables, has to change the database, the API copies the
+database first and checks the copy. Nothing changes before the copy is good.
+
+- **Where:** `/state/backup` in the container, which is `state/backup` in your `CHL_STATE_HOME`. So it
+  stays when the container goes. With `compose.yaml` alone that is the volume `chl-state`: `down`
+  keeps it, **`down -v` deletes the database and its copies**.
+- **What:** `before-<n>-migration-<from>-to-<to>-<time>.db`, or `before-<n>-plugins-at-<version>-<time>.db`.
+  It holds the database, not the uploaded files. The copies of an update that has not ended are one
+  set. When the new version has started, they get the name `kept-...`; the last two sets stay. Until
+  then the first copy never goes, however often a start fails.
+- **Room:** twice the database plus 200 MB. With less, the API stops and says how much is needed. Most
+  updates leave one copy, one that failed first usually two.
+- **Time:** for 1 GB about ten seconds, for 5 GB more than a minute, on a fast disk. The container
+  may use 1 GB of memory, so a larger database takes longer: 3 GB took one to two minutes.
+
+**A large database:** the API answers only when the copy and the migration are done. Its log says how
+large the database is when the copy begins, and how many seconds it took. `up` waits for
+it, up to 15 minutes, and then starts the web app. Takes it longer, then `up` ends with an error, but
+the API goes on: when it is healthy, give the command of step 4 again. You can also migrate first,
+with crewhub stopped, and then start it:
+
+```sh
+docker compose --project-name crewhub-loops --env-file ~/.config/crewhub/compose.env -f compose.yaml -f compose.local.yaml down
+docker compose --project-name crewhub-loops --env-file ~/.config/crewhub/compose.env -f compose.yaml -f compose.local.yaml run --rm --no-deps api python -m crewhub_loops.serve --migrate-only
+```
+
+Do not use the account commands in the container while it migrates: what they change between the
+copy and a plugin's migration is not in the copy.
+
+**If the API keeps restarting,** read its log (`logs api`). It refuses, or a migration failed, and
+Compose starts it again and again: each time it copies and checks the database again. **Stop it** with
+`down`, solve what the log says and start it again, or go back (below).
+
+**If the log says that the database was damaged already,** stop it with `down`. Going back is the safe
+way. To migrate it all the same, once:
+
+```sh
+docker compose --project-name crewhub-loops --env-file ~/.config/crewhub/compose.env -f compose.yaml -f compose.local.yaml run --rm --no-deps api python -m crewhub_loops.serve --migrate-only --migrate-damaged
+```
+
+The risk: what is damaged can get lost for good, or the migration can fail. The copy is then called
+`damaged-before-...`. crewhub never removes such a copy: remove it yourself when you no longer need it.
+Always give the whole command with all its files: without them Compose looks at another, empty
+database.
+
+**You make your own backup before every update?** Put `CHL_MIGRATION_COPY=off` in your env file. The
+API then makes no copy, and its log says so at every start.
+
+### Go back to the version you had
+
+1. Stop crewhub:
+
+   ```sh
+   docker compose --project-name crewhub-loops --env-file ~/.config/crewhub/compose.env -f compose.yaml -f compose.local.yaml down
+   ```
+
+2. In the folder of the source, find the commit you had (`git reflog` lists them) and check it out,
+   with its number in the place of `COMMIT`:
+
+   ```sh
+   git checkout COMMIT
+   ```
+
+3. **Only when the version you had refuses the database** ("made by a newer version"), or when the new
+   version has already run: put a copy back. They are in `state/backup`, with their time (UTC) in the
+   name; after a good start they are called `kept-...`. Take the **oldest copy that was made after you last used the
+   version you go back to**. Is there none, then the update changed nothing and there is nothing to
+   put back. What you did after the time of the copy is then gone.
+
+   First copy the folder `uploads` in your `CHL_STATE_HOME` to a safe place: with the older database
+   the older version removes the uploaded files that this database does not know.
+
+   ```sh
+   cd YOUR_CHL_STATE_HOME/state
+   ls backup
+   cp backup/COPY.db crewhub.db.new && rm -f crewhub.db-wal crewhub.db-shm && mv crewhub.db.new crewhub.db
+   ```
+
+   Is your user id (`id -u`) not 1000, then use `sudo` for `ls` and each of the three, and after it
+   `sudo chown 1000:1000 crewhub.db`.
+
+4. In the folder of the source again, build that version and start it:
+
+   ```sh
+   docker compose --project-name crewhub-loops --env-file ~/.config/crewhub/compose.env -f compose.yaml -f compose.local.yaml up -d --build
+   ```
+
+To update later, first go back to your branch: `git switch develop`.
+
 ## Stop it
 
 ```sh

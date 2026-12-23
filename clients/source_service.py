@@ -21,7 +21,7 @@ import urllib.request
 from pathlib import Path
 
 from source_errors import Refused, refuse_half_update, service_plist
-from source_runtime import read_config
+from source_runtime import environment, migrate_first, read_config
 
 # A smoke check's random token, passed to every service command it runs.
 # Smoke checks and ordinary commands share one ownership record. This guards
@@ -180,6 +180,7 @@ class Service:
         # (an environment variable launchctl print reports), so a job loaded
         # from exactly that plist is recognised after a failed bootstrap.
         self.instance = secrets.token_hex(16)
+        self.migrate_damaged = False
         self.bootstrapped = False  # this run asked launchd to load the job
         self.logs = root / "logs"
         self.log = self.logs / "service.log"
@@ -577,6 +578,8 @@ class Service:
                     raise Refused(
                         f"cannot listen on port {self.port}; stop the other server first"
                     ) from exc
+            env = environment(self.root, self.owner, self.port)
+            migrate_first(env, damaged=self.migrate_damaged)
             self.prepare_logs()
             self.require_success("enable", self.target)
             try:
@@ -673,6 +676,7 @@ def main(root: Path, argv: list[str]) -> int:
     parser.add_argument(
         "--follow", "-f", action="store_true", help="follow service logs"
     )
+    parser.add_argument("--migrate-damaged", action="store_true", help=argparse.SUPPRESS)
     # Older launchers reject these options instead of silently doing less.
     parser.add_argument("--require-claim", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
@@ -689,6 +693,7 @@ def main(root: Path, argv: list[str]) -> int:
     if args.check_ownership and args.action != "check-stopped":
         raise Refused("use --check-ownership only with service check-stopped")
     service = Service(root, config_required=args.action not in ("check-stopped", "stop"))
+    service.migrate_damaged = args.migrate_damaged
     if args.action == "check-stopped":
         try:
             with command_lock(root):

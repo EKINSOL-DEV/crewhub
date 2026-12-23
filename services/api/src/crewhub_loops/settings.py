@@ -122,6 +122,9 @@ class Settings(BaseSettings):
     # the DB-owner lock by its launcher (`owner_lock.py`). Only the service's launcher sets these.
     service_profile: bool = False
     backup_proof_file: Path = Path()
+    # CL-926: off = no copy of the database before a migration, for an install whose deploy or app
+    # makes its own. The service profile never makes this one: it has the proof above.
+    migration_copy: Literal["on", "off"] = "on"
     owner_lock_fd: int = -1
     # CL-536 slice 6: where this install keeps its program (`XD`, the releases and the `crewhub`
     # command's folder), its configuration and keys (`XC`, with `service.json` and `secrets/`),

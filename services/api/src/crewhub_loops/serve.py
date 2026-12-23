@@ -9,6 +9,7 @@ host and port; uvicorn's own `--uds` path also creates the socket 0666.)
 import asyncio
 import logging
 import os
+import signal
 import socket
 import sqlite3
 import stat
@@ -22,7 +23,7 @@ import uvicorn
 from fastapi import FastAPI
 from uvicorn.protocols.http.httptools_impl import HttpToolsProtocol
 
-from crewhub_loops import backup_gate, desktop_proof, owner_lock
+from crewhub_loops import backup_gate, desktop_proof, migration_copy, owner_lock
 from crewhub_loops.api.bus import close_all
 from crewhub_loops.api.stream import ABORT_KEY
 from crewhub_loops.db.connection import Database
@@ -263,6 +264,13 @@ class Server(uvicorn.Server):
             config.app.shutdown if isinstance(config.app, AppFactory) else ShutdownClock()
         )
 
+    copies: Path | None = None  # CL-926: where the copies of an update are
+
+    async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        await super().startup(sockets)
+        if self.started and self.copies:
+            migration_copy.close_set(self.copies)
+
     def handle_exit(self, sig: int, frame: FrameType | None) -> None:
         # CL-321: the engine stops signing the moment it is told to stop
         # (a signal handler: synchronous, before anything else)
@@ -367,21 +375,41 @@ def migrate_only(settings: Settings, directory: Path = MIGRATIONS_DIR) -> int:
 
 def main() -> None:
     args = sys.argv[1:]
-    if args not in ([], ["--migrate-only"]):
-        print("usage: python -m crewhub_loops.serve [--migrate-only]", file=sys.stderr)
+    if args not in ([], ["--migrate-only"], ["--migrate-only", "--migrate-damaged"]):
+        print(
+            "usage: python -m crewhub_loops.serve [--migrate-only [--migrate-damaged]]",
+            file=sys.stderr,
+        )
         sys.exit(2)
+    if args:  # Ctrl-C ends it at once, also in the middle of a long check: nothing is half done
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
     settings = Settings()
+    copies = migration_copy.wanted(settings)
+    if copies and args and settings.db_path.is_file():
+        try:
+            due = migration_copy.is_due(settings)
+        except backup_gate.BackupGateRefused as exc:
+            log.error("%s", exc)
+            sys.exit(EXIT_REFUSED)
+        if not due:
+            refuse_newer_database(settings)
+            return  # nothing to migrate: also beside a running server, which holds the lock
+    if settings.migration_copy == "off":
+        log.info("migrations: CHL_MIGRATION_COPY=off: no copy of the database before a migration")
     try:
         # before anything reads or migrates the database; held until this process ends
         lock = owner_lock.take_for(settings)
     except owner_lock.OwnerLockError as exc:
         log.error("%s", exc)
         sys.exit(EXIT_REFUSED)
+    started = False
     try:
         have = refuse_newer_database(settings)
         try:
             if have is not None:
                 backup_gate.check(settings, have, len(discover()))  # say why BEFORE anything binds
+            if copies:  # CL-926: also before anything binds
+                migration_copy.run(settings, lock, damaged_ok="--migrate-damaged" in args)
             if args:
                 if sys.platform == "darwin" and settings.service_profile:
                     from crewhub_loops import service_handoff  # noqa: PLC0415 - Mac updates only
@@ -395,6 +423,7 @@ def main() -> None:
                         )
                         sys.exit(EXIT_REFUSED)
                 migrate_only(settings)
+                started = True
                 return
         except backup_gate.BackupGateRefused as exc:
             log.error("%s", exc)
@@ -416,8 +445,13 @@ def main() -> None:
             zone,
             source,
         )
-        serve(Server(make_config(settings)), unix, tcp_sock)
+        server = Server(make_config(settings))
+        server.copies = settings.state_dir / "backup"  # also when this start makes none
+        serve(server, unix, tcp_sock)
+        started = server.started
     finally:
+        if copies and not started:
+            migration_copy.say_copies(settings)
         if lock is not None:
             lock.release()
 
