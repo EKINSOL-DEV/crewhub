@@ -13,6 +13,7 @@ What it does, in this order, and what it never does:
      after the link is inside the block that removes the copy again on any failure;
   5. keep the newest KEEP (5) VERIFIED copies OF THIS INSTALL, and the newest copy of each schema version (BACKUP.json user_version) outside that count (CL-434): only a verified copy whose
      BACKUP.json install_id is this install's is counted or removed;
+     all that for the database of now: of each other one (a database that was made anew) the newest 2 stay, and the caller says so;
      never the one just made, never a damaged file, a copy of another install, or a file that is not a copy.
 Nothing outside `<data>/backup/` (0700: the copies, the work folder `.work`, `install-id`) is made, changed or removed, and the database and the uploads are only READ.
 The database is read in one of two ways, chosen by what is on the disk. With NO `crewhub.db-wal` and NO `crewhub.db-shm` beside it nobody has it open and no committed frame
@@ -54,6 +55,7 @@ from pathlib import Path
 from typing import Any
 
 KEEP = 5
+OTHERS_KEEP = 2  # of each other database
 BACKUP_SCHEMA = 1
 DB, UPLOADS, META, OUT = "crewhub.db", "uploads.tar", "BACKUP.json", "out.tar"
 MEMBERS = frozenset({DB, UPLOADS, META})
@@ -269,6 +271,19 @@ def check_database(name: str) -> int:
         raise Failure(f"the copy of the database cannot be read ({type(exc).__name__})") from None
 
 
+def born(name: str) -> str | None:
+    """When the database was made: its first migration wrote that, and it says WHICH database it is, also after a copy is put back. None: it cannot be read."""
+    try:
+        conn = sqlite3.connect(f"file:{name}?mode=ro", uri=True, timeout=10)
+        try:
+            row = conn.execute("SELECT created_at FROM principals WHERE id = 'system'").fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    return str(row[0]) if row and row[0] else None
+
+
 def check_uploads_tar(name: str) -> int:
     """A tar of the uploads: plain files and folders only, no absolute name, no `..`, bounded. Returns the number of entries."""
     count = 0
@@ -333,7 +348,7 @@ def read_copy(handle: Any) -> dict[str, Any]:
     if version != meta.get("user_version"):
         raise Failure("the database in the copy is not the schema BACKUP.json says")
     check_uploads_tar(UPLOADS)
-    return {"meta": meta, "schema": version}
+    return {"meta": meta, "schema": version, "born": born(DB)}
 
 
 def verify_named(folder_fd: int, name: str, work_fd: int) -> dict[str, Any]:
@@ -857,13 +872,16 @@ def _make_copy(
             os.close(folder_fd)
 
 
-def _schema_of_mine(folder_fd: int, name: str, work_fd: int, install: str) -> tuple[bool, Any]:
-    """(True, the schema `user_version` its BACKUP.json says) when the copy verifies AND is this install's; else (False, None)."""
+def _schema_of_mine(
+    folder_fd: int, name: str, work_fd: int, install: str
+) -> tuple[bool, Any, str | None]:
+    """(True, the schema `user_version` its BACKUP.json says, `born`) when the copy verifies AND is this install's; else (False, None, None)."""
     try:
-        meta = verify_named(folder_fd, name, work_fd)["meta"]
-        return bool(meta.get("install_id") == install), meta.get("user_version")
+        copy = verify_named(folder_fd, name, work_fd)
+        meta = copy["meta"]
+        return bool(meta.get("install_id") == install), meta.get("user_version"), copy["born"]
     except (Failure, OSError):
-        return False, None
+        return False, None, None
 
 
 def _prune(
@@ -871,24 +889,75 @@ def _prune(
 ) -> tuple[list[str], str]:
     """Keep the newest `keep` VERIFIED copies of THIS install, always the one just made, and (CL-434) the NEWEST copy of EACH schema version (`user_version` in its BACKUP.json) outside
     that count: a crash loop after a migration makes one copy per start at the NEW schema (a side file means "copy"), and must never push out the last copy made BEFORE the migration. Only a
-    verified copy of this install is ever counted or removed. A failure here is a warning: the new copy is already verified and in place."""
+    verified copy of this install is ever counted or removed. All that counts for ONE database: beside one that was made anew, the newest two copies of each other one stay (older ones
+    go one by one, only where new copies need the place), and the warning says so; a copy that does not say which database it is stays too. A failure here is a warning: the new copy is already verified and in place."""
     gone: list[str] = []
-    good = 0
+    good: dict[str | None, int] = {}
+    others: list[tuple[str, str | None]] = []
+    extra: list[str] = []
     newest_of: set[Any] = set()  # the schemas whose newest copy has been seen (we walk newest first)
     try:
+        ours = _schema_of_mine(folder_fd, just_made, work_fd, install)[2]
         for _stamp, _counter, name in reversed(listed(folder_fd)):
-            mine, schema = _schema_of_mine(folder_fd, name, work_fd, install)
+            mine, schema, birth = _schema_of_mine(folder_fd, name, work_fd, install)
             if name != just_made and not mine:
                 continue
-            good += 1
+            good[birth] = good.get(birth, 0) + 1
+            if name != just_made and (birth is None or birth != ours):
+                others.append((name, birth))
+                if birth and ours and good[birth] > OTHERS_KEEP:
+                    extra.append(name)
+                continue
             newest_for_its_schema = schema not in newest_of
             newest_of.add(schema)
-            if good > keep and name != just_made and not newest_for_its_schema:
+            if good[birth] > keep and name != just_made and not newest_for_its_schema:
                 os.unlink(name, dir_fd=folder_fd)
                 gone.append(name)
+        too_many = sum(n for birth, n in good.items() if birth) - len(gone) - keep
+        for name in extra[::-1][: max(0, too_many)]:
+            os.unlink(name, dir_fd=folder_fd)
+            gone.append(name)
+        others = [(name, birth) for name, birth in others if name not in gone]
+        room = sum(
+            os.stat(name, dir_fd=folder_fd, follow_symlinks=False).st_size for name, _ in others
+        )
     except (OSError, Failure) as exc:
         return (
             gone,
             f"an older copy could not be removed ({type(exc).__name__}); the new copy is kept",
         )
-    return gone, ""
+    older = [name for name, birth in others if birth and ours and birth < ours]
+    unknown = all(birth is None for _, birth in others)
+    return gone, _about_others(len(others), room, older[0] if older else "", ours, unknown=unknown)
+
+
+def _of_one(said: str) -> str:
+    """The same sentence about one."""
+    for many, one in (
+        ("copies", "copy"),
+        ("do not say", "does not say"),
+        ("they are of", "it is of"),
+        ("are kept", "is kept"),
+        ("emove them", "emove it"),
+        ("need them", "need it"),
+    ):
+        said = said.replace(many, one)
+    return said
+
+
+def _about_others(
+    others: int, room: int, older: str, ours: str | None, *, unknown: bool = False
+) -> str:
+    """One sentence on the copies of other databases, or nothing."""
+    if not others:
+        return ""
+    if unknown:
+        said = f"{others} copies do not say which database they are of and are kept ({room / 1e6:.1f} MB). Remove them yourself when you no longer need them."
+    elif not older:
+        said = f"{others} copies of another database are kept ({room / 1e6:.1f} MB). Remove them yourself when you no longer need them."
+    else:
+        said = (
+            f"{others} copies of another, older database are kept ({room / 1e6:.1f} MB), the newest is {older}. The database of now was made on {str(ours)[:10]}. Is your work gone? Then put"
+            " that copy back. Did you begin anew yourself? Then remove them when you no longer need them."
+        )
+    return _of_one(said) if others == 1 else said

@@ -121,7 +121,9 @@ database first and checks the copy. Nothing changes before the copy is good.
   keeps it, **`down -v` deletes the database and its copies**.
 - **What:** `before-<n>-migration-<from>-to-<to>-<time>.db`, or `before-<n>-plugins-at-<version>-<time>.db`.
   It holds the database, not the uploaded files. The copies of an update that has not ended are one
-  set. When the new version has started, they get the name `kept-...`; the last two sets stay. Until
+  set. When the new version has started, they get the name `kept-...`; the last two sets stay, and
+  two copies of each other database (the first and the last of its newest set), for when CrewHub
+  started with a new, empty one. Until
   then the first copy never goes, however often a start fails.
 - **Room:** twice the database plus 200 MB. With less, the API stops and says how much is needed. Most
   updates leave one copy, one that failed first usually two.

@@ -2,7 +2,7 @@
 """The daily backup of the crewhub SERVICE (CL-536 slice 4). Installed as `XD/bin/crewhub-backup`; run by crewhub-backup.service (timer, 02:30).
 
 No argument from the timer; `crewhub service backup` gives `--by-hand`: somebody who asks for a backup and gets none must hear it. It reads the manifest `XC/service.json` (the uploads flag), makes ONE daily snapshot folder (`service_backup.make_daily`: the online
-SQLite backup, integrity-checked, a SHA256SUMS, the uploads archive only when the flag is on), prunes to the newest 7 `-daily` folders, and records
+SQLite backup, integrity-checked, a SHA256SUMS, the uploads archive only when the flag is on), prunes to the newest 7 `-daily` folders of this database (and 2 of each other one), and records
 the outcome in `XS/backup/last-daily.json` for `crewhub service status`. The SQLite online backup reads a running database.
 
 CL-951: somebody who stops crewhub to put an older backup back must still find it. So old backups are removed only while crewhub answers on its own socket AND
@@ -130,8 +130,9 @@ def run(home: str | None = None, *, free_bytes: int | None = None, sleep: Callab
 def _run(xc: Path, xs: Path, releases: Path, late: Exception | None, free_bytes: int | None) -> int:
     backup, sock = xs / "backup", xs / "run" / "api.sock"
     at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    before = {"others": (service_backup.read_last(backup) or {}).get("others")}  # a night that fails still says how much room those take: the disk can be full of them
     try:  # the run is marked FAILED first and replaced by its outcome: a run that dies half way (a full disk, a kill) leaves the status red
-        service_backup.write_last(backup, {"ok": False, "at": at, "error": "the last run did not finish"})
+        service_backup.write_last(backup, {"ok": False, "at": at, "error": "the last run did not finish", **before})
     except OSError:
         pass
     folder = None
@@ -151,10 +152,13 @@ def _run(xc: Path, xs: Path, releases: Path, late: Exception | None, free_bytes:
             archive = service_backup.make_uploads(xs, free_bytes=free_bytes)
             unless_busy(releases, lambda: service_backup.prune_uploads(backup, len(gone)) if answers(sock) else [])
         later = service_backup.later_daily(backup, new.name)
-        kept = len(service_backup.old_daily(backup)) + (len(service_backup.old_uploads(backup)) if uploads else 0)
+        others = service_backup.others(backup, name)
+        kept = len(service_backup.old_daily(backup, name)) + (len(service_backup.old_uploads(backup)) if uploads else 0)
         note = "uploads off" if not uploads else (f"uploads {archive.name}" if archive else "uploads unchanged since the last copy")
-        service_backup.write_last(backup, {"ok": True, "at": at, "name": folder.name, "schema": schema, "uploads": uploads, "pruned": len(removed), "unchanged": same is not None, "kept": kept, "later": later})
+        service_backup.write_last(backup, {"ok": True, "at": at, "name": folder.name, "schema": schema, "uploads": uploads, "pruned": len(removed), "unchanged": same is not None, "kept": kept, "later": later, "others": others})
         print(f"crewhub-backup: ok ({folder.name}{', the database has not changed since' if same else ''}, schema {schema}, {note}, {len(removed)} old removed)")
+        if others:
+            print(f"crewhub-backup: {service_backup.others_line({'others': others})}")
         if later:
             print(f"crewhub-backup: {later} backup(s) have a later date than the one just made: did the clock of this computer go back? The new one is kept.")
         return 0
@@ -162,7 +166,7 @@ def _run(xc: Path, xs: Path, releases: Path, late: Exception | None, free_bytes:
         why = str(exc) if isinstance(exc, service_backup.BackupFailed) else f"an error stopped the backup ({type(exc).__name__})"
         made = {"name": folder.name} if folder is not None else {}  # CL-662: a refusal after the database snapshot was made says which snapshot it is
         try:
-            service_backup.write_last(backup, {"ok": False, "at": at, "error": why, **made})
+            service_backup.write_last(backup, {"ok": False, "at": at, "error": why, **before, **made})
         except OSError:
             pass
         print(f"crewhub-backup: FAILED: {why}" + (f" (the database snapshot {folder.name} was made)" if folder is not None else ""), file=sys.stderr)

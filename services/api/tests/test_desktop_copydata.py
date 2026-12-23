@@ -81,6 +81,8 @@ def make_data(tmp: Path, name: str = "data") -> Path:
     db = NoSyncSqlite().connect(data / "state" / "crewhub.db")
     db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")
     db.executemany("INSERT INTO t (v) VALUES (?)", [("one",), ("two",)])
+    db.execute("CREATE TABLE principals (id TEXT, created_at TEXT)")
+    db.execute("INSERT INTO principals VALUES ('system', '2026-01-05T08:00:00.000Z')")
     db.execute("PRAGMA user_version = 7")
     db.commit()
     db.close()

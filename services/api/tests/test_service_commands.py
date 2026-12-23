@@ -1398,6 +1398,8 @@ def make_db(path: Path, version: int = 5) -> None:
     conn = sqlite3.connect(path)
     conn.execute("CREATE TABLE t (x)")
     conn.execute("INSERT INTO t VALUES (1)")
+    conn.execute("CREATE TABLE principals (id TEXT, created_at TEXT)")
+    conn.execute("INSERT INTO principals VALUES ('system', '2019-12-31T08:00:00.000Z')")
     conn.execute(f"PRAGMA user_version = {version}")
     conn.commit()
     conn.close()
@@ -1500,6 +1502,7 @@ def nightly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int = 9):  #
         folder = xs / "backup" / f"state-2020010{n + 1}-023000-daily"
         folder.mkdir()
         (folder / "SHA256SUMS").write_text("older")
+        shutil.copyfile(xs / "state" / "crewhub.db", folder / "crewhub.db")
         (xs / "backup" / f"uploads-2020010{n + 1}-023000.tar").write_text("")
     (xs / "backup" / "crewhub-backup-v1-20190101T000000Z.tar").write_text("")  # an update's own
     monkeypatch.setattr(daily, "hold", lambda _folder, alone=False: None)
@@ -1580,6 +1583,7 @@ def test_a_clock_that_goes_back_never_costs_the_copy_just_made(
         folder = xs / "backup" / f"state-2090010{n}-023000-daily"
         folder.mkdir()
         (folder / "SHA256SUMS").write_text("newer")
+        shutil.copyfile(xs / "state" / "crewhub.db", folder / "crewhub.db")
     for n in range(1, 4):
         (xs / "backup" / f"uploads-2090010{n}-023000.tar").write_text("")
     assert daily.run(str(tmp_path)) == 0 and names()[:2] == (8, 4)

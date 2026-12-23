@@ -356,8 +356,11 @@ def test_a_person_sees_every_copy_they_may_need_also_after_the_update(
         with closing(sqlite3.connect(database)) as conn:
             conn.execute("CREATE TABLE plugin_schema (plugin_id, version)")
             conn.execute("INSERT INTO plugin_schema VALUES ('a', ?)", (state[1],))
+            conn.execute("CREATE TABLE principals (id, created_at)")
+            conn.execute("INSERT INTO principals VALUES ('system', '2026-01-01')")
             conn.execute(f"PRAGMA user_version = {state[0]}")
             conn.commit()
+        whole = database.read_bytes()
         migration_copy.make(database, folder, "x")
     migration_copy.say_copies(settings)
     lines = re.findall(
@@ -369,11 +372,11 @@ def test_a_person_sees_every_copy_they_may_need_also_after_the_update(
     assert set(named) == {p.name for p in folder.iterdir()}
     # the update ends: of the older ones only the last set stays, of its own set nothing goes
     for old in (1, 2):
-        (folder / f"kept-{old}-before-1-x-20270101T000000Z.db").touch()
+        (folder / f"kept-{old}-before-1-x-20270101T000000Z.db").write_bytes(whole)
     migration_copy.close_set(folder)
     kept = {p.name: p.read_bytes() for p in folder.iterdir()}
-    assert kept.pop("kept-2-before-1-x-20270101T000000Z.db") == b""
-    assert kept == {f"kept-3-{name}": whole for name, whole in named.items()}
+    assert kept.pop("kept-2-before-1-x-20270101T000000Z.db") == whole
+    assert kept == {f"kept-3-{name}": copy for name, copy in named.items()}
 
 
 def test_a_wrong_older_copy_put_back_does_not_cost_the_one_with_more_work(

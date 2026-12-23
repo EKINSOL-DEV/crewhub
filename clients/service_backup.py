@@ -13,11 +13,11 @@ THE DAILY BACKUP (`make_daily`) is a different thing with a different shape: the
 state-<YYYYMMDD>-<HHMMSS>-manual-pre-<sha>/`: `crewhub.db` made by SQLite's online backup and integrity-checked, plus a `SHA256SUMS`), so ONE restore
 road serves both (docs/deploy.md "Backup": check integrity and user_version, stop, move the old `crewhub.db`, `-wal`, `-shm` aside, put the copy in
 place at 0600). Here the folder is `XS/backup/state-<YYYYMMDD>-<HHMMSS>-daily/` (0700; files 0600) with `crewhub.db` (journal mode DELETE: one
-self-contained file, no -wal/-shm needed) and `SHA256SUMS` (`sha256sum` format). The newest 7 `-daily` folders are kept, and more while crewhub is stopped (CL-951,
+self-contained file, no -wal/-shm needed) and `SHA256SUMS` (`sha256sum` format). The newest 7 `-daily` folders of this database are kept (and 2 of each other one), and more while crewhub is stopped (CL-951,
 `crewhub_backup.py`); a copy that is the same as the last one is not kept. The UPLOADS copy (only with the flag
 on) is separate, as the plan has it: `XS/backup/uploads-<YYYYMMDD>-<HHMMSS>.tar` with a one-line `.sha256` beside it (plain files and folders only); NO new archive is
 made when the listing of the uploads folder (names, sizes, mtimes) is the same as at the last one, it is refused when the backup disk has less than twice the
-uploads' size free, and the newest 3 are kept. Nothing else in `XS/backup` is ever removed by this program. The pre-migration archive above keeps its own
+uploads' size free, and the newest 3 of this database are kept (and 2 of each other one). Nothing else in `XS/backup` is ever removed by this program. The pre-migration archive above keeps its own
 format (the gate reads it).
 
 The proof is `XS/backup/.gate-<16 hex>`, JSON `{"v","schema","archive","size","sha256","created"}`, 0600, made exclusively.
@@ -327,6 +327,7 @@ def drop_old_proofs(backup: Path, older_than_s: float = 3600.0) -> None:
 # ----------------------------------------------------------------------------------------------------------------- the daily backup
 DAILY_RE = re.compile(r"state-(\d{8})-(\d{6})-daily")
 DAILY_KEEP = 7
+OTHERS_KEEP = 2  # of each other database: one that was made anew never pushes out the copies with the work in it
 A_NIGHT = 2  # of the old ones at most this many go at one clean-up: after nights that removed nothing, the good ones do not all go at once
 LAST_NAME = "last-daily.json"
 
@@ -449,13 +450,24 @@ def uploads_listing(uploads: Path) -> tuple[str, int]:
     return digest.hexdigest(), total
 
 
+def _write_last_uploads(backup: Path, record: dict) -> None:
+    tmp = backup / f".{LAST_UPLOADS}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        handle.write(json.dumps(record))
+    os.replace(tmp, backup / LAST_UPLOADS)
+
+
 def make_uploads(xs: Path, *, now: float | None = None, free_bytes: int | None = None) -> Path | None:
     """The uploads archive (flag on): None when the listing is the same as at the last one; refused when the backup disk has less than twice the uploads' size
     free; otherwise `uploads-<stamp>.tar` + `.sha256`, read back. It removes nothing: `prune_uploads` does."""
     backup = xs / "backup"
     _private_dir(backup)
     listing, total = uploads_listing(xs / "uploads")
+    births, ours = {n: b for n, b in _uploads_births(backup) if b}, _born_now(backup)
     last = _read_json_file(backup / LAST_UPLOADS)
+    if ours and last is not None and _written_births(backup) is None:
+        _write_last_uploads(backup, {**last, "born": births})
     if last is not None and last.get("listing") == listing and (backup / str(last.get("name", ""))).is_file():
         return None
     free = shutil.disk_usage(backup).free if free_bytes is None else free_bytes
@@ -475,11 +487,7 @@ def make_uploads(xs: Path, *, now: float | None = None, free_bytes: int | None =
         fd = os.open(side, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w") as handle:
             handle.write(f"{digest}  {final.name}\n")
-        tmp = backup / f".{LAST_UPLOADS}.tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "w") as handle:
-            handle.write(json.dumps({"listing": listing, "name": final.name}))
-        os.replace(tmp, backup / LAST_UPLOADS)
+        _write_last_uploads(backup, {"listing": listing, "name": final.name, "born": births | ({final.name: ours} if ours else {})})
     except (OSError, tarfile.TarError, BackupFailed) as exc:
         for leftover in (work, final):
             try:
@@ -510,8 +518,78 @@ def _daily(backup: Path) -> tuple[list[str], list[str]]:
     return whole, [n for n in names if n not in whole]
 
 
-def old_daily(backup: Path) -> list[str]:
-    return _daily(backup)[0][:-DAILY_KEEP]
+def born(database: Path, *, closed: bool = True) -> str | None:
+    """When this database was made: its first migration wrote that, and it says WHICH database it is, also after a copy is put back. None: it cannot be read."""
+    try:
+        conn = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro{'&immutable=1' if closed else ''}", uri=True, timeout=30)
+        try:
+            row = conn.execute("SELECT created_at FROM principals WHERE id = 'system'").fetchone()
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError):
+        return None
+    return str(row[0]) if row and row[0] else None
+
+
+def spare(copies: list[tuple[str, str | None]], ours: str | None, keep: int) -> list[str]:
+    """Which of these copies (name, `born`; the oldest first) can go: of our database all but the newest `keep`. Of each other one the newest two always stay, and older
+    ones go one by one, only where new copies need the place. One that does not say which database it is stays, and beside such a database everything stays. (`crewhub_loops/checked_copy.py` has the same rule; this file is installed without it.)"""
+    of: dict[str, list[str]] = {}
+    for name, birth in copies:
+        if birth is not None and ours is not None:
+            of.setdefault(birth, []).append(name)
+    gone = of.pop(ours or "", [])[:-keep]
+    too_many = sum(b is not None for _, b in copies) - len(gone) - keep
+    rest = {n for names in of.values() for n in names[:-OTHERS_KEEP]}
+    return gone + [n for n, _ in copies if n in rest][: max(0, too_many)]
+
+
+def _daily_births(backup: Path) -> list[tuple[str, str | None]]:
+    return [(name, born(backup / name / DB)) for name in _daily(backup)[0]]
+
+
+def old_daily(backup: Path, made: str = "") -> list[str]:
+    """What can go. `made`: the copy of this run, which says which database is ours; else the newest."""
+    copies = _daily_births(backup)
+    return spare(copies, dict(copies).get(made or (copies[-1][0] if copies else "")), DAILY_KEEP)
+
+
+def others(backup: Path, made: str) -> dict | None:
+    """The copies of other databases, for the log and the status: how many, how much room, the newest daily one of an OLDER database (None: there is none), and when ours was made."""
+    daily, ours = _daily_births(backup), born(backup / made / DB)
+    found = [(backup / name / DB, name, birth) for name, birth in daily if birth is None or birth != ours]
+    older = [name for _, name, birth in found if birth and ours and birth < ours]
+    found += [(backup / name, name, birth) for name, birth in _uploads_births(backup) if birth is None or birth != ours]
+    if not found:
+        return None
+    return {"n": len(found), "bytes": sum(_size(path) for path, _, _ in found), "older": older[-1] if older else None, "born": ours,
+            "unknown": all(birth is None for _, _, birth in found)}  # fmt: skip
+
+
+def _of_one(said: str) -> str:
+    """The same sentence about one."""
+    for many, one in (("backup files", "backup file"), ("do not say", "does not say"), ("they are of", "it is of"), ("are kept", "is kept"), ("emove them", "emove it"), ("need them", "need it")):
+        said = said.replace(many, one)
+    return said
+
+
+def others_line(last: dict) -> str:
+    """One sentence on them, or nothing."""
+    said = last.get("others")
+    if not isinstance(said, dict):
+        return ""
+    many = f"{said.get('n')} backup files of another"
+    room = f"are kept ({(said.get('bytes') or 0) / 1e6:.1f} MB)"
+    if said.get("unknown"):
+        line = f"{said.get('n')} backup files do not say which database they are of and {room}. Remove them yourself when you no longer need them."
+    elif not said.get("older"):
+        line = f"{many} database {room}. Remove them yourself when you no longer need them."
+    else:
+        line = (
+            f"{many}, older database {room}, the newest is {said['older']}. The database of now was made on {str(said.get('born'))[:10]}. Is your work gone? Then put that backup back"
+            " (`crewhub service restore`). Did you begin anew yourself? Then remove them when you no longer need them."
+        )
+    return _of_one(line) if said.get("n") == 1 else line
 
 
 def later_daily(backup: Path, name: str) -> int:
@@ -520,16 +598,48 @@ def later_daily(backup: Path, name: str) -> int:
 
 
 def old_uploads(backup: Path) -> list[str]:
-    """Never the one made last: after the clock went back it has the oldest name."""
-    made = (_read_json_file(backup / LAST_UPLOADS) or {}).get("name")
+    """Never the one made last: after the clock went back it has the oldest name. Nor, while the one made last is less than half of the biggest one of this database, the newest
+    that is not so small: an uploads folder that was lost, or that is not put back yet, never pushes out the newest archive with the files in it."""
+    made, copies, ours = (_read_json_file(backup / LAST_UPLOADS) or {}).get("name"), _uploads_births(backup), _born_now(backup)
+    sizes = {name: _size(backup / name) for name, _ in copies}
+    half = max((sizes[name] for name, birth in copies if birth == ours), default=0) / 2
+    full = [name for name, birth in copies if birth == ours and sizes[name] >= half]
+    stays = {made, *(full[-1:] if sizes.get(str(made), 0) < half else [])}
+    return [name for name in spare(copies, ours, UPLOADS_KEEP) if name not in stays]
+
+
+def _size(path: Path) -> int:
     try:
-        return [n for n in sorted(n for n in os.listdir(backup) if UPLOADS_RE.fullmatch(n))[:-UPLOADS_KEEP] if n != made]
+        return os.lstat(path).st_size
+    except OSError:
+        return 0
+
+
+def _born_now(backup: Path) -> str | None:
+    return born(backup.parent / "state" / DB, closed=False)
+
+
+def _uploads_births(backup: Path) -> list[tuple[str, str | None]]:
+    """The archives with the database each was made beside, the oldest first. An archive does not hold that, so it is written down when it is made (`LAST_UPLOADS`). While nothing is written down yet
+    they are of an older version of this program: what was made before the database of now is of another one. That is judged once (`make_uploads` writes it down); after it, one without a note is unknown."""
+    try:
+        names = sorted(n for n in os.listdir(backup) if UPLOADS_RE.fullmatch(n))
     except OSError:
         return []
+    known, ours = _written_births(backup), _born_now(backup)
+    if known is not None:
+        return [(n, known.get(n)) for n in names]
+    start = re.sub(r"[-:T]", "", ours)[:14] if ours else ""
+    return [(n, (None if not ours else ours if n[8:23].replace("-", "") >= start else "before")) for n in names]
+
+
+def _written_births(backup: Path) -> dict[str, str] | None:
+    said = (_read_json_file(backup / LAST_UPLOADS) or {}).get("born")
+    return {n: b for n, b in said.items() if isinstance(b, str)} if isinstance(said, dict) else None
 
 
 def prune_uploads(backup: Path, gone: int = 0) -> list[str]:
-    """Remove the uploads archives beyond the newest 3, each with its check file, at most two in one run (`gone` went before). Returns the archives removed."""
+    """Remove the uploads archives beyond the newest 3 of this database and 2 of each other, each with its check file, at most two in one run (`gone` went before). Returns the archives removed."""
     removed = []
     for old in old_uploads(backup)[: max(0, A_NIGHT - gone)]:
         for victim in (old, old + ".sha256"):
@@ -550,10 +660,10 @@ def _read_json_file(path: Path) -> dict | None:
 
 
 def prune_daily(backup: Path, made: str = "") -> list[str]:
-    """Remove the daily folders beyond the newest 7 (by the stamp in the name) and the half ones, by exact name, at most two old ones; never `made`, the one of this run (after the clock went back
+    """Remove the daily folders beyond the newest 7 of this database and 2 of each other (by the stamp in the name) and the half ones, by exact name, at most two old ones; never `made`, the one of this run (after the clock went back
     it has the oldest name); a folder that holds anything but the files
     this program makes is left and reported. Returns the names removed."""
-    old = [name for name in old_daily(backup) if name != made][:A_NIGHT]
+    old = [name for name in old_daily(backup, made) if name != made][:A_NIGHT]
     return [name for name in old + _daily(backup)[1] if name != made and _remove_daily(backup / name)]
 
 

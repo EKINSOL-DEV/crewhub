@@ -203,7 +203,8 @@ database first and checks the copy. That happens at the first start, before the 
 - **Where:** `data/state/backup/before-<n>-migration-<from>-to-<to>-<time>.db`, or
   `before-<n>-plugins-at-<version>-<time>.db`. It holds the database, not the uploaded
   files. The copies of an update that has not ended are one set. When the new version has started,
-  they get the name `kept-...`; the last two sets stay. Until then the first copy never goes,
+  they get the name `kept-...`; the last two sets stay, and two copies of each other
+  database (the first and the last of its newest set), for when CrewHub started with a new, empty one. Until then the first copy never goes,
   however often a start fails.
 - **The installer asks before it changes anything** whether there is room (twice the database, plus
   700 MB for itself and the migration) and whether the database is whole. If not, it stops. The
