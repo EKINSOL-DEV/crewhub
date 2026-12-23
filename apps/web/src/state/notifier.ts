@@ -195,85 +195,150 @@ export async function enableDevice(): Promise<DevicePermission> {
   return result;
 }
 
-/* -- which tab shows ------------------------------------------------------------------------------------------
-   One tab of the browser is the leader: it holds the Web Lock "chl-notify" for as long as it lives, and the next tab in
-   the queue gets it when the leader closes. Without Web Locks the oldest live tab leads (tabs announce themselves on a
-   BroadcastChannel). A tab that is being looked at announces that too; while one does, no hidden tab shows anything. */
-const CHANNEL = "chl-notify";
+/* One election for streams and notifications. Every visible tab may follow its own
+   cursor. With all tabs hidden, keep one connected tab available for notifications.
+   Hints last only for this signed-in page. No event or user is shared, only the number of the last event a tab handled:
+   a tab that takes over reads what it missed to refresh its page, and shows no notice of what another tab had already. */
+const CHANNEL = "chl-live";
 const ALIVE_MS = 2_000;
-const ALIVE_TTL_MS = 6_000;
-const FOCUS_TTL_MS = 5_000;
 
 export interface CoordinatorDeps {
   locks?: Pick<LockManager, "request"> | null;
   channel?: Pick<BroadcastChannel, "postMessage" | "close" | "addEventListener"> | null;
   now?: () => number;
-  /** This tab is in front and focused. */
   focused?: () => boolean;
+  visible?: () => boolean;
+  onStream?: (active: boolean) => void;
+  /** Another tab gave up its connection, so there may be a free place. */
+  onRoom?: () => void;
   id?: string;
 }
 export interface Coordinator {
   shouldShow(): boolean;
-  /** Tell the other tabs this one is being looked at (also sent on a timer while it is). */
   announceFocus(): void;
+  setLive(live: boolean): void;
+  /** This tab handled an event of this number. */
+  handled(seq: number): void;
+  /** No other tab had it when this one took over. */
+  isNews(seq: number): boolean;
+  /** The page goes away, maybe for good: nothing else runs when a tab closes. */
+  leave(): void;
+  /** It was kept by the browser and is back. */
+  back(): void;
   close(): void;
 }
-type Message = { kind: "alive" | "focus"; tab: string };
+type Presence = { tab: string; visible: boolean; focused: boolean; live: boolean; seq: number };
+type Message = Presence | { tab: string; closed: true; seq: number };
+
+function localChannel(): BroadcastChannel | null {
+  try {
+    return typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel(CHANNEL);
+  } catch {
+    return null;
+  }
+}
 
 export function createCoordinator(deps: CoordinatorDeps = {}): Coordinator {
-  const { now = Date.now, focused = () => false, id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}` } = deps;
-  const locks = deps.locks === undefined ? (typeof navigator !== "undefined" ? (navigator.locks ?? null) : null) : deps.locks;
-  const channel = deps.channel === undefined ? (typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(CHANNEL) : null) : deps.channel;
-  let leader = false;
-  let lastFocusSeen = -Infinity;
-  const peers = new Map<string, number>();
+  const { now = Date.now, focused = () => false, visible = () => true, id = Math.random().toString(36).slice(2) } = deps;
+  const channel = deps.channel === undefined ? localChannel() : deps.channel;
+  const locks = deps.locks === undefined && typeof navigator !== "undefined" ? navigator.locks : deps.locks;
+  const peers = new Map<string, Presence & { seen: number }>();
+  let live = false;
   let closed = false;
-  let release: () => void = () => undefined;
-
-  if (locks) {
-    /* Held until the tab goes away (or the coordinator is closed): the callback's promise settles only then. */
-    void locks
-      .request(CHANNEL, () => {
-        if (closed) return undefined;
-        leader = true;
-        return new Promise<void>((resolve) => (release = resolve));
-      })
-      .catch(() => {
-        leader = true; /* Web Locks refused: better a duplicate than silence */
-      });
+  let gone = false;
+  let seq = 0;
+  let heard = 0;
+  let floor = 0;
+  let active = false;
+  let leader = !locks;
+  let release = () => {};
+  const presence = (): Presence => ({ tab: id, visible: visible(), focused: focused(), live, seq });
+  // Prefer a tab with an open connection so hiding the last window keeps that stream.
+  const rank = (tab: Presence) => (tab.visible ? 0 : 2) + (tab.live ? 0 : 1);
+  function leads() {
+    if (!channel) return leader;
+    const self = rank(presence());
+    for (const [tab, peer] of peers) {
+      // A hidden window can have its timers throttled to once a minute.
+      if (now() - peer.seen >= (peer.visible ? 6_000 : 75_000)) peers.delete(tab);
+    }
+    for (const peer of peers.values()) {
+      if (rank(peer) < self || (rank(peer) === self && peer.tab < id)) return false;
+    }
+    return true;
+  }
+  function update() {
+    if (closed || gone) return;
+    // Without a channel no tab knows of another one: each follows its own stream, as ever
+    const next = !channel || visible() || leads();
+    if (next && !active) floor = Math.max(floor, heard);
+    active = next;
+    deps.onStream?.(next);
+  }
+  function announce() {
+    if (closed || gone) return;
+    channel?.postMessage(presence());
+    update();
   }
   channel?.addEventListener("message", (ev) => {
     const m = (ev as MessageEvent<Message>).data;
-    if (!m || m.tab === id) return;
-    if (m.kind === "focus") lastFocusSeen = now();
-    /* A tab we have not heard before is told we exist, so it does not think it leads for a whole beat. */
-    const known = peers.has(m.tab);
-    peers.set(m.tab, now());
-    if (!known && !locks) post("alive");
+    if (closed || gone || !m || typeof m.tab !== "string" || m.tab === id || typeof m.seq !== "number") return;
+    heard = Math.max(heard, m.seq);
+    const before = peers.get(m.tab);
+    if ("closed" in m) {
+      peers.delete(m.tab);
+    } else {
+      if (typeof m.visible !== "boolean" || typeof m.live !== "boolean" || typeof m.focused !== "boolean") return;
+      const known = peers.has(m.tab);
+      peers.set(m.tab, { ...m, seen: now() });
+      if (!known) channel.postMessage(presence());
+    }
+    update();
+    // A tab holds its place from the first answer, but calls itself live only at the first message, up to 15 s later:
+    // so closing or hiding is enough, whatever it said
+    const after = peers.get(m.tab);
+    if (before && (!after || (before.visible && !after.visible) || (before.live && !after.live))) deps.onRoom?.();
   });
-  function post(kind: Message["kind"]) {
-    channel?.postMessage({ kind, tab: id } satisfies Message);
+  // Without a channel, Web Locks still let one background tab receive notifications.
+  if (!channel && locks) {
+    void locks.request(CHANNEL, () => {
+      if (closed) return;
+      leader = true;
+      update();
+      return new Promise<void>((resolve) => (release = resolve));
+    }).catch(() => { leader = true; update(); });
   }
-  const announceFocus = () => {
-    if (focused()) post("focus");
-  };
-  const beat = () => {
-    if (!locks) post("alive");
-    announceFocus();
-  };
-  beat();
-  const timer = typeof setInterval === "function" ? setInterval(beat, ALIVE_MS) : undefined;
-
-  const oldestAlive = () => {
-    for (const [tab, seen] of peers) if (now() - seen < ALIVE_TTL_MS && tab < id) return false;
-    return true;
+  announce();
+  const timer = channel ? setInterval(announce, ALIVE_MS) : undefined;
+  const leave = () => {
+    if (closed || gone) return;
+    active = false;
+    gone = true; // the browser still says "hidden" after this: a tab that has left must not come back with it
+    channel?.postMessage({ tab: id, closed: true, seq } satisfies Message);
   };
   return {
-    shouldShow: () => (locks ? leader : oldestAlive()) && now() - lastFocusSeen >= FOCUS_TTL_MS && !focused(),
-    announceFocus,
+    shouldShow: () => !closed && leads() && !focused() && !Array.from(peers.values()).some((p) => p.focused),
+    announceFocus: announce,
+    setLive(value) {
+      if (live === value) return;
+      // What came while this tab had no connection, another one showed: its replay is no news here
+      if (value) floor = Math.max(floor, heard);
+      live = value;
+      announce();
+    },
+    handled(value) {
+      seq = Math.max(seq, value);
+    },
+    isNews: (value) => value > floor,
+    leave,
+    back() {
+      if (!gone) return;
+      gone = false;
+      announce();
+    },
     close() {
+      leave();
       closed = true;
-      leader = false;
       release();
       clearInterval(timer);
       channel?.close();

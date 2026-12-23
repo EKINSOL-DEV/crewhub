@@ -8,7 +8,7 @@ import { sessionLost } from "./client";
 import type { Envelope, Heartbeat } from "./types";
 
 export type StreamMessage = Envelope | Heartbeat;
-export type StreamStatus = "live" | "polling";
+export type StreamStatus = "live" | "polling" | "limited";
 
 /* Splits a byte or text stream into JSON values. A line split over two chunks is joined; blank and malformed
    lines are skipped (a broken line must not kill the stream). */
@@ -59,6 +59,10 @@ export const isHeartbeat = (m: StreamMessage): m is Heartbeat => m.type === "hea
 /* A hand on a running followStream (CL-488). iOS freezes a home-screen web app in the background: the connection dies but the
    idle timer is frozen with it, so after the return the stream looks live for up to idleMs. The caller uses this on return. */
 export interface StreamControl {
+  /** Yield the slot to another tab without discarding the local replay position. */
+  setPaused(paused: boolean): void;
+  /** End the wait for a free slot: a press on the button, a tab that gave its slot up, a return to this tab. Such a try is not one more refusal. */
+  retry(): void;
   /* Drop the current connection at once and connect again (after=<last seq> / the sealed cursor): no backoff, nothing is lost. */
   reconnect(): void;
   /* reconnect(), but only when the last byte is older than idleMs by the wall clock (the timer may never have fired). True if it did. */
@@ -112,7 +116,7 @@ export function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-type Outcome = "ended" | "unavailable" | "gone" | "error" | "kicked";
+type Outcome = "ended" | "unavailable" | "gone" | "error" | { retryAfter: number };
 
 export async function followStream(opts: FollowOptions): Promise<void> {
   const { signal, onEvent } = opts;
@@ -129,8 +133,25 @@ export async function followStream(opts: FollowOptions): Promise<void> {
   const now = opts.now ?? Date.now;
   let lastByte = now(); // wall clock of the last byte (or of the connect): a frozen timer cannot tell
   let active: AbortController | null = null;
+  let paused = false;
+  let wake: (() => void) | undefined;
+  let retry: AbortController | undefined;
+  let refusals = 0;
+  let asked = false;
+  let limited = false; // what the page was told last
   let kicked = false;
   const control: StreamControl = {
+    setPaused: (pause) => {
+      if (pause === paused) return;
+      paused = pause;
+      if (pause) control.reconnect();
+      else wake?.();
+    },
+    retry: () => {
+      if (paused || !retry) return;
+      asked = true;
+      retry.abort();
+    },
     reconnect: () => {
       if (!active) return;
       kicked = true;
@@ -167,12 +188,21 @@ export async function followStream(opts: FollowOptions): Promise<void> {
         headers: { Accept: "application/x-ndjson" },
         signal: ctl.signal,
       });
+      if (ctl.signal.aborted) return "error";
+      if (res.status === 429) {
+        const seconds = Number(res.headers.get("Retry-After"));
+        return { retryAfter: Number.isFinite(seconds) ? seconds * 1000 : 0 };
+      }
       if (res.status === 410) return "gone";
       if (res.status === 401) sessionLost();
       if (res.status === 403) opts.onForbidden?.();
       if (res.status === 401 || res.status === 403 || res.status === 404) return "unavailable";
       if (!res.ok || !res.body) return "error";
       received = false;
+      if (limited) { // there is a place: not "live" before the first message, but no longer refused either
+        limited = false;
+        opts.onStatus?.("polling");
+      }
       const parser = new NdjsonParser();
       const handle = (values: unknown[]) => {
         for (const v of values) {
@@ -182,6 +212,7 @@ export async function followStream(opts: FollowOptions): Promise<void> {
             /* "live" means data arrived, not just a 200: a proxy can answer 200 and never stream. */
             received = true;
             failures = 0;
+            refusals = 0;
             opts.onStatus?.("live");
           }
           if (after === null || m.seq > after) after = m.seq;
@@ -193,6 +224,7 @@ export async function followStream(opts: FollowOptions): Promise<void> {
       const reader = res.body.getReader();
       for (;;) {
         const { done, value } = await reader.read();
+        if (ctl.signal.aborted) return "error";
         if (done) break;
         arm();
         handle(parser.push(value));
@@ -209,13 +241,45 @@ export async function followStream(opts: FollowOptions): Promise<void> {
   };
 
   while (!signal.aborted) {
+    if (paused) {
+      await new Promise<void>((resolve) => {
+        const resume = () => {
+          signal.removeEventListener("abort", resume);
+          wake = undefined;
+          resolve();
+        };
+        wake = resume;
+        signal.addEventListener("abort", resume);
+      });
+      continue;
+    }
     const outcome = await connect();
     if (signal.aborted) return;
     if (kicked) {
       /* Asked for by the caller (CL-488): connect again at once. Not "live" until the new stream gets its first byte, so the poll covers a replacement that hangs. */
-      opts.onStatus?.("polling");
+      if (!refusals) opts.onStatus?.("polling");
       continue;
     }
+    // Keep an empty 200 or a transient gateway failure from restarting fast retries.
+    if (typeof outcome === "object" || (refusals && outcome !== "gone" && outcome !== "unavailable")) {
+      const floor = typeof outcome === "object" ? outcome.retryAfter : 0;
+      const before = asked ? refusals - 1 : refusals;
+      asked = false;
+      const delay = Math.min(180_000, Math.max(floor, 15_000 * 2 ** before * (1 + random() / 4)));
+      retry = new AbortController();
+      const abort = () => retry?.abort();
+      signal.addEventListener("abort", abort);
+      refusals = before + 1;
+      if (!limited) opts.onStatus?.("limited");
+      limited = true;
+      await sleep(delay, retry.signal);
+      signal.removeEventListener("abort", abort);
+      retry = undefined;
+      continue;
+    }
+    refusals = 0;
+    asked = false;
+    limited = false;
     if (outcome === "ended" && received) {
       /* The server ends a stream every 300 s (and on a deploy): reconnect with the cursor after the short backoff, so a
          server that closes at once cannot make a tight loop. */

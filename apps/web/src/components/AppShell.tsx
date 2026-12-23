@@ -9,6 +9,7 @@ import { keys } from "../api/keys";
 import { flushSync } from "react-dom";
 import { Navigate, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useT } from "../i18n";
+import { useLiveStatus, useRetryStream } from "../state/events";
 import { setNavigator } from "../state/nav";
 import { useSession } from "../state/session";
 import { useTheme } from "../state/theme";
@@ -31,7 +32,7 @@ import { useSecondTap } from "../state/secondTap";
 import { useSidebarFold } from "../state/sidebarFold";
 import { AppBarProvider } from "../mobile/appbar";
 import { MobileAppBar, MobileBottom } from "../mobile/MobileShell";
-import { Button } from "./primitives";
+import { Button, Card } from "./primitives";
 import { TopbarSearch } from "./TopbarSearch";
 
 const NARROW = "(max-width: 899px)";
@@ -45,6 +46,8 @@ export function AppShell() {
   const { t } = useT();
   const { status, principal, retry, logout } = useSession();
   const { toastError } = useToast();
+  const limited = useLiveStatus() === "limited";
+  const retryStream = useRetryStream();
   const { theme, cycle } = useTheme();
   const location = useLocation();
   const narrow = useNarrow();
@@ -171,6 +174,21 @@ export function AppShell() {
         </header>
       )}
       <div className="main" id="main" tabIndex={-1}>
+        <div role="status" aria-atomic="true" className={limited ? "needs-login" : undefined}>
+          {limited && (
+            <Card variant="notice" state="attention">
+              <Card.Body>
+                <p className="notice-text">
+                  <span className="notice-title"><Icon name="alert" size="sm" />{t("shell.liveLimit.title")}</span>
+                  <span className="notice-hint">{t("shell.liveLimit.text")}</span>
+                </p>
+                <div className="notice-actions">
+                  <Button size="sm" onClick={retryStream}>{t("shell.liveLimit.retry")}</Button>
+                </div>
+              </Card.Body>
+            </Card>
+          )}
+        </div>
         <OwnerApproval />
         <PostmanNotice />
         <NudgesNotice />
