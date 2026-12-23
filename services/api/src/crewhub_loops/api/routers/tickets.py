@@ -54,6 +54,7 @@ from crewhub_loops.domain import progress as progress_service
 from crewhub_loops.domain import ready_for_deploy as ready_service
 from crewhub_loops.domain import tickets as ticket_service
 from crewhub_loops.domain.board import KEEP_WAIT
+from crewhub_loops.domain.history_names import NamesThen
 from crewhub_loops.domain.links import add_link_tx
 from crewhub_loops.domain.move_resolution import KEEP_RESOLUTION
 from crewhub_loops.domain.projects import get_project
@@ -545,9 +546,10 @@ def ticket_history(
         state.db, ref, limit=limit, cursor=cursor, hide_answers=principal.reader or principal.viewer
     )
     lookup = Lookup(state.db)
+    names = NamesThen(state.db, {row["actor_id"] for row in rows})
     items = [
         HistoryItem(
-            actor=lookup.require_principal(row["actor_id"]),
+            actor=lookup.then(row["actor_id"], row["ts"], names),
             field=row["field"],
             old=old,
             new=new,

@@ -8,7 +8,7 @@ import { keys, agentKeys } from "./keys";
 import { useAuthed } from "./session";
 import { isLiveLead } from "./types";
 import type { AgentPatchedResponse,
-  AgentProfilesResponse, AgentSummaryResponse, AgentsDetailResponse, GrantRightRequest, LaneAccountRequest, LaneModelRequest, LanePermissionModeRequest, PatchAgentRequest,
+  PrincipalKind, AgentProfilesResponse, AgentSummaryResponse, AgentsDetailResponse, GrantRightRequest, LaneAccountRequest, LaneModelRequest, LanePermissionModeRequest, PatchAgentRequest,
   ProfileModelRequest, ReaderReadsResponse, RoleFlagRequest,
 } from "./types";
 
@@ -131,7 +131,7 @@ export function useAgentWrite<T = unknown>() {
 }
 
 /** CL-337: one change of an agent's project memberships or coordinator / operator flags, as the audit trail says it (who, when, what; nothing else). */
-export interface AgentChange { id: number; at: string; actorId: string; actorName: string; action: string; outcome: string; project: string | null }
+export interface AgentChange { id: number; at: string; actorId: string; actorName: string; actorKind: PrincipalKind; actorNow: string | null; action: string; outcome: string; project: string | null }
 
 /** The last change(s) of ONE agent (a human admin reads them; newest first). */
 export function useAgentChanges(agentId: string, limit = 1) {

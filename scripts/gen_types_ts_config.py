@@ -171,6 +171,7 @@ MIRRORED: tuple[str, ...] = (
     "HerdrOut",
     "HeldRole",
     "HistoryItem",
+    "HistoryRef",
     "HistoryResponse",
     "ImportApplyIn",
     "ImportItemOut",

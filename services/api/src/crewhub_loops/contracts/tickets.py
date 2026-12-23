@@ -11,6 +11,7 @@ from pydantic import AwareDatetime, Field, JsonValue, field_validator
 from crewhub_loops.contracts.attachments import AttachmentOut
 from crewhub_loops.contracts.common import (
     RESOLUTION_REASON_MAX,
+    HistoryRef,
     Kind,
     Page,
     PrincipalId,
@@ -336,7 +337,7 @@ class MoveTicketResponse(Response):
 
 
 class HistoryItem(Response):
-    actor: PrincipalRef
+    actor: HistoryRef
     field: str
     old: Any = None
     new: Any = None

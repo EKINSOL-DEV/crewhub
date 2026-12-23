@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from pydantic import Field, JsonValue, model_validator
 
 from crewhub_loops.contracts.common import (
+    HistoryRef,
     LabelColor,
     PrincipalId,
     PrincipalRef,
@@ -249,11 +250,12 @@ class LeadImpactResponse(Response):
 class ProjectHistoryItem(Response):
     seq: int
     ts: str
-    actor: PrincipalRef
+    actor: HistoryRef
     type: str
     changed: list[str] = []
     old: dict[str, JsonValue] = {}
     new: dict[str, JsonValue] = {}
+    leads: dict[str, HistoryRef] = {}  # the agents that `old` and `new` name as lead
 
 
 class ProjectHistoryResponse(Response):

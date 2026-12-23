@@ -1628,6 +1628,14 @@ export interface PrincipalRef {
   displayName: string
 }
 
+/** Who did it, in a line of a history. The `display_name` of an agent is the one of then, or its `id` when that one is not known; `now` is its id of today when it got another one. */
+export interface HistoryRef {
+  id: string
+  kind: ActivityActorKind
+  displayName: string
+  now: string | null
+}
+
 export interface ProjectRef {
   slug: string
   key: string
@@ -3902,11 +3910,13 @@ export interface LeadImpactResponse {
 export interface ProjectHistoryItem {
   seq: number
   ts: string
-  actor: PrincipalRef
+  actor: HistoryRef
   type: string
   changed: string[]
   old: Record<string, unknown>
   new: Record<string, unknown>
+  /** the agents that `old` and `new` name as lead */
+  leads: Record<string, HistoryRef>
 }
 
 export interface ProjectHistoryResponse {
@@ -4867,7 +4877,7 @@ export interface MoveTicketResponse {
 }
 
 export interface HistoryItem {
-  actor: PrincipalRef
+  actor: HistoryRef
   field: string
   old: unknown
   new: unknown

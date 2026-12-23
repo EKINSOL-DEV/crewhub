@@ -7,7 +7,14 @@ from typing import Any
 
 from crewhub_loops.contracts.attachments import AttachmentOut
 from crewhub_loops.contracts.comments import CommentOut
-from crewhub_loops.contracts.common import STATUSES, ActorRef, PrincipalRef, ProjectRef, TicketRef
+from crewhub_loops.contracts.common import (
+    STATUSES,
+    ActorRef,
+    HistoryRef,
+    PrincipalRef,
+    ProjectRef,
+    TicketRef,
+)
 from crewhub_loops.contracts.deliveries import DeliveryOut
 from crewhub_loops.contracts.events import Envelope
 from crewhub_loops.contracts.images import image_url
@@ -36,6 +43,7 @@ from crewhub_loops.domain.cards import CardExtras, card_extras
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.event_visibility import sent_payload
 from crewhub_loops.domain.folders import extra_folders_of
+from crewhub_loops.domain.history_names import NamesThen
 from crewhub_loops.domain.milestones import milestone_key
 from crewhub_loops.domain.park import PARK_STATUSES, is_parked
 from crewhub_loops.domain.projects import release_target, ticket_counts
@@ -94,6 +102,14 @@ class Lookup:
         ref = self.principal(principal_id)
         assert ref is not None, principal_id
         return ref
+
+    def then(self, principal_id: str, ts: str, names: NamesThen) -> HistoryRef:
+        """Who did it, for a line of a history of `ts`."""
+        ref = self.require_principal(principal_id)
+        name = names.at(principal_id, ts)
+        if name is None:
+            return HistoryRef(id=ref.id, kind=ref.kind, display_name=ref.display_name)
+        return HistoryRef(id=ref.id, kind=ref.kind, display_name=name.shown, now=name.now)
 
     def project(self, project_id: str) -> ProjectRef:
         if project_id not in self.projects:

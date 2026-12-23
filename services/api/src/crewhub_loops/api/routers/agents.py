@@ -58,6 +58,7 @@ from crewhub_loops.domain import models as model_list
 from crewhub_loops.domain.agent_access import require_owner
 from crewhub_loops.domain.agent_validation import agent_home
 from crewhub_loops.domain.features import require_owner_ready
+from crewhub_loops.domain.history_names import NamesThen
 from crewhub_loops.domain.tx import write_tx
 
 MOUNT_ORDER = 220  # CL-592.1: where create_app mounts this router (today's order)
@@ -491,7 +492,12 @@ def list_changes(
     when and what; no key, no digest, no evidence beyond the project's slug."""
     if state.db.query_one("SELECT 1 FROM agents WHERE principal_id = ?", (name,)) is None:
         raise ApiError("not_found", "agent not found", status=404)
-    return {"changes": audit.agent_changes(state.db, name, limit)}
+    changes = audit.agent_changes(state.db, name, limit)
+    names = NamesThen(state.db, {change["actorId"] for change in changes})
+    for change in changes:
+        if agent := names.at(change["actorId"], change["at"]):
+            change["actorName"], change["actorNow"] = agent
+    return {"changes": changes}
 
 
 @router.get("/agents/{name}/keys")

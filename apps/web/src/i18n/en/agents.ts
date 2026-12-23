@@ -219,6 +219,7 @@ export default {
   // CL-240: a bound request waits for the owner's click (a card in the chat thread).
   "agents.request.title": "{who} asks, acting for you",
   "agents.request.who": "{id} ({name})",
+  "agents.history.now": "{old}, now {now}",
   "agents.request.what": "Asks to",
   "agents.request.on": "On",
   "agents.request.after": "Nothing happens until you confirm. After you do, {lead} tries the same command again.",

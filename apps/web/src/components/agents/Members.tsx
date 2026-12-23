@@ -11,6 +11,7 @@ import { useProjects } from "../../api/projects";
 import type { AgentDetailOut } from "../../api/types";
 import { useT } from "../../i18n";
 import { useSession } from "../../state/session";
+import { whoDid } from "../bubbles/whoAsks";
 import { Icon } from "../Icon";
 import { Button, Card, Chip, Field, Menu } from "../primitives";
 import { projectsOf } from "./AgentFacts";
@@ -74,7 +75,7 @@ export function Members({ agent }: { agent: AgentDetailOut }) {
           <p className="hint" data-testid="operator-readonly">{t(operator ? "agents.members.operatorOn" : "agents.members.operatorOff")}</p>
         )}
         {last ? (
-          <p className="hint" data-testid="agent-last-change">{t(`agents.members.last.${last.action}.${last.outcome}`, { who: last.actorName, project: last.project ?? "", when: formatAgo(t, last.at) })}</p>
+          <p className="hint" data-testid="agent-last-change">{t(`agents.members.last.${last.action}.${last.outcome}`, { who: whoDid(t, { id: last.actorId, kind: last.actorKind, displayName: last.actorName, now: last.actorNow }), project: last.project ?? "", when: formatAgo(t, last.at) })}</p>
         ) : null}
         {control.error ? <p role="alert">{t("agents.controls.error")}</p> : null}
       </Card.Body>
