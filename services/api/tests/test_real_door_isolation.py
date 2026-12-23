@@ -182,3 +182,46 @@ def test_a_read_log_flush_that_is_already_running_lands_before_the_reset(
     assert flushed_by == timers  # and it was the Timer thread that flushed, not the test's
     assert rows_when_written == [1]  # the write SUCCEEDED, into the database about to be put back
     assert _outside(door)["viewer log rows"] == 0  # and it went away with that database
+
+
+def test_the_app_that_goes_to_the_next_module_remembers_nothing_of_this_one(real_door) -> None:  # type: ignore[no-untyped-def]
+    """CL-923: one app serves the door modules of a worker. Something is left behind in each kind of place, and the next module gets the app as it was built."""
+    import conftest
+
+    door, (world,) = real_door, conftest._standard_world  # noqa: SLF001
+    assert door.app is world.app
+    auth, watched = door.services["auth"], door.state.watcher_asked_at
+    held, name = dict(door.services), auth.keys
+    door.app.dependency_overrides[_present] = dict  # would step the real door aside
+    door.services["deploy_head"] = held["uploads"]  # a service of a test
+    del door.services["uploads"]  # one that is gone
+    auth.keys = None  # inside a service
+    auth.left_by_a_test = {"someone": 1.0}
+    door.app.state.left_by_a_test = 1
+    (world.tmp / "uploads" / "left").mkdir(parents=True)
+    (world.tmp / "uploads" / "left" / "by-a-test").write_text("x")
+    try:
+        conftest._ungate_sweeps()  # noqa: SLF001  (this module's hold; `as_built` takes the next one's)
+        assert world.as_built()
+        assert not door.app.dependency_overrides
+        assert {k: v for k, v in door.services.items() if k != "write_boundary_recorder"} == {
+            k: v for k, v in held.items() if k != "write_boundary_recorder"
+        }
+        assert auth.keys is name and not hasattr(auth, "left_by_a_test")
+        assert not hasattr(door.app.state, "left_by_a_test")
+        assert door.state.watcher_asked_at >= watched
+        assert not (world.tmp / "uploads" / "left").exists()
+    finally:
+        door.app.dependency_overrides.clear()
+        auth.keys = name
+
+
+def test_an_app_that_cannot_be_put_back_is_not_handed_on(real_door, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import conftest
+
+    (world,) = conftest._standard_world  # noqa: SLF001
+    assert world._marks() == world.marks  # noqa: SLF001
+    monkeypatch.setattr(
+        real_door.state.bus, "_closing", True
+    )  # as a stop elsewhere in the process does
+    assert not world.as_built()

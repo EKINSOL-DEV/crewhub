@@ -40,6 +40,7 @@ from starlette.requests import Request
 from conftest import record_in_memory_for_module_app
 from crewhub_loops.api import security
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.api.routers import milestones, projects, tickets
 from crewhub_loops.api.security import _depends_on, iter_api_routes
 from crewhub_loops.auth import deps, permission_check
 from crewhub_loops.auth import permission_catalogue as cat
@@ -51,7 +52,7 @@ from crewhub_loops.auth.deps import (
     restricted_routes,
 )
 from crewhub_loops.auth.service import SESSION_COOKIE, token_hash
-from crewhub_loops.domain import plugins
+from crewhub_loops.domain import features, plugins
 from crewhub_loops.plugins.hook_load import HOOKS_SERVICE_KEY
 from owner_id import OWNER_ID
 from permission_parity_world import (
@@ -715,13 +716,9 @@ def release(w: World, *, request: bool = False, own_note: bool = False) -> dict[
     slug, key = f"par{n}", "P" + "".join(chr(65 + int(d)) for d in f"{n:03d}")
     base = f"/api/projects/{slug}"
     ok = lambda r, code: (r.status_code == code and r) or pytest.fail(r.text)  # noqa: E731
-    ok(
-        w.admin(
-            "POST",
-            "/api/projects",
-            json={"slug": slug, "key": key, "name": slug, "leadId": PROJECT_LEAD},
-        ),
-        201,
+    w.made(
+        projects.create_project,
+        json={"slug": slug, "key": key, "name": slug, "leadId": PROJECT_LEAD},
     )
     ok(
         w.admin("PUT", f"{base}/features", json={"key": "releases", "value": True, "revision": 0}),
@@ -756,11 +753,10 @@ def release(w: World, *, request: bool = False, own_note: bool = False) -> dict[
     if own_note:
         revision = w.admin("GET", base).json()["project"]["revision"]
         ok(w.admin("PATCH", base, json={"appNote": "own", "revision": revision}), 200)
-    made = ok(
-        w.admin("POST", "/api/tickets", json={"project": slug, "title": "Ship", "status": "done"}),
-        201,
-    )  # an admin creates it already Done: one request instead of four
-    ticket = made.json()["ticket"]
+    made = w.made(
+        tickets.create_ticket, json={"project": slug, "title": "Ship", "status": "done"}
+    )  # an admin creates it already Done: one step instead of four
+    ticket = made["ticket"]
     created = ok(
         w.admin(
             "POST",
@@ -1517,13 +1513,11 @@ def _repo_admin(w: World, who: Any, state: str | None) -> Any:
 def new_project(w: World) -> dict[str, Any]:
     n = next(COUNTER)
     key = "Q" + "".join(chr(65 + int(d)) for d in f"{n:03d}")
-    made = w.admin(
-        "POST",
-        "/api/projects",
+    made = w.made(
+        projects.create_project,
         json={"slug": f"prj{n}", "key": key, "name": f"prj{n}", "leadId": PROJECT_LEAD},
     )
-    assert made.status_code == 201, made.text
-    return dict(made.json()["project"])
+    return dict(made["project"])
 
 
 @probe("project.create_archive", states=("delegation",), roads=(("POST", "/api/projects"),))
@@ -1591,9 +1585,7 @@ def milestone(w: World, owner: str | None = None, project: str = PROJECT) -> dic
     body: dict[str, Any] = {"title": "M"}
     if owner:
         body["ownerId"] = owner
-    made = w.admin("POST", f"/api/projects/{project}/milestones", json=body)
-    assert made.status_code == 201, made.text
-    return dict(made.json()["milestone"])
+    return dict(w.made(milestones.create_milestone, project, json=body)["milestone"])
 
 
 def held_ticket(w: World, ms: dict[str, Any]) -> dict[str, Any]:
@@ -2629,18 +2621,21 @@ MODE_CASES = [
 
 
 def set_mode(w: World, mode: str) -> None:
-    shown = w.admin("POST", "/api/write-boundary/before-on").json()
-    got = w.admin("GET", "/api/features/global/agent_write_boundary").json()["feature"]
-    done = w.admin(
-        "PUT",
-        "/api/features/global/agent_write_boundary",
-        json={
-            "value": mode,
-            "revision": got["revision"],
-            "list": {"since": shown["since"], "mark": shown["mark"]},
-        },
-    )
-    assert done.status_code == 200, done.text
+    db = w.client.app.state.chl.db  # type: ignore[attr-defined]
+    now = features.get_global_feature(db, "agent_write_boundary")
+    if now.value != mode:
+        shown = w.admin("POST", "/api/write-boundary/before-on").json()
+        done = w.admin(
+            "PUT",
+            "/api/features/global/agent_write_boundary",
+            json={
+                "value": mode,
+                "revision": now.revision,
+                "list": {"since": shown["since"], "mark": shown["mark"]},
+            },
+        )
+        assert done.status_code == 200, done.text
+        assert done.json()["feature"]["value"] == mode, done.text
     w.mode = mode
 
 
@@ -3818,11 +3813,9 @@ def make_draft(w: World, who: Principal) -> tuple[Any, str]:
         )
         assert enabled.status_code == 200, enabled.text
         w.seeded.add(slug)
-    done = w.admin(
-        "POST", "/api/tickets", json={"project": slug, "title": "Ship", "status": "done"}
-    )
-    assert done.status_code == 201, done.text
-    ticket = done.json()["ticket"]
+    ticket = w.made(
+        tickets.create_ticket, json={"project": slug, "title": "Ship", "status": "done"}
+    )["ticket"]
     got = w.send(
         who,
         "POST",

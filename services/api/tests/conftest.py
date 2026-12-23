@@ -1560,6 +1560,43 @@ class _DoorWorld:
         with self.db.exclusive("a test world: the snapshot copy") as conn:
             conn.backup(self.snapshot)
 
+    def remember(self) -> None:
+        """What the app holds in memory and in its folder as it was built, for `as_built`."""
+        self.memory = _app_memory(self.app)
+        self.files = set(self.tmp.rglob("*"))
+        self.marks = self._marks()
+
+    def _marks(self) -> tuple[Any, ...]:
+        """What no reset can put back. Another app that starts or stops in this process changes the last two."""
+        state = self.app.state.chl  # type: ignore[attr-defined]
+        return (
+            state.bus.closing,
+            state.settings.model_dump(),
+            len(self.app.router.routes),
+            _plugin_answers._armed,  # noqa: SLF001
+            _shadow_tap._armed,  # noqa: SLF001
+        )
+
+    def rest(self) -> None:
+        """The module that used the shared world is over: nothing of it goes on, and the pane sweep is the product's own again."""
+        self.reset()
+        self.app.state.chl.services["write_boundary_recorder"].stop()  # type: ignore[attr-defined]
+        self._gated = False
+        _ungate_sweeps()
+
+    def as_built(self) -> bool:
+        """For the next module: all the app remembers is as when it was built. False: that cannot be promised, so the caller builds a new one."""
+        if self._marks() != self.marks:
+            return False
+        _gate_sweeps()
+        self._gated = True
+        self.app.dependency_overrides.clear()
+        _put_back(self.memory)
+        for left in sorted(set(self.tmp.rglob("*")) - self.files, reverse=True):
+            left.rmdir() if left.is_dir() and not left.is_symlink() else left.unlink()
+        self.app.state.chl.watcher_asked_at = utcnow()  # type: ignore[attr-defined]  (as a server that just started)
+        return True
+
     def reset(self) -> None:
         """Before each test: what lives OUTSIDE the database is put back too, then the database. (1) The viewer-key read log counts in process-wide pending
         counts with a flush timer (`domain/reader_log.py`): they are written into the database that is about to be thrown away (its own `flush`, forced),
@@ -1721,6 +1758,24 @@ def _scan_sort(kind: type, known: tuple[type, ...]) -> str:
     return sort
 
 
+# CL-923: most names of a module are its functions, classes and imported modules, and stay so: they are left out once per module. Every other name is looked at each time, also
+# one that is None now (a limiter is made on first use). A module with more or fewer names than before is read again.
+_SCAN_NAMES: dict[str, tuple[Any, int, tuple[str, ...]]] = {}
+
+
+def _names_to_scan(module: Any) -> tuple[str, ...]:
+    held = vars(module)
+    kept = _SCAN_NAMES.get(module.__name__)
+    if kept is None or kept[0] is not module or kept[1] != len(held):
+        names = tuple(
+            attr
+            for attr, value in list(held.items())
+            if not isinstance(value, (type, type(collections))) and not callable(value)
+        )
+        kept = _SCAN_NAMES[module.__name__] = (module, len(held), names)
+    return kept[2]
+
+
 def find_limiters(app: Any, depth: int = 7) -> list[tuple[str, Any]]:
     """Every limiter reachable from the app's state, and held by a global of a `crewhub_loops.api` module: (path, object). Fails, naming it, on a limiter-shaped type that has no clearing."""
     import sys
@@ -1755,9 +1810,10 @@ def find_limiters(app: Any, depth: int = 7) -> list[tuple[str, Any]]:
     walk(app.state._state, ("app.state",), depth)  # noqa: SLF001
     for name, module in list(sys.modules.items()):
         if name.startswith("crewhub_loops.api") and module is not None:
-            for attr, value in list(vars(module).items()):
-                if not isinstance(value, (type, type(sys))) and not callable(value):
-                    walk(value, (name, attr), 3)
+            held = vars(module)
+            for attr in _names_to_scan(module):
+                if attr in held and _SCAN_SORTS.get(type(held[attr])) != "leaf":
+                    walk(held[attr], (name, attr), 3)
     assert not unknown, (
         f"a limiter-shaped type that tests/conftest.py (`_limiter_clearers`) does not clear between tests: {unknown}"
     )
@@ -1798,6 +1854,59 @@ def close_within(close: Any, seconds: float) -> bool:
     return True
 
 
+# CL-923: the memory of an app, for a world that goes from one test module to the next. Not a list of known places: every object of crewhub's own classes that is reachable from
+# `app.state`, and every dict, list, set and deque in one, with what it held. The database, the bus and the two recorders look after themselves (`reset`, `_marks`).
+from crewhub_loops.api.bus import Bus as _Bus  # noqa: E402
+from crewhub_loops.db.connection import Database as _Database  # noqa: E402
+from crewhub_loops.domain import plugin_answers as _plugin_answers  # noqa: E402
+from crewhub_loops.domain import shadow_tap as _shadow_tap  # noqa: E402
+from crewhub_loops.timeutil import utcnow  # noqa: E402
+
+_KEEP_THEIR_OWN = (_Database, _Bus, _record.Recorder, _observer.Observer, threading.Thread)
+
+
+def _app_memory(app: Any) -> list[tuple[Any, Any]]:
+    """(the object or container, a shallow copy of what it holds), each once."""
+    found: list[tuple[Any, Any]] = []
+    seen: set[int] = set()
+    todo: list[Any] = [app.state._state]  # noqa: SLF001
+    while todo:
+        item = todo.pop()
+        if id(item) in seen or isinstance(item, (type, *_KEEP_THEIR_OWN)):
+            continue
+        seen.add(id(item))
+        if isinstance(item, (dict, list, set, collections.deque)):
+            found.append((item, item.copy()))
+            todo.extend(item.values() if isinstance(item, dict) else item)
+        elif isinstance(item, (tuple, frozenset)):
+            todo.extend(item)
+        elif type(item).__module__.startswith("crewhub_loops") and hasattr(item, "__dict__"):
+            found.append((vars(item), dict(vars(item))))
+            todo.extend(vars(item).values())
+    return found
+
+
+def _put_back(memory: list[tuple[Any, Any]]) -> None:
+    for item, held in memory:
+        if isinstance(item, dict):  # never empty in between: a thread of the app may read it
+            item.update(held)
+            for name in item.keys() - held.keys():
+                del item[name]
+        elif len(item) != len(held) or any(a is not b for a, b in zip(item, held, strict=True)):
+            item.clear()
+            item.update(held) if isinstance(item, set) else item.extend(held)
+
+
+# CL-923: the standard world of the door tests is built once per worker and goes from module to module. Only a module that says nothing of its own about the app takes part.
+_standard_world: list[_DoorWorld] = []
+
+
+def _takes_the_standard_world(module: Any) -> bool:
+    return module.__name__.startswith("test_real_door") and not (
+        hasattr(module, "DOOR_CONFIG") or hasattr(module, "door_settings")
+    )
+
+
 class _DoorWorlds:
     """The worlds of one test module, one per app setting (a parametrized `real_door` asks for another), closed when the module ends."""
 
@@ -1805,8 +1914,24 @@ class _DoorWorlds:
         self, request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
     ) -> None:
         self.request, self.tmp_path_factory, self.worlds = request, tmp_path_factory, {}
+        self.shared: _DoorWorld | None = None
+
+    def share(self) -> None:
+        """Take the standard world as it was built; when it cannot be trusted any more, close it and build a new one."""
+        if _standard_world and not _standard_world[0].as_built():
+            self.worlds["the standard world"] = _standard_world.pop()
+            self.close()
+            self.worlds.clear()
+        if not _standard_world:
+            world = _DoorWorld(self.request, self.tmp_path_factory, {})
+            world.remember()
+            _standard_world.append(world)
+        self.shared = _standard_world[0]
 
     def get(self, param: dict[str, Any]) -> _DoorWorld:
+        if self.shared is not None and not param:
+            self.shared.reset()
+            return self.shared
         key = repr(sorted(param.items(), key=lambda item: item[0]))
         world = self.worlds.get(key)
         if world is None:
@@ -1815,13 +1940,13 @@ class _DoorWorlds:
             world.reset()
         return world
 
-    def close(self) -> None:
+    def close(self, module: str = "") -> None:
         """CL-638: bounded. A world's shutdown (`TestClient.__exit__`: `portal.call(wait_shutdown)`, then the portal's own stop and thread join) waits without a limit,
         so a lifespan that never ends held the whole run until the CI's own kill. Each world now closes in `close_within`; one that does not finish in
         `WORLD_CLOSE_SECONDS` is left (its daemon thread cannot stop the run) and the module's teardown FAILS with a message naming the module; the run goes on."""
         stuck: list[str] = []
         errors: list[BaseException] = []
-        module = self.request.module.__name__
+        module = module or self.request.module.__name__
         for (
             key,
             world,
@@ -1845,20 +1970,39 @@ class _DoorWorlds:
             raise errors[0]
 
 
+@pytest.fixture(scope="session")
+def _standard_world_closes(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[None]:
+    """The standard world's end, by the same bounded close as every other world's."""
+    yield
+    if _standard_world:
+        last = _DoorWorlds(request, tmp_path_factory)
+        last.worlds["the standard world"] = _standard_world.pop()
+        last.close("the end of the run")
+
+
 @pytest.fixture(scope="module")
 def _door_worlds(
     request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
 ) -> Iterator[_DoorWorlds]:
     worlds = _DoorWorlds(request, tmp_path_factory)
+    if _takes_the_standard_world(request.module):  # here, before any patch of a test is there
+        request.getfixturevalue("_standard_world_closes")
+        worlds.share()
     yield worlds
-    worlds.close()
+    try:
+        if worlds.shared is not None:
+            worlds.shared.rest()
+    finally:
+        worlds.close()
 
 
 @pytest.fixture
 def real_door(
     request: pytest.FixtureRequest, _door_worlds: _DoorWorlds, monkeypatch: pytest.MonkeyPatch
 ) -> RealDoor:
-    """The real door of an app built once per module. A test module may name another config folder with a module constant `DOOR_CONFIG` (e.g.
+    """The real door of an app built once per module, or once per worker for the `test_real_door_*` modules that ask for nothing of their own (`_standard_world`). A test module may name another config folder with a module constant `DOOR_CONFIG` (e.g.
     "generic": a fresh install whose lead is not named yet), and extra Settings (a desktop sidecar, a service profile, plugins) with a function
     `door_settings(tmp_path) -> dict`; a test may also parametrize the fixture indirectly (`@pytest.mark.parametrize("real_door", [{"service_profile":
     True}], indirect=True)`) to build another app setting (one app per setting, per module); `_proof_router` in that dict mounts the desktop proof route and `_config` names the config folder of that world (the module's `DOOR_CONFIG` is the default).

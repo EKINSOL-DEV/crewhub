@@ -281,7 +281,9 @@ def offences(path: Path) -> list[tuple[int, str]]:
     return sorted(set(found))
 
 
-# CL-466: one test per source file (the scan of all 300 files in one test took 250 ms); the files are listed when this module is collected.
+# CL-466: not all files in one test (that took 250 ms); the files are listed when this module is collected. CL-923: spread over twenty tests, not one test per file: pytest itself
+# cost more than the reading. A fault is named by its file and line, as before.
+PARTS = 20
 SOURCES = sorted(
     path.relative_to(ROOT).as_posix()
     for folder in FOLDERS
@@ -290,10 +292,12 @@ SOURCES = sorted(
 )
 
 
-@pytest.mark.parametrize("relative", SOURCES)
-def test_no_log_sentence_is_built_from_an_exceptions_text(relative: str) -> None:
+@pytest.mark.parametrize("part", range(PARTS))
+def test_no_log_sentence_is_built_from_an_exceptions_text(part: int) -> None:
+    assert SOURCES
     bad = [
         f"{relative}:{line}: {snippet[:110]}"
+        for relative in SOURCES[part::PARTS]
         for line, snippet in offences(ROOT / relative)
         if not any(relative == f and snippet.startswith(s) for f, s in OURS)
     ]
