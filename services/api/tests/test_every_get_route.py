@@ -115,6 +115,7 @@ EXPECT: dict[str, tuple[int, str]] = {
         "a server is not the desktop app: not_desktop (CL-248 Q2)",
     ),
     "/api/desktop/assistant": (404, "a server is not the desktop app: not_desktop (CL-350)"),
+    "/api/projects/{slug}/deploys/next": (409, "the deploy feature is off"),
     "/api/projects/{slug}/milestones": (409, "the milestones feature is off"),
     "/api/projects/{slug}/milestones/progress": (409, "the milestones feature is off"),
 }

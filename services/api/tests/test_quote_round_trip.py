@@ -39,6 +39,19 @@ def test_a_link_right_after_an_exclamation_mark_keeps_its_words() -> None:
     assert markdown_to_sanitized(doc_to_markdown(doc)).doc == doc
 
 
+@pytest.mark.parametrize("mark", ["bold", "italic", "strike"])
+def test_a_marked_text_that_ends_in_punctuation_beside_a_word_keeps_its_mark(mark: str) -> None:
+    words = [
+        {"type": "text", "text": "see"},
+        {"type": "text", "text": '"Note:"', "marks": [{"type": mark}]},
+        {"type": "text", "text": "text"},
+    ]
+    doc = {"type": "doc", "content": [{"type": "paragraph", "content": words}]}
+    assert markdown_to_sanitized(doc_to_markdown(doc)).doc == doc
+    words[2]["text"] = "\N{NEXT LINE}x"  # Markdown does not read its code back: it must not be lost
+    assert "\N{NEXT LINE}" in markdown_to_sanitized(doc_to_markdown(doc)).body_text
+
+
 @pytest.mark.parametrize("words", ["shot_1 [a] *b* <c> &amp; `d`", "ends in \\\\", "wow!"])
 def test_an_image_description_does_not_change_when_it_is_saved_again(words: str) -> None:
     image = {"src": "/api/attachments/at_0123456789AB/raw", "alt": words}

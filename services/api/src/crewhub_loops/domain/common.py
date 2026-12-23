@@ -62,6 +62,17 @@ class Reader(Protocol):
     ) -> sqlite3.Row | None: ...
 
 
+def principal_ref(reader: Reader, pid: str | None) -> Any:
+    if pid is None:
+        return None
+    row = reader.query_one("SELECT id, kind, display_name FROM principals WHERE id = ?", (pid,))
+    return (
+        None
+        if row is None
+        else {"id": row["id"], "kind": row["kind"], "display_name": row["display_name"]}
+    )
+
+
 def clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 

@@ -33,6 +33,7 @@ class Db:
         self.lite.executescript(
             "CREATE TABLE project_features (project_id TEXT, key TEXT, value TEXT);"
             "CREATE TABLE tickets (id TEXT, project_id TEXT);"
+            "CREATE TABLE bundled_removals (plugin_id TEXT, restored_at TEXT);"
         )
 
     def query(self, sql: str, params: tuple[object, ...] = ()) -> list[sqlite3.Row]:
@@ -80,3 +81,32 @@ def test_a_planned_notice_names_the_ticket_only_for_the_literal_true() -> None:
                 for r in planned_members(tx, str(note["id"]), str(note["recipient_id"]))
             }
             assert (named == {ticket}) is want, stored
+
+
+def test_a_removed_nudge_plugin_nudges_no_project_until_it_is_restored() -> None:
+    world_db, project = nudged_world()
+    ticket = planned(world_db, "waits")
+    with write_tx(world_db, None) as tx:
+        planned_pass(
+            tx, now=T0 + timedelta(minutes=31), cfg=WatchdogConfig(mode="nudge"), nudging={project}
+        )
+        note = tx.query_one("SELECT id, recipient_id FROM notifications WHERE sent_at IS NULL")
+        assert note is not None
+
+        def nudged() -> tuple[bool, set[str], set[str]]:
+            named = planned_members(tx, str(note["id"]), str(note["recipient_id"]))
+            return intervenes(tx, project), intervening_projects(tx), {str(r["id"]) for r in named}
+
+        for number, plugin in enumerate(("release-report", "watchdog-nudge")):
+            assert nudged() == (True, {project}, {ticket}), plugin  # another plugin says nothing
+            tx.execute(
+                "INSERT INTO bundled_removals (id, plugin_id, removed_by, removed_at, reason,"
+                " revision) VALUES (?, ?, 'ada', 't1', 'too loud', 1)",
+                (f"r{number}", plugin),
+            )
+        assert nudged() == (False, set(), set())
+        tx.execute(
+            "UPDATE bundled_removals SET restored_by = 'ada', restored_at = 't2'"
+            " WHERE plugin_id = 'watchdog-nudge'"
+        )
+        assert nudged() == (True, {project}, {ticket})

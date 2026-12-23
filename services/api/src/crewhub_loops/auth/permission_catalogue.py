@@ -375,7 +375,8 @@ ACTIONS: tuple[Action, ...] = (
         "Add and edit a project's repositories",
         "-YCCC--C-",
         note="a human admin or an agent with a project_admin right; the admin key or another "
-        "delegated admin credential needs a delegation",
+        "delegated admin credential needs a delegation. The branch of the release repository: "
+        "a human admin, or a delegation",
     ),
     _a(
         "project.repo_admin",

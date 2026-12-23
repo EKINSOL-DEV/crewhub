@@ -405,7 +405,7 @@ button.chip { cursor: pointer; }
 .chip-delivery[data-state="answered"] .icon { color: var(--status-done); }
 /* A pane that waits on a question of its own (CL-285 C): the sentence as a chip, the warm family of "needs a person"; `.chip-wrap` lets any chip's text wrap
    (a sentence, not a word), the icon stays at the top. */
-.chip-wrap { height: auto; min-height: var(--chip-h); padding-block: 0.125rem; white-space: normal; align-items: flex-start; text-align: left; }
+.chip-wrap { height: auto; line-height: var(--leading-snug); min-height: var(--chip-h); padding-block: 0.125rem; white-space: normal; align-items: flex-start; text-align: left; }
 .chip-wrap .icon { margin-top: 0.125rem; flex: none; }
 .chip-delivery[data-state="blocked"] { background: var(--warm-soft); border-color: transparent; color: var(--text); }
 .chip-delivery[data-state="blocked"] .icon { color: var(--warm); }

@@ -686,6 +686,8 @@ GET	/api/projects/{slug}/automations/{automation_id}/preview	admin-scope	refused
 GET	/api/projects/{slug}/automations/{automation_id}/preview	guard	api.routers.automations.refuse_admin_key, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
 POST	/api/projects/{slug}/deploys	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.require_user, auth.deps.scoped_principal	all
 POST	/api/projects/{slug}/deploys	write-boundary	person-only	all
+GET	/api/projects/{slug}/deploys/next	admin-scope	refused by auth.deps.require_human: 403 forbidden	all
+GET	/api/projects/{slug}/deploys/next	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.require_user, auth.deps.scoped_principal	all
 GET	/api/projects/{slug}/feature-states	admin-scope	refused by auth.deps.require_human: 403 forbidden	all
 GET	/api/projects/{slug}/feature-states	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
 GET	/api/projects/{slug}/features	admin-scope	-	all

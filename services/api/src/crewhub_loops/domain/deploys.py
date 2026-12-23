@@ -3,16 +3,17 @@
 The server only keeps the request.
 
 Nothing here touches a host, and a request carries no command: it pins one commit (the sha of the
-release repo's branch at the moment of the press, read from GitHub by the server, never taken from
-a browser) and a snapshot of the tickets that are Ready for deploy. The operator claims the request
-(`requested -> running`), may add progress notes while `running`, and ends it as `done` (the gate
-was green, the pinned sha is live and healthy: a `done` must name that sha), `failed` (red, or the
-deploy or its smoke failed) or `refused` (a drain, a sha it will not deploy); the owner may cancel
-an open one so it never blocks for good. One request is open per project (a unique index): a second
-press is 409 `deploy_in_flight`. On `done`, in the same transaction, every snapshot ticket that is
-STILL In progress with the label moves to Review, as the owner who pressed (the lead hears it like
-any move); the others are counted as skipped. Every write is one `write_tx` with a compare-and-swap
-on `revision`; events and audit carry ids and states only."""
+release repo's branch at the moment of the press, read from GitHub by the server; the commit the
+owner saw is only compared with it, and another one is 409 `head_moved`) and a snapshot of the
+tickets that are Ready for deploy (others than the owner saw: 409 `tickets_changed`). The operator
+claims the request (`requested -> running`), may add progress notes while `running`, and ends it as
+`done` (the gate was green, the pinned sha is live and healthy: a `done` must name that sha),
+`failed` (red, or the deploy or its smoke failed) or `refused` (a drain, a sha it will not deploy);
+the owner may cancel an open one so it never blocks for good. One request is open per project (a
+unique index): a second press is 409 `deploy_in_flight`. On `done`, in the same transaction, every
+snapshot ticket that is STILL In progress with the label moves to Review, as the owner who pressed
+(the lead hears it like any move); the others are counted as skipped. Every write is one `write_tx`
+with a compare-and-swap on `revision`; events and audit carry ids and states only."""
 
 import json
 import re
@@ -22,12 +23,20 @@ from typing import Any
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, version_conflict
 from crewhub_loops.api.state import AppState
-from crewhub_loops.contracts.deploys import FORCE_PHRASE, Deploy, DeployTicket
+from crewhub_loops.contracts.deploys import (
+    FORCE_PHRASE,
+    Deploy,
+    DeployCommit,
+    DeployNext,
+    DeployTicket,
+    PressRequest,
+)
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import audit
 from crewhub_loops.domain.agent_access import is_owner
 from crewhub_loops.domain.board import move_ticket_in_tx
-from crewhub_loops.domain.common import Reader
+from crewhub_loops.domain.common import Reader, principal_ref
+from crewhub_loops.domain.deploy_changes import age_of, change_since, last_live
 from crewhub_loops.domain.deploy_head import SHA_RE, resolver
 from crewhub_loops.domain.features import DEPLOY, open_deploy, require_feature
 from crewhub_loops.domain.projects import get_project, get_project_by_id, require_active_project
@@ -59,17 +68,6 @@ def get_deploy(reader: Reader, ident: str) -> sqlite3.Row:
     return row
 
 
-def _principal(reader: Reader, pid: str | None) -> Any:
-    if pid is None:
-        return None
-    row = reader.query_one("SELECT id, kind, display_name FROM principals WHERE id = ?", (pid,))
-    return (
-        None
-        if row is None
-        else {"id": row["id"], "kind": row["kind"], "display_name": row["display_name"]}
-    )
-
-
 def deploy_out(reader: Reader, row: sqlite3.Row) -> Deploy:
     tickets = reader.query(
         "SELECT ticket_id, key, title FROM deploy_tickets WHERE deploy_id = ? ORDER BY position",
@@ -83,9 +81,9 @@ def deploy_out(reader: Reader, row: sqlite3.Row) -> Deploy:
         repo=row["repo"],
         branch=row["branch"],
         sha=row["sha"],
-        requested_by=_principal(reader, row["requested_by"]),
+        requested_by=principal_ref(reader, row["requested_by"]),
         requested_at=row["requested_at"],
-        claimed_by=_principal(reader, row["claimed_by"]),
+        claimed_by=principal_ref(reader, row["claimed_by"]),
         claimed_at=row["claimed_at"],
         lease_expires_at=row["lease_expires_at"],
         finished_at=row["finished_at"],
@@ -142,7 +140,15 @@ def _audit(tx: Tx, actor_id: str, row: sqlite3.Row, action: str) -> None:
     )
 
 
-def _require_owner(tx: Tx, actor_id: str, owner_user_id: str) -> None:
+def _target_changed() -> ApiError:
+    return ApiError(
+        "target_changed",
+        "The release repo or its branch changed: look at it, then press again",
+        status=409,
+    )
+
+
+def _require_owner(tx: Reader, actor_id: str, owner_user_id: str) -> None:
     if not is_owner(tx, actor_id, owner_user_id):
         raise ApiError("owner_only", "Only the owner does this", status=403)
 
@@ -161,27 +167,73 @@ def _precheck(reader: Reader, slug: str) -> tuple[sqlite3.Row, Any]:
     return project, repo
 
 
-def request_deploy(state: AppState, slug: str, *, actor_id: str, owner_user_id: str) -> sqlite3.Row:
+def next_deploy(state: AppState, slug: str, *, actor_id: str, owner_user_id: str) -> DeployNext:
+    """What a press would put live now, for the owner's confirmation; nothing is recorded."""
+    db = state.db
+    _require_owner(db, actor_id, owner_user_id)
+    _, repo = _precheck(db, slug)
+    tickets = ready_tickets(db, repo.project_id)[:TICKET_CAP]
+    last = last_live(db, repo.project_id)
+    read = resolver(state)
+    commit = age = None
+    try:
+        head = read(repo.owner, repo.name, repo.default_branch)
+        commit = DeployCommit(sha=head.sha, title=head.title, committed_at=head.committed_at)
+        age = None if last is None else age_of(head, last, repo, read)
+    except ApiError as exc:
+        if exc.code != "sha_unavailable":
+            raise
+    return DeployNext(
+        repo=repo.full_name,
+        branch=repo.default_branch,
+        commit=commit,
+        first=last is None,
+        change=None if last is None else change_since(db, last, repo),
+        age=age,
+        tickets=[DeployTicket(ticket_id=t["id"], key=t["key"], title=t["title"]) for t in tickets],
+    )
+
+
+def request_deploy(
+    state: AppState, slug: str, seen: PressRequest, *, actor_id: str, owner_user_id: str
+) -> sqlite3.Row:
     """The owner's press. The sha is read BEFORE the write transaction (a network call never holds
-    the write lock) and every precondition is checked again inside it."""
+    the write lock) and every precondition is checked again inside it. `seen` is what the owner
+    looked at: it is only compared, and anything else than what is there now is refused."""
     db, bus = state.db, state.bus
-    _require_owner(db, actor_id, owner_user_id)  # type: ignore[arg-type]
+    _require_owner(db, actor_id, owner_user_id)
     project, repo = _precheck(db, slug)
+    if None in (seen.repo, seen.branch, seen.sha, seen.tickets):
+        raise ApiError(
+            "page_outdated",
+            "crewhub was updated while this page was open. Reload the page, then press again",
+            status=409,
+        )
+    if (seen.repo, seen.branch) != (repo.full_name, repo.default_branch):
+        raise _target_changed()
     asked = (repo.owner, repo.name, repo.default_branch)
-    sha = resolver(state)(*asked)
+    sha = resolver(state)(*asked).sha
     if SHA_RE.fullmatch(sha) is None:
         raise ApiError("sha_unavailable", "The branch has no readable commit", status=503)
+    if sha != seen.sha:
+        raise ApiError(
+            "head_moved",
+            "The branch has another commit now: look at it, then press again",
+            status=409,
+        )
     with write_tx(db, bus) as tx:
         _require_owner(tx, actor_id, owner_user_id)
         project, repo = _precheck(tx, slug)
         if (repo.owner, repo.name, repo.default_branch) != asked:
             # the repo or its branch changed while the commit was read: that sha is the OLD target's
+            raise _target_changed()
+        tickets = ready_tickets(tx, str(project["id"]))[:TICKET_CAP]
+        if {str(t["id"]) for t in tickets} != set(seen.tickets or ()):
             raise ApiError(
-                "target_changed",
-                "The release repo changed while its commit was read: press Deploy again",
+                "tickets_changed",
+                "Other tickets are ready for deploy now: look at them, then press again",
                 status=409,
             )
-        tickets = ready_tickets(tx, str(project["id"]))[:TICKET_CAP]
         ident = new_id(PREFIXES["deploy"])
         now = now_iso()
         try:

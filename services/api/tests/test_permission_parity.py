@@ -743,7 +743,11 @@ def release(w: World, *, request: bool = False, own_note: bool = False) -> dict[
         w.admin(
             "PUT",
             f"{base}/release-target",
-            json={"projectRevision": revision, "repoId": repo},
+            json={
+                "projectRevision": revision,
+                "repoId": repo,
+                "seen": {"repo": f"acme/{slug}", "branch": "main"},
+            },
         ),
         200,
     )
@@ -1079,11 +1083,21 @@ def _reports_bulk(w: World, who: Any, state: str | None) -> Any:
 # leaves the process. Nothing claims or runs the deploy (no operator, no runner): each allowed press is cancelled.
 DEPLOY_SHA = SHA
 DEPLOY_SLUG, DEPLOY_KEY = "deployp", "DPLY"
+DEPLOY_SEEN = {"repo": f"acme/{DEPLOY_SLUG}", "branch": "main", "sha": DEPLOY_SHA}
 
 
-def fake_head(owner: str, name: str, branch: str) -> str:
+def deploy_seen(w: World) -> dict[str, Any]:
+    """What the owner saw: the target, its commit and the one ready ticket."""
+    db = w.client.app.state.chl.db  # type: ignore[attr-defined]
+    ticket = db.query_one("SELECT id FROM tickets WHERE key = ?", (f"{DEPLOY_KEY}-1",))
+    return {**DEPLOY_SEEN, "tickets": [ticket["id"]]}
+
+
+def fake_head(owner: str, name: str, branch: str) -> Any:
     """The commit of any branch: a fixed 40-hex sha (the seam's `HeadResolver`)."""
-    return DEPLOY_SHA
+    from crewhub_loops.domain.deploy_head import Head
+
+    return Head(DEPLOY_SHA)
 
 
 def deploy_world(w: World) -> str:
@@ -1130,7 +1144,13 @@ def deploy_world(w: World) -> str:
     revision = ok(w.admin("GET", base), 200)["project"]["revision"]
     ok(
         w.admin(
-            "PUT", f"{base}/release-target", json={"projectRevision": revision, "repoId": repo}
+            "PUT",
+            f"{base}/release-target",
+            json={
+                "projectRevision": revision,
+                "repoId": repo,
+                "seen": {"repo": f"acme/{DEPLOY_SLUG}", "branch": "main"},
+            },
         ),
         200,
     )
@@ -1171,7 +1191,7 @@ def _deploy(w: World, who: Any, state: str | None) -> Any:
 
     ticket = deploy_world(w)
     assert deploy_head.resolver(w.client.app.state.chl) is fake_head  # type: ignore[attr-defined]
-    got = w.send(who, "POST", f"/api/projects/{DEPLOY_SLUG}/deploys")
+    got = w.send(who, "POST", f"/api/projects/{DEPLOY_SLUG}/deploys", json=deploy_seen(w))
     if got.status_code < 300:
         deploy = got.json()["deploy"]
         cancelled = w.admin(
@@ -1430,7 +1450,11 @@ def change_repo(
         confirmed,
         "PATCH",
         f"/api/projects/{slug}/repos/{repo['id']}",
-        json={"revision": repo["revision"], "defaultBranch": "dev"},
+        json={
+            "revision": repo["revision"],
+            "defaultBranch": "dev",
+            "seen": {"repo": repo["fullName"], "branch": repo["defaultBranch"]},
+        },
     )
     wrote(got, lambda b: b["repo"]["defaultBranch"] == "dev")
     return got
@@ -2347,7 +2371,7 @@ CLAUSES_READ: dict[str, str] = {
     "project.report_comment_edit": "556e38490c48",
     "project.reports_change": "0dc102594982",
     "project.reports_export": "ded94753804c",
-    "project.repos": "c34496b663c0",
+    "project.repos": "50a003a0b3d4",
     "release.delete": "ab3ab22a3d77",
     "release.edit": "e228a6cb1513",
     "release.publish": "d47f772d86c9",
@@ -3046,7 +3070,11 @@ def _restore_or_target(w: World, who: Principal, state: str | None, road: Road) 
                 state == "delegation",
                 "PUT",
                 f"{url}/release-target",
-                json={"projectRevision": project["revision"], "repoId": repo["id"]},
+                json={
+                    "projectRevision": project["revision"],
+                    "repoId": repo["id"],
+                    "seen": {"repo": repo["fullName"], "branch": repo["defaultBranch"]},
+                },
             )
             wrote(
                 got,
@@ -3550,7 +3578,7 @@ def _stop_deploy(w: World, who: Principal, state: str | None, road: Road) -> Any
 
     deploy_world(w)
     assert deploy_head.resolver(w.client.app.state.chl) is fake_head  # type: ignore[attr-defined]
-    pressed = w.admin("POST", f"/api/projects/{DEPLOY_SLUG}/deploys")
+    pressed = w.admin("POST", f"/api/projects/{DEPLOY_SLUG}/deploys", json=deploy_seen(w))
     assert pressed.status_code == 201, pressed.text
     before = pressed.json()["deploy"]
     assert before["state"] == "requested" and before["sha"] == DEPLOY_SHA

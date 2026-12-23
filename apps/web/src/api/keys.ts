@@ -211,6 +211,8 @@ export const miscKeys = {
 export const deployKeys = {
   all: ["deploys"] as const,
   project: (slug: string) => ["deploys", slug] as const,
+  /* CL-947: what a press would put live. Not under "deploys": an event or a poll must not swap the commit under an open window. */
+  next: (slug: string) => ["deploy-next", slug] as const,
 };
 export const noticeKeys = {
   consistency: ["consistency"] as const,

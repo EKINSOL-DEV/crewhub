@@ -91,14 +91,13 @@ def _sharing_denied(door, who, send, server, group):  # type: ignore[no-untyped-
 @pytest.fixture
 def _sharing_workers(real_door, monkeypatch: pytest.MonkeyPatch) -> None:  # type: ignore[no-untyped-def]
     """The one-shot daemon can still be exiting after it delivers the awaited result.
-    Use this app's tracked AnyIO workers for the sharing requests and port reconciliation.
+    Use this app's tracked AnyIO workers for the sharing changes and port reconciliation.
     The door guard still checks for busy workers, new threads and unfinished tasks.
     """
     workers = real_door.db.workers
     monkeypatch.setattr(workers, "offload", workers.run_sync)
 
 
-@pytest.mark.usefixtures("_sharing_workers")
 @_BY_SETTING
 @_BY_GROUP
 def test_desktop_sharing_is_read_by_the_owners_session(real_door, request, group) -> None:  # type: ignore[no-untyped-def]

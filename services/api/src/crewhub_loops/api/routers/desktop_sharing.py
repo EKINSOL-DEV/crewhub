@@ -62,10 +62,11 @@ async def get_sharing(
     state: Annotated[AppState, Depends(get_state)],
 ) -> SharingOut:
     _owner_session(principal)
-    await state.db.workers.offload(
+    # The shared pool, like every other read: a page that asks often starts no thread of its own.
+    await state.db.workers.run_sync(
         require_owner, state.db, principal.id, state.settings.owner_user_id
     )
-    return await state.db.workers.offload(_out, request.app.state.sharing, state)
+    return await state.db.workers.run_sync(_out, request.app.state.sharing, state)
 
 
 @router.put("/desktop/sharing")

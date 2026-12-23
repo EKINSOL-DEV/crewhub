@@ -266,12 +266,15 @@ export type ApiErrorCode =
   | 'self_change'
   | 'send_busy'
   | 'request_outdated'
+  | 'head_moved'
+  | 'page_outdated'
   | 'sha_mismatch'
   | 'sha_unavailable'
   | 'slow_down'
   | 'stale'
   | 'starters_unreadable'
   | 'target_changed'
+  | 'tickets_changed'
   | 'template_archived'
   | 'template_assigned'
   | 'ticket_required'
@@ -305,6 +308,8 @@ type CatalogueSystem = 'features' | 'plugins' | 'automations' | 'scheduledTasks'
 type Channel = 'experimental' | 'alpha' | 'beta' | 'stable' | 'nightly'
 
 type Delta = 'gain' | 'loss' | 'same'
+
+type DeployAge = 'same' | 'older'
 
 type ExecutorAvailable = 'yes' | 'no' | 'unknown'
 
@@ -1388,6 +1393,52 @@ export interface Deploy {
   moved: number | null
   skipped: number | null
   revision: number
+}
+
+export interface DeployCommit {
+  sha: string
+  /** plain text from outside: one line, cut off */
+  title: string
+  committedAt: string | null
+}
+
+/** One change of the release repository, or of its branch: who made it, and when. */
+export interface DeployChangeStep {
+  kind: 'repo' | 'branch'
+  before: string | null
+  after: string
+  by: PrincipalRef | null
+  /** the owner who confirmed it for an agent */
+  onBehalfOf: PrincipalRef | null
+  at: string
+}
+
+/** The last deploy took another repository or branch. `steps`: newest first, at most five; empty when the history does not say. */
+export interface DeployChange {
+  fromRepo: string
+  fromBranch: string
+  steps: DeployChangeStep[]
+}
+
+/** What a press would put live now (CL-947). `commit` is None when GitHub gave no answer. */
+export interface DeployNext {
+  repo: string
+  branch: string
+  commit: DeployCommit | null
+  /** nothing of this project went live before */
+  first: boolean
+  change: DeployChange | null
+  age: DeployAge | null
+  /** what goes out with it, in board order */
+  tickets: DeployTicket[]
+}
+
+/** What the owner SAW when they pressed. The server compares it with what it reads itself and never uses it for anything else. A page from before CL-947 sends nothing: it must reload. */
+export interface PressRequest {
+  repo?: string | null
+  branch?: string | null
+  sha?: string | null
+  tickets?: string[] | null
 }
 
 export interface DeployResponse {
@@ -3264,6 +3315,13 @@ export interface CreateRepoRequest {
   releaseScheme?: ReleaseScheme | null
 }
 
+/** The repository and its branch as the page showed them when a person pressed (CL-947). It is only compared with what is there now. A page from before this sends nothing: it must reload. */
+export interface SeenRepo {
+  /** `owner/name` */
+  repo: string
+  branch: string
+}
+
 /** Absent = unchanged. `releaseScheme: null` makes the repo unversioned; the other fields always have a value. Owner and name never change: another repo is another row. */
 export interface PatchRepoRequest {
   revision: number
@@ -3271,6 +3329,8 @@ export interface PatchRepoRequest {
   releaseScheme?: ReleaseScheme | null
   /** the place among the live repos */
   position?: number
+  /** a person sends it with `defaultBranch` */
+  seen?: SeenRepo | null
 }
 
 /** `POST …/repos/{id}/retire` and `/unretire`: the revision of the repo the admin saw. */
@@ -3282,6 +3342,8 @@ export interface RepoRevisionRequest {
 export interface ReleaseTargetRequest {
   projectRevision: number
   repoId: string | null
+  /** a person sends it with a repo: that repo, as the page showed it */
+  seen?: SeenRepo | null
 }
 
 export interface RichBody {

@@ -146,7 +146,11 @@ def _draft(
     revision = owner.get(f"{PROJECTS}/{slug}").json()["project"]["revision"]
     target = owner.put(
         f"{PROJECTS}/{slug}/release-target",
-        json={"projectRevision": revision, "repoId": repo["repo"]["id"]},
+        json={
+            "projectRevision": revision,
+            "repoId": repo["repo"]["id"],
+            "seen": {"repo": f"acme/{repo_name}", "branch": "main"},
+        },
         headers=o,
     )
     _json(target, 200)

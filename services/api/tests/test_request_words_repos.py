@@ -9,17 +9,29 @@ import pytest
 
 import test_delegated_writes_consume as asked
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import (
     delegations,
+    features,
+    project_starts,
     projects,
     repo_admin,
     request_cards,
+    rights,
 )
 from crewhub_loops.domain.repos import release_target_of
 from crewhub_loops.domain.tx import write_tx
 from test_request_words import _call, _card, _click, _id, _whole, _world
 
+HELPER = Principal(
+    id="helper",
+    kind="agent",
+    display_name="helper",
+    via="key",
+    agent_role="lead",
+    key_scope="agent",
+)
 LONG = "and-this-is-safe-to-confirm-because-nothing-changes"
 
 
@@ -64,6 +76,58 @@ def _confirm_refused(db: Database, reason: str) -> None:
     assert (no.value.code, no.value.detail) == ("request_outdated", {"reason": reason})
     with write_tx(db) as tx:
         delegations.confirm(tx, card["id"], asked.OWNER_P, asked.OWNER, decline=True)
+
+
+def test_no_road_of_the_right_alone_changes_what_is_put_live() -> None:
+    db, app, other = _two()
+    with closing(db):
+        asked.as_owner(db, rights.grant_right, agent_id="helper", project_id=None)
+
+        def helper(function: Any, **content: Any) -> str | None:
+            try:
+                function(**asked.standard(function, db, HELPER, "helper", **content))
+            except ApiError as no:
+                return no.code
+            return None
+
+        refused = [
+            helper(repo_admin.update_repo, **_patch(app, default_branch="dev")),
+            helper(repo_admin.set_release_target, **_target(db, other.id)),
+            helper(repo_admin.set_release_target, **_target(db, None)),
+            helper(repo_admin.retire_repo, **_patch(app)),
+            helper(repo_admin.unretire_repo, **_patch(app)),
+            helper(projects.update_project, slug="alpha", root_folder="/tmp/x"),
+            helper(projects.archive_project, slug="alpha", revision=None),
+            helper(features.set_feature, slug="alpha", key="deploy", value=True, revision=0),
+            helper(rights.grant_right, agent_id="worker", project_id=None),
+        ]
+        assert refused[:5] == ["forbidden"] * 5 and None not in refused, refused
+        again = helper(repo_admin.create_repo, slug="alpha", owner="ACME", name="App")
+        assert again == "exists"
+        report = {"slug": "alpha", "word": "cloned", "branch": "dev", "head": "a" * 12}
+        assert helper(project_starts.report, **report) == "forbidden"
+        # what the right does reach leaves what is put live as it is
+        assert helper(repo_admin.create_repo, slug="alpha", owner="acme", name="new") is None
+        assert helper(repo_admin.update_repo, **_patch(other, default_branch="dev")) is None
+        assert helper(repo_admin.update_repo, **_patch(app, position=2)) is None
+        assert _live(db) == ("app", "main")
+
+
+@pytest.mark.parametrize("evidence", [{}, {"anything": "else"}])
+def test_an_agent_is_refused_whatever_the_check_of_the_right_answers(
+    evidence: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, app, _ = _two()
+    with closing(db):
+        ask = _patch(app, default_branch="dev")
+        monkeypatch.setattr(repo_admin, "require_human_or_project_admin", lambda *_, **__: evidence)
+        with pytest.raises(ApiError) as no:
+            repo_admin.update_repo(
+                **asked.standard(repo_admin.update_repo, db, HELPER, "helper", **ask)
+            )
+        assert no.value.code == "forbidden" and _live(db) == ("app", "main")
+        asked.as_owner(db, repo_admin.update_repo, **ask)
+        assert _live(db) == ("app", "dev")
 
 
 def test_the_card_names_the_branch_before_and_after() -> None:

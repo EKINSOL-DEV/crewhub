@@ -87,7 +87,7 @@ def _repos(door, owner, o, n):  # type: ignore[no-untyped-def]
         made = owner.post(f"{SEEDED}/repos", json=_repo_body(i), headers=o)
         assert made.status_code == 201, (made.status_code, made.text[:200])
         repo = made.json()["repo"]
-        states.append({"id": repo["id"], "revision": repo["revision"]})
+        states.append({"id": repo["id"], "revision": repo["revision"], "full": repo["fullName"]})
     return states
 
 
@@ -195,7 +195,11 @@ ROUTES: dict[str, Route] = {
         _repos,
         lambda c, o, s: c.patch(
             f"{SEEDED}/repos/{s['id']}",
-            json={"revision": s["revision"], "defaultBranch": "trunk"},
+            json={
+                "revision": s["revision"],
+                "defaultBranch": "trunk",
+                "seen": {"repo": s["full"], "branch": "main"},
+            },
             headers=o,
         ),
         open_to=HUMAN_ADMINS,

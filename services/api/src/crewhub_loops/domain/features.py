@@ -252,7 +252,7 @@ def _require_unused(reader: Reader, project_id: str, key: str) -> None:
         )
     if key == RELEASES and draft_release(reader, project_id) is not None:
         raise ApiError(
-            "draft_exists", "Publish or withdraw the draft release before switching Releases off"
+            "draft_exists", "Publish or delete the draft release before switching Releases off"
         )
     if key == MILESTONES:
         use = milestones_in_use(reader, project_id)

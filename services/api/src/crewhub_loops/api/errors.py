@@ -192,12 +192,15 @@ STATUS_BY_CODE: dict[str, int] = {
     "self_change": 403,
     "send_busy": 409,
     "request_outdated": 409,  # CL-947: the card of a request does not say what is there now
+    "head_moved": 409,  # CL-947: the branch has another commit than the one the owner saw
+    "page_outdated": 409,  # CL-947: the page is older than the server and does not say what it saw
     "sha_mismatch": 409,
     "sha_unavailable": 503,
     "slow_down": 429,
     "stale": 409,
     "starters_unreadable": 409,
     "target_changed": 409,
+    "tickets_changed": 409,  # CL-947: other tickets go out than the owner saw
     "template_archived": 409,
     "template_assigned": 409,
     "ticket_required": 403,
