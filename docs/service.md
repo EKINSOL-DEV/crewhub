@@ -297,16 +297,15 @@ Put both back before you start the service. Each restore asks you to type `resto
 
 Did you lose only files, and is the database good? Then leave out the restore of the `state-` folder.
 
-### When the same version is refused
+### Updating again to the same version
 
-After you went back, or after an update that was cut off, an update to that same version can be refused:
-`could not be staged (FileExistsError)`, or `a release folder ... is already in ...`. First see with
-`crewhub service status` that an older release runs. Then rename the folder of the version that is refused
-(never the one that runs) and update again:
+After you went back, or after an update that was cut off, run the same update again. The folder that the
+earlier update left is moved aside by itself. Nothing in it is deleted, and the version that runs is not touched. The
+answer names the new place: `~/.local/share/crewhub-loops/releases/VERSION-aside-TIME`. It can be some hundreds of
+megabytes. When the new version works you can delete it; it is read-only, so run `chmod -R u+w` on it first.
 
-```sh
-mv ~/.local/share/crewhub-loops/releases/VERSION ~/.local/share/crewhub-loops/releases/VERSION-old
-```
+If the folder cannot be moved, or no update made it, the update stops before it changes anything and shows
+the command that renames it.
 
 ### What comes back, and what does not
 

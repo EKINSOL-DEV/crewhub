@@ -35,6 +35,7 @@ import os
 import plistlib
 import re
 import secrets
+import shlex
 import subprocess
 import time
 from pathlib import Path
@@ -783,10 +784,7 @@ def _update(cmd, deps, args: argparse.Namespace, held: int | None) -> int:  # no
     new_rel = lay.xd / "releases" / tag
     fs = deps.fs
     if fs.exists(new_rel):
-        if _leftover_is_ours(deps, lay, tag):
-            _remove_release(deps, lay, tag)  # a staged release of an earlier update that never started (or was rolled back): this program made it, nothing uses it
-        else:
-            raise cmd.Refused(f"a release folder {tag} is already in {lay.xd / 'releases'} and this update did not make it: move it away, nothing was touched")
+        _move_aside(cmd, deps, lay, tag, manifest)
     jid = secrets.token_hex(8)
     if not fs.exists(_update_dir(lay)):
         service_fs.d_mkdir(fs, _update_dir(lay))
@@ -813,11 +811,15 @@ def _update(cmd, deps, args: argparse.Namespace, held: int | None) -> int:  # no
     except (service_extract.AssetsRefused, cmd.Refused, OSError, service_fs.UnsafePath, service_restore.RestoreRefused) as exc:
         if made_new:
             if _remove_release(deps, lay, tag) and fs.exists(new_rel):  # the old release is still serving: a half-made new one is simply removed
-                deps.out(f"The half-made release could not be removed completely. Remove {new_rel} by hand before you try this release again.")
+                deps.out(f"The half-made version could not be removed completely: {new_rel}. The next try moves it aside by itself.")
         _remove_assets(fs, work)
         if isinstance(exc, (cmd.Refused, service_extract.AssetsRefused)):
             raise cmd.Refused(str(exc)) from None
-        raise cmd.Refused(f"the new release could not be staged ({type(exc).__name__}); nothing else was touched") from None
+        why = getattr(exc, "strerror", None) or type(exc).__name__
+        raise cmd.Refused(
+            f"the new version could not be put in {lay.xd / 'releases'} ({why}). Nothing else was touched. Look whether the disk has room and whether that folder is yours to write in."
+            " Then run the same update again"
+        ) from None
     _remove_assets(fs, work)
     new_rid = f"{version}+{commit}"
     step(deps, "staged")
@@ -893,18 +895,29 @@ def _update(cmd, deps, args: argparse.Namespace, held: int | None) -> int:  # no
     return cmd.EXIT_OK if _finish_forward(cmd, deps, lay, jid, begin, lock) else cmd.EXIT_RED
 
 
-def _leftover_is_ours(deps, lay, tag: str) -> bool:  # noqa: ANN001
-    """A release folder is a leftover of THIS program when the journal says an update staged it and that update never began the stop (a cut during staging or right after),
-    or was rolled back or aborted, and the pointer does not name it."""
-    if _pointer_tag(deps, lay) == tag:
-        return False
-    entries = journal_all(deps, lay)
-    for staged in (e for e in entries if e.get("phase") == "staging" and e.get("tag") == tag):
-        mine = [e for e in entries if e["id"] == staged["id"]]
-        phases = [e.get("phase") for e in mine]
-        if "begin" not in phases or phases[-1] in ("rolled-back", "aborted"):
-            return True
-    return False
+def _aside_name(deps, folder: Path) -> Path:  # noqa: ANN001
+    """A free name beside `folder`: in the same parent, because a finished release is read-only and a folder like that cannot be moved to another one."""
+    base = f"{folder.name}-aside-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime(deps.now()))}"
+    names = (base, *(f"{base}-{n}" for n in range(2, 100)))
+    return next(folder.with_name(name) for name in names if not deps.fs.exists(folder.with_name(name)))
+
+
+def _move_aside(cmd, deps, lay, tag: str, manifest: dict) -> None:  # noqa: ANN001
+    """CL-948: a folder of the version asked for is there already: from an update that was cut off, or from one that a restore went back from. The journal says that an update made it:
+    it is MOVED, never deleted. Never the version the pointer or the manifest names, nor the one before it. Everything else refuses and says what to do by hand."""
+    folder = lay.xd / "releases" / tag
+    in_use = {_pointer_tag(deps, lay), *(str(manifest.get(key) or "").split("+", 1)[0] for key in ("release", "previous"))}
+    if tag in in_use:
+        raise cmd.Refused(f"{tag} is the version that runs here, or the one before it, so its folder stays. Nothing was changed. Look with this:\n    crewhub service status")
+    aside = _aside_name(deps, folder)
+    by_hand = f"Rename it, then run the same update again:\n    mv {shlex.quote(str(folder))} {shlex.quote(str(aside))}"
+    if not any(e.get("phase") == "staging" and e.get("tag") == tag for e in journal_all(deps, lay)):
+        raise cmd.Refused(f"there is already a folder for {tag}, and no update made it. Nothing was changed. {by_hand}")
+    try:
+        service_fs.d_move(deps.fs, folder, aside)
+    except (OSError, service_fs.UnsafePath):
+        raise cmd.Refused(f"there is already a folder for {tag} from an earlier update, and it could not be moved aside. The version that runs was not touched. {by_hand}") from None
+    deps.out(f"There was already a folder for {tag} from an earlier update. It is moved to {aside}. You can delete it when the new version works.")
 
 
 def _remove_release(deps, lay, tag: str) -> bool:  # noqa: ANN001
@@ -913,7 +926,10 @@ def _remove_release(deps, lay, tag: str) -> bool:  # noqa: ANN001
     if _pointer_tag(deps, lay) == tag:
         deps.out(f"{tag} is the active release now, so another update finished it: its folder is kept.")
         return False
-    deps.fs.rmtree(lay.xd / "releases" / tag)
+    try:
+        deps.fs.rmtree(lay.xd / "releases" / tag)
+    except (OSError, service_fs.UnsafePath):
+        pass  # what is left is moved aside by the next try (`_move_aside`); the answer of this one stays its own reason
     return True
 
 

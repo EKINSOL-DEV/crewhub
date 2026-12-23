@@ -684,25 +684,59 @@ def test_every_recovery_step_is_reachable_by_the_matrix() -> None:
     )
 
 
-def test_a_cut_during_staging_leaves_a_leftover_that_the_next_update_cleans() -> None:
+def asides(world: World) -> list[str]:
+    return [n for n in world.fs.listdir(XD / "releases") if "-aside-" in n]
+
+
+def test_after_a_cut_update_the_next_try_moves_the_half_folder_aside_and_works() -> None:
     world = World()
-    world.cut = "staged"
-    with pytest.raises(PowerCut):
-        world.update_new()
-    world.power_cut()
-    assert (
-        world.update() == 0 and world.pointer() == "v1"
-    )  # nothing began: nothing to recover, the old release serves
-    world.run.calls.clear()
-    assert (
-        world.update_new() == 0 and world.pointer() == "v2"
-    )  # the leftover staged folder (the journal says it is ours) is replaced
-    stranger = World()
-    stranger.fs.put(XD / "releases/v2/mine", "not made by an update")
-    stranger.fs.sync_all()
-    assert stranger.update_new() == 6 and stranger.fs.exists(
-        XD / "releases/v2/mine"
-    )  # a folder the journal does not know is never touched
+    for tries in (1, 2):  # cut twice within one second: each half folder keeps its own name
+        world.cut = "staged"
+        with pytest.raises(PowerCut):
+            world.update_new()
+        world.power_cut()
+        assert world.update() == 0 and world.pointer() == "v1"
+        assert len(asides(world)) == tries - 1
+    said: list[str] = []
+    assert world.update_new(out=said.append) == 0 and world.pointer() == "v2"
+    kept = asides(world)
+    assert len(kept) == 2 and all(
+        world.fs.exists(XD / "releases" / name / "RELEASE") for name in kept
+    )
+    assert any("moved to" in line and "-aside-" in line for line in said)
+    assert world.fs.exists(XD / "releases/v1/RELEASE")
+
+
+def test_the_same_version_can_be_updated_to_again_after_going_back() -> None:
+    world = World()
+    assert world.update_new() == 0
+    archive = next(n for n in world.fs.listdir(XS / "backup") if n.endswith(".tar"))
+    assert restore(world, XS / "backup" / archive) == 0 and world.pointer() == "v1"
+    assert world.update_new() == 0 and world.pointer() == "v2"
+    assert len(asides(world)) == 1
+
+
+@pytest.mark.parametrize("why", ["not made by an update", "cannot be moved", "runs"])
+def test_a_folder_that_stays_in_the_way_is_not_touched_and_the_answer_says_what_to_do(
+    why: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world = World()
+    world.fs.put(XD / "releases/v2/mine", "stays")
+    if why != "not made by an update":
+        world.fs.put(XS / "update/journal", json.dumps({"id": "a", "phase": "staging", "tag": "v2"}) + "\n")  # fmt: skip
+    if why == "runs":
+        world.fs.unlink(XD / "current")
+        world.fs.link(XD / "current", "releases/v2")
+    if why == "cannot be moved":
+        monkeypatch.setattr(world.fs, "rename", Mock(side_effect=PermissionError()))
+    world.fs.sync_all()
+    said: list[str] = []
+    assert world.update_new(out=said.append) == 6
+    captured = capsys.readouterr()
+    text = "\n".join(said) + captured.out + captured.err
+    assert world.fs.exists(XD / "releases/v2/mine") and not asides(world)
+    assert ("crewhub service status" if why == "runs" else f"mv {XD}/releases/v2 {XD}/releases/v2-aside-") in text  # fmt: skip
+    assert world.active
 
 
 # ================================================================================================================ restore
