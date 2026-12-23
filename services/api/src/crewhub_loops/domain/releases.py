@@ -192,6 +192,7 @@ def create_release(
         project = _active_project(tx, slug)
         project_id = str(project["id"])
         require_feature(tx, project_id, RELEASES)
+        role_asks.ask(tx, actor_id, "release.draft", project_id)
         lifecycle.require_started(db, "releases")
         if is_tutorial_project(project):  # O8a: nothing of the tutorial is released
             raise ApiError("tutorial_locked", "A tutorial project has no releases")
@@ -208,7 +209,6 @@ def create_release(
             "SELECT 1 FROM releases WHERE project_id = ? AND version = ?", (project_id, version)
         ):
             raise ApiError("exists", "A release with this version already exists")
-        role_asks.ask(tx, actor_id, "release.draft", project_id)
         number = int(project["next_release_number"])
         tx.execute(
             "UPDATE projects SET next_release_number = ? WHERE id = ?", (number + 1, project_id)

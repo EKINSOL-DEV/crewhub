@@ -384,7 +384,6 @@ def create_ticket_in_tx(
     assignee_id: str | None = None,
     waiting_on_id: str | None = None,
     label_ids: Iterable[str] = (),
-    deploy_unavailable: lifecycle.Blocked = False,
     status: str = "backlog",
     seed_id: str | None = None,
     quick_ask: bool = False,
@@ -466,8 +465,6 @@ def create_ticket_in_tx(
         has_template=template is not None,
         has_wait=waiting_on_id is not None,
     )
-    if any(label["id"] == AWAITING_DEPLOY_ID for label in labels):
-        lifecycle.require_available("deploy", deploy_unavailable)
     sub_number: int | None = None
     admitted_id = None
     if intake_request is not None or creation_road == "intake.admit":
@@ -647,7 +644,6 @@ def create_ticket(
             assignee_id=assignee_id,
             waiting_on_id=waiting_on_id,
             label_ids=label_ids,
-            deploy_unavailable=deploy_unavailable,
             status=status,
             seed_id=seed_id,
             quick_ask=quick_ask,
@@ -660,7 +656,7 @@ def create_ticket(
         )
         status_rules.require_create(tx, actor_id, ticket)
         _ask_create(tx, actor_id, ticket, quick_ask=quick_ask, overrides=bool(rule_overrides))
-        note_ready_at_creation(tx, actor_id, ticket, label_ids)
+        note_ready_at_creation(tx, actor_id, ticket, label_ids, deploy_unavailable)
         role_asks.note_new_wait(tx, actor_id, ticket)
         if milestone_id is not None:  # last, and nothing is committed yet
             lifecycle.require_started(db, "milestones")
@@ -668,12 +664,18 @@ def create_ticket(
 
 
 def note_ready_at_creation(
-    tx: Tx, actor_id: str, ticket: sqlite3.Row, label_ids: Iterable[str]
+    tx: Tx,
+    actor_id: str,
+    ticket: sqlite3.Row,
+    label_ids: Iterable[str],
+    deploy_unavailable: lifecycle.Blocked,
 ) -> None:
-    """A new ticket that starts with the Ready for Deploy label: counted apart."""
+    """A new ticket that starts with the Ready for Deploy label: counted apart, and it waits while
+    Deploy is paused. After the roles: who may not make it hears that."""
     if label_ids and any(
         r["id"] == AWAITING_DEPLOY_ID for r in ticket_label_rows(tx, str(ticket["id"]))
     ):
+        lifecycle.require_available("deploy", deploy_unavailable)
         role_asks.note_ready_label(tx, actor_id, str(ticket["project_id"]), on=True)
 
 
@@ -1005,8 +1007,6 @@ def update_ticket(
                         "tutorial_locked", "A tutorial ticket keeps its smoke and tutorial labels"
                     )
             changed_ids = wanted_ids ^ {str(r["id"]) for r in current}
-            if AWAITING_DEPLOY_ID in changed_ids and AWAITING_DEPLOY_ID in wanted_ids:
-                lifecycle.require_available("deploy", deploy_unavailable)
             if changed_ids:
                 label_change = wanted
                 history.append(
@@ -1027,8 +1027,6 @@ def update_ticket(
                 member_ops = members.plan(
                     tx, ticket, changes["milestone_id"], actor_id, detach_reason="cleared"
                 )
-                if member_ops and changes["milestone_id"] is not None:
-                    lifecycle.require_started(db, "milestones")
             if changes.get("held") is False:
                 if not members.release_allowed(tx, actor_id):
                     raise ApiError("forbidden", "Only a person releases a prepared ticket")
@@ -1064,7 +1062,11 @@ def update_ticket(
         if label_change is not None:
             changed.add("labels")
         _ask_update(tx, actor_id, ticket, changed, claimed=claimed)
+        if member_ops and changes["milestone_id"] is not None:
+            lifecycle.require_started(db, "milestones")
         if label_change is not None and AWAITING_DEPLOY_ID in changed_ids:
+            if AWAITING_DEPLOY_ID in wanted_ids:
+                lifecycle.require_available("deploy", deploy_unavailable)
             role_asks.note_ready_label(
                 tx, actor_id, str(ticket["project_id"]), on=AWAITING_DEPLOY_ID in wanted_ids
             )

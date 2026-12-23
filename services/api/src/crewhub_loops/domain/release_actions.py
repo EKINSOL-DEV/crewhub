@@ -285,9 +285,6 @@ def patch_release(
             raise ApiError("forbidden", "Only an admin can reassign the lead")
         if (ticket_ids is not None or lead_id is not None) and release["state"] != "draft":
             raise ApiError("release_published", "The release is already published")
-        _require_package(db, release)
-        if ticket_ids is not None or lead_id is not None:
-            lifecycle.require_started(db, "releases")
         _cas(release, revision)
 
         sets: dict[str, object] = {}
@@ -345,6 +342,9 @@ def patch_release(
         role_asks.ask(
             tx, actor_id, "release.edit", str(release["project_id"]), on=("release", release_id)
         )
+        _require_package(db, release)
+        if ticket_ids is not None or lead_id is not None:
+            lifecycle.require_started(db, "releases")
         new_revision = int(release["revision"]) + 1
         _bump(tx, release_id, new_revision, sets)
         fresh = get_release(tx, release_id)
@@ -470,12 +470,12 @@ def request_publish(
             raise ApiError("release_published", "The release is already published")
         if _request_open(release):
             return release
-        lifecycle.require_started(db, "releases")
         _cas(release, revision)
+        role_asks.ask(tx, actor_id, "release.draft", str(release["project_id"]))
+        lifecycle.require_started(db, "releases")
         carrier_id = str(release["ticket_id"])
         lead = load_party(tx, str(release["requested_lead_id"]))
         action = _decide(db, tx, release, release_facts(tx, release, "request"), new_work=True)
-        role_asks.ask(tx, actor_id, "release.draft", str(release["project_id"]))
         new_revision = int(release["revision"]) + 1
         _bump(
             tx,
@@ -503,8 +503,8 @@ def withdraw_publish_request(
         if not _request_open(release):
             return release
         _cas(release, revision)
-        _decide(db, tx, release, release_facts(tx, release, "withdraw"), new_work=False)
         role_asks.ask(tx, actor_id, "release.draft", str(release["project_id"]))
+        _decide(db, tx, release, release_facts(tx, release, "withdraw"), new_work=False)
         withdraw_publish_request_tx(tx, release, actor_id)
         return get_release(tx, release_id)
 
@@ -636,16 +636,16 @@ def publish_release(
             return release
         if party.kind != "user" and not _request_open(release):
             raise ApiError("publish_not_requested", "No person has asked for this publish")
-        _require_package(db, release)
         _cas(release, revision)
+        role_asks.ask(
+            tx, actor_id, "release.publish", str(release["project_id"]), on=("release", release_id)
+        )
+        _require_package(db, release)
         project = tx.query_one("SELECT * FROM projects WHERE id = ?", (release["project_id"],))
         assert project is not None
         facts = release_facts(tx, release, "publish", admin_force=party.kind == "user")
         # what a person asked for is work under way; a forced publication is new
         _decide(db, tx, release, facts, new_work=not _request_open(release))
-        role_asks.ask(
-            tx, actor_id, "release.publish", str(release["project_id"]), on=("release", release_id)
-        )
         now = now_iso()
         new_revision = int(release["revision"]) + 1
         sets: dict[str, object] = {
@@ -757,9 +757,9 @@ def record_tag(
             if (release["github_tag_url"], release["tag_sha"]) == (url, sha):
                 return release
             raise ApiError("conflict", "This release is already tagged with other values")
-        _require_package(db, release)
         _cas(release, revision)
         role_asks.ask(tx, actor_id, "release.tag", str(release["project_id"]))
+        _require_package(db, release)
         new_revision = int(release["revision"]) + 1
         now = now_iso()
         _bump(
@@ -829,9 +829,9 @@ def record_app_note(
             raise ApiError("bad_app_note", "This project keeps no app note of its own")
         if (release["app_note_url"], release["app_note_skipped"]) == (good_url, reason):
             return release
-        _require_package(db, release)
         _cas(release, revision)
         role_asks.ask(tx, actor_id, "release.app_note", str(release["project_id"]))
+        _require_package(db, release)
         new_revision = int(release["revision"]) + 1
         _bump(
             tx,

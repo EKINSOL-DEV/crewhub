@@ -383,9 +383,9 @@ def hand_off(
         ):  # O8a: nothing of it is handed off
             raise ApiError("tutorial_locked", "A tutorial project has no hand-offs")
         recipient = resolve_recipient(tx, milestone, recipient_id)
+        role_asks.ask(tx, actor_id, "milestone.handoff", str(milestone["project_id"]))
         lifecycle.require_started(db, "milestones")
         rows = _snapshot(db, tx, milestone, tickets, recipient)
-        role_asks.ask(tx, actor_id, "milestone.handoff", str(milestone["project_id"]))
 
         handoff_id = new_id(PREFIXES["milestone_handoff"])
         now = now_iso()

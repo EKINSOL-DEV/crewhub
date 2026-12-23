@@ -246,8 +246,8 @@ def create_milestone(
         require_feature(tx, project_id, MILESTONES)
         require_active_project(tx, project_id)
         _require_owner(tx, owner_id)
-        lifecycle.require_started(db, "milestones")
         role_asks.ask(tx, actor_id, "milestone.admin", project_id)
+        lifecycle.require_started(db, "milestones")
         number = int(project["next_milestone_number"])
         tx.execute(
             "UPDATE projects SET next_milestone_number = ? WHERE id = ?", (number + 1, project_id)
@@ -331,32 +331,6 @@ def patch_milestone(
         wanted = changes.get("state")
         reopening = wanted == "active" and current in _CLOSED
         edits = {k for k in ("title", "description", "target_date", "owner_id") if k in changes}
-        # A milestone can always be cancelled, also without its package. Anything else is new work
-        new_work = changes != {"state": "cancelled"}
-        if new_work:
-            lifecycle.require_started(db, "milestones")
-        refusal = lifecycle.decide(
-            db,
-            tx,
-            "milestones",
-            str(row["project_id"]),
-            {"operation": "change", "current": current, "wanted": wanted, "edits": bool(edits)},
-            change_choices(current, wanted, edits=bool(edits)),
-            new_work=new_work,
-        )
-        if refusal == "transition":
-            raise ApiError(
-                "validation_error",
-                f"A {current} milestone cannot become {wanted}",
-                {"field": "state", "reason": "transition"},
-            )
-        if refusal is not None:
-            raise ApiError("milestone_closed", "This milestone is closed: reopen it to edit it")
-        if "owner_id" in changes:
-            _require_owner(tx, changes["owner_id"])
-        if reopening:  # a closed milestone becomes open: its owner must not be an alias
-            require_not_renamed(tx, changes.get("owner_id", row["owner_id"]), "ownerId")
-
         sets: dict[str, Any] = {}
         old: dict[str, Any] = {}
         new: dict[str, Any] = {}
@@ -389,9 +363,37 @@ def patch_milestone(
                 sets["completed_at"] = moment
             elif reopening:
                 sets["completed_at"] = None
+        # A milestone can always be cancelled, also without its package. Anything else is new work
+        new_work = changes != {"state": "cancelled"}
+        own = change_choices(current, wanted, edits=bool(edits))
+        refusal = next(iter(own.refusals), None)
+        if sets:  # who changes nothing is not asked for a role, so the package is not asked either
+            _ask_admin(tx, actor_id, row)
+            if new_work:
+                lifecycle.require_started(db, "milestones")
+            facts = {
+                "operation": "change",
+                "current": current,
+                "wanted": wanted,
+                "edits": bool(edits),
+            }
+            refusal = lifecycle.decide(
+                db, tx, "milestones", str(row["project_id"]), facts, own, new_work=new_work
+            )
+        if refusal == "transition":
+            raise ApiError(
+                "validation_error",
+                f"A {current} milestone cannot become {wanted}",
+                {"field": "state", "reason": "transition"},
+            )
+        if refusal is not None:
+            raise ApiError("milestone_closed", "This milestone is closed: reopen it to edit it")
+        if "owner_id" in changes:
+            _require_owner(tx, changes["owner_id"])
+        if reopening:  # a closed milestone becomes open: its owner must not be an alias
+            require_not_renamed(tx, changes.get("owner_id", row["owner_id"]), "ownerId")
         if not sets:
             return row
-        _ask_admin(tx, actor_id, row)
         sets["revision"] = int(row["revision"]) + 1
         sets["updated_at"] = moment
         assignments = ", ".join(f"{column} = ?" for column in sets)

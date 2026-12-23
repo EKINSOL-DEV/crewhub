@@ -101,21 +101,20 @@ def set_ready(
         ticket_id = str(ticket["id"])
         actions = ("ticket.mark_ready",)
         if ready:
-            if deploy_unavailable:
-                if ticket_id in ready_ids(tx, [ticket_id]):
-                    return ticket
-                lifecycle.require_available("deploy", deploy_unavailable)
+            if ticket_id in ready_ids(tx, [ticket_id]):
+                return ticket
+            role_asks.ask(tx, actor_id, "ticket.mark_ready", str(ticket["project_id"]))
+            lifecycle.require_available("deploy", deploy_unavailable)
             label = Entry(
                 "ticket_labels", "insert", ticket_id, key=AWAITING_DEPLOY_ID, actions=actions
             )
             with authorize(tx, actions, (label,)):
-                changed = set_awaiting_deploy(tx, ticket_id, actor_id)
+                set_awaiting_deploy(tx, ticket_id, actor_id)
         else:
             removal = ReadyRemoval(ticket_id, "unmark", actions) if tx.write_journal_on else None
-            changed = clear_awaiting_deploy(tx, ticket_id, actor_id, removal=removal)
-        if not changed:
-            return ticket
-        role_asks.ask(tx, actor_id, "ticket.mark_ready", str(ticket["project_id"]))
+            if not clear_awaiting_deploy(tx, ticket_id, actor_id, removal=removal):
+                return ticket
+            role_asks.ask(tx, actor_id, "ticket.mark_ready", str(ticket["project_id"]))
         bookkeeping = Entry(
             "tickets", "update", ticket_id, columns=frozenset({"bookkeeping"}), actions=actions
         )

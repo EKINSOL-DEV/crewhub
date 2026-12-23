@@ -280,7 +280,15 @@ def attach_tickets(
         check_revision(target, revision)
         require_organiser(tx, actor_id, target)
         rows = _snapshot(tx, target, tickets, attaching=True)
-        lifecycle.require_started(db, "milestones")
+        if any(row["milestone_id"] != target["id"] for row in rows):
+            role_asks.ask(
+                tx,
+                actor_id,
+                "milestone.members",
+                str(target["project_id"]),
+                on=("milestone", str(target["id"])),
+            )
+            lifecycle.require_started(db, "milestones")
         ops_by_ticket: dict[str, list[Op]] = {}
         moved_from: dict[str, sqlite3.Row] = {}
         for row in rows:
@@ -291,14 +299,6 @@ def attach_tickets(
                 moved_from[str(row["id"])] = get_milestone(tx, str(row["milestone_id"]))
             write_change(tx, row, ops, actor_id)
             ops_by_ticket[str(row["id"])] = ops
-        if ops_by_ticket:
-            role_asks.ask(
-                tx,
-                actor_id,
-                "milestone.members",
-                str(target["project_id"]),
-                on=("milestone", str(target["id"])),
-            )
         emit_changes(tx, actor_id, ops_by_ticket)
         fresh = {i: tx.query_one("SELECT * FROM tickets WHERE id = ?", (i,)) for i in ops_by_ticket}
     attached = [r for i, r in fresh.items() if r is not None and i not in moved_from]
@@ -447,7 +447,6 @@ def create_held_ticket(
             kind=kind,
             priority=priority,
             label_ids=label_ids,
-            deploy_unavailable=deploy_unavailable,
             status="backlog",
             milestone_id=milestone_id,
             held=True,
@@ -455,7 +454,7 @@ def create_held_ticket(
             extra=extra,
         )
         role_asks.ask(tx, actor_id, "milestone.members", str(milestone["project_id"]))
-        note_ready_at_creation(tx, actor_id, ticket, label_ids)
+        note_ready_at_creation(tx, actor_id, ticket, label_ids, deploy_unavailable)
         lifecycle.require_started(db, "milestones")  # last, and nothing is committed yet
         return ticket
 

@@ -217,7 +217,10 @@ def request_deploy(
     db, bus = state.db, state.bus
     _require_owner(db, actor_id, owner_user_id)
     project, repo = _precheck(db, slug)
-    lifecycle.require_new(state.services, "deploy")
+    if lifecycle.unavailable(state.services, "deploy"):
+        with write_tx(db, bus) as tx:  # it saves nothing: who may not press hears that instead
+            role_asks.ask(tx, actor_id, "deploy.manage", str(project["id"]))
+            lifecycle.require_new(state.services, "deploy")
     if None in (seen.repo, seen.branch, seen.sha, seen.tickets):
         raise ApiError(
             "page_outdated",
@@ -556,6 +559,7 @@ def cancel_deploy(
         _require_owner(tx, actor_id, owner_user_id)
         row = get_deploy(tx, ident)
         _cas(row, revision)
+        role_asks.ask(tx, actor_id, "deploy.manage", str(row["project_id"]))
         code = _decide(
             db,
             tx,
@@ -566,7 +570,6 @@ def cancel_deploy(
                 "deploy_cancelling": "Already cancelling: waiting for the operator to stop",
             },
         )
-        role_asks.ask(tx, actor_id, "deploy.manage", str(row["project_id"]))
         if code == "cancelled":  # nobody has taken it
             tx.execute(
                 "UPDATE deploys SET state = 'cancelled', outcome = 'cancelled', finished_at = ?,"

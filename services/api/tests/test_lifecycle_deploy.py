@@ -125,7 +125,7 @@ def test_a_comparison_counts_differences_and_core_decides(world):
 
 def test_without_the_package_only_a_new_deploy_waits_and_rights_come_first(world, monkeypatch):
     state = SimpleNamespace(db=world, bus=None, services=failed("deploy"))
-    monkeypatch.setattr(deploys, "_precheck", lambda *_: (None, None))
+    monkeypatch.setattr(deploys, "_precheck", lambda *_: ({"id": "pr_1"}, None))
 
     def press(who):
         with pytest.raises(ApiError) as refused:
