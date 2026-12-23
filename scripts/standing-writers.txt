@@ -1,7 +1,7 @@
 # Every place that writes who leads or belongs to a project, or what an account is
 # (scripts/check_standing_writers.py). The project roles follow in the same transaction.
 # place | table: what is written | roles
-auth/agents.py::set_disabled_in_tx | agents: disabled | none: on or off changes no role, the account itself is refused
+auth/agents.py::set_disabled_in_tx | agents: disabled | its callers write the lead's triage role in the same transaction; no other role changes, the account itself is refused
 auth/store.py::_change_account | users: disabled, role | written by AuthService.update_user, in its audit step
 auth/store.py::add_account | users: new | written by AuthService.create_user, in its audit step, and by insert_users; none for the first admin
 domain/agent_admin.py::- | agents: is_operator | written by set_agent_flag for the operator, the other flags carry no role

@@ -189,6 +189,13 @@ project.links member | 403 owner_only | Only the signed-in owner may do this
 project.links operator | 403 forbidden | Only the owner or the project's own lead may change its links
 project.links router | 403 forbidden | Only the owner or the project's own lead may change its links
 project.links service | 403 forbidden | The probe key may only write the team snapshot
+project.manage_access admin_key | 403 forbidden | This route is outside the admin key scope
+project.manage_access agent | 403 forbidden | Admin only
+project.manage_access designated_lead | 403 forbidden | Admin only
+project.manage_access member | 403 forbidden | Admin only
+project.manage_access operator | 403 forbidden | Admin only
+project.manage_access router | 403 forbidden | Admin only
+project.manage_access service | 403 forbidden | The probe key may only write the team snapshot
 project.members_add admin | 403 owner_only | Only the owner may do this
 project.members_add admin_key | 403 delegation_invalid | A request message is required
 project.members_add agent | 403 forbidden | Admin only

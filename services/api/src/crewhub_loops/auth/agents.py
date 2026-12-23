@@ -616,6 +616,9 @@ class AgentKeys:
 
                 if bool(row["disabled"]) != disabled:
                     agent_switched(tx, agent, on=not disabled)
+                from crewhub_loops.domain.lead_triage import follow_agent
+
+                follow_agent(tx, agent, actor_id="system")
             if herdr_session is not None:
                 set_session_in_tx(tx, agent, herdr_session)
         return True

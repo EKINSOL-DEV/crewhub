@@ -16,7 +16,7 @@ from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.events import ProjectAccessRevisedPayload
 from crewhub_loops.contracts.permission_preview import PermissionPreviewRequest
 from crewhub_loops.db.connection import Database, WriteDropped, commit_guard
-from crewhub_loops.domain import agents, projects, restriction, setup_lead
+from crewhub_loops.domain import agents, project_access_seed, projects, restriction, setup_lead
 from crewhub_loops.domain import project_access as access
 from crewhub_loops.domain.agent_admin import create_agent_rows
 from crewhub_loops.domain.held_roles import held_roles
@@ -361,6 +361,37 @@ def test_creation_after_an_empty_seed_preserves_preview_and_conversion(
     assert set(access.live_roles(db, pid)) == expected | {
         access.RoleRow("requester", "viewer", "conversion", 2)
     }
+
+
+@pytest.mark.parametrize("state", ["seeded", "active"])
+def test_a_project_made_by_an_older_version_does_not_keep_a_person_restricted(
+    app: AppState, state: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An older version, back for a while, makes a project without the first revision. The person
+    becomes an ordinary one, and nobody holds a role there by it: the project stays as it is."""
+    _seed_empty(app)
+    db = app.db
+    with monkeypatch.context() as older:
+        older.setattr(project_access_seed, "new_project", lambda *_, **__: None)
+        pid = _create(app)
+    _switch(db, state)
+    chosen = (restriction.Grant("beta", "viewer"),)
+    with pytest.raises(ApiError) as refused:  # no role can be chosen where none can be stored
+        restriction.preview_conversion(db, "requester", OWNER.id, OWNER.id, chosen)
+    assert refused.value.code == "conflict" and access.is_restricted(db, "requester")
+    assert (refused.value.detail or {})["reason"] == "no_first_version"
+
+    plan = restriction.preview_conversion(db, "requester", OWNER.id, OWNER.id, ())
+    assert [p["slug"] for p in plan["projects"] if p["firstVersion"] is False] == ["beta"]
+    result = restriction.convert(
+        db, app.bus, "requester", actor_id=OWNER.id, owner_user_id=OWNER.id, grants=(),
+        expected_hash=plan["hash"],
+    )  # fmt: skip
+    assert not access.is_restricted(db, "requester") and result["revisions"] == {}
+    assert not access.revisions(db, pid) and not access.live_roles(db, pid)
+    with db.reading() as reader:
+        for who in ("requester", "leader", OWNER.id):
+            assert held_roles(reader, who, pid) == ()
 
 
 @pytest.mark.parametrize("state", ["seeded", "active"])

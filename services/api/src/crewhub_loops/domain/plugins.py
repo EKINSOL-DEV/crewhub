@@ -147,4 +147,8 @@ def set_enabled(
             tx, project_id, channel=channel, enabled=enabled
         ):
             raise ApiError("conflict", "Intake could not verify the switch")
+        if channel is not None:
+            from crewhub_loops.domain import lead_triage  # it reads the switch here
+
+            lead_triage.follow(tx, project_id, actor_id=actor_id, trigger="intake")
         return enabled, new_revision

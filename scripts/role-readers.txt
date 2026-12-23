@@ -7,6 +7,7 @@ auth/write_catalogue.py::- | project_roles | the name in the list of tables of t
 domain/held_roles.py::_held | live_roles | the shared reader itself
 domain/intake_access.py::Session.require | decide_by_roles | allows a person, with the roles of the shared reader
 domain/intake_lead.py::Lead._checked | decide_by_roles | allows the lead of a run, with the roles of the shared reader
+domain/lead_triage.py::_plan | live_roles | finds what must change in the lead's triage role and writes only that, allows nothing
 domain/plugin_permissions.py::_authorize | decide_by_roles | allows, with the roles of the shared reader
 domain/project_access.py::live_roles | project_roles | the one query behind the shared reader
 domain/project_access_preview.py::_decisions | decide_by_roles | the owner's comparison, allows nothing
@@ -15,6 +16,7 @@ domain/project_access_standing.py::_projects | project_roles | collects the fact
 domain/restriction.py::_follow_standing | _live_rows | compares the stored roles with the mapping and writes the difference, allows nothing
 domain/restriction.py::_live_rows | project_roles | finds the live roles of one account, to end or compare them
 domain/restriction.py::_revise | project_roles | ends and gives roles in a new revision
+domain/role_changes.py::_stored | project_roles | shows an admin the roles of a project and their history and binds a change to it, allows nothing
 domain/restriction.py::end_roles | _live_rows | finds the roles that end when access is taken away
 domain/restriction.py::preview_conversion | _live_rows | shows what a conversion ends, allows nothing
 domain/restriction.py::preview_marking | _live_rows | shows what a marking ends, allows nothing

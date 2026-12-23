@@ -8,20 +8,26 @@ only."""
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import StateDep
 from crewhub_loops.api.stream import StreamLimiter
 from crewhub_loops.auth.deps import Principal, require_admin
+from crewhub_loops.auth.service import SESSION_COOKIE, token_hash
 from crewhub_loops.contracts.auth import (
     ConversionPreviewRequest,
     ConversionRequest,
+    ProjectRolesResponse,
     RestrictionPreviewResponse,
     RestrictionRequest,
     RestrictionResultResponse,
+    RoleChangePreviewRequest,
+    RoleChangePreviewResponse,
+    RoleChangeRequest,
+    RoleChangeResponse,
 )
-from crewhub_loops.domain import project_access, project_access_seed, restriction
+from crewhub_loops.domain import project_access, project_access_seed, restriction, role_changes
 from crewhub_loops.domain.projects import get_project
 
 MOUNT_ORDER = 617  # CL-853 S2: after the permission catalogue (615)
@@ -31,6 +37,11 @@ AUDIT = {  # CL-592.1: audit actions of this router's writes, with their evidenc
     restriction.CONVERT_AUDIT: {"operation", "state", "revisions", "granted"},
     # Internal initialization only. Its operation id is the audit target.
     project_access_seed.SEED_AUDIT: {"projects", "granted"},
+    # A role given or taken by hand: which one, where, the revision, and whether it was their own
+    **{
+        action: {"projectSlug", "role", "revision", "operation", "yourself", "state"}
+        for action in (role_changes.GIVE_AUDIT, role_changes.TAKE_AUDIT)
+    },
 }
 router = APIRouter(prefix="/api")
 
@@ -87,6 +98,63 @@ def project_access_read(slug: str, _: _AdminSession, state: StateDep) -> dict[st
             for r in roles
         ],
     }
+
+
+@router.get("/projects/{slug}/access/roles")
+def project_roles(slug: str, admin: _AdminSession, state: StateDep) -> dict[str, object]:
+    """Every account with its roles in the project, what can be given or taken, and the history."""
+    with state.db.reading() as reader:
+        found = role_changes.overview(
+            reader, slug, actor=admin, owner_user_id=state.settings.owner_user_id
+        )
+    return ProjectRolesResponse.model_validate(found).dump()
+
+
+@router.post("/projects/{slug}/access/{principal_id}/roles/preview")
+def role_change_preview(
+    slug: str,
+    principal_id: str,
+    body: RoleChangePreviewRequest,
+    admin: _AdminSession,
+    state: StateDep,
+) -> dict[str, object]:
+    """What giving or taking the role would change for this account, and the hash."""
+    with state.db.reading() as reader:
+        shown = role_changes.preview(
+            reader,
+            slug,
+            principal_id,
+            actor=admin,
+            owner_user_id=state.settings.owner_user_id,
+            change=body.change,
+            role=body.role,
+        )
+    return RoleChangePreviewResponse.model_validate(shown).dump()
+
+
+@router.post("/projects/{slug}/access/{principal_id}/roles")
+def role_change(
+    slug: str,
+    principal_id: str,
+    body: RoleChangeRequest,
+    request: Request,
+    admin: _AdminSession,
+    state: StateDep,
+) -> dict[str, object]:
+    """Give or take the role, only when the preview is still what it was."""
+    result = role_changes.apply(
+        state.db,
+        state.bus,
+        slug,
+        principal_id,
+        actor=admin,
+        session=token_hash(request.cookies.get(SESSION_COOKIE, "")),
+        owner_user_id=state.settings.owner_user_id,
+        change=body.change,
+        role=body.role,
+        expected_hash=body.hash,
+    )
+    return RoleChangeResponse.model_validate(result).dump()
 
 
 def _grants(body: ConversionPreviewRequest) -> list[restriction.Grant]:

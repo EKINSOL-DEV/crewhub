@@ -48,7 +48,10 @@ def _seed(db: Database, second: str | None = "new_project") -> None:
         conn.execute("INSERT INTO project_access_seed VALUES (1,'seed1','ada','t')")
         conn.execute(REVISION, ("pr_1", 1, "seed1", "seed"))
         conn.execute("INSERT INTO project_roles VALUES ('pr_1','pat','intake','admin',1,NULL)")
-        if second:
+        if second == "half":  # its first version is gone: the database never lets this happen
+            conn.execute("DROP TRIGGER trg_project_access_revisions_next")
+            conn.execute(REVISION, ("pr_2", 2, "next", "save"))
+        elif second:
             conn.execute(REVISION, ("pr_2", 1, "next", second))
 
 
@@ -74,13 +77,17 @@ def _unchanged(db: Database) -> None:
     assert access.is_restricted(db, "pat") and access.restriction_seq(db, "pat") == 1
     assert access.live_roles(db, "pr_1") == [access.RoleRow("pat", "intake", "admin", 1)]
     assert not access.live_roles(db, "pr_2")
-    assert not db.query("SELECT 1 FROM project_access_revisions WHERE revision > 1")
+    assert not db.query(
+        "SELECT 1 FROM project_access_revisions WHERE plan_kind='conversion' AND revision > 1"
+    )
     assert not db.query("SELECT 1 FROM events")
     assert not db.query("SELECT 1 FROM audit_entries")
 
 
-@pytest.mark.parametrize("second", [None, "conversion"])
-@pytest.mark.parametrize("grants", [CHOSEN, ()])
+@pytest.mark.parametrize(
+    ("second", "grants"),
+    [(None, CHOSEN), ("conversion", CHOSEN), ("conversion", ()), ("half", CHOSEN), ("half", ())],
+)
 def test_a_conversion_cannot_initialize_any_visible_project(
     requester: Database, second: str | None, grants: tuple[restriction.Grant, ...]
 ) -> None:
@@ -163,7 +170,10 @@ def test_unseeded_conversion_still_clears_only_the_restriction(requester: Databa
     with pytest.raises(ApiError) as refused:
         _preview(requester, CHOSEN)
     assert refused.value.code == "conflict"
-    result = _convert(requester, (), _preview(requester, ())["hash"])
+    shown = _preview(requester, ())
+    # nobody has roles yet, so the dialog says nothing about a project without them
+    assert [p["firstVersion"] for p in shown["projects"]] == [None, None]
+    result = _convert(requester, (), shown["hash"])
     assert not result["revisions"] and not access.is_restricted(requester, "pat")
     assert not requester.query("SELECT 1 FROM project_access_revisions")
     assert not requester.query("SELECT 1 FROM project_roles")

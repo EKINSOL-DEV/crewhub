@@ -64,6 +64,15 @@ def access_state(reader: Reader) -> State:
     return "active" if on else "seeded"
 
 
+def no_first_version(slug: str) -> ApiError:
+    """The one refusal of a role in a project that nobody gave a first version of its roles."""
+    return ApiError(
+        "conflict",
+        f"The project {slug} has no first version of its roles yet, so no role can be given in it",
+        {"reason": "no_first_version", "project": slug},
+    )
+
+
 def require_seeded(reader: Reader) -> State:
     """The first check of a writer that must REFUSE while unseeded (an admin save, a restore; none
     before S5): refused while the installation is unseeded."""

@@ -49,6 +49,7 @@ from crewhub_loops.auth.deps import (
     require_admin,
     restricted_routes,
 )
+from crewhub_loops.auth.service import SESSION_COOKIE, token_hash
 from crewhub_loops.domain import plugins
 from crewhub_loops.plugins.hook_load import HOOKS_SERVICE_KEY
 from owner_id import OWNER_ID
@@ -1807,6 +1808,59 @@ def _project_order(w: World, who: Any, state: str | None) -> Any:
         "/api/projects/order",
         json={"orderRevision": got["orderRevision"], "slugs": slugs},
     )
+
+
+@contextlib.contextmanager
+def first_version(w: World) -> Iterator[None]:
+    """The project has the first version of its roles, for this moment only: the other rows of this
+    file count on an installation without one. The rows are append-only, so their own triggers are
+    put aside for the clean-up and put back."""
+    tables = ("project_roles", "project_access_revisions", "project_access_seed")
+    with w.client.app.state.chl.db.write() as conn:
+        conn.execute("INSERT INTO project_access_seed VALUES (1,'parity',?,'t')", (OWNER_ID,))
+        conn.execute(
+            "INSERT INTO project_access_revisions SELECT id,1,'parity','seed',?,'t','' FROM projects"
+            " WHERE slug=?",
+            (OWNER_ID, PROJECT),
+        )
+    try:
+        yield
+    finally:
+        with w.client.app.state.chl.db.write() as conn:
+            triggers = conn.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND tbl_name IN (?,?,?)",
+                tables,
+            ).fetchall()
+            for name, _ in triggers:
+                conn.execute(f"DROP TRIGGER {name}")
+            for table in tables:
+                conn.execute(f"DELETE FROM {table}")
+            for _, sql in triggers:
+                conn.execute(sql)
+
+
+@probe("project.manage_access")
+def _manage_access(w: World, who: Any, state: str | None) -> Any:
+    person = new_person(w)
+    url = f"/api/projects/{PROJECT}/access/{person['id']}/roles"
+    body = {"change": "give", "role": "triager"}
+    with first_version(w):
+        shown = w.admin("POST", f"{url}/preview", json=body)
+        assert shown.status_code == 200, shown.text
+        with (
+            w.client.app.state.chl.db.write() as conn
+        ):  # the change asks for a session that is alive
+            conn.execute(
+                "INSERT OR REPLACE INTO sessions (token_hash,user_id,created_at,last_seen_at,"
+                "expires_at) VALUES (?,?,'t','t','2999-01-01T00:00:00Z')",
+                (token_hash("parity"), who.id if who.kind == "user" else OWNER_ID),
+            )
+        sent = {**body, "hash": shown.json()["hash"]}
+        got = w.send(who, "POST", url, json=sent, headers={"cookie": f"{SESSION_COOKIE}=parity"})
+        page = w.admin("GET", f"/api/projects/{PROJECT}/access/roles").json()
+        held = next(a for a in page["accounts"] if a["id"] == person["id"])["roles"]
+        assert [r["role"] for r in held] == (["triager"] if got.status_code == 200 else [])
+    return got
 
 
 @probe("plugin.secrets", roads=(("PUT", "/api/plugins/{plugin_id}/secrets/{name}"),))

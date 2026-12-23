@@ -552,3 +552,138 @@ def test_the_record_file_and_its_side_files_are_0600_and_a_wider_one_is_narrowed
         "write-boundary.db-wal": 0o600,
         "write-boundary.db-shm": 0o600,
     }
+
+
+# -- an agent cannot give ITSELF standing on a ticket it has nothing to do with ---------------------
+
+
+def comment(client: TestClient, who: Principal, key: str, text: str = "hello") -> int:
+    as_(client, who)
+    return client.post(f"/api/tickets/{key}/comments", json={"bodyMarkdown": text}).status_code
+
+
+def on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(write_boundary, "_mode", lambda _state: "on")
+
+
+def test_an_agents_own_mention_in_a_comment_gives_it_nothing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = new_ticket(client, LOOP_LEAD)
+    assert comment(client, REACH_LEAD, key, "I am @reach-lead") == 201  # `log`: it goes through
+    before = len(rows(client))
+    assert comment(client, REACH_LEAD, key) == 201
+    assert [r["leg"] for r in rows(client)[before:]] == ["no_standing"]  # and it is on the list
+    on(monkeypatch)
+    assert comment(client, REACH_LEAD, key) == 404
+    assert comment(client, LOOP_LEAD, key, "what do you say, @reach-lead?") == 201
+    assert comment(client, REACH_LEAD, key) == 201  # somebody else asked it
+
+
+def test_an_agents_own_comments_do_not_push_out_the_mention_by_somebody_else(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(write_boundary, "MENTION_COMMENTS_MAX", 2)
+    key = new_ticket(client, LOOP_LEAD)
+    assert comment(client, LOOP_LEAD, key, "please look, @reach-lead") == 201
+    for _ in range(4):
+        assert comment(client, REACH_LEAD, key, "from @reach-lead") == 201
+    on(monkeypatch)
+    assert comment(client, REACH_LEAD, key) == 201
+
+
+def test_an_agents_own_mention_in_the_description_gives_it_nothing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def described(key: str, who: Principal, text: str) -> None:
+        as_(client, who)
+        assert patch(client, key, bodyMarkdown=text).status_code == 200
+
+    def lent(key: str) -> None:
+        """The agent had the ticket, changed the description, and the lead took the ticket back."""
+        as_(client, LOOP_LEAD)
+        assert patch(client, key, assigneeId="reach-lead").status_code == 200
+        described(key, REACH_LEAD, "Look, @reach-lead: with one more line")
+        as_(client, LOOP_LEAD)
+        assert patch(client, key, assigneeId="loop-lead").status_code == 200
+
+    own, asked = new_ticket(client, LOOP_LEAD), new_ticket(client, LOOP_LEAD)
+    described(own, LOOP_LEAD, "Nobody is named here")
+    lent(own)
+    described(own, LOOP_LEAD, "Look, @reach-lead: with one more line, and a typo less")
+    described(asked, LOOP_LEAD, "Look, @reach-lead")
+    lent(asked)
+    mine = new_ticket(client, REACH_LEAD, bodyMarkdown="From @reach-lead")
+    on(monkeypatch)
+    assert comment(client, REACH_LEAD, own) == 404  # a later edit by the lead does not launder it
+    assert comment(client, REACH_LEAD, asked) == 201  # the lead had named it before its own edit
+    assert comment(client, REACH_LEAD, mine) == 404
+
+
+@pytest.mark.parametrize("field", ["assigneeId", "waitingOnId"])
+def test_an_agent_cannot_assign_a_ticket_to_itself_or_put_the_wait_on_itself(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    stranger, before_on, given = (new_ticket(client, LOOP_LEAD) for _ in range(3))
+    as_(client, REACH_LEAD)
+    assert patch(client, before_on, **{field: "reach-lead"}).status_code == 200  # `log`
+    made = new_ticket(client, REACH_LEAD, **{field: "reach-lead"})
+    as_(client, LOOP_LEAD)
+    assert patch(client, given, **{field: "reach-lead"}).status_code == 200
+    on(monkeypatch)
+    as_(client, REACH_LEAD)
+    assert patch(client, stranger, **{field: "reach-lead"}).status_code == 404
+    assert client.get(f"/api/tickets/{stranger}").json()["ticket"]["version"] == 1
+    assert comment(client, REACH_LEAD, stranger) == 404
+    assert comment(client, REACH_LEAD, before_on) == 404  # what it took before the switch
+    assert comment(client, REACH_LEAD, made) == 404  # and what it made for itself
+    assert comment(client, REACH_LEAD, given) == 201  # the lead gave it
+
+
+def test_an_automation_that_names_an_agent_gives_it_nothing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from crewhub_loops.domain import automation_run
+    from crewhub_loops.domain.tx import write_tx
+
+    key = new_ticket(client, LOOP_LEAD)
+    state = client.app.state.chl  # type: ignore[attr-defined]
+    ticket = state.db.query_one("SELECT id FROM tickets WHERE key = ?", (key,))["id"]
+    rule: Any = SimpleNamespace(id="au_1", name="a rule", project_id=None)
+    with write_tx(state.db, None) as tx:
+        automation_run._comment(tx, rule, ticket, "Look at this, @reach-lead")
+    on(monkeypatch)
+    assert comment(client, REACH_LEAD, key) == 404
+
+
+def test_a_title_copied_into_a_release_ticket_names_nobody(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The description of a release ticket lists titles, under the name of who makes the release."""
+    key = new_ticket(client, LOOP_LEAD, bodyMarkdown="- CL-1 Repair this, @reach-lead")
+    state = client.app.state.chl  # type: ignore[attr-defined]
+    on(monkeypatch)
+    assert comment(client, REACH_LEAD, key) == 201
+    with state.db.write() as conn:
+        conn.execute(
+            "INSERT INTO releases (id, project_id, number, title, state, ticket_id,"
+            " requested_lead_id, created_by, created_at, updated_at) SELECT 'rl_boundary',"
+            " project_id, 9001, 'v9', 'draft', id, 'loop-lead', ?, 't', 't' FROM tickets"
+            " WHERE key = ?",
+            (OWNER_ID, key),
+        )
+    assert comment(client, REACH_LEAD, key) == 404
+
+
+def test_a_description_that_others_changed_often_still_names_the_agent(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(write_boundary, "MENTION_BODY_REVISIONS", 2)
+    key = new_ticket(client, LOOP_LEAD, bodyMarkdown="Look, @reach-lead")
+    for n in range(4):
+        as_(client, LOOP_LEAD)
+        assert patch(client, key, bodyMarkdown=f"Look, @reach-lead: {n}").status_code == 200
+    on(monkeypatch)
+    assert comment(client, REACH_LEAD, key) == 201

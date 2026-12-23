@@ -678,7 +678,6 @@ ACTIONS: tuple[Action, ...] = (
         "Manage project access: role assignments, role contents and status rules",
         "-Y-------",
         scope=INSTALLATION,
-        status="planned",
         note="CL-853 §2.2: a human admin's own authority, from a session; an admin key is refused",
     ),
     # -- round 2 (CL-845 §6.2, step 1): classification, lead delivery, policy, correction,
@@ -1042,6 +1041,7 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     # CL-853 S3: marking a person restricted and converting them back change an ordinary person
     ("POST", "/api/users/{user_id}/restriction"): ("settings.users",),
     ("POST", "/api/users/{user_id}/conversion"): ("settings.users",),
+    ("POST", "/api/projects/{slug}/access/{principal_id}/roles"): ("project.manage_access",),
     ("PUT", "/api/assistant"): ("settings.assistant",),
     ("PUT", "/api/projects/order"): ("settings.project_order",),
     ("PUT", "/api/instance/brand"): ("settings.instance_brand",),
@@ -1061,6 +1061,7 @@ READ_ONLY: dict[tuple[str, str], str] = {
     ("POST", f"{_I}/prompts/preview"): "read_only_preview",
     ("POST", "/api/users/{user_id}/restriction/preview"): "read_only_preview",
     ("POST", "/api/users/{user_id}/conversion/preview"): "read_only_preview",
+    ("POST", "/api/projects/{slug}/access/{principal_id}/roles/preview"): "read_only_preview",
 }
 
 # Core write routes that are no ticket, comment, project or settings action: one exact method and

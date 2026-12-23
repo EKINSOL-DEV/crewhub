@@ -53,6 +53,35 @@ installation lead, a right to administer a project, and an admin role that is gi
 fault while access was taken away, an account can be left without roles it should still have: give it
 the membership, the lead or the admin role again.
 
+### Giving a role and taking it away
+
+A human admin does this in their own browser session. A key, a terminal login and an agent are
+refused.
+
+- `GET /api/projects/{slug}/access/roles` shows every account with its roles, where each role comes
+  from, which roles it may still be given, and the newest changes with who, when and for whom.
+- `POST /api/projects/{slug}/access/{principal_id}/roles/preview` with `change` (`give` or `take`) and
+  `role` shows what the account can do now and after, and what it loses. Nothing is written.
+- The same path without `/preview`, with the `hash` of the preview, makes the change. When something
+  changed since, it answers `stale` and changes nothing.
+
+The rules:
+
+- A project without a first version of its roles gives nothing.
+- Only a person can be given Project admin. Only a person or an admin can be given Triager or
+  Sensitive reviewer. A restricted person can only be given Intake, and an agent never gets it.
+- The lead's triage role is never given by hand. The lead has it while Intake is on, the agent is
+  switched on and the project is not archived. When it could not be given, `leadTriageMissing` in
+  the overview says so and what to do.
+- Only a role that was given by hand is taken away here. A role that follows from what an account is
+  (an ordinary person, a member, the lead) ends when that changes.
+- An admin may give themselves a role. The preview and the history say so.
+- Only the owner can take a role of the owner away.
+- Every refusal carries a sentence and `detail.reason`.
+
+While the state is not `active`, roles allow and refuse nothing. The answers say so with
+`inForce: false`.
+
 An action the owner confirmed keeps its own road, and roles do not decide about it. Two things can
 carry one: the installation lead's admin key (`domain/delegations.py`) and the owner's own terminal
 login (`domain/owner_requests.py`), which acts as the owner. Each road checks for itself that the
@@ -207,7 +236,7 @@ This is a copy at CL-850 (the `lead` kind is split in two); the live list is the
 | `settings.assistant` | - | C | - | - | - | - | - | - | - | - | - | installation | existing | Choose the assistant (the owner only) |
 | `settings.project_order` | - | Y | - | - | - | - | - | - | - | - | - | installation | existing | Order the projects of the installation (a human admin) |
 | `settings.instance_brand` | - | C | - | - | - | - | - | - | - | - | - | installation | existing | Name the installation (subtitle and colour) (the owner's own session) |
-| `project.manage_access` | - | Y | - | - | - | - | - | - | - | - | - | installation | planned | Manage project access: role assignments, role contents and status rules (CL-853 §2.2: a human admin's own authority, from a session; an admin key is refused) |
+| `project.manage_access` | - | Y | - | - | - | - | - | - | - | - | - | installation | existing | Manage project access: role assignments, role contents and status rules (CL-853 §2.2: a human admin's own authority, from a session; an admin key is refused) |
 | `intake.submit` | Y | Y | - | - | - | - | - | - | - | - | Y | project | planned | Submit an Intake request (decision 5: agents cannot submit at first; held by the Intake role only (CL-853)) |
 | `intake.read_own` | O | O | - | - | - | - | - | - | - | - | O | project | planned | Read one's own Intake requests and their public conversation (their OWN requests only; a member and an admin only with the `intake` role in that project, and only in a web session) |
 | `intake.reply` | O | O | - | - | - | - | - | - | - | - | O | project | by_roles | Reply in one's own Intake request's public conversation (their OWN requests only; a member and an admin only with the `intake` role in that project, and only in a web session) |

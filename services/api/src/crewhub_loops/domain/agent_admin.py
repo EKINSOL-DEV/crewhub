@@ -10,7 +10,7 @@ from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.store import add_principal, rename_principal
 from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit, delegations, request_ends, restriction
+from crewhub_loops.domain import audit, delegations, lead_triage, request_ends, restriction
 from crewhub_loops.domain.agent_access import require_owner
 from crewhub_loops.domain.agent_validation import (
     validate_lane_name,
@@ -262,6 +262,7 @@ def patch_agent(
             set_disabled_in_tx(tx, name, bool(changes["disabled"]))
             if bool(row["disabled"]) != changes["disabled"]:
                 kept = request_ends.agent_switched(tx, name, on=not changes["disabled"])
+            lead_triage.follow_agent(tx, name, actor_id=actor_id)
         if "herdr_session" in changes:
             if tx.query_one("SELECT 1 FROM agent_lanes WHERE agent_id = ?", (name,)):
                 _move_lane(tx, name, changes["herdr_session"])

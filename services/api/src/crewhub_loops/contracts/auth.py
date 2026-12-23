@@ -156,6 +156,9 @@ class RestrictionPreviewProject(Response):
     ending: list[AccessRoleRef]
     granting: list[str] = []  # a conversion only
     visible: bool | None = None  # a conversion only: an ordinary person reads every project
+    # a conversion only, null while unseeded. false: nobody has a role here yet, so with the roles
+    # in force the person can do nothing in it
+    first_version: bool | None = None
 
 
 class RestrictionPreviewResponse(Response):
@@ -174,6 +177,119 @@ class RestrictionResultResponse(Response):
     seq: int
     operation_id: str
     revisions: dict[str, int]  # project slug -> the revision written there
+
+
+class RoleChangePreviewRequest(Request):
+    """Give an account a project role by hand, or take one away."""
+
+    change: Literal["give", "take"]
+    role: Annotated[str, Field(min_length=1, max_length=40)]
+
+
+class RoleChangeRequest(RoleChangePreviewRequest):
+    hash: PreviewHash
+
+
+class HeldRole(Response):
+    role: str
+    source: str
+    by_hand: bool  # a person decided it; otherwise it follows from what the account is
+    counts: bool  # false: stored, but it gives nothing now
+    can_be_taken: bool
+    why_not: str | None
+
+
+class RoleKind(Response):
+    id: str
+    summary: str
+    may_hold: list[Literal["person", "admin", "requester", "agent"]]  # empty: never by hand
+
+
+class RoleNotGiven(Response):
+    role: str
+    reason: Literal["never_by_hand", "wrong_kind", "account_off", "not_a_member", "has_it"]
+    text: str
+
+
+class RoleAccount(Response):
+    id: str
+    display_name: str
+    kind: Literal["person", "admin", "requester", "agent"] | None  # null: it can hold no role now
+    restricted: bool
+    disabled: bool
+    yourself: bool
+    owner: bool
+    roles: list[HeldRole]
+    may_be_given: list[str]
+    not_given: list[RoleNotGiven]
+
+
+class RoleHistoryChange(Response):
+    principal_id: str
+    display_name: str
+    role: str
+    source: str
+    change: Literal["began", "ended"]
+
+
+class RoleHistoryEntry(Response):
+    revision: int
+    kind: str
+    saved_by: str
+    saved_by_name: str
+    saved_at: str
+    note: str
+    changes: list[RoleHistoryChange]
+
+
+class ProjectRolesResponse(Response):
+    """Every account with its roles in one project, and the newest changes (at most 50)."""
+
+    project_id: str
+    slug: str
+    state: Literal["unseeded", "seeded", "active"]
+    in_force: bool  # false: the roles allow and refuse nothing yet
+    first_version: bool  # false: no role can be given in this project yet
+    closed: str | None  # why nobody can be given a role here now
+    lead_triage_missing: str | None  # Intake is on and the lead lacks its role: what to do
+    roles: list[RoleKind]
+    accounts: list[RoleAccount]
+    history: list[RoleHistoryEntry]
+
+
+class RoleActionChange(Response):
+    id: str
+    summary: str
+    now: Literal["deny", "conditional", "allow"]
+    after: Literal["deny", "conditional", "allow"]
+
+
+class RoleChangePreviewResponse(Response):
+    change: Literal["give", "take"]
+    role: str
+    project_id: str
+    slug: str
+    principal_id: str
+    display_name: str
+    yourself: bool
+    disabled: bool
+    state: Literal["unseeded", "seeded", "active"]
+    in_force: bool  # false: the roles allow and refuse nothing yet
+    roles: list[HeldRole]
+    stays: bool  # taken away here, the account still has it: it also follows from what it is
+    actions: list[RoleActionChange] | None  # null: unavailable, only when taking away
+    loses: list[str]
+    gains: list[str]
+    hash: str
+
+
+class RoleChangeResponse(Response):
+    principal_id: str
+    role: str
+    change: Literal["give", "take"]
+    operation_id: str
+    revision: int
+    in_force: bool
 
 
 class AgentKeyOut(Response):

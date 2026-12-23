@@ -313,6 +313,11 @@ STANDING_CALLERS = {
         "auth/agents.py.AgentKeys.update_agent",
         "domain/agent_admin.py.patch_agent",
     ],
+    # and these bring the lead's triage role in line after it
+    "follow_agent": [
+        "auth/agents.py.AgentKeys.update_agent",
+        "domain/agent_admin.py.patch_agent",
+    ],
 }
 
 
@@ -340,3 +345,5 @@ def test_only_these_roads_change_who_has_a_standing_role() -> None:
         if any(name in text for name in found):
             look(ast.parse(text), file.relative_to(package).as_posix())
     assert {name: sorted(places) for name, places in found.items()} == STANDING_CALLERS
+    # who switches an agent on or off also decides about the triage role of a lead
+    assert set(found["set_disabled_in_tx"]) <= set(found["follow_agent"])

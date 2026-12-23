@@ -163,6 +163,9 @@ export const featureStateKeys = {
   all: ["feature-states"] as const,
   project: (slug: string) => ["feature-states", slug] as const,
 };
+export const projectRoleKeys = {
+  project: (slug: string) => ["project-roles", slug] as const,
+};
 export const healthKeys = {
   watchdog: ["watchdog"] as const,
   laneWakes: ["health", "lane-wakes"] as const,

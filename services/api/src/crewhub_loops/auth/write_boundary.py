@@ -3,8 +3,9 @@
 The rule (the coordinator, 10/10): an agent key writes in a project when it is a member
 (`agent_projects`) or the project's lead (`projects.lead_id`); the operator FLAG passes in every
 project (never a name); on ONE ticket the assignee may do every write there, and an agent that waits
-on the ticket or was mentioned on it may comment there while the ticket is open. This module is the
-ONE place that rule lives. A hit is recorded (in the record's own small file,
+on the ticket or was mentioned on it may comment there while the ticket is open. None of these
+counts when the agent did it ITSELF: assigned the ticket to itself, put the wait on itself, or wrote
+its own name. This is the ONE place that rule lives. A hit is recorded (in its own small file,
 `write_boundary_record.py`, capped) in the modes `log` and `on`, and in no other. `log` (the
 default) goes on with the request; `on` (slice 2, the owner's setting `agent_write_boundary`)
 REFUSES it with the very 404 the road gives for a missing ticket, comment, milestone, release or
@@ -161,16 +162,68 @@ MENTION_JSON_MAX = 60_000  # a larger comment document is read by itself, within
 MENTION_LARGE_JSON_TOTAL = 1_200_000  # shared by all larger documents, newest first in each group
 MENTION_COMMENTS_WINDOW = 200  # the newest comments that are searched at all
 MENTION_COMMENTS_MAX = 20  # of those, at most this many matching ones are read
+MENTION_BODY_REVISIONS = 10  # earlier descriptions read to find who wrote the name into it
 # worst case per outsider COMMENT write, in CHARACTERS (not bytes: a character is up to 4 bytes):
-# the ticket body (<= 20k text + 60k json, already in the row) + 20 x (20k text + 60k json) + the
-# larger documents (1.2 million) = about 2.8 million characters read into Python, and at most
-# 200 x 20k = 4 million characters scanned INSIDE SQLite by `substr`/`instr`; no count
+# the ticket body (<= 20k text + 60k json, already in the row) + 10 earlier ones and 20 comments,
+# each (20k text + 60k json) + the larger documents (1.2 million) = about 3.6 million characters
+# read into Python, and at most 200 x 20k = 4 million characters scanned INSIDE SQLite by
+# `substr`/`instr`; no count
+
+
+def _body_names(agent_id: str, text: str, raw: str | None) -> bool:
+    """Does this description mention the agent?"""
+    from crewhub_loops.domain.routing import extract_mention_handles
+
+    if "@" + agent_id not in text:
+        return False
+    try:
+        envelope = json.loads(raw) if raw is not None else None
+    except ValueError:
+        envelope = None
+    doc = envelope.get("doc") if isinstance(envelope, dict) else None
+    return agent_id in extract_mention_handles(text, doc)
+
+
+def _body_named_by(reader: Any, agent_id: str, ticket: sqlite3.Row) -> str | None:
+    """Who wrote the mention of `agent_id` that stands in the description now: the author of the
+    first text of the unbroken run that holds it, so a later edit by somebody else does not make
+    it theirs. None: nobody that counts. That is a release ticket, whose description copies the
+    titles of other tickets, or a run longer than `MENTION_BODY_REVISIONS` earlier texts."""
+    if reader.query_one("SELECT 1 FROM releases WHERE ticket_id = ?", (ticket["id"],)):
+        return None
+    if ticket["created_by"] != agent_id and not reader.query_one(
+        "SELECT 1 FROM ticket_body_revisions WHERE ticket_id = ? AND actor_id = ? LIMIT 1",
+        (ticket["id"], agent_id),
+    ):
+        return str(ticket["created_by"])  # somebody else, whoever it was
+    rows = reader.query(
+        "SELECT actor_id, substr(body_text, 1, ?) AS t,"
+        " CASE WHEN length(body_json) <= ? THEN body_json END AS j"
+        " FROM ticket_body_revisions WHERE ticket_id = ? ORDER BY id DESC LIMIT ?",
+        (MENTION_TEXT_MAX, MENTION_JSON_MAX, ticket["id"], MENTION_BODY_REVISIONS + 1),
+    )
+    for row in rows[:MENTION_BODY_REVISIONS]:  # a row: the text BEFORE a change, and who changed it
+        if not _body_names(agent_id, str(row["t"]), row["j"]):
+            return str(row["actor_id"])
+    return None if len(rows) > MENTION_BODY_REVISIONS else str(ticket["created_by"])
+
+
+def _did_it_itself(reader: Any, agent_id: str, ticket: sqlite3.Row, field: str) -> bool:
+    """Who gave this ticket or this wait? The last history row of the field says who; without one
+    it stands since the ticket was made."""
+    row = reader.query_one(
+        "SELECT actor_id FROM ticket_history WHERE ticket_id = ? AND field = ?"
+        " ORDER BY id DESC LIMIT 1",
+        (ticket["id"], field),
+    )
+    return bool((ticket["created_by"] if row is None else row["actor_id"]) == agent_id)
 
 
 def _mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, bool]:
     """(was `agent_id` @mentioned on this ticket, was the search bounded). Evidence is the TEXT
     of the bodies (a mention is plain `@handle` text outside code: there is no mention node and no
-    mention table), never the deliveries a mention made. Only comment roads ask (a mention is a
+    mention table), never the deliveries a mention made. The agent's OWN text is never evidence: it
+    would let itself in. Only comment roads ask (a mention is a
     comment-only standing). A system-authored comment or a grill SUMMARY (`grill_summaries`, by
     comment id and ticket) is never evidence, even after an edit. These comments still count
     in the window and cap. A copied label or quote cannot grant standing either. Bounded: the
@@ -183,14 +236,18 @@ def _mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, bo
 
     needle = "@" + agent_id
     bounded = False
-    candidates: list[tuple[str, Any, bool]] = []
+    candidates: list[tuple[str, Any]] = []
     body = str(ticket["body_text"] or "")
     if len(body) > MENTION_TEXT_MAX:
         bounded = True
-    if needle in body[:MENTION_TEXT_MAX]:
-        raw = ticket["body_json"]
-        use = raw if isinstance(raw, str) and len(raw) <= MENTION_JSON_MAX else None
-        candidates.append((body[:MENTION_TEXT_MAX], use, False))
+    raw_body = ticket["body_json"]
+    use = raw_body if isinstance(raw_body, str) and len(raw_body) <= MENTION_JSON_MAX else None
+    if _body_names(agent_id, body[:MENTION_TEXT_MAX], use):
+        author = _body_named_by(reader, agent_id, ticket)
+        if author is None:
+            bounded = True
+        elif author != agent_id:
+            return True, bounded
     # ONE query. `idx_comments_ticket (ticket_id, created_at)` serves "this ticket, newest first":
     # the scan walks it backwards and stops after `MENTION_COMMENTS_WINDOW + 1` qualifying rows (no
     # count over the ticket). The extra row only says "there were more"; of the window, the rows
@@ -213,7 +270,7 @@ def _mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, bo
         "  FROM (SELECT id, author_id, body_text, body_json, created_at FROM comments"
         "        WHERE ticket_id = ? AND deleted_at IS NULL AND kind = 'normal'"
         "        ORDER BY created_at DESC LIMIT ?)) o"
-        " WHERE n > ? OR instr(substr(body_text, 1, ?), ?) > 0 LIMIT ?",
+        " WHERE n > ? OR (author_id <> ? AND instr(substr(body_text, 1, ?), ?) > 0) LIMIT ?",
         (
             MENTION_COMMENTS_WINDOW,
             MENTION_TEXT_MAX,
@@ -224,6 +281,7 @@ def _mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, bo
             ticket["id"],
             MENTION_COMMENTS_WINDOW + 1,
             MENTION_COMMENTS_WINDOW,
+            agent_id,  # its own comments: no evidence, and they use up no place
             MENTION_TEXT_MAX,
             needle,
             MENTION_COMMENTS_MAX + 2,
@@ -243,7 +301,7 @@ def _mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, bo
             continue  # generated comments still count towards both limits
         text = str(row["t"])
         if row["j"] is not None:
-            candidates.append((text, row["j"], True))
+            candidates.append((text, row["j"]))
         elif clipped or complete_name.search(text) or agent_id in extract_mention_handles(text):
             # A clipped preview may show only a longer name. Keep the
             # parser's own matches too, including a trailing hyphen.
@@ -260,19 +318,13 @@ def _mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, bo
             break
         large = reader.query_one("SELECT body_json FROM comments WHERE id = ?", (row["id"],))
         if large is not None:
-            candidates.append((str(row["t"]), large["body_json"], True))
-    for text, raw, comment in candidates:
+            candidates.append((str(row["t"]), large["body_json"]))
+    for text, raw in candidates:
         try:
             envelope = json.loads(raw) if isinstance(raw, str) else None
         except ValueError:
             envelope = None
-        doc = envelope.get("doc") if isinstance(envelope, dict) else None
-        handles = (
-            comment_mention_handles(text, envelope)
-            if comment
-            else extract_mention_handles(text, doc)
-        )
-        if agent_id in handles:
+        if agent_id in comment_mention_handles(text, envelope):
             return True, bounded
     return False, bounded
 
@@ -297,12 +349,18 @@ def judge(
     if principal.is_operator:  # the FLAG, never a name
         return Verdict(True, "operator")
     if ticket is not None:
-        if ticket["assignee_id"] == principal.id:
+        if ticket["assignee_id"] == principal.id and not _did_it_itself(
+            reader, principal.id, ticket, "assignee"
+        ):
             return Verdict(True, "assignee")
         open_ticket = ticket["status"] != "done" and ticket["archived_at"] is None
         narrow = None
         note = None
-        if open_ticket and ticket["waiting_on_id"] == principal.id:
+        if (
+            open_ticket
+            and ticket["waiting_on_id"] == principal.id
+            and not _did_it_itself(reader, principal.id, ticket, "waiting_on")
+        ):
             narrow = "waiting_on"
         elif open_ticket and comment_only:  # a mention is comment-only: no other road reads bodies
             found, bounded = _mentions(reader, principal.id, ticket)

@@ -27,6 +27,25 @@ SEED_AUDIT = "project-access.seed"
 _ORDINARY = frozenset(r.id for r in ORDINARY_ROLES)
 
 
+def _require_intake_off(tx: Tx) -> None:
+    """The lead's triage role follows Intake from the first version on. A project with Intake on
+    would start without it, so Intake goes off first. An archived project gets the role when it is
+    restored."""
+    from crewhub_loops.domain import lead_triage  # it leads back here through the projects
+
+    on = [
+        str(p["slug"])
+        for p in tx.query("SELECT id, slug FROM projects WHERE archived_at IS NULL ORDER BY slug")
+        if lead_triage.intake_is_on(tx, str(p["id"]))
+    ]
+    if on:
+        raise ApiError(
+            "conflict",
+            f"Switch Intake off first in: {', '.join(on)}",
+            {"reason": "intake_on", "projects": on},
+        )
+
+
 def _confirmed_mapping(
     tx: Tx, caller: Principal, owner: str, expected_version: str
 ) -> project_access_standing.Report:
@@ -40,6 +59,7 @@ def _confirmed_mapping(
         )
         if switch is not None and json.loads(str(switch["value"])) is not False:
             raise ApiError("conflict", "Role enforcement must be off before initialization")
+        _require_intake_off(tx)
         report = snapshot.report(retain_agent_work=False)
     except ValueError:
         raise ApiError("conflict", "This access comparison is unavailable") from None

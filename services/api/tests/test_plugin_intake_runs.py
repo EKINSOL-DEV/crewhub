@@ -28,7 +28,6 @@ def setup(
 ) -> tuple[IntakeHost, AccessRequest]:
     host, proposal = mount(app, check)
     with write_tx(app.db) as tx:
-        tx.execute("INSERT INTO project_roles VALUES ('pr_1','leader','lead_triage','auto',1,NULL)")
         Intake(tx, REQUESTER, PROJECT, host).submit("r1", "Spelling", "Fix a heading")
     return host, proposal
 
@@ -168,10 +167,10 @@ def test_a_stale_approval_cannot_complete_even_if_the_switch_looks_on(
             conn.execute(
                 "INSERT INTO project_access_revisions"
                 " (project_id,revision,operation_id,plan_kind,saved_by,saved_at)"
-                " VALUES ('pr_1',2,'role','save','ada','t')"
+                " VALUES ('pr_1',3,'role','save','ada','t')"
             )
             conn.execute(
-                "UPDATE project_roles SET to_rev=2 WHERE principal_id='leader'"
+                "UPDATE project_roles SET to_rev=3 WHERE principal_id='leader'"
                 " AND role='lead_triage'"
             )
     else:

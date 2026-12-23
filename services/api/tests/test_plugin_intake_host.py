@@ -159,7 +159,6 @@ def test_bound_lead_and_human_share_one_status_scoped_policy(app: AppState) -> N
     run = Run(Scope(PROJECT, "r1", 1, 0, 0), LEAD.id)
     host = replace(host, resolve_run=lambda *_: run)
     with write_tx(app.db) as tx:
-        tx.execute("INSERT INTO project_roles VALUES ('pr_1','leader','lead_triage','auto',1,NULL)")
         assert Intake(tx, REQUESTER, PROJECT, host).submit("r1", "Spelling", "Fix a heading") == 1
     with write_tx(app.db) as tx:
         assert host.current_run(tx, PROJECT, "r2") is None

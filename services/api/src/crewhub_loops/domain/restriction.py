@@ -50,7 +50,7 @@ from crewhub_loops.timeutil import now_iso
 
 log = logging.getLogger(__name__)
 
-Kind = Literal["marking", "conversion", "compat"]
+Kind = Literal["marking", "conversion", "compat", "save", "lead_triage"]
 INTAKE_ROLE = "intake"
 # The roles a conversion may give a person, written out: a new role is never in here by itself.
 CONVERSION_ROLES: tuple[str, ...] = (
@@ -225,9 +225,12 @@ def preview_conversion(
     state = project_access.access_state(reader)
     projects = _projects(reader)
     # A conversion makes every project visible, even those without a grant. Only the seed
-    # or the project's creation can supply its first revision (migration 115).
+    # or the project's creation can supply its first revision (migration 115). An older version
+    # makes a project without one: nobody holds a role there, and the conversion writes none.
+    # A project with half a history is refused, as one with a wrong first revision is.
+    empty = {str(p["id"]) for p in projects if p["initial_kind"] is None and not p["revision"]}
     if state != "unseeded" and any(
-        p["initial_kind"] not in ("seed", "new_project") for p in projects
+        p["initial_kind"] not in ("seed", "new_project") and p["id"] not in empty for p in projects
     ):
         raise ApiError("conflict", "A project lacks an initial access revision", {"state": state})
     by_slug = {str(p["slug"]): p for p in projects}
@@ -248,6 +251,9 @@ def preview_conversion(
             "Project access is not seeded yet: a conversion writes no roles",
             {"state": state},
         )
+    for p in projects:
+        if p["id"] in chosen and p["id"] in empty:
+            raise project_access.no_first_version(str(p["slug"]))
     live = _live_rows(reader, principal_id)
     # A restriction blocks new ordinary roles. A surviving older grant must never silently
     # become effective when the restriction ends, even on a conversion with no chosen roles.
@@ -270,6 +276,7 @@ def preview_conversion(
                 ],
                 "granting": sorted(chosen.get(p["id"], ())),
                 "visible": True,
+                "firstVersion": None if state == "unseeded" else p["id"] not in empty,
             }
             for p in projects
         ],
@@ -288,10 +295,12 @@ def _revise(
     granting: Sequence[str],
     given_as: str = "conversion",
     note: str = "",
+    must_tell: bool = True,
 ) -> int:
     """One new revision of the project: the rows in `ending` end in it, `granting` are born in it.
     Called only for a project with rows to end or give, which exist only once seeded; the check is
-    the second lock (the database refuses a revision before the seed too)."""
+    the second lock (the database refuses a revision before the seed too). `must_tell=False`: a
+    fault in the event never stops it (taking a role away); the revision says who and when."""
     project_access.require_seeded(tx)
     row = tx.query_one(
         "SELECT max(revision) AS latest FROM project_access_revisions WHERE project_id = ?",
@@ -319,19 +328,25 @@ def _revise(
         )
     # Not `delegations.emit`: for a confirmed request that also writes the request's audit row when
     # there is none yet, and the change these roles follow writes its own, with what it changed.
-    grant = delegations.attribution(tx, actor_id)
-    tx.emit(
-        "project-access.revised",
-        actor_id=actor_id,
-        project_id=project_id,
-        payload={
-            "projectId": project_id,
-            "revision": revision,
-            "planKind": kind,
-            "operationId": operation_id,
-            **({"onBehalfOf": grant.user_id, "delegationId": grant.id} if grant else {}),
-        },
-    )
+    try:
+        with tx.savepoint():
+            grant = delegations.attribution(tx, actor_id)
+            tx.emit(
+                "project-access.revised",
+                actor_id=actor_id,
+                project_id=project_id,
+                payload={
+                    "projectId": project_id,
+                    "revision": revision,
+                    "planKind": kind,
+                    "operationId": operation_id,
+                    **({"onBehalfOf": grant.user_id, "delegationId": grant.id} if grant else {}),
+                },
+            )
+    except Exception:
+        if must_tell or not tx.conn.in_transaction:
+            raise
+        log.exception("Revision %s of project %s could not be announced", revision, project_id)
     return revision
 
 

@@ -32,7 +32,7 @@ import SettingsIndexPage from "./pages/SettingsIndex";
 import { AGENTS_SIDE, NOTIFICATIONS_SIDE, PROFILE_SIDE, PROJECTS_SIDE } from "./components/settings/sideMenus";
 import { SettingsAlertsPage, SettingsDndPage, SettingsNotificationsPage, SettingsTroubleshootingPage } from "./pages/SettingsNotifications";
 import { SettingsAppearancePage, SettingsPasswordPage, SettingsProfilePage } from "./pages/SettingsProfile";
-import SettingsProjectPage, { ProjectDangerPage, ProjectFeaturesPage, ProjectGeneralPage, ProjectHistoryPage, ProjectLabelsPage, ProjectLeadPage, ProjectReposPage, ProjectRulesPage } from "./pages/SettingsProject";
+import SettingsProjectPage, { ProjectDangerPage, ProjectFeaturesPage, ProjectGeneralPage, ProjectHistoryPage, ProjectLabelsPage, ProjectLeadPage, ProjectReposPage, ProjectRolesPage, ProjectRulesPage } from "./pages/SettingsProject";
 import SettingsSetupPage from "./pages/SettingsSetup";
 import SettingsJobsPage from "./pages/SettingsJobs";
 import SettingsComputersPage from "./pages/SettingsComputers";
@@ -148,6 +148,7 @@ export const routes: RouteObject[] = [
                   { index: true, element: <ProjectGeneralPage /> },
                   { path: "lead", element: <ProjectLeadPage /> },
                   { path: "repos", element: <ProjectReposPage /> },
+                  { path: "roles", element: <ProjectRolesPage /> },
                   { path: "features", element: <ProjectFeaturesPage /> },
                   { path: "rules", element: <ProjectRulesPage /> },
                   { path: "labels", element: <ProjectLabelsPage /> },

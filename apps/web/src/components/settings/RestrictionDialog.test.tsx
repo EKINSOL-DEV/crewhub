@@ -11,7 +11,7 @@ const marking: RestrictionPreviewResponse = {
 };
 const conversion: RestrictionPreviewResponse = {
   ...marking, kind: "conversion",
-  projects: [{ projectId: "pr_1", slug: "alpha", name: "Alpha", revision: 0, ending: [], granting: [], visible: true }],
+  projects: [{ projectId: "pr_1", slug: "alpha", name: "Alpha", revision: 0, ending: [], granting: [], visible: true, firstVersion: null }],
 };
 
 // A response from an earlier server may omit the account state.
@@ -67,6 +67,19 @@ it("shows the refreshed person and account state after a stale conversion and co
   expect(convert.mock.calls[1]![0]).toEqual({ id: user.id, hash: updated.hash });
   expect(toast).toHaveBeenCalledWith("Pat Lee is an ordinary person again");
   expect(close).toHaveBeenCalledTimes(1);
+});
+
+it("names the projects without a first version of their roles before a conversion, and only those", () => {
+  const project = conversion.projects[0]!;
+  respond({ ...conversion, state: "seeded", projects: [{ ...project, firstVersion: true }, { ...project, projectId: "pr_2", name: "Beta", firstVersion: false }] });
+  render(<RestrictionDialog user={{ ...user, restricted: true }} kind="conversion" onClose={vi.fn()} />);
+  expect(screen.getByTestId("restriction-no-first-version")).toHaveTextContent(/they can do nothing there while the roles are on: Beta$/);
+});
+
+it("says nothing about missing roles before the roles are filled in for the first time", () => {
+  respond(conversion);
+  render(<RestrictionDialog user={{ ...user, restricted: true }} kind="conversion" onClose={vi.fn()} />);
+  expect(screen.queryByTestId("restriction-no-first-version")).toBeNull();
 });
 
 it.each([true, false])("describes marking from the preview even when the cached disabled flag disagrees (%s)", (disabled) => {

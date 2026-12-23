@@ -596,6 +596,7 @@ def apply_project_update(
     if "lead_id" in sets:
         restriction.roles_given(tx, str(sets["lead_id"]), pid, actor_id=who)
         restriction.roles_taken(tx, str(old["lead_id"]), pid, actor_id=who)
+        _follow_lead_triage(tx, pid, who, "lead")
     report_lines = 0
     if "lead_id" in sets:  # CL-502: the old lead's lines of a person's comments on reports move
         from crewhub_loops.domain.membership_handoff import hand_lead_report_comments
@@ -752,6 +753,12 @@ def _end_waiting(tx: Tx, project_id: str, actor_id: str) -> None:
     deliveries.give_up(tx, rows, deliveries.PROJECT_ARCHIVED, actor_id, now)
 
 
+def _follow_lead_triage(tx: Tx, project_id: str, actor_id: str, why: Any) -> None:
+    from crewhub_loops.domain import lead_triage  # it reaches this module again
+
+    lead_triage.follow(tx, project_id, actor_id=actor_id, trigger=why)
+
+
 def archive_in_tx(tx: Tx, row: sqlite3.Row, actor_id: str, *, emit: bool = True) -> None:
     """Make the project read-only (after `check_archivable`). `emit=False`: a rolled-back trial."""
     now = now_iso()
@@ -762,6 +769,7 @@ def archive_in_tx(tx: Tx, row: sqlite3.Row, actor_id: str, *, emit: bool = True)
     )
     if emit:
         request_ends.project_switched(tx, str(row["id"]), on=False)
+        _follow_lead_triage(tx, str(row["id"]), actor_id, "archive")
         _end_waiting(tx, str(row["id"]), actor_id)
         delegations.emit(
             tx,
@@ -836,6 +844,7 @@ def restore_project(
             (now_iso(), row["id"]),
         )
         request_ends.project_switched(tx, str(row["id"]), on=True)
+        _follow_lead_triage(tx, str(row["id"]), actor_id, "archive")
         delegations.emit(
             tx,
             "project.restored",

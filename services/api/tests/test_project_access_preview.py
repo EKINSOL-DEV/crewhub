@@ -92,7 +92,7 @@ def test_default_mapping_keeps_each_projects_standing_and_all_transition_variant
     ] == [(e.id, e.rule_key) for e in permission_transitions.EDGE_TABLE]
     assert rows(person)["ready"].actions == ("ticket.mark_ready",)
     assert rows(person)["intake:admit_planned"].new
-    assert rows(person)["project.manage_access"].planned
+    assert rows(person)["project.manage_access"].proposed == "deny"
     # The general reopen ceiling is conditional, but a rejected ticket always needs a person.
     assert rows(member)["ticket.reopen"].current == "conditional"
     assert rows(member)["move:done>review:rejected:omitted:same"].current == "deny"

@@ -867,6 +867,8 @@ export interface RestrictionPreviewProject {
   granting: string[]
   /** a conversion only: an ordinary person reads every project */
   visible: boolean | null
+  /** a conversion only, null while unseeded. false: nobody has a role here yet, so with the roles in force the person can do nothing in it */
+  firstVersion: boolean | null
 }
 
 export interface RestrictionPreviewResponse {
@@ -887,6 +889,130 @@ export interface RestrictionResultResponse {
   operationId: string
   /** project slug -> the revision written there */
   revisions: Record<string, number>
+}
+
+/** Give an account a project role by hand, or take one away. */
+export interface RoleChangePreviewRequest {
+  change: 'give' | 'take'
+  role: string
+}
+
+export interface RoleChangeRequest {
+  change: 'give' | 'take'
+  role: string
+  hash: string
+}
+
+export interface HeldRole {
+  role: string
+  source: string
+  /** a person decided it; otherwise it follows from what the account is */
+  byHand: boolean
+  /** false: stored, but it gives nothing now */
+  counts: boolean
+  canBeTaken: boolean
+  whyNot: string | null
+}
+
+export interface RoleKind {
+  id: string
+  summary: string
+  /** empty: never by hand */
+  mayHold: ('person' | 'admin' | 'requester' | 'agent')[]
+}
+
+export interface RoleNotGiven {
+  role: string
+  reason: 'never_by_hand' | 'wrong_kind' | 'account_off' | 'not_a_member' | 'has_it'
+  text: string
+}
+
+export interface RoleAccount {
+  id: string
+  displayName: string
+  /** null: it can hold no role now */
+  kind: 'person' | 'admin' | 'requester' | 'agent' | null
+  restricted: boolean
+  disabled: boolean
+  yourself: boolean
+  owner: boolean
+  roles: HeldRole[]
+  mayBeGiven: string[]
+  notGiven: RoleNotGiven[]
+}
+
+export interface RoleHistoryChange {
+  principalId: string
+  displayName: string
+  role: string
+  source: string
+  change: 'began' | 'ended'
+}
+
+export interface RoleHistoryEntry {
+  revision: number
+  kind: string
+  savedBy: string
+  savedByName: string
+  savedAt: string
+  note: string
+  changes: RoleHistoryChange[]
+}
+
+/** Every account with its roles in one project, and the newest changes (at most 50). */
+export interface ProjectRolesResponse {
+  projectId: string
+  slug: string
+  state: 'unseeded' | 'seeded' | 'active'
+  /** false: the roles allow and refuse nothing yet */
+  inForce: boolean
+  /** false: no role can be given in this project yet */
+  firstVersion: boolean
+  /** why nobody can be given a role here now */
+  closed: string | null
+  /** Intake is on and the lead lacks its role: what to do */
+  leadTriageMissing: string | null
+  roles: RoleKind[]
+  accounts: RoleAccount[]
+  history: RoleHistoryEntry[]
+}
+
+export interface RoleActionChange {
+  id: string
+  summary: string
+  now: 'deny' | 'conditional' | 'allow'
+  after: 'deny' | 'conditional' | 'allow'
+}
+
+export interface RoleChangePreviewResponse {
+  change: 'give' | 'take'
+  role: string
+  projectId: string
+  slug: string
+  principalId: string
+  displayName: string
+  yourself: boolean
+  disabled: boolean
+  state: 'unseeded' | 'seeded' | 'active'
+  /** false: the roles allow and refuse nothing yet */
+  inForce: boolean
+  roles: HeldRole[]
+  /** taken away here, the account still has it: it also follows from what it is */
+  stays: boolean
+  /** null: unavailable, only when taking away */
+  actions: RoleActionChange[] | null
+  loses: string[]
+  gains: string[]
+  hash: string
+}
+
+export interface RoleChangeResponse {
+  principalId: string
+  role: string
+  change: 'give' | 'take'
+  operationId: string
+  revision: number
+  inForce: boolean
 }
 
 export interface AgentKeyOut {
