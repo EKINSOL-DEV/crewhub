@@ -445,6 +445,48 @@ GET	/api/instance/brand	limited-key	viewer: 403 forbidden	all
 GET	/api/instance/brand	public	credentials never resolved	all
 PUT	/api/instance/brand	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
 PUT	/api/instance/brand	write-boundary	exempt:agent_administration	all
+GET	/api/intake	guard	api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/acceptances	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/acceptances	write-boundary	person-only	all
+POST	/api/intake/{project_id}/clarifications	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/clarifications	write-boundary	person-only	all
+POST	/api/intake/{project_id}/confirmations	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/confirmations	write-boundary	person-only	all
+POST	/api/intake/{project_id}/corrections	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/corrections	write-boundary	person-only	all
+GET	/api/intake/{project_id}/corrections/{request_id}	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/declines	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/declines	write-boundary	person-only	all
+POST	/api/intake/{project_id}/files	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, api.routers.attachments.uploads_service, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/files	write-boundary	person-only	all
+POST	/api/intake/{project_id}/followups	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/followups	write-boundary	person-only	all
+GET	/api/intake/{project_id}/inbox	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/notes	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/notes	write-boundary	person-only	all
+GET	/api/intake/{project_id}/owner-notices	guard	api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+GET	/api/intake/{project_id}/policies	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/policies	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/policies	write-boundary	person-only	all
+GET	/api/intake/{project_id}/prompts	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/prompts	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/prompts	write-boundary	person-only	all
+POST	/api/intake/{project_id}/prompts/preview	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/prompts/preview	write-boundary	person-only	all
+POST	/api/intake/{project_id}/prompts/restore	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/prompts/restore	write-boundary	person-only	all
+POST	/api/intake/{project_id}/questions	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/questions	write-boundary	person-only	all
+GET	/api/intake/{project_id}/requests	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/requests	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/requests	write-boundary	person-only	all
+GET	/api/intake/{project_id}/requests/{request_id}/files/{attachment_id}	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, api.routers.attachments.uploads_service, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/requests/{request_id}/reply	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/requests/{request_id}/reply	write-boundary	person-only	all
+GET	/api/intake/{project_id}/tickets/{ticket_id}/follow-ups	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+GET	/api/intake/{project_id}/visibility	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+PUT	/api/intake/{project_id}/visibility	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+PUT	/api/intake/{project_id}/visibility	write-boundary	person-only	all
 GET	/api/labels	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
 POST	/api/labels	admin-scope	-	all
 POST	/api/labels	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all

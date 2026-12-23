@@ -42,12 +42,14 @@ function Changes({ title, rows, compare }: { title: string; rows: PermissionChan
 
 function Comparison({ report }: { report: PermissionReport }) {
   const { t } = useT();
-  const { existing, planned, items, retainAgentWork } = report;
-  const [selected, select] = useState(() => Math.max(0, items.findIndex(row => row.changes.length || row.plannedChanges.length)));
+  const { existing, planned, fresh, newActions, items, retainAgentWork } = report;
+  const [selected, select] = useState(() => Math.max(0, items.findIndex(row => row.changes.length || row.plannedChanges.length || row.newChanges.length)));
   const item = items[selected];
   const totals = [
     [t("permissionPreview.actions"), existing.actions],
     [t("permissionPreview.moves"), existing.transitions],
+    [t("permissionPreview.newActions"), fresh.actions],
+    [t("permissionPreview.newMoves"), fresh.transitions],
     [t("permissionPreview.plannedActions"), planned.actions],
     [t("permissionPreview.plannedMoves"), planned.transitions],
   ] as const;
@@ -78,11 +80,12 @@ function Comparison({ report }: { report: PermissionReport }) {
             </table>
           </div>
           <p className="hint">{t("permissionPreview.counts")}</p>
+          {newActions.length > 0 && <p>{t("permissionPreview.newNames", { names: newActions.join(", ") })}</p>}
           {retainAgentWork && <p className="hint">{t("permissionPreview.retention")}</p>}
           <Field control="select" label={t("permissionPreview.pair")} value={selected} onChange={(e) => select(Number(e.currentTarget.value))}>
             {items.map((pair, index) => (
               <option key={index} value={index}>
-                {t("permissionPreview.option", { project: pair.project, principal: pair.principalId ?? t("permissionPreview.noAccount"), count: pair.changes.length + pair.plannedChanges.length })}
+                {t("permissionPreview.option", { project: pair.project, principal: pair.principalId ?? t("permissionPreview.noAccount"), count: pair.changes.length + pair.newChanges.length + pair.plannedChanges.length })}
                 {pair.archived ? t("permissionPreview.archived") : ""}
                 {pair.enabled === false ? t("permissionPreview.disabled") : ""}
               </option>
@@ -90,8 +93,9 @@ function Comparison({ report }: { report: PermissionReport }) {
           </Field>
           {item && <>
             <Changes title={t("permissionPreview.existing")} rows={item.changes} compare={retainAgentWork} />
+            <Changes title={t("permissionPreview.new")} rows={item.newChanges} compare={retainAgentWork} />
             <Changes title={t("permissionPreview.planned")} rows={item.plannedChanges} compare={retainAgentWork} />
-            {!item.changes.length && !item.plannedChanges.length && <p>{t(item.enabled ? "permissionPreview.unchanged" : "permissionPreview.inactive")}</p>}
+            {!item.changes.length && !item.newChanges.length && !item.plannedChanges.length && <p>{t(item.enabled ? "permissionPreview.unchanged" : "permissionPreview.inactive")}</p>}
           </>}
         </>
       )}

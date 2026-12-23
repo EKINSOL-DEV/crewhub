@@ -537,6 +537,14 @@ def apply_project_update(
             tickets = tx.query_one(
                 "SELECT count(*) AS n FROM tickets WHERE project_id = ?", (row["id"],)
             )
+            # A request already holds a public project key before its ticket exists.
+            # The reservation survives an absent package and a declined request.
+            if tx.query_one(
+                "SELECT 1 FROM sqlite_schema WHERE name='p_intake_requests' AND type='table'"
+            ) and tx.query_one(
+                "SELECT 1 FROM p_intake_requests WHERE project_id=? LIMIT 1", (row["id"],)
+            ):
+                raise ApiError("key_in_use", "The key is reserved by an Intake request")
             if tickets is not None and int(tickets["n"]) > 0:
                 raise ApiError(
                     "key_in_use",

@@ -9,11 +9,15 @@ is never touched. A plugin may create, alter and fill only tables and indexes na
 import hashlib
 import re
 import sqlite3
+from contextlib import nullcontext
 from pathlib import Path
 
 from crewhub_loops.db.connection import Database
 from crewhub_loops.db.migrate import discover, statements
+from crewhub_loops.domain import write_journal
+from crewhub_loops.plugins import bundled, intake_guard
 from crewhub_loops.plugins.errors import PluginError
+from crewhub_loops.plugins.sql_guard import deny_private
 
 # Statements a plugin migration may not contain at all.
 _FORBIDDEN = re.compile(
@@ -121,6 +125,12 @@ def apply(db: Database, plugin_id: str, folder: Path) -> int:
         found = discover(folder / "migrations")
     except ValueError as exc:
         raise PluginError(f"plugin {plugin_id}: {exc}") from None
+    intake = plugin_id == intake_guard.ID
+    if intake:
+        root = bundled.trusted_root()
+        if root is None or folder != root / plugin_id or intake_guard.prior_use(db):
+            raise PluginError("Intake requires its reviewed storage package")
+        intake_guard.check_package(folder)
     row = db.query_one(
         "SELECT version, checksum FROM plugin_schema WHERE plugin_id = ?", (plugin_id,)
     )
@@ -134,6 +144,8 @@ def apply(db: Database, plugin_id: str, folder: Path) -> int:
         raise PluginError(
             f"plugin {plugin_id}: an applied migration was changed: a plugin's migrations only grow"
         )
+    if intake and row is not None and (applied != 1 or row["checksum"] != intake_guard.PIN):
+        raise PluginError("Invalid Intake storage version")
     pending = found[applied:]
     if not pending:
         return applied
@@ -143,7 +155,11 @@ def apply(db: Database, plugin_id: str, folder: Path) -> int:
         for _number, path in pending:
             for statement in _statements_of(plugin_id, path):
                 check_statement(plugin_id, statement)
-                conn.execute(statement)
+                # No migration of another plugin may copy private rows into its own tables.
+                with db.authorizing(deny_private) if not intake else nullcontext():
+                    conn.execute(statement)
+        if intake:
+            intake_guard.install(conn)
         created = (
             _objects(conn) - before
         )  # main AND temp: a miss in the checks above is caught here
@@ -153,6 +169,8 @@ def apply(db: Database, plugin_id: str, folder: Path) -> int:
                     f"plugin {plugin_id}: it created {name!r}:"
                     f" every table, index and trigger is named {prefix}..."
                 )
+        if intake:
+            write_journal.attach_plugin_tables(conn)
         conn.execute(
             "INSERT INTO plugin_schema (plugin_id, version, checksum) VALUES (?, ?, ?)"
             " ON CONFLICT (plugin_id) DO UPDATE SET"
@@ -169,6 +187,8 @@ def _objects(conn: sqlite3.Connection) -> set[str]:
 
 def _statements_of(plugin_id: str, path: Path) -> list[str]:
     try:
+        if plugin_id == intake_guard.ID:
+            return statements(intake_guard.checked_sql(path))
         return statements(path.read_text())
     except (ValueError, sqlite3.Error, OSError) as exc:
         raise PluginError(f"plugin {plugin_id}: {path.name}: {exc}") from None

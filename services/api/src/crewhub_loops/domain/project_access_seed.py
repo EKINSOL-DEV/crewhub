@@ -49,12 +49,15 @@ def _confirmed_mapping(
     changed = disabled = archived = 0
     for project in report.projects:
         for person in project.comparison.principals:
-            # Include conditional and author-only losses. Planned Intake actions have no route.
+            # Include conditional and author-only losses. Planned actions have no
+            # route. A new one has no old rule: the comparison names those apart (`newActions`).
             # The comparison shares immutable tuples for identical standings.
             both = (person.actions, person.transitions)
             for rows in both:
                 if id(rows) not in same:
-                    same[id(rows)] = all(row.planned or row.delta == "same" for row in rows)
+                    same[id(rows)] = all(
+                        row.planned or row.new or row.delta == "same" for row in rows
+                    )
             if not all(same[id(rows)] for rows in both):
                 changed += 1
                 disabled += not person.enabled

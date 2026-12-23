@@ -1,0 +1,30 @@
+"""Private, per-session navigation hints. No titles or other request content."""
+
+from typing import Literal
+
+from crewhub_loops.contracts.common import Response
+from crewhub_loops.contracts.intake import Destination
+
+IntakePage = Literal["requests", "inbox", "policies", "prompts", "visibility", "notices"]
+
+
+class IntakeProjectOut(Response):
+    project_id: str
+    slug: str
+    name: str
+    pages: list[IntakePage]
+    # False: switched off here. Triagers and project admins still read the requests, and nobody
+    # can do anything with them
+    active: bool
+    review_targets: list[str]
+    can_submit: bool
+    can_reply: bool
+    can_classify: bool
+    can_decline: bool
+    destinations: list[Destination]
+
+
+class IntakeDirectoryOut(Response):
+    person_id: str
+    restricted: bool
+    projects: list[IntakeProjectOut]

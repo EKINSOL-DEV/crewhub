@@ -4443,6 +4443,8 @@ def status_and_reason(action_id: str, kind: str) -> tuple[str, str]:
     if cat.action(action_id).status == "planned":
         assert not any(action_id in acts for acts in cat.ROADS.values()), action_id  # no road yet
         return "planned_no_route", "planned"
+    if cat.action(action_id).status == "by_roles":
+        return "by_roles", "roles"
     if kind in DOOR_KINDS:
         # CL-853 S3: a restricted person is no credential but a standing; the same door proof
         return "credential_door", "restricted" if kind == "intake_person" else "door"
@@ -4471,7 +4473,28 @@ def written_block() -> str:
     return text.split("# BEGIN GENERATED\n")[1].split("# END GENERATED\n")[0]
 
 
-PERMITTED_STATUSES = frozenset({"planned_no_route", "credential_door", "smoke_only", "unprobed"})
+PERMITTED_STATUSES = frozenset(
+    {"planned_no_route", "credential_door", "by_roles", "smoke_only", "unprobed"}
+)
+# The coordinator's word (CL-856): exactly these, only Intake's. A new one here needs a new word.
+BY_ROLES = frozenset(
+    {
+        "intake.submit",
+        "intake.reply",
+        "intake.note",
+        "intake.reclassify",
+        "intake.sensitive_review",
+        "intake.admit",
+        "intake.decline",
+        "intake.policy_publish",
+        "intake.requester_view",
+    }
+)
+
+
+def test_only_these_actions_are_decided_by_the_project_roles_alone() -> None:
+    assert {a.id for a in cat.actions(status="by_roles")} == BY_ROLES
+    assert {a.status for a in cat.ACTIONS} == {"existing", "planned", "by_roles"}
 
 
 def derived_rows() -> tuple[tuple[str, str, str, str], ...]:
@@ -4570,7 +4593,18 @@ RESTRICTED = Principal(
 # The ONLY requests a restricted person may make, written out here on their own (never read from
 # `restricted_routes()`): a route added to the allowlist by accident changes the code, not this pin.
 RESTRICTED_ALLOWED = frozenset(
-    {("GET", "/api/health"), ("GET", "/api/auth/me"), ("POST", "/api/auth/logout")}
+    {
+        ("GET", "/api/health"),
+        ("GET", "/api/auth/me"),
+        ("POST", "/api/auth/logout"),
+        # Intake (CL-856, the coordinator's word): their own requests only, one answer for the rest
+        ("GET", "/api/intake"),
+        ("POST", "/api/intake/{project_id}/files"),
+        ("GET", "/api/intake/{project_id}/requests/{request_id}/files/{attachment_id}"),
+        ("GET", "/api/intake/{project_id}/requests"),
+        ("POST", "/api/intake/{project_id}/requests"),
+        ("POST", "/api/intake/{project_id}/requests/{request_id}/reply"),
+    }
 )
 
 
@@ -4743,6 +4777,8 @@ def door_leaks(app: Any) -> dict[str, tuple[tuple[str, str, str], ...]]:
                     if not (err.status == 403 and err.code == "forbidden"):
                         leaks[kind].append((method, route.path, f"{who.id}: {err.code}"))
                 else:
+                    if kind == "intake_person" and (method, route.path) in RESTRICTED_ALLOWED:
+                        continue  # pinned above, and judged again by the boundary below
                     leaks[kind].append((method, route.path, who.id))
     # CL-853 S3: the restricted door is also the request boundary, judged over EVERY mounted route
     # (reads, previews, own-state writes like a password change or an upload, the plugins' routes),
@@ -4774,14 +4810,16 @@ def justified(
             action_id not in performed
         )
     if status == "credential_door":
-        # a restricted person holds letters on the PLANNED Intake rows only (they stay
-        # `planned_no_route`): its door is proven over the existing actions
-        existing = [a for a in cat.ACTIONS if kind != "intake_person" or a.status != "planned"]
+        # a restricted person holds letters on the Intake rows only (`planned_no_route` or
+        # `by_roles`): its door is proven over the existing actions
+        existing = [a for a in cat.ACTIONS if kind != "intake_person" or a.status == "existing"]
         return (
             kind in DOOR_PRINCIPALS
             and not leaks[kind]
             and all(a.ceilings[kind] == "-" for a in existing)
         )
+    if status == "by_roles":
+        return action_id in BY_ROLES and action_id in performed
     return status in {"smoke_only", "unprobed"}
 
 
@@ -4812,8 +4850,12 @@ def test_the_door_refuses_every_route_of_every_action_through_current_principal(
     assert any(path.startswith("/api/plugins/") for _, path in walked)
     assert {pair for pair, status in walked.items() if status == 0} == RESTRICTED_ALLOWED
     assert walked == {pair: expected_boundary_status(*pair) for pair in walked}
-    # CL-853 S3: no catalogue road is on the restricted allowlist (it opens no action)
-    assert not {(m, r.path) for m, r, _ in app_roads(app)} & restricted_routes()
+    # CL-853 S3: of the catalogue's roads only a requester's own two are on the restricted allowlist
+    assert {(m, r.path) for m, r, _ in app_roads(app)} & restricted_routes() == {
+        ("POST", "/api/intake/{project_id}/files"),
+        ("POST", "/api/intake/{project_id}/requests"),
+        ("POST", "/api/intake/{project_id}/requests/{request_id}/reply"),
+    }
 
 
 def test_every_plugin_write_route_is_declared_or_exempt(world: World) -> None:
@@ -4961,14 +5003,14 @@ def test_nothing_enforces_while_a_cell_of_an_existing_action_is_unverified(world
     )  # a kind is exempt only with a door probe (DOOR_PRINCIPALS)
     assert set(DOOR_PRINCIPALS) == set(DOOR_KINDS)
     performed, leaks = performed_actions(app), door_leaks(app)
-    exempt_kinds = {  # a restricted person's letters are on the PLANNED Intake rows only (as in `justified`)
+    exempt_kinds = {  # a restricted person's letters are on the Intake rows only (as in `justified`)
         k
         for k in DOOR_KINDS
         if not leaks[k]
         and all(
             a.ceilings[k] == "-"
             for a in cat.ACTIONS
-            if k != "intake_person" or a.status != "planned"
+            if k != "intake_person" or a.status == "existing"
         )
     }
     # candidates on their own (no helper the generator uses): every catalogue cell that no probe row sends
@@ -4976,7 +5018,9 @@ def test_nothing_enforces_while_a_cell_of_an_existing_action_is_unverified(world
     expected = {
         (a, k)
         for a, k in candidates
-        if k not in exempt_kinds and not (a in planned_ids() and a not in performed)
+        if k not in exempt_kinds
+        and a not in BY_ROLES
+        and not (a in planned_ids() and a not in performed)
     }
     assert set(verification.open_cells()) == expected
     assert not (permission_check.ENFORCING and (expected or verification.VARIANTS))

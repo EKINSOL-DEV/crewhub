@@ -4,6 +4,8 @@
 <uploads>/<yyyy>/<mm>/<at_id>     final place (`storage_key`), reached by `os.replace`
 <uploads>/.aside/<day>/<storage_key>  files the database does not know, kept for a while (CL-931).
                                   Inside the uploads folder: only there is moving always a rename
+<uploads>/intake/<yyyy>/<mm>/<at_id>  the files of Intake requests (CL-856), with an `.aside` of
+                                  their own: the same functions with `intake_root(uploads)` as root
 """
 
 import errno
@@ -37,6 +39,11 @@ def tmp_dir(root: Path) -> Path:
 
 def aside_dir(root: Path) -> Path:
     return root / ".aside"
+
+
+def intake_root(root: Path) -> Path:
+    """Apart from `<yyyy>`, so a clean-up that knows only `attachments` never enters it."""
+    return root / "intake"
 
 
 def _ensure_dir(path: Path) -> None:

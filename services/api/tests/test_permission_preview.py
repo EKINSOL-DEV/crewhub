@@ -77,7 +77,11 @@ def test_preview_pages_show_changes_and_remaining_conditions_without_standings(
     (admin,) = page["items"]
     assert admin["principalId"] == "ada" and admin["project"] == "alpha"
     assert admin["changes"] == []
-    assert any(r["id"] == "intake.submit" for r in admin["plannedChanges"])
+    assert any(r["id"] == "intake.submit" for r in admin["newChanges"])
+    assert "intake.submit" in page["newActions"] and "ticket.create" not in page["newActions"]
+    assert {r["id"] for r in admin["newChanges"] if r["kind"] == "action"} <= set(
+        page["newActions"]
+    )
     request.update({"version": page["version"], "offset": page["nextOffset"]})
     second = own.post(URL, json=request, headers=ORIGIN).json()
     (lead,) = second["items"]
@@ -108,6 +112,7 @@ def test_preview_pages_show_changes_and_remaining_conditions_without_standings(
         "enabled",
         "changes",
         "plannedChanges",
+        "newChanges",
     }
     assert "Not for the report" not in last.text and "fake-room" not in last.text
     assert any(

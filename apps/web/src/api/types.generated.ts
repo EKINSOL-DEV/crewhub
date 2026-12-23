@@ -180,6 +180,7 @@ export type ApiErrorCode =
   | 'too_many_attempts'
   | 'upload_busy'
   | 'upload_rate'
+  | 'upload_full'
   | 'progress_rate'
   | 'link_fetch_failed'
   | 'disk_low'
@@ -311,6 +312,8 @@ type Delta = 'gain' | 'loss' | 'same'
 
 type DeployAge = 'same' | 'older'
 
+type Destination = 'backlog' | 'planned'
+
 type ExecutorAvailable = 'yes' | 'no' | 'unknown'
 
 type ExecutorReason = 'unit_missing' | 'no_report' | 'stale_report' | 'not_reported' | 'no_user_manager'
@@ -318,6 +321,12 @@ type ExecutorReason = 'unit_missing' | 'no_report' | 'stale_report' | 'not_repor
 type FeatureType = 'bool' | 'enum' | 'int'
 
 type GateMatch = 'pid' | 'label' | 'none'
+
+type IntakePage = 'requests' | 'inbox' | 'policies' | 'prompts' | 'visibility' | 'notices'
+
+type IntakeRule = 'allow' | 'needs_human' | 'refuse'
+
+type IntakeVisibility = 'ticket' | 'outcome'
 
 type JobName = 'host-watch' | 'postman-watch' | 'team-probe'
 
@@ -2010,6 +2019,219 @@ export interface InstanceBrand {
   markColour: string
 }
 
+interface Waiting {
+  status: 'intake'
+}
+
+interface Declined {
+  status: 'declined'
+}
+
+/** The requester took it back, before anybody decided. */
+interface Withdrawn {
+  status: 'withdrawn'
+}
+
+interface Accepted {
+  status: 'accepted'
+  destination: Destination
+}
+
+/** Only public request facts. Triage notes and evidence have no place in this response. */
+interface IntakeViewV1 {
+  version: 1
+  key: string
+  revision: number
+  title: string
+  outcome: Waiting | Declined | Withdrawn | Accepted
+}
+
+export interface IntakeSubmitRequest {
+  title: string
+  body: string
+  attachmentIds?: string[]
+}
+
+export interface IntakeReplyRequest {
+  revision: number
+  body: string
+  attachmentIds?: string[]
+}
+
+export interface IntakeScopeRequest {
+  projectId: string
+  requestId: string
+  revision: number
+  policyRevision: number
+  promptRevision: number
+}
+
+export interface IntakeMessageRequest {
+  scope: IntakeScopeRequest
+  body: string
+  attachmentIds?: string[]
+}
+
+export interface IntakeClassesRequest {
+  scope: IntakeScopeRequest
+  classes: string[]
+  reason: string
+}
+
+export interface IntakeAcceptRequest {
+  scope: IntakeScopeRequest
+  destination: Destination
+}
+
+export interface IntakeDeclineRequest {
+  scope: IntakeScopeRequest
+  reason: string
+}
+
+export interface IntakeModerateRequest {
+  scope: IntakeScopeRequest
+  replyRevision: number
+}
+
+export interface IntakePolicyRequest {
+  revision: number
+  rules: Record<string, IntakeRule>
+}
+
+export interface IntakeVisibilityRequest {
+  revision: number
+  visibility: IntakeVisibility
+}
+
+export interface IntakeUploadOut {
+  id: string
+  filename: string
+}
+
+export interface IntakeFileOut {
+  id: string
+  filename: string
+  mime: string
+  size: number
+  /** the route of the request, never /api/attachments */
+  url: string
+}
+
+export interface IntakeMessageOut {
+  revision: number
+  author: string
+  body: string
+  files: IntakeFileOut[]
+}
+
+export interface IntakeTicketOut {
+  key: string
+  title: string
+  status: string
+  priority: string
+  labels: string[]
+  assignee: string | null
+  milestone: string | null
+  body: string
+  discussion: IntakeMessageOut[]
+  followups: IntakeMessageOut[]
+}
+
+export interface IntakeRequestOut {
+  requestId: string
+  view: IntakeViewV1
+  body: string
+  files: IntakeFileOut[]
+  messages: IntakeMessageOut[]
+  reason: string | null
+  ticket: IntakeTicketOut | null
+}
+
+export interface IntakeEvidenceOut {
+  name: string
+  quote: string
+}
+
+export interface IntakeTriageOut {
+  request: IntakeRequestOut
+  scope: IntakeScopeRequest
+  requester: string
+  classes: string[]
+  pending: string[] | null
+  notes: IntakeMessageOut[]
+  waitingModeration: number[]
+  leadState: 'waiting' | 'lead_failed' | 'clarify' | 'escalated' | 'asked' | 'review' | 'closed'
+  evidence: IntakeEvidenceOut[]
+}
+
+export interface IntakeReviewOut {
+  scope: IntakeScopeRequest
+  before: string[]
+  after: string[]
+  reason: string
+  author: string
+}
+
+export interface IntakePromptOut {
+  revision: number
+  author: string
+  text: string
+}
+
+export interface IntakePromptsOut {
+  defaultText: string
+  safety: string
+  versions: IntakePromptOut[]
+}
+
+export interface IntakePromptRequest {
+  revision: number
+  text: string
+}
+
+export interface IntakeRestoreRequest {
+  revision: number
+  sourceRevision: number
+}
+
+export interface IntakePreviewRequest {
+  revision: number
+  text: string
+  example: 'copy' | 'database' | 'unclear'
+}
+
+export interface IntakePreviewOut {
+  result: 'classes' | 'ask' | 'escalate' | 'invalid'
+  evidence: IntakeEvidenceOut[]
+}
+
+export interface IntakeOwnerNoticesOut {
+  setting: 'policy' | 'prompt'
+  revisions: number[]
+  before: number | null
+}
+
+export interface IntakeProjectOut {
+  projectId: string
+  slug: string
+  name: string
+  pages: IntakePage[]
+  /** False: switched off here. Triagers and project admins still read the requests, and nobody can do anything with them */
+  active: boolean
+  reviewTargets: string[]
+  canSubmit: boolean
+  canReply: boolean
+  canClassify: boolean
+  canDecline: boolean
+  destinations: Destination[]
+}
+
+export interface IntakeDirectoryOut {
+  personId: string
+  restricted: boolean
+  projects: IntakeProjectOut[]
+}
+
 export interface ObservedJobs {
   state: JobsState
   count?: number | null
@@ -2593,6 +2815,8 @@ export interface PermissionPreviewItem {
   enabled: boolean | null
   changes: PermissionChange[]
   plannedChanges: PermissionChange[]
+  /** Of the actions in `newActions` only, never counted among `changes` */
+  newChanges: PermissionChange[]
 }
 
 export interface PermissionPreviewResponse {
@@ -2607,6 +2831,8 @@ export interface PermissionPreviewResponse {
   total: number
   nextOffset: number | null
   items: PermissionPreviewItem[]
+  /** The project roles decide these from their first day. There is no old rule to compare with, so "nothing changes" says nothing about them */
+  newActions: string[]
 }
 
 /** One declared secret: whether it is there, never what it is (no value, length or digest). */

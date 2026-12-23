@@ -24,7 +24,7 @@ import time
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import MappingProxyType
+from types import MappingProxyType, ModuleType
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Request, params
@@ -49,6 +49,8 @@ from crewhub_loops.plugins import (
     bundled,
     fit,
     hook_load,
+    intake_guard,
+    intake_package,
     lifecycle_setup,
     loader_state,
     migrations,
@@ -318,6 +320,9 @@ class Found(list[tuple[Path, PluginManifest]]):
 
     `misfits`: what reading found of a manifest's SDK and hook API (CL-915).
 
+    `intake_storage`: the folder holds our own Intake, which is storage only: no manifest, no code
+    (CL-855). It is not in this list, so it has no switch, no route and no catalogue entry.
+
     `foreign`: folders with a name of `fit.NOT_OURS_IS_LEFT_OUT` that are not the genuine package.
     They are left out (`leave_out`) and never run. `strange`: the files that do not belong in one
     of these that is ours."""
@@ -325,6 +330,7 @@ class Found(list[tuple[Path, PluginManifest]]):
     genuine: frozenset[str] = frozenset()
     without_migrations: frozenset[str] = frozenset()
     misfits: Mapping[str, fit.Misfit] = MappingProxyType({})
+    intake_storage: bool = False
     foreign: frozenset[str] = frozenset()
     strange: Mapping[str, tuple[str, ...]] = MappingProxyType({})
 
@@ -349,6 +355,9 @@ def discover_plugins(directory: Path, removed: Collection[str] = ()) -> Found:
         for p in directory.iterdir()
         if p.is_dir() and not p.name.startswith((".", "_")) and p.name not in removed
     ):
+        if intake_guard.storage_only(folder):
+            found.intake_storage = True
+            continue
         manifest, misfit = _read_checked(folder)
         if manifest.id in seen:
             raise PluginError(
@@ -389,7 +398,10 @@ def leave_out(found: Found, recorded: Collection[str]) -> tuple[fit.LeftOut, ...
     them; refuse the start when one of ours does not fit. `recorded`: the ids with a
     `plugin_schema` row. The one exemption from the reserved ids is a genuine bundled built-in
     (`plugins/bundled.py`: the closed list of two names, the program's own folder, the reviewed
-    inventory)."""
+    inventory). Our own Intake counts as recorded from its first start on: a plugin of somebody
+    else may not own its tables."""
+    if found.intake_storage:
+        recorded = {*recorded, intake_guard.ID}
     out = fit.left_out(
         [m for _, m in found],
         found.misfits,
@@ -816,7 +828,8 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
         _tell_not_ours(found, directory, state.settings)
         guards: dict[str, params.Depends] = {}  # the loader's own record of each router's guard
         prepared = hook_load.prepare(
-            manifests=[m for _, m in found],
+            # Intake is ours and stands in core: it has a rank like every plugin
+            manifests=[*(m for _, m in found), intake_package.MANIFEST],
             sdk2=found,
             load_module=_load_module,
             make_context=lambda manifest: _sdk2_context(
@@ -830,6 +843,12 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
         )
         registry.enablement_graph = prepared.graph
         registry.builtins = bundled.builtin_states(found.genuine, removed, prepared.unavailable)
+        # never a reason to stop: it says why it is off, and everything else starts
+        state.services["intake_storage"] = intake_guard.startup(
+            state.db,
+            directory,
+            conflicting_package=any(intake_guard.claims(p.id) for p in registry.left_out),
+        )
         for folder, manifest in prepared.ordered:  # only now does an SDK 2 plugin touch the DB
             if manifest.id in found.without_migrations:
                 _keep_tables(registry, manifest, folder)
@@ -837,6 +856,18 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
                 _migrate_sdk2(state, registry, manifest, folder)
         for _, manifest in prepared.ordered:  # and only when every migration went through
             _mount_sdk2(app, registry, manifest, prepared.contexts[manifest.id])
+
+        def load_ours(manifest: PluginManifest, module: ModuleType) -> Sdk2Context:
+            context = _sdk2_context(state, secrets, transport, manifest, guards)
+            hook_load.collect(manifest, module, context, 0)
+            return context
+
+        intake_package.bind(
+            state,
+            registry,
+            load_ours,
+            lambda context: _mount_sdk2(app, registry, intake_package.MANIFEST, context),
+        )
         hook_load.activate(
             prepared, services=state.services, db=state.db, states=state.feature_states
         )

@@ -108,7 +108,7 @@ class Action:
     summary: str
     ceilings: dict[str, str]  # kind -> one letter
     scope: str = PROJECT
-    status: str = "existing"  # existing | planned (a placeholder)
+    status: str = "existing"  # existing | planned (a placeholder) | by_roles
     note: str = ""
 
     def __hash__(self) -> int:
@@ -689,7 +689,7 @@ ACTIONS: tuple[Action, ...] = (
         "intake",
         "Submit an Intake request",
         "YY-------",
-        status="planned",
+        status="by_roles",
         intake_person="Y",
         note="decision 5: agents cannot submit at first; held by the Intake role only (CL-853)",
     ),
@@ -697,7 +697,7 @@ ACTIONS: tuple[Action, ...] = (
         "intake.read_own",
         "intake",
         "Read one's own Intake requests and their public conversation",
-        "---------",
+        "OO-------",
         status="planned",
         intake_person="O",
         note="CL-853 §2.6: the requester's own requests only",
@@ -706,8 +706,8 @@ ACTIONS: tuple[Action, ...] = (
         "intake.reply",
         "intake",
         "Reply in one's own Intake request's public conversation",
-        "---------",
-        status="planned",
+        "O--------",
+        status="by_roles",
         intake_person="O",
         note="CL-853 §2.6: the requester's own requests only",
     ),
@@ -747,6 +747,22 @@ ACTIONS: tuple[Action, ...] = (
         "to the requester and bounded",
     ),
     _a(
+        "intake.note",
+        "intake",
+        "Ask the requester, keep an internal note or show a follow-up, as a triager",
+        "CC-------",
+        status="by_roles",
+        note="CL-856: people only; a lead asks with intake.ask, within its run",
+    ),
+    _a(
+        "intake.requester_view",
+        "intake",
+        "Choose what a requester sees of an accepted request",
+        "CC-------",
+        status="by_roles",
+        note="CL-856: the admins of the project, never an agent",
+    ),
+    _a(
         "intake.escalate",
         "intake",
         "Escalate a request to a human",
@@ -759,7 +775,7 @@ ACTIONS: tuple[Action, ...] = (
         "intake",
         "Change a request's class between non-sensitive classes",
         "CC-------",
-        status="planned",
+        status="by_roles",
         note="CL-853 §2.6 (was intake.correct): removing a refused or needs_human class also "
         "needs intake.sensitive_review by a different human",
     ),
@@ -768,7 +784,7 @@ ACTIONS: tuple[Action, ...] = (
         "intake",
         "Review a needs_human class, or confirm removing a sensitive class",
         "CC-------",
-        status="planned",
+        status="by_roles",
         note="CL-853 §2.6: named people only",
     ),
     _a(
@@ -776,7 +792,7 @@ ACTIONS: tuple[Action, ...] = (
         "intake",
         "Admit a request to Backlog or Planned",
         "CC-------",
-        status="planned",
+        status="by_roles",
         note="decisions 2 and 3; CL-853 §2.6: a current assessment, a passing class policy, "
         "sensitive review where required, destination Backlog or Planned",
     ),
@@ -785,7 +801,7 @@ ACTIONS: tuple[Action, ...] = (
         "intake",
         "Decline a request with a requester-safe reason",
         "CC-------",
-        status="planned",
+        status="by_roles",
         note="decision 2; CL-853 §2.6: records the policy, the assessment and a requester-safe "
         "reason",
     ),
@@ -804,7 +820,7 @@ ACTIONS: tuple[Action, ...] = (
         "Publish guardrails and triage prompts",
         "-Y-------",
         scope=INSTALLATION,
-        status="planned",
+        status="by_roles",
         note="decision 8: human admins, with version history and owner notifications",
     ),
 )
@@ -869,6 +885,7 @@ _CREATE = (
 # The shipped Hello entry point has a stricter caller check than its core command.
 HELLO_COMMENT_ROAD = ("POST", "/api/plugins/hello/tickets/{ref}/say-hello")
 
+_I = "/api/intake/{project_id}"
 ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     # tickets
     ("POST", "/api/tickets"): _CREATE,
@@ -981,6 +998,22 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("DELETE", f"{_P}/scheduled-tasks/{{task_id}}"): ("project.automations",),
     ("POST", f"{_P}/scheduled-tasks/proposals/{{proposal_id}}/open"): ("project.automations",),
     ("POST", f"{_P}/scheduled-tasks/proposals/{{proposal_id}}/decline"): ("project.automations",),
+    # Intake: only people, from their session
+    ("POST", f"{_I}/requests"): ("intake.submit",),
+    ("POST", f"{_I}/requests/{{request_id}}/reply"): ("intake.reply",),
+    ("POST", f"{_I}/files"): ("intake.submit", "intake.reply", "intake.note"),
+    ("POST", f"{_I}/questions"): ("intake.note",),
+    ("POST", f"{_I}/notes"): ("intake.note",),
+    ("POST", f"{_I}/followups"): ("intake.note",),
+    ("POST", f"{_I}/clarifications"): ("intake.reclassify",),
+    ("POST", f"{_I}/corrections"): ("intake.reclassify",),
+    ("POST", f"{_I}/confirmations"): ("intake.sensitive_review",),
+    ("POST", f"{_I}/acceptances"): ("intake.admit", "intake.sensitive_review"),
+    ("POST", f"{_I}/declines"): ("intake.decline",),
+    ("POST", f"{_I}/policies"): ("intake.policy_publish",),
+    ("POST", f"{_I}/prompts"): ("intake.policy_publish",),
+    ("POST", f"{_I}/prompts/restore"): ("intake.policy_publish",),
+    ("PUT", f"{_I}/visibility"): ("intake.requester_view",),
     # settings
     ("PUT", "/api/features/global/{key}"): ("settings.global_feature",),
     ("POST", "/api/ticket-templates"): ("settings.templates",),
@@ -1015,6 +1048,7 @@ READ_ONLY: dict[tuple[str, str], str] = {
     ("POST", f"{_M}/handoff/preview"): "read_only_preview",
     ("POST", "/api/project-types/import/preview"): "read_only_preview",
     ("POST", "/api/permissions/preview"): "read_only_preview",
+    ("POST", f"{_I}/prompts/preview"): "read_only_preview",
     ("POST", "/api/users/{user_id}/restriction/preview"): "read_only_preview",
     ("POST", "/api/users/{user_id}/conversion/preview"): "read_only_preview",
 }

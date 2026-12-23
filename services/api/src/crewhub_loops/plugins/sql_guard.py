@@ -7,7 +7,7 @@ SQL is read here. Everything not named below is refused: the rule fails closed.
 
 A plugin statement may
 
-- read (a SELECT, a column, a function);
+- read ordinary tables (private Intake records stay behind the host interface);
 - through `ctx.write()` only: insert into, update and delete from a table named `p_<id>_...`.
 
 Anything else (a write to another table, DDL, ATTACH, PRAGMA, a transaction or savepoint command)
@@ -69,6 +69,16 @@ log = logging.getLogger(__name__)
 _slipped_logged = False  # once per process
 
 
+def deny_private(
+    action: int, arg1: str | None, arg2: str | None, dbname: str | None, source: str | None
+) -> int:
+    """SQLite resolves aliases and views before invoking this rule, including in migrations."""
+    if action in _WRITES or action == sqlite3.SQLITE_READ:
+        if (arg1 or "").lower().startswith("p_intake_"):
+            return _DENY
+    return _OK
+
+
 def _target(action: int, arg1: str | None, arg2: str | None) -> str:
     """What the refusal names: the table of a write, the object of the other actions where SQLite
     gives one, the action's word otherwise."""
@@ -119,6 +129,9 @@ def authorized(db: Database, plugin_id: str, prefix: str, *, may_write: bool) ->
         if threading.get_ident() != owner:
             slipped.append(None)  # (reported once, after the window: never from the callback)
             return _OK  # another thread's statement is none of this plugin's business
+        if deny_private(action, arg1, arg2, dbname, source) == _DENY:
+            refused.append("private plugin data")
+            return _DENY
         if action in _READS:
             return _OK
         if (

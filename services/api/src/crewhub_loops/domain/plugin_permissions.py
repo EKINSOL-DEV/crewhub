@@ -575,15 +575,19 @@ def checked_write(
             raise ApiError("forbidden", f"Plugin {plugin} did not declare this change")
         _check_enabled(app, tx, request)
         yield tx
-        until = plugin_checks.deadline()
-        for name in sorted(rule.guards):
-            try:
-                accepted = _check(item, policy, name, change, until)
-            except (Exception, asyncio.CancelledError) as exc:
-                if isinstance(exc, asyncio.CancelledError) or not item.guard_refused(exc):
-                    raise ApiError(
-                        "conflict", f"Plugin {plugin} could not check this change"
-                    ) from None
-                accepted = False
-            if accepted is not True:
-                raise ApiError("conflict", f"Plugin {plugin} refused this change")
+        run_guards(item, policy, rule, change)
+
+
+def run_guards(item: "Installed", policy: PluginPolicy, rule: Permission, change: Change) -> None:
+    """Host only. No plugin receives a transaction or chooses its own check list."""
+    plugin = change.plugin_id
+    until = plugin_checks.deadline()
+    for name in sorted(rule.guards):
+        try:
+            accepted = _check(item, policy, name, change, until)
+        except (Exception, asyncio.CancelledError) as exc:
+            if isinstance(exc, asyncio.CancelledError) or not item.guard_refused(exc):
+                raise ApiError("conflict", f"Plugin {plugin} could not check this change") from None
+            accepted = False
+        if accepted is not True:
+            raise ApiError("conflict", f"Plugin {plugin} refused this change")

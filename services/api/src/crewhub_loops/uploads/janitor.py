@@ -312,5 +312,9 @@ class Janitor:
             )
 
     def _run(self) -> None:
+        from crewhub_loops.uploads import intake_janitor
+
         while not self._stop.wait(self._interval):
             self._run_once()
+            # Not in the round at the start: the storage of Intake is verified after that
+            intake_janitor.clean(self._db, self._root)

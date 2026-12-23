@@ -2,8 +2,8 @@
 
 Nothing here refuses a write. Per connection, in the TEMP schema only (never `main`: the database
 file and its `schema_version` are untouched), row-level triggers journal every changed row of the
-GOVERNED tables (`auth/write_catalogue.GOVERNED`). A domain function may open a scope round its
-writes:
+governed tables (`auth/write_catalogue.governed_tables`). A domain function may open a scope
+around its writes.
 
     with authorize(tx, ("ticket.move_work",), (Entry("tickets", "update", ticket_id),)):
         ...
@@ -43,7 +43,7 @@ from typing import TYPE_CHECKING, Any
 from weakref import WeakSet
 
 from crewhub_loops.auth import permission_catalogue
-from crewhub_loops.auth.write_catalogue import GOVERNED, Governed
+from crewhub_loops.auth.write_catalogue import GOVERNED, GOVERNED_PLUGINS, Governed
 from crewhub_loops.timeutil import now_iso
 
 if TYPE_CHECKING:
@@ -473,6 +473,25 @@ def _trigger_sql(conn: sqlite3.Connection, table: str, g: Governed) -> list[str]
     ]
 
 
+def attach_plugin_tables(conn: sqlite3.Connection) -> None:
+    """An installation can add plugin tables after the first write opened the journal."""
+    if (
+        conn.execute(
+            "SELECT 1 FROM temp.sqlite_schema WHERE type = 'table' AND name = 'write_journal'"
+        ).fetchone()
+        is None
+    ):
+        return
+    generated = frozenset(
+        sql
+        for table, g in GOVERNED_PLUGINS.items()
+        if not _problems(conn, table, g)
+        for sql in _trigger_sql(conn, table, g)
+    )
+    for sql in sorted(generated):
+        _run(conn, sql, generated=generated)
+
+
 def install(conn: sqlite3.Connection) -> bool:
     """Create the journal on this connection. False (and nothing created) when the declaration does
     not fit the schema or a statement fails."""
@@ -498,6 +517,7 @@ def install(conn: sqlite3.Connection) -> bool:
     try:
         for sql in statements:
             _run(conn, sql, generated=generated)
+        attach_plugin_tables(conn)
     except (sqlite3.Error, ValueError):
         if not conn.in_transaction:
             raise

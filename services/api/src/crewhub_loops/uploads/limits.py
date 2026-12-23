@@ -21,6 +21,12 @@ MAX_FIELDS = 4  # non-file parts
 MAX_FIELD_BYTES = 1024
 MIN_FREE_BYTES = 1 << 30  # below this: 507 disk_low
 RATE_PER_HOUR = 200  # uploads per principal
+# CL-856: the files of Intake requests, mostly from people outside the team
+INTAKE_MAX_FILE_BYTES = 10 * MIB
+INTAKE_MAX_REQUEST_BYTES = 11 * MIB  # its whole multipart body
+INTAKE_RATE_PER_HOUR = 30  # uploads per person, counted apart from the ordinary ones
+INTAKE_FILES_PER_MESSAGE = 10
+INTAKE_BYTES_PER_PERSON = 500 * MIB  # loose and sent together
 UNBOUND_TTL_SECONDS = 24 * 3600  # janitor: unbound drafts older than this are deleted
 STALE_TMP_SECONDS = 3600  # janitor: `.tmp` files older than this are removed
 JANITOR_INTERVAL_SECONDS = 3600
@@ -33,6 +39,11 @@ __all__ = [
     "ASIDE_DAYS",
     "DECODE_RLIMIT_AS",
     "DECODE_TIMEOUT",
+    "INTAKE_BYTES_PER_PERSON",
+    "INTAKE_FILES_PER_MESSAGE",
+    "INTAKE_MAX_FILE_BYTES",
+    "INTAKE_MAX_REQUEST_BYTES",
+    "INTAKE_RATE_PER_HOUR",
     "JANITOR_INTERVAL_SECONDS",
     "MAX_CONCURRENT",
     "HELD_AGAIN_SECONDS",

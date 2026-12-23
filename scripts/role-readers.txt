@@ -5,6 +5,8 @@ api/routers/project_access.py::project_access_read | live_roles | shows the stor
 auth/permission_observer.py::judge | decide_by_roles | compares and counts with the roles of the mapping, allows nothing
 auth/write_catalogue.py::- | project_roles | the name in the list of tables of the write journal
 domain/held_roles.py::_held | live_roles | the shared reader itself
+domain/intake_access.py::Session.require | decide_by_roles | allows a person, with the roles of the shared reader
+domain/intake_lead.py::Lead._checked | decide_by_roles | allows the lead of a run, with the roles of the shared reader
 domain/plugin_permissions.py::_authorize | decide_by_roles | allows, with the roles of the shared reader
 domain/project_access.py::live_roles | project_roles | the one query behind the shared reader
 domain/project_access_preview.py::_decisions | decide_by_roles | the owner's comparison, allows nothing

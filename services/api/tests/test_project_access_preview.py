@@ -91,7 +91,8 @@ def test_default_mapping_keeps_each_projects_standing_and_all_transition_variant
         (r.id, r.rule_key) for r in person.transitions if r.id.startswith(("move:", "create:"))
     ] == [(e.id, e.rule_key) for e in permission_transitions.EDGE_TABLE]
     assert rows(person)["ready"].actions == ("ticket.mark_ready",)
-    assert rows(person)["intake:admit_planned"].planned
+    assert rows(person)["intake:admit_planned"].new
+    assert rows(person)["project.manage_access"].planned
     # The general reopen ceiling is conditional, but a rejected ticket always needs a person.
     assert rows(member)["ticket.reopen"].current == "conditional"
     assert rows(member)["move:done>review:rejected:omitted:same"].current == "deny"
@@ -284,7 +285,7 @@ def test_the_mapping_preserves_existing_work_only_with_its_conditions(right: boo
             assert new == old and after["ticket.create"].delta == "loss"
             continue
         assert not new.retained_actions and rows(old) == after  # nothing is left to retain
-        assert all(r.delta == "same" for r in after.values() if not r.planned)
+        assert all(r.delta == "same" for r in after.values() if not (r.planned or r.new))
         assert after["ticket.reopen"].proposed == "conditional"
         assert after["move:done>review:rejected:omitted:same"].proposed == "deny"
         assert after["project.configure"].proposed == ("conditional" if right else "deny")

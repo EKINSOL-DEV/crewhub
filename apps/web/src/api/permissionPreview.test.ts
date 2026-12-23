@@ -14,16 +14,16 @@ const planned: PermissionChange = {
 };
 const item: PermissionPreviewItem = {
   project: "alpha", archived: false, principalId: "member", enabled: true,
-  changes: [loss, move], plannedChanges: [planned],
+  changes: [loss, move], plannedChanges: [planned], newChanges: [],
 };
 const first: PermissionPreviewResponse = {
   state: "unseeded", basis: "mapping", retainAgentWork: true, verified: false, catalogueCeilingsOnly: true,
   agentWriteBoundary: "on", agentWriteBoundaryRevision: 4, version: "a".repeat(64),
-  total: 2, nextOffset: 1, items: [item],
+  total: 2, nextOffset: 1, items: [item], newActions: ["intake.submit"],
 };
 const last: PermissionPreviewResponse = {
   ...first, nextOffset: null,
-  items: [{ ...item, project: "beta", archived: true, principalId: "paused", enabled: false, changes: [], plannedChanges: [] }],
+  items: [{ ...item, project: "beta", archived: true, principalId: "paused", enabled: false, changes: [], plannedChanges: [], newChanges: [] }],
 };
 
 function pages(...answers: unknown[]) {
@@ -68,7 +68,7 @@ describe("owner permission comparison", () => {
       { ...loss, retained: null, remainingDelta: null },
       { ...loss, id: "ticket.assign", current: "deny", proposed: "allow", delta: "gain", conditional: false, retained: null, remainingDelta: null },
     ];
-    const row = { ...item, changes, plannedChanges: [], standing: "extra" };
+    const row = { ...item, changes, plannedChanges: [], newChanges: [], standing: "extra" };
     pages({ ...first, state: "seeded", basis: "stored", retainAgentWork: false, nextOffset: null,
       items: [row, { ...row, project: "beta" }], extra: "unrelated" });
     const report = await readPermissionPreview(false, new AbortController().signal);
@@ -81,7 +81,7 @@ describe("owner permission comparison", () => {
     const active: PermissionPreviewResponse = {
       ...first, state: "active", basis: "stored", retainAgentWork: false, total: 6, nextOffset: 5,
       items: Array.from({ length: 5 }, (_, i) => ({
-        ...item, principalId: `member-${i}`, changes: [{ ...loss, retained: null, remainingDelta: null }], plannedChanges: [],
+        ...item, principalId: `member-${i}`, changes: [{ ...loss, retained: null, remainingDelta: null }], plannedChanges: [], newChanges: [],
       })),
     };
     const calls = pages(active, { ...active, nextOffset: null, items: last.items });
@@ -101,7 +101,7 @@ describe("owner permission comparison", () => {
       ...loss, proposed: loss.current, delta: "same",
       retained: retainAgentWork ? loss.current : null, remainingDelta: retainAgentWork ? "same" : null,
     };
-    pages({ ...first, retainAgentWork, total: 1, nextOffset: null, items: [{ ...item, changes: [unchanged], plannedChanges: [] }] });
+    pages({ ...first, retainAgentWork, total: 1, nextOffset: null, items: [{ ...item, changes: [unchanged], plannedChanges: [], newChanges: [] }] });
     const progress = vi.fn();
     await expect(readPermissionPreview(retainAgentWork, new AbortController().signal, progress)).rejects.toBeInstanceOf(InconsistentPreviewError);
     expect(progress).not.toHaveBeenCalled();
@@ -109,13 +109,13 @@ describe("owner permission comparison", () => {
 
   it("keeps a row changed only by the retention alternative", async () => {
     const alternative = { ...loss, proposed: loss.current, delta: "same", retained: "allow", remainingDelta: "gain" };
-    pages({ ...first, total: 1, nextOffset: null, items: [{ ...item, changes: [alternative], plannedChanges: [] }] });
+    pages({ ...first, total: 1, nextOffset: null, items: [{ ...item, changes: [alternative], plannedChanges: [], newChanges: [] }] });
     const report = await readPermissionPreview(true, new AbortController().signal);
     expect(report.items[0].changes).toEqual([alternative]);
   });
 
   it("keeps a placeholder for a project with no subjects and allows an empty installation", async () => {
-    const placeholder = { ...item, principalId: null, enabled: null, changes: [], plannedChanges: [] };
+    const placeholder = { ...item, principalId: null, enabled: null, changes: [], plannedChanges: [], newChanges: [] };
     pages({ ...first, total: 1, nextOffset: null, items: [placeholder] }, { ...first, total: 0, nextOffset: null, items: [] });
     expect((await readPermissionPreview(true, new AbortController().signal)).items).toEqual([placeholder]);
     expect((await readPermissionPreview(true, new AbortController().signal)).items).toEqual([]);

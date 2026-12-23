@@ -101,6 +101,8 @@ class _Sink:
                     "payload_too_large",
                     "File over 20 MiB"
                     if self.max_file_bytes == limits.MAX_FILE_BYTES
+                    else "File over 10 MiB"
+                    if self.max_file_bytes == limits.INTAKE_MAX_FILE_BYTES
                     else "The image is over 1 MB",
                 )
             self.digest.update(chunk)

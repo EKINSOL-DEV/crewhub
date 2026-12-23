@@ -115,6 +115,7 @@ TRIAGER = _role(
     "triager",
     "The Intake decisions: ask the requester, reclassify, admit, decline",
     "intake.ask",
+    "intake.note",
     "intake.reclassify",
     "intake.admit",
     "intake.decline",
@@ -181,6 +182,7 @@ PROJECT_ADMIN = _role(
     "project.automations",
     "project.reports_bulk",
     "ticket.override_rules",
+    "intake.requester_view",
 )
 
 ORDINARY_ROLES: tuple[Role, ...] = (

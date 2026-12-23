@@ -100,6 +100,7 @@ STATUS_BY_CODE: dict[str, int] = {
     "too_many_attempts": 429,
     "upload_busy": 429,
     "upload_rate": 429,
+    "upload_full": 413,
     "progress_rate": 429,
     "link_fetch_failed": 502,
     "disk_low": 507,

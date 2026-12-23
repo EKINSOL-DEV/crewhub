@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 
 from crewhub_loops.contracts.plugins import LeftOutReason, PluginManifest
-from crewhub_loops.domain.feature_inventory import refuse_reserved_ids
+from crewhub_loops.domain.feature_inventory import OUR_PLUGIN_IDS, refuse_reserved_ids
 from crewhub_loops.plugins import migrations
 from crewhub_loops.plugins.errors import PluginError
 
@@ -151,6 +151,9 @@ def refuse_recorded_overlap(
             if migrations.prefixes_overlap(a, r):
                 pa, pr = migrations.prefix_of(a), migrations.prefix_of(r)
                 advice = f": {_rename(a)}{_NEW_NAME}"
+                whose = "a plugin that was installed here before and keeps its tables"
+                if r in OUR_PLUGIN_IDS:
+                    whose = "a plugin of crewhub itself"
                 if a in SHIPPED_PLUGINS:  # nobody can rename one of ours
                     advice = (
                         f". crewhub ships {a} itself, so a new name is no way out:"
@@ -159,7 +162,7 @@ def refuse_recorded_overlap(
                     )
                 raise PluginError(
                     f"plugin {a}: its table names ({pa}...) overlap those of {r} ({pr}...),"
-                    f" a plugin that was installed here before and keeps its tables{advice}",
+                    f" {whose}{advice}",
                     reason="prefix_overlap",
                     plugin=a,
                 )

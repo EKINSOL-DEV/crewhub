@@ -21,6 +21,7 @@ import sys
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
+from weakref import WeakKeyDictionary
 
 import crewhub_loops
 from crewhub_loops.api.bus import Bus
@@ -66,6 +67,20 @@ class WriteIdentity:
     __slots__ = ()
 
 
+# The plugin tables the start has verified, per open database. Kept data alone opens no writer.
+_verified_storage: WeakKeyDictionary[Database, frozenset[str]] = WeakKeyDictionary()
+
+
+def verified_storage(db: Database) -> frozenset[str]:
+    return _verified_storage.get(db, frozenset())
+
+
+def mark_storage(db: Database, plugin_id: str, *, verified: bool) -> None:
+    """Only the start says this, after it checked the tables and their protections."""
+    others = verified_storage(db) - {plugin_id}
+    _verified_storage[db] = others | {plugin_id} if verified else others
+
+
 class Tx:
     def __init__(self, conn: sqlite3.Connection) -> None:
         self.conn = conn
@@ -94,6 +109,7 @@ class Tx:
         # footprint of
         # each scope its body opened, by scope id
         self.write_identity = WriteIdentity()
+        self.verified_plugin_storage: frozenset[str] = frozenset()
         self.write_journal_on = False
         self.write_scopes: dict[int, Any] = {}
         # strict test mode only: (first seq, last seq, group key) per statement with journal rows
@@ -572,6 +588,7 @@ def write_tx(
     with db.write(outcome) as conn:
         tx = Tx(conn)
         tx.observer = db.event_observer
+        tx.verified_plugin_storage = verified_storage(db)
         if write_journal.strict_on():
             tx.strict_db = db
             tx.opener = _opener()

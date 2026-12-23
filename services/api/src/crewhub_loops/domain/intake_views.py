@@ -1,0 +1,231 @@
+"""Explicit projections of Intake facts. The service checks ownership before projecting."""
+
+from dataclasses import dataclass
+from typing import Final
+
+from crewhub_loops.contracts.intake import Accepted, Declined, IntakeViewV1, Waiting, Withdrawn
+from crewhub_loops.domain import comments, intake_advice
+from crewhub_loops.domain.common import Reader
+from crewhub_loops.domain.intake_files import File, of_comment, of_message
+from crewhub_loops.domain.intake_history import Scope
+from crewhub_loops.domain.intake_store import ENDINGS, StoredEvent
+
+
+@dataclass(frozen=True)
+class Message:
+    revision: int
+    author: str
+    body: str
+    files: tuple[File, ...] = ()
+
+
+@dataclass(frozen=True)
+class Ticket:
+    key: str
+    title: str
+    status: str
+    priority: str
+    labels: tuple[str, ...]
+    assignee: str | None
+    milestone: str | None
+    body: str
+    discussion: tuple[Message, ...]
+    followups: tuple[Message, ...]
+
+
+@dataclass(frozen=True)
+class Request:
+    request_id: str
+    view: IntakeViewV1
+    body: str
+    files: tuple[File, ...]
+    messages: tuple[Message, ...]
+    reason: str | None
+    ticket: Ticket | None
+
+
+@dataclass(frozen=True)
+class PendingCorrection:
+    scope: Scope
+    before: frozenset[str]
+    after: frozenset[str]
+    reason: str
+    author: str
+
+
+@dataclass(frozen=True)
+class Triage:
+    request: Request
+    scope: Scope
+    requester: str
+    classes: frozenset[str]
+    pending: frozenset[str] | None
+    notes: tuple[Message, ...]
+    waiting_moderation: tuple[int, ...]
+    lead_state: intake_advice.State
+    evidence: tuple[intake_advice.Evidence, ...]
+
+
+def message(reader: Reader, project: str, request: str, event: StoredEvent) -> Message:
+    name = reader.query_one("SELECT display_name FROM principals WHERE id = ?", (event.actor_id,))
+    return Message(
+        event.revision,
+        str(name[0]) if name else "",
+        str(event.payload["body"]),
+        of_message(reader, project, request, event.revision),
+    )
+
+
+def file_ids(*shown: Request | Triage) -> set[str]:
+    """Every file in what a person is shown."""
+    found: set[str] = set()
+    for item in shown:
+        if isinstance(item, Triage):
+            messages = item.notes
+        else:
+            found |= {f.id for f in item.files}
+            ticket = item.ticket
+            messages = item.messages + (ticket.discussion + ticket.followups if ticket else ())
+        found |= {f.id for m in messages for f in m.files}
+    return found
+
+
+def approved(history: tuple[StoredEvent, ...]) -> set[int]:
+    return {
+        source
+        for e in history
+        if e.kind == "ask"
+        and e.payload.get("audience") == "ticket"
+        and type(source := e.payload.get("reply_revision")) is int
+    }
+
+
+# Every ending of the store but `accept`: what it is to whoever looks at the request
+CLOSED: Final[dict[str, type[Declined | Withdrawn]]] = {"decline": Declined, "withdraw": Withdrawn}
+
+
+def decision(history: tuple[StoredEvent, ...]) -> StoredEvent | None:
+    return next((e for e in history if e.kind in ENDINGS), None)
+
+
+def followups(
+    reader: Reader, project: str, request: str, history: tuple[StoredEvent, ...]
+) -> tuple[Message, ...]:
+    terminal = decision(history)
+    if terminal is None or terminal.kind != "accept":
+        return ()
+    visible = approved(history)
+    return tuple(
+        message(reader, project, request, e)
+        for e in history
+        if e.kind == "reply" and e.revision > terminal.revision and e.revision in visible
+    )
+
+
+def _ticket(
+    reader: Reader,
+    project: str,
+    request: str,
+    ticket_id: str,
+    events: tuple[StoredEvent, ...],
+) -> Ticket | None:
+    row = reader.query_one(
+        "SELECT t.key, t.title, t.status, t.priority, t.body_text,"
+        " a.display_name AS assignee, m.title AS milestone FROM tickets t"
+        " LEFT JOIN principals a ON a.id = t.assignee_id"
+        " LEFT JOIN milestones m ON m.id = t.milestone_id"
+        " WHERE t.id=? AND t.project_id=? AND t.parent_id IS NULL",
+        (ticket_id, project),
+    )
+    if row is None:
+        return None
+    hidden = comments.reader_hidden_ids(reader, ticket_id)
+    # A requester sees nothing of a grill: these are questions to the team, also when somebody else
+    # replied to one, and so is that reply
+    hidden |= {
+        str(row["id"])
+        for row in reader.query(
+            "SELECT c.id FROM comments c JOIN ticket_grill g ON g.ticket_id = c.ticket_id"
+            " AND g.question_comment_id IN (c.id, c.parent_id, c.root_id) WHERE c.ticket_id = ?",
+            (ticket_id,),
+        )
+    }
+    discussion = tuple(
+        Message(
+            i, str(c["author"]), str(c["body_text"]), of_comment(reader, project, request, c["id"])
+        )
+        # Numbered after the hidden ones are left out: a gap would tell that there is one
+        for i, c in enumerate(
+            (
+                c
+                for c in reader.query(
+                    "SELECT c.id, p.display_name AS author, c.body_text FROM comments c"
+                    " JOIN principals p ON p.id = c.author_id WHERE c.ticket_id = ?"
+                    " AND c.kind = 'normal' AND c.deleted_at IS NULL AND p.kind IN ('user','agent')"
+                    " ORDER BY c.rowid",
+                    (ticket_id,),
+                )
+                if c["id"] not in hidden
+            ),
+            1,
+        )
+    )
+    return Ticket(
+        row["key"],
+        row["title"],
+        row["status"],
+        row["priority"],
+        tuple(
+            str(r["name"])
+            for r in reader.query(
+                "SELECT l.name FROM ticket_labels tl JOIN labels l ON l.id = tl.label_id"
+                " WHERE tl.ticket_id = ? ORDER BY l.name",
+                (ticket_id,),
+            )
+        ),
+        row["assignee"],
+        row["milestone"],
+        row["body_text"],
+        discussion,
+        followups(reader, project, request, events),
+    )
+
+
+def render(
+    reader: Reader,
+    project: str,
+    request_id: str,
+    events: tuple[StoredEvent, ...],
+    key: str,
+    *,
+    ticket_visible: bool,
+) -> Request:
+    initial = events[0].payload
+    terminal = decision(events)
+    outcome: Waiting | Declined | Withdrawn | Accepted = Waiting()
+    reason = None
+    ticket = None
+    if terminal is not None:
+        if terminal.kind != "accept":
+            outcome = CLOSED[terminal.kind]()
+            said = terminal.payload.get("reason")  # a decline has one
+            reason = None if said is None else str(said)
+        else:
+            destination = terminal.payload["destination"]
+            if destination not in ("backlog", "planned"):
+                raise ValueError("Invalid Intake destination")
+            outcome = Accepted(destination=destination)
+            if ticket_visible:
+                ticket = _ticket(
+                    reader, project, request_id, str(terminal.payload["ticket_id"]), events
+                )
+    view = IntakeViewV1(
+        key=key, revision=events[-1].revision, title=str(initial["title"]), outcome=outcome
+    )
+    public = tuple(
+        message(reader, project, request_id, e)
+        for e in events
+        if e.kind == "reply" or (e.kind == "ask" and e.payload.get("audience") == "requester")
+    )
+    files = of_message(reader, project, request_id, events[0].revision)
+    return Request(request_id, view, str(initial["body"]), files, public, reason, ticket)

@@ -2,7 +2,7 @@
 """CL-853 B2b: every governed write site of the API package is reached by the test run.
 
 A SITE is a product function that executes a statement writing a governed table
-(`auth/write_catalogue.GOVERNED`), read from the source by `scripts/write_scan.py`; a function that
+(`auth/write_catalogue.governed_tables`), read from the source by `scripts/write_scan.py`; a function that
 writes a table whose trigger or foreign-key action writes a governed one counts too (read from the migrated
 schema), when the write is of the kind that sets it off: an INSERT, an UPDATE or a DELETE. The
 strict API test run (`-o write_sites_seen=<file>`, B2a) lists the product functions that issued a
@@ -438,7 +438,7 @@ def main(argv: list[str]) -> int:
     assert BASELINE.name == "write-not-exercised-baseline.txt" and GENERIC.name == "write-generic-executors.txt"
     try:
         conn, _core, _owner = build_schema()
-        governed = frozenset(cat.GOVERNED)
+        governed = frozenset(cat.governed_tables())
         scanner = ws.scan(ROOT / "services" / "api" / "src" / "crewhub_loops")
     except (OSError, SyntaxError, ValueError) as error:
         print(f"write sites: the source cannot be read: {type(error).__name__}")

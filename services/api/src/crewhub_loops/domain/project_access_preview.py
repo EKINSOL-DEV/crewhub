@@ -65,6 +65,8 @@ class Comparison:
     proposed: check.Outcome
     planned: bool
     rule_key: str | None = None
+    # A road with no old rule to compare with: the project roles decide it from its first day
+    new: bool = False
 
     @property
     def delta(self) -> Literal["gain", "loss", "same"]:
@@ -205,6 +207,7 @@ def _edges(rows: dict[str, Comparison], *, human: bool) -> tuple[Comparison, ...
             "deny" if blocked else min((r.proposed for r in required), key=_RANK.__getitem__),
             any(r.planned for r in required),
             rule,
+            any(r.new for r in required),
         )
 
     # board.move_ticket requires a person to enter or reorder Done or undo a rejection.
@@ -267,7 +270,7 @@ def _decisions(inputs: _Inputs) -> _Decisions:
             if (
                 retained_roles != candidate
                 and action.id in _WORK
-                and action.status != "planned"
+                and action.status == "existing"
                 and action.scope == catalogue.PROJECT
                 and action.id not in roles.EXPLICIT_ONLY_ACTIONS
             ):
@@ -278,7 +281,12 @@ def _decisions(inputs: _Inputs) -> _Decisions:
                     retained.append(action.id)
                     proposed = alternative
         rows[action.id] = Comparison(
-            action.id, (action.id,), current, proposed, action.status == "planned"
+            action.id,
+            (action.id,),
+            current,
+            proposed,
+            action.status == "planned",
+            new=action.status == "by_roles",
         )
     return _Decisions(tuple(rows.values()), _edges(rows, human=inputs.human), tuple(retained))
 

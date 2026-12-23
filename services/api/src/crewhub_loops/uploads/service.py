@@ -24,7 +24,7 @@ from crewhub_loops.uploads import limits, store
 from crewhub_loops.uploads.decode_worker import DecodeRefusedError, DecodeWorker
 from crewhub_loops.uploads.intake import Received, receive_upload
 from crewhub_loops.uploads.janitor import Janitor
-from crewhub_loops.uploads.sniff import IMAGE_MIMES, clean_filename, sniff_file
+from crewhub_loops.uploads.sniff import IMAGE_MIMES, INTAKE_MIMES, clean_filename, sniff_file
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +45,7 @@ class AttachmentRow:
     dm_message_id: str | None = None  # CL-179: bound to a chat message
     dm_agent_id: str | None = None  # the agent of that message's thread
     report_id: str | None = None  # CL-498: bound to a report (its body, or one of its comments)
+    intake: bool = False  # CL-856: a file of an Intake request, in its own folder
 
     @property
     def url(self) -> str:
@@ -104,6 +105,7 @@ class UploadService:
         self.root = root
         self.worker = worker or DecodeWorker()
         self.rate = RateLimiter(limits.RATE_PER_HOUR)
+        self.intake_rate = RateLimiter(limits.INTAKE_RATE_PER_HOUR)
         store.ensure_root(root)
         self.janitor = Janitor(db, root) if janitor else None
         if self.janitor is not None:
@@ -120,9 +122,13 @@ class UploadService:
         return stopped and reaped
 
     # -- upload --------------------------------------------------------------------------------
-    def charge_attempt(self, principal: Principal) -> None:
-        """200 upload attempts per hour and principal, counted before the body is read."""
-        if not self.rate.charge(principal.id):
+    def count_attempt(self, principal: Principal, *, intake: bool = False) -> bool:
+        """200 upload attempts per hour and principal; for Intake 30, counted apart."""
+        return (self.intake_rate if intake else self.rate).charge(principal.id)
+
+    def charge_attempt(self, principal: Principal, *, intake: bool = False) -> None:
+        """`count_attempt` for a route, before the body is read."""
+        if not self.count_attempt(principal, intake=intake):
             raise ApiError(
                 "upload_rate", "Too many uploads this hour", headers={"Retry-After": "60"}
             )
@@ -130,11 +136,58 @@ class UploadService:
     async def receive(self, stream: AsyncIterator[bytes], boundary: bytes) -> Received:
         return await receive_upload(stream, boundary, self.root)
 
+    async def receive_intake(self, stream: AsyncIterator[bytes], boundary: bytes) -> Received:
+        """CL-856: the same streaming intake, one file of at most 10 MB."""
+        return await receive_upload(
+            stream, boundary, self.root, max_file_bytes=limits.INTAKE_MAX_FILE_BYTES
+        )
+
     async def receive_image(self, stream: AsyncIterator[bytes], boundary: bytes) -> Received:
         """CL-583/584: the same streaming intake, one file of at most 1 MB."""
         return await receive_upload(
             stream, boundary, self.root, max_file_bytes=limits.MAX_IMAGE_BYTES
         )
+
+    def _root(self, row: AttachmentRow) -> Path:
+        return store.intake_root(self.root) if row.intake else self.root
+
+    async def store_intake(
+        self, received: Received, add: Callable[[AttachmentRow, str], None], uploader: str
+    ) -> AttachmentRow:
+        """CL-856: the same bytes on the same disk, for a file of an Intake request. `add` writes
+        its row (`domain/intake_files.py`) or refuses; then no file is left."""
+        try:
+            filename, mime, width, height = await self._inspect(received)
+            if mime not in INTAKE_MIMES:
+                raise ApiError("unsupported_media_type", "Send a picture, a PDF or a text file")
+        except BaseException:
+            store.discard(received.tmp)
+            raise
+        at_id, now = new_id(PREFIXES["attachment"]), utcnow()
+        row = AttachmentRow(
+            at_id,
+            None,
+            uploader,
+            filename,
+            mime,
+            received.size,
+            width,
+            height,
+            store.storage_key(at_id, now),
+            intake=True,
+        )
+
+        def write() -> AttachmentRow:
+            store.ensure_root(self._root(row))
+            final = store.commit(self._root(row), received.tmp, row.storage_key)
+            try:
+                add(row, received.sha256)
+            except BaseException:
+                store.discard(final)
+                raise
+            return row
+
+        return await self.commit_file(received.tmp, write)
 
     async def store(self, principal: Principal, received: Received) -> AttachmentRow:
         """Sniff, decode (images), move into place and insert the row. Always consumes the temp
@@ -149,6 +202,12 @@ class UploadService:
     async def _prepare(
         self, principal: Principal, received: Received
     ) -> Callable[[], AttachmentRow]:
+        filename, mime, width, height = await self._inspect(received)
+        at_id = new_id(PREFIXES["attachment"])
+        return lambda: self._finalize(principal, received, at_id, filename, mime, width, height)
+
+    async def _inspect(self, received: Received) -> tuple[str, str, int | None, int | None]:
+        """Its clean name, what it really is, and for a picture its size."""
         if received.size == 0:
             raise ApiError("validation_error", "The file is empty")
         filename = clean_filename(received.filename)
@@ -172,8 +231,7 @@ class UploadService:
                     {"reason": exc.reason},
                 ) from None
             width, height = result.width, result.height
-        at_id = new_id(PREFIXES["attachment"])
-        return lambda: self._finalize(principal, received, at_id, filename, mime, width, height)
+        return filename, mime, width, height
 
     async def commit_file[T](
         self, tmp: Path, write: Callable[[], T], *, undo: Callable[[T], None] | None = None
@@ -344,14 +402,14 @@ class UploadService:
 
     def ensure_readable(self, row: AttachmentRow) -> None:
         """404 before any header goes out when the file is gone from disk."""
-        opened = store.open_read(self.root, row.storage_key)
+        opened = store.open_read(self._root(row), row.storage_key)
         if opened is None:
             log.error("uploads: file of %s is missing on disk", row.id)
             raise ApiError("not_found", "Attachment not found")
         os.close(opened[0])
 
     async def read_chunks(self, row: AttachmentRow) -> AsyncIterator[bytes]:
-        opened = store.open_read(self.root, row.storage_key)
+        opened = store.open_read(self._root(row), row.storage_key)
         if opened is None:
             raise ApiError("not_found", "Attachment not found")
         fd, _ = opened

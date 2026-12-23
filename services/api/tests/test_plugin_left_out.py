@@ -3,6 +3,7 @@ and touches nothing it owns. One of OUR plugins that does not fit still stops th
 
 import json
 import logging
+import shutil
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,7 +22,9 @@ from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import automation_decider, feature_catalogue
+from crewhub_loops.domain.feature_inventory import OUR_PLUGIN_IDS
 from crewhub_loops.domain.notifications import update_prefs
+from crewhub_loops.domain.tx import verified_storage
 from crewhub_loops.hooks.nudge_views import DECISION_HOOKS
 from crewhub_loops.hooks.spec import Kind
 from crewhub_loops.hooks.specs import SPECS
@@ -74,7 +77,7 @@ def keep(db: Database, plugin_id: str) -> None:
 
 MISFITS: list[tuple[str, dict[str, Any], str]] = [
     ("deploy", {}, "reserved_id"),
-    ("intake", {}, "reserved_id"),  # a plugin of our own, not shipped yet
+    ("intake", {}, "reserved_id"),  # the name of our own, which is no plugin here yet
     ("notes-v2", {}, "prefix_overlap"),  # `notes` is kept here
     ("future", {"sdk": 2, "requires": {"hooks": ">=99.0.0"}}, "hook_version"),
     # what it asks for besides is for the server it was made for: the range is read first
@@ -298,7 +301,37 @@ def test_our_own_plugins_are_the_folders_this_repository_ships() -> None:
     folders = {
         p.name for p in plugins.iterdir() if p.is_dir() and not p.name.startswith((".", "_"))
     }
-    assert folders == fit.SHIPPED_PLUGINS
+    assert folders == fit.SHIPPED_PLUGINS | OUR_PLUGIN_IDS
+
+
+@pytest.mark.parametrize("theirs", [None, "intake-other", "intake"])
+def test_the_server_starts_with_our_intake_and_leaves_out_another(
+    tmp_path: Path, db: Database, monkeypatch: pytest.MonkeyPatch, theirs: str | None
+) -> None:
+    """CL-855: ours is storage only, and off. A plugin of somebody else that would own its tables
+    is left out and nothing of it is touched; Intake then waits, and the server starts."""
+    monkeypatch.setattr(bundled, "program_plugins_dir", lambda: tmp_path)
+    if theirs != "intake":
+        shutil.copytree(
+            bundled.plugins_dir_for(Path(bundled.__file__)) / "intake", tmp_path / "intake"
+        )
+    if theirs:
+        add(tmp_path, theirs)
+    add(tmp_path, "notes")
+    (tmp_path / "notes" / "plugin.py").write_text("def register(ctx):\n    return None\n")
+    for _ in range(2):  # and at the next start
+        state = state_for(tmp_path, db)
+        app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+        registry = setup_plugins(app, state)
+        # CL-856: ours is installed only on verified storage
+        assert [i.manifest.id for i in registry.list()] == (
+            ["notes"] if theirs else ["intake", "notes"]
+        )
+        assert [p.id for p in registry.left_out] == ([theirs] if theirs else [])
+        assert state.services["intake_storage"] == ("unavailable" if theirs else "off")
+        tables = db.query("SELECT name FROM sqlite_schema WHERE name GLOB 'p_intake_*'")
+        assert bool(tables) is (theirs is None)
+        assert bool(verified_storage(db)) is (theirs is None)
 
 
 def test_the_rename_we_advise_works_for_a_plugin_with_tables(tmp_path: Path, db: Database) -> None:

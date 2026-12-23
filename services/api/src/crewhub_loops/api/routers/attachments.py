@@ -106,7 +106,12 @@ async def read_attachment(
 ) -> StreamingResponse:
     if not _ID.fullmatch(attachment_id):
         raise ApiError("not_found", "Attachment not found")
-    row = service.get_visible(attachment_id, principal)
+    return file_response(service, service.get_visible(attachment_id, principal))
+
+
+def file_response(service: UploadService, row: AttachmentRow) -> StreamingResponse:
+    """The bytes of a file the caller may read: the route decided that before. Only a picture
+    opens in the browser, everything else is a download."""
     service.ensure_readable(row)
     inline = row.mime in IMAGE_MIMES
     return StreamingResponse(

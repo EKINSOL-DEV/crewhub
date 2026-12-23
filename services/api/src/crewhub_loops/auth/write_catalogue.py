@@ -112,6 +112,50 @@ GOVERNED: dict[str, Governed] = {
 # (`permission_catalogue.EXEMPT`), and their own guards decide.
 IDENTITY = ("identity_and_host",)
 
+# Plugin storage that needs the same journal and coverage as governed core data.
+# The plugin migration owns the tables. No payload, actor text or comment enters a journal row.
+GOVERNED_PLUGINS: dict[str, Governed] = {
+    "p_intake_requests": Governed(
+        "project_id", "request_id", None, (("identity", ("project_id", "request_id", "number")),)
+    ),
+    "p_intake_history": Governed(
+        "project_id",
+        "event_id",
+        "kind",
+        (
+            ("identity", ("project_id", "event_id", "stream_id", "revision")),
+            ("event", ("kind", "actor_id", "payload", "created_at")),
+        ),
+    ),
+    "p_intake_files": Governed(
+        "project_id",
+        "file_id",
+        None,
+        (
+            (
+                "file",
+                (
+                    "project_id",
+                    "file_id",
+                    "uploader_id",
+                    "filename",
+                    "mime",
+                    "size",
+                    "sha256",
+                    "storage_key",
+                    "created_at",
+                ),
+            ),
+            ("message", ("request_id", "revision", "sent_at")),
+        ),
+    ),
+}
+
+
+def governed_tables() -> dict[str, Governed]:
+    return {**GOVERNED, **GOVERNED_PLUGINS}
+
+
 # Exemptions with reasons and exact columns, checked against the migrated schema.
 EXEMPT: dict[str, Exempt] = {
     "builtin_shadow_boots": Exempt(

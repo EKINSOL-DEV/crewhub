@@ -30,7 +30,7 @@ One folder, `plugins/<id>/`, at the repo root. The id is 2 to 24 characters of `
 | `i18n/en.json` | its words for the web part (section 5) |
 | `README.md` | what it is, its routes, what review checks (hello's is the model) |
 
-A folder in `plugins/` whose name starts with `.` or `_` is skipped by the loader, and so is a file (`plugins/ruff.toml`). Every other DIRECTORY in `plugins/` is a plugin and must be valid: **one bad plugin stops the whole server from starting**, with one plain sentence naming it. A plugin of your own that was fine and no longer fits a newer crewhub is left out instead (section 2). Test your plugin before you push.
+A folder in `plugins/` whose name starts with `.` or `_` is skipped by the loader, and so is a file (`plugins/ruff.toml`). `plugins/intake` holds only the tables of Intake, no `plugin.json` and no code (below). Every other DIRECTORY in `plugins/` is a plugin and must be valid: **one bad plugin stops the whole server from starting**, with one plain sentence naming it. A plugin of your own that was fine and no longer fits a newer crewhub is left out instead (section 2). Test your plugin before you push.
 
 ## 2. `plugin.json`, field by field
 
@@ -94,6 +94,10 @@ An update of crewhub does not stop the server over a plugin of your own that was
 - A plugin that names the old id in `requires.features` needs the new id there too. For `reserved_id` it would otherwise start again, tied to crewhub's own feature of that name.
 
 **A plugin made by somebody else can refuse nothing in crewhub, so do not build a protection on it.** It can say no on its own routes, and that is all: no hook open to it can stop a change.
+
+### Intake ships its storage only
+
+The folder `plugins/intake` brings the tables of Intake and nothing else. Its switch, its routes and its screens are part of crewhub itself. Intake is off in every project until an admin approves it there and switches it on. The names `intake` and `intake-...` belong to crewhub: a plugin of yours with such a name is left out, and what it kept stays as it is. Intake does not touch an older switch, migration record or table under `p_intake_`: when it finds one, or a plugin with such a name, it stays unavailable, everything else starts, and the log says why. Back up the database and the plugin folders before you move such a plugin to another name.
 
 ## 3. `plugin.py` and what `ctx` gives
 

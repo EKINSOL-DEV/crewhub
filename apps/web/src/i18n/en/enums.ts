@@ -121,6 +121,7 @@ const enums = {
   "error.too_many_attempts": "Too many attempts. Wait a moment and try again.",
   "error.upload_busy": "Other uploads are running. Try again in a moment.",
   "error.upload_rate": "Too many uploads. Try again in a moment.",
+  "error.upload_full": "You have sent as many files as one person can.",
   "error.progress_rate": "Progress updates are limited to one per ticket every 3 minutes. Try again later.",
   "error.link_fetch_failed": "The link could not be fetched. Check the address or try again.",
   "error.disk_low": "The computer running crewhub is low on disk space. Free some space and try again.",

@@ -1,6 +1,10 @@
 const permissionPreview: Record<string, string> = {
   "permissionPreview.title": "Project permissions",
   "permissionPreview.description": "Preview how roles could change access across all projects. This read-only comparison shows catalogue limits. It cannot verify access to a specific ticket or change anyone’s rights.",
+  "permissionPreview.newActions": "New actions",
+  "permissionPreview.newMoves": "New status moves",
+  "permissionPreview.new": "New: decided by project roles",
+  "permissionPreview.newNames": "New, and not part of the comparison above: {names}. There is no earlier rule for these. Only project roles decide who may do them.",
   "permissionPreview.start": "Preview changes",
   "permissionPreview.restart": "Run a fresh preview",
   "permissionPreview.retain": "Compare keeping agent rights",

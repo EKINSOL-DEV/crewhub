@@ -81,6 +81,9 @@ a separate delegation.
 - `changes` lists affected action and status transition IDs. For example,
   `move:done>review:plain:omitted:same` distinguishes a regular reopen from a rejection.
   `plannedChanges` lists changes to planned actions separately. These have no route.
+  `newChanges` lists changes to new actions separately. Only the project roles decide those,
+  from their first day, so there is no earlier rule to compare them with. `newActions` names them
+  all, also when nothing else changes.
 - Each entry gives `kind`, `id`, `current`, `proposed` and `delta`. A gain moves up the
   scale from `deny` through `conditional` to `allow`. A loss moves down. If `conditional`
   is true, at least one result still depends on a check such as ticket authorship.

@@ -42,6 +42,8 @@ class PermissionPreviewItem(Response):
     enabled: bool | None
     changes: list[PermissionChange]
     planned_changes: list[PermissionChange]
+    # Of the actions in `newActions` only, never counted among `changes`
+    new_changes: list[PermissionChange]
 
 
 class PermissionPreviewResponse(Response):
@@ -56,3 +58,6 @@ class PermissionPreviewResponse(Response):
     total: int
     next_offset: int | None
     items: list[PermissionPreviewItem]
+    # The project roles decide these from their first day. There is no old rule to compare
+    # with, so "nothing changes" says nothing about them
+    new_actions: list[str]

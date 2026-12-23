@@ -122,7 +122,9 @@ def _different(report: Report) -> set[tuple[str, str]]:
         (p.comparison.project_id, who.principal_id)
         for p in report.projects
         for who in p.comparison.principals
-        if any(not r.planned and r.delta != "same" for r in (*who.actions, *who.transitions))
+        if any(
+            not (r.planned or r.new) and r.delta != "same" for r in (*who.actions, *who.transitions)
+        )
     }
 
 

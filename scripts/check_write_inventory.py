@@ -3,7 +3,7 @@
 its bites.
 
 Every table of the migrated schema, the plugins' own migrations included, has exactly one
-disposition: governed (`auth/write_catalogue.GOVERNED`), exempt with a reason and its columns
+disposition: governed (`auth/write_catalogue.governed_tables`), exempt with a reason and its columns
 (`EXEMPT`, `PLUGIN_TABLES`) or pending (`PENDING`, a list that can only shrink against
 `scripts/write-pending-baseline.txt`). A governed table's declaration must fit its schema: its
 object, key and value columns exist, every primary key column is the object or the key, and its
@@ -106,7 +106,7 @@ class Decl:
 
 def live() -> Decl:
     return Decl(
-        dict(cat.GOVERNED), dict(cat.EXEMPT), dict(cat.PLUGIN_TABLES), cat.PENDING, baseline()
+        dict(cat.governed_tables()), dict(cat.EXEMPT), dict(cat.PLUGIN_TABLES), cat.PENDING, baseline()
     )
 
 
@@ -136,11 +136,16 @@ def check_governed_tables(
     for table in sorted(set(core_declared) & set(d.plugin)):
         problems.append(f"table {table} is declared as a core table and as a plugin table")
     plugin_tables = schema - core
-    for table in sorted(plugin_tables - set(d.plugin)):
+    governed_plugins = set(cat.GOVERNED_PLUGINS)
+    for table in sorted(governed_plugins):
+        if table not in d.governed or table in cat.GOVERNED or table not in plugin_tables:
+            problems.append(f"plugin table {table} must be separately governed and plugin-owned")
+    plugin_declared = set(d.plugin) | governed_plugins
+    for table in sorted(plugin_tables - plugin_declared):
         problems.append(f"plugin table {table} is not declared in PLUGIN_TABLES")
     for table in sorted(set(d.plugin) - plugin_tables):
         problems.append(f"PLUGIN_TABLES names {table}, which no plugin migration creates")
-    for table in sorted(plugin_tables & set(d.plugin)):
+    for table in sorted(plugin_tables & plugin_declared):
         prefix = "p_" + owner.get(table, "?").replace("-", "_") + "_"
         if not table.startswith(prefix):
             problems.append(
@@ -468,6 +473,16 @@ def _bites(conn: sqlite3.Connection, core: set[str], owner: dict[str, str]) -> l
         run(c=new_core, core_tables=core | {"zz_new_core"}),
         "table zz_new_core has no disposition",
     )
+    expect(
+        "a governed plugin table lost its journal",
+        run(dataclasses.replace(d, governed=dict(cat.GOVERNED))),
+        "must be separately governed and plugin-owned",
+    )
+    expect(
+        "a governed plugin table changed owner",
+        run(owners={**owner, "p_intake_history": "other"}),
+        "does not start with its plugin's prefix",
+    )
     new_plugin = _copy(conn)
     new_plugin.execute("CREATE TABLE p_git_cache (id TEXT PRIMARY KEY)")
     expect(
@@ -769,7 +784,7 @@ def _action_effects(
     for rec in unknown:
         if not _unused_hook(scanner, rec, callers):
             problems.append(f"{action}: unresolved transaction call {rec.unit.ident} -> {rec.bare}")
-    return tables, direct.intersection(cat.GOVERNED), sorted(set(problems))
+    return tables, direct.intersection(cat.governed_tables()), sorted(set(problems))
 
 
 def check_system_actions(
@@ -791,7 +806,7 @@ def check_system_actions(
     problems.extend(cws.trigger_problems(conn))
     if problems:
         return problems
-    governed = frozenset(cat.GOVERNED)
+    governed = frozenset(cat.governed_tables())
     sites = cws.governed_sites(scanner, governed, cws.trigger_closure(conn, governed))
     calls: dict[str, list[ws.Rec]] = {}
     for rec in scanner.recs:
@@ -817,13 +832,13 @@ def inventory(conn: sqlite3.Connection, scanner: ws.Scanner) -> list[str]:
     against the pinned lists. Every entry must be readable and accounted for."""
     generic = frozenset(g.function for g in cws.parse_generic(cws.read_lines(cws.GENERIC))[0])
     known = (
-        frozenset(cat.GOVERNED) | cat.PENDING | frozenset(cat.EXEMPT) | frozenset(cat.PLUGIN_TABLES)
+        frozenset(cat.governed_tables()) | cat.PENDING | frozenset(cat.EXEMPT) | frozenset(cat.PLUGIN_TABLES)
     )
-    closure = cws.trigger_closure(conn, frozenset(cat.GOVERNED))
+    closure = cws.trigger_closure(conn, frozenset(cat.governed_tables()))
     return roads.check(
         scanner,
         ws.package_sources(SRC),
-        frozenset(cat.GOVERNED),
+        frozenset(cat.governed_tables()),
         known,
         roads.read_lines(PENDING_WRITERS),
         roads.read_lines(OTHER_DATABASES),

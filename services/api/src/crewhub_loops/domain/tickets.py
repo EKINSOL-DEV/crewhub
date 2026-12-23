@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, version_conflict
-from crewhub_loops.auth.permission_transitions import actions_for_create
+from crewhub_loops.auth.permission_transitions import INTAKE, actions_for_create
 from crewhub_loops.contracts.common import STATUSES, HistoryField
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import lifecycle, subtasks, table_sort, ticket_kind
@@ -49,7 +49,9 @@ POSITION_GAP = 1024.0
 # The subquery that keeps an archived project out of a list across projects.
 ACTIVE_PROJECTS = "SELECT id FROM projects WHERE archived_at IS NULL"
 TicketHook = Callable[[Tx, sqlite3.Row], None]
-CreationRoad = Literal["release.draft", "milestone.members", "tutorial", "feature_seed"]
+CreationRoad = Literal[
+    "intake.admit", "release.draft", "milestone.members", "tutorial", "feature_seed"
+]
 FEATURE_SEED_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,79}$"
 
 _SIMPLE_FIELDS: dict[str, HistoryField] = {"title": "title", "kind": "kind", "priority": "priority"}
@@ -204,6 +206,21 @@ class _Creation:
             return "ticket.create_done" if self.status == "done" else "ticket.create"
         if self.subtask or self.overrides or self.has_template_or_wait:
             return None
+        if self.road == "intake.admit":
+            return (
+                "intake.admit"
+                if (
+                    actor == "user"
+                    and self.status in ("backlog", "planned")
+                    and self.kind == "task"
+                    and self.routed
+                    and not self.held
+                    and self.assignee is None
+                    and not (self.quick or self.has_extra or labels)
+                    and INTAKE.get(f"admit_{self.status}") == ("intake.admit",)
+                )
+                else None
+            )
         if self.road == "milestone.members":
             # Held creation has already checked Backlog and the organiser's standing.
             valid = self.held and not self.quick and self.assignee is None
@@ -371,6 +388,7 @@ def create_ticket_in_tx(
     quick_ask: bool = False,
     route: bool = True,
     creation_road: CreationRoad | None = None,
+    intake_request: str | None = None,
     extra: TicketHook | None = None,
     milestone_id: str | None = None,
     held: bool | None = None,
@@ -394,7 +412,8 @@ def create_ticket_in_tx(
     `milestone_id` + `held=True` prepares it under a milestone (M2b): Backlog, no delivery, held
     until a person releases it.
 
-    Key `<PROJECT KEY>-<n>` comes from `projects.next_number`. `route=False` writes no deliveries
+    Intake consumes the verified reservation from the terminal decision in this transaction.
+    New root tickets otherwise use `projects.next_number`. `route=False` writes no deliveries
     (the caller adds its own, e.g. a release's carrier ticket). `extra` runs with the new row (link
     creation, attachment binding). Rows, history and the `ticket.created` event are those of
     `create_ticket`. A caller that raises rolls all of them back with its own writes.
@@ -448,7 +467,39 @@ def create_ticket_in_tx(
     if any(label["id"] == AWAITING_DEPLOY_ID for label in labels):
         lifecycle.require_available("deploy", deploy_unavailable)
     sub_number: int | None = None
-    if (
+    admitted_id = None
+    if intake_request is not None or creation_road == "intake.admit":
+        from crewhub_loops.domain import intake_store
+
+        project_id = str(project_row["id"])
+        if (
+            intake_request is None
+            or creation_road != "intake.admit"
+            or priority != "normal"
+            or creation.base_action(_ticket_actor_kind(tx, actor_id), project_row, labels)
+            != "intake.admit"
+        ):
+            raise ApiError("conflict", "Invalid Intake admission")
+        reserved = intake_store.reserved_number(tx, project_id, intake_request)
+        events = intake_store.history(tx, project_id, intake_request)
+        if (
+            reserved is None
+            or not events
+            or events[0].kind != "submit"
+            or events[0].payload.get("title") != title
+            or events[0].payload.get("body") != body_text
+            or body != plain_doc(body_text)
+            or events[-1].kind != "accept"
+            or events[-1].actor_id != actor_id
+            or events[-1].payload.get("destination") != status
+            or any(e.kind in intake_store.ENDINGS for e in events[:-1])
+            or not isinstance(events[-1].payload.get("ticket_id"), str)
+        ):
+            raise ApiError("conflict", "Missing or stale Intake admission")
+        admitted_id = str(events[-1].payload["ticket_id"])
+        number = reserved
+        key = f"{project_row['key']}-{number}"
+    elif (
         parent_row is not None
     ):  # a subtask: the parent's key and a counter, a negative internal number
         sub_number = subtasks.next_sub_number(tx, str(parent_row["id"]))
@@ -460,7 +511,7 @@ def create_ticket_in_tx(
         tx.execute(
             "UPDATE projects SET next_number = ? WHERE id = ?", (number + 1, project_row["id"])
         )
-    ticket_id = new_ticket_id()
+    ticket_id = admitted_id if admitted_id is not None else new_ticket_id()
     now = now_iso()
     db_kind, grill = ticket_kind.to_db(kind)  # a grill is stored as a `question` with grill = 1
     # a plain ticket leaves the two subtask columns out (NULL): it works before migration 042 too

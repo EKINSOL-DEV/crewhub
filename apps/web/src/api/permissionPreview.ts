@@ -10,7 +10,8 @@ export interface ChangeCounts {
 }
 
 type Group = { actions: ChangeCounts; transitions: ChangeCounts };
-type Summary = { existing: Group; planned: Group };
+/** `fresh`: actions the project roles decide from their first day, with no old rule to compare. */
+type Summary = { existing: Group; planned: Group; fresh: Group };
 export type PermissionReport = Omit<PermissionPreviewResponse, "nextOffset"> & Summary;
 
 function counts(): ChangeCounts {
@@ -21,6 +22,7 @@ function counts(): ChangeCounts {
 export function summarizePermissions(items: readonly PermissionPreviewItem[]): Summary {
   const existing = { actions: counts(), transitions: counts() };
   const planned = { actions: counts(), transitions: counts() };
+  const fresh = { actions: counts(), transitions: counts() };
   function add(group: Group, changes: PermissionChange[]) {
     for (const change of changes) {
       const row = change.kind === "action" ? group.actions : group.transitions;
@@ -34,8 +36,9 @@ export function summarizePermissions(items: readonly PermissionPreviewItem[]): S
   for (const item of items) {
     add(existing, item.changes);
     add(planned, item.plannedChanges);
+    add(fresh, item.newChanges);
   }
-  return { existing, planned };
+  return { existing, planned, fresh };
 }
 
 export class InconsistentPreviewError extends Error {}
@@ -76,7 +79,7 @@ function checkedItem(item: PermissionPreviewItem, compare: boolean): PermissionP
       return { id, kind, current, proposed, delta, conditional, retained, remainingDelta };
     });
   }
-  return { project, archived, principalId, enabled, changes: changes(item.changes), plannedChanges: changes(item.plannedChanges) };
+  return { project, archived, principalId, enabled, changes: changes(item.changes), plannedChanges: changes(item.plannedChanges), newChanges: changes(item.newChanges) };
 }
 
 const limit = 5;
@@ -108,10 +111,11 @@ export async function readPermissionPreview(
     const { state, basis, agentWriteBoundary, agentWriteBoundaryRevision, version, total, nextOffset } = page;
     check(page.verified === false && page.catalogueCeilingsOnly === true && page.retainAgentWork === retainAgentWork);
     check(state === "unseeded" ? basis === "mapping" : (state === "seeded" || state === "active") && basis === "stored" && !retainAgentWork);
+    check(Array.isArray(page.newActions) && page.newActions.every((id) => typeof id === "string" && id.length > 0));
     check(["off", "log", "on"].includes(agentWriteBoundary) && Number.isSafeInteger(agentWriteBoundaryRevision) && agentWriteBoundaryRevision >= 0);
     check(typeof version === "string" && /^[a-f0-9]{64}$/.test(version) && Number.isSafeInteger(total) && total >= 0);
     if (!first) {
-      first = { state, basis, retainAgentWork, agentWriteBoundary, agentWriteBoundaryRevision, version, total, verified: false, catalogueCeilingsOnly: true };
+      first = { state, basis, retainAgentWork, agentWriteBoundary, agentWriteBoundaryRevision, version, total, verified: false, catalogueCeilingsOnly: true, newActions: page.newActions };
     } else {
       check(first.version === version && first.total === total && first.state === state && first.basis === basis);
       check(first.agentWriteBoundary === agentWriteBoundary && first.agentWriteBoundaryRevision === agentWriteBoundaryRevision);

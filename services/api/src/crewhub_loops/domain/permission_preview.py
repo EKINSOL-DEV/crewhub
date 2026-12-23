@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth import permission_catalogue
 from crewhub_loops.contracts.permission_preview import (
     PermissionChange,
     PermissionPreviewItem,
@@ -73,7 +74,7 @@ def comparison_version(
                 for rows in (person.actions, person.transitions):
                     key = id(rows)
                     if key not in groups:
-                        items = [(r.id, r.planned, r.current, r.proposed) for r in rows]
+                        items = [(r.id, r.planned, r.new, r.current, r.proposed) for r in rows]
                         groups[key] = hashlib.sha256(json.dumps(items).encode()).hexdigest()
                     add((groups[key],))
     return digest.hexdigest()
@@ -91,6 +92,7 @@ def _item(
         enabled=person.enabled if person else None,
         changes=[],
         planned_changes=[],
+        new_changes=[],
     )
     if person is None:
         return item
@@ -102,7 +104,11 @@ def _item(
         for row, after in zip(rows, rest, strict=True):
             if row.delta == after.delta == "same":
                 continue
-            group = item.planned_changes if row.planned else item.changes
+            group = item.changes
+            if row.planned:
+                group = item.planned_changes
+            elif row.new:
+                group = item.new_changes
             group.append(
                 PermissionChange(
                     kind="transition" if transition else "action",
@@ -201,4 +207,5 @@ def _page(
         total=total,
         next_offset=end if end < total else None,
         items=items,
+        new_actions=[a.id for a in permission_catalogue.actions(status="by_roles")],
     )
