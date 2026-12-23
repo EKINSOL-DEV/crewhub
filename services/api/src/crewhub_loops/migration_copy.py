@@ -244,10 +244,13 @@ def is_due(settings: Settings) -> bool:
             sqlite3.SQLITE_NOTADB,
             sqlite3.SQLITE_CORRUPT,
         ):
+            docker = settings.state_dir == Path("/state")  # as in `say_copies`
             raise BackupGateRefused(
                 f"migrations: REFUSED: {settings.db_path} cannot be read as a database. Nothing was"
-                " changed. Keep that file, and put a copy from the folder `backup` beside it, or"
-                " your own backup, in its place."
+                " changed. Stop crewhub. First move crewhub.db, and crewhub.db-wal and"
+                " crewhub.db-shm if they are there, together to another folder and keep them. Only"
+                " then put a copy from the folder `backup`, or your own backup, in place as"
+                " crewhub.db" + (": docs/compose.md has the steps." if docker else ".")
             ) from None
         raise BackupGateRefused(  # else a plugin could migrate without a copy
             f"migrations: REFUSED: could not look at the database ({exc}). Nothing was changed."
