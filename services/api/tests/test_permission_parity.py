@@ -697,7 +697,11 @@ def _assistant(w: World, who: Any, state: str | None) -> Any:
     return w.send(who, "PUT", "/api/assistant", json={})
 
 
-@probe("settings.global_feature", standing={"admin": "owner"})
+@probe(
+    "settings.global_feature",
+    roads=(("PUT", "/api/features/global/{key}"),),
+    standing={"admin": "owner"},
+)
 def _global_feature(w: World, who: Any, state: str | None) -> Any:
     got = w.admin("GET", "/api/features/global/agent_write_boundary").json()["feature"]
     return w.send(
@@ -2935,6 +2939,9 @@ ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
         ): "release.draft:create-and-withdraw-roads",
         ("POST", "/api/projects/{slug}/releases"): "release.draft:create-and-withdraw-roads",
     },
+    "settings.global_feature": {
+        ("POST", "/api/project-access/enforcing/off"): "settings.global_feature:roles-off-road",
+    },
     "settings.users": {
         ("PATCH", "/api/users/{user_id}"): "settings.users:change-road",
         ("POST", "/api/users/{user_id}/restriction"): "settings.users:restriction-roads",
@@ -4250,6 +4257,12 @@ def _create_ready_ticket(w: World, who: Principal, state: str | None, road: Road
     return got
 
 
+def _roles_off(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    got = w.send(who, *road)
+    wrote(got, lambda b: b == {"position": "off"})
+    return got
+
+
 VARIANT_PROBES: dict[str, VariantProbe] = {
     "automation.propose:scheduled-task-road": _scheduled_proposal,
     "card.answer:send-road": _send_answers,
@@ -4276,6 +4289,7 @@ VARIANT_PROBES: dict[str, VariantProbe] = {
     "project.repos:create-road": _create_repo,
     "release.delete:published": _delete_published,
     "release.draft:create-and-withdraw-roads": _create_or_withdraw_release,
+    "settings.global_feature:roles-off-road": _roles_off,
     "settings.users:change-road": _change_person,
     "settings.users:restriction-roads": _restrict_or_convert,
     ADMIN_VARIANT: functools.partial(_change_admin, disable=False),

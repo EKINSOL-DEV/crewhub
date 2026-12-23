@@ -69,10 +69,11 @@ class SwitchUnreadableError(ApiError):
         )
 
 
-def _switch(reader: Reader) -> tuple[bool, Position]:
+def _switch(reader: Reader) -> tuple[bool | None, Position]:
     """THE one reading of the switch: are the roles filled in, and where does it stand. No row, or
     exactly `false`, is off. Any other value than `true` and `"log"` is unreadable, and so are
-    those two without the filled-in roles."""
+    those two without the filled-in roles. A stored `false` is off also when nobody can read
+    whether the roles were filled in: that answer is then None, and never no."""
     try:
         row = reader.query_one(
             "SELECT (SELECT 1 FROM project_access_seed) AS filled,"
@@ -82,7 +83,11 @@ def _switch(reader: Reader) -> tuple[bool, Position]:
         assert row is not None
         filled = row["filled"] is not None
         value = False if row["value"] is None else json.loads(str(row["value"]))
-    except (sqlite3.Error, ValueError) as exc:
+    except sqlite3.Error as exc:
+        if _says_off(reader):
+            return None, "off"
+        raise SwitchUnreadableError from exc
+    except ValueError as exc:
         raise SwitchUnreadableError from exc
     if value is False:
         return filled, "off"
@@ -93,16 +98,43 @@ def _switch(reader: Reader) -> tuple[bool, Position]:
     raise SwitchUnreadableError
 
 
+def ended(tx: Tx) -> bool:
+    """SQLite itself ended the transaction: nothing of it is saved, and nothing can go on in it."""
+    return not tx.conn.in_transaction
+
+
+def _says_off(reader: Reader) -> bool:
+    """Is `false` really stored? No row is not enough here. A transaction that SQLite ended is no
+    place to go on in, so the answer there is no."""
+    if isinstance(reader, Tx) and ended(reader):
+        return False
+    try:
+        row = reader.query_one("SELECT value FROM global_features WHERE key = ?", (ENFORCED_KEY,))
+    except sqlite3.Error:
+        return False
+    return row is not None and row["value"] == "false"
+
+
 def access_state(reader: Reader) -> State:
     """The installation's state. `log` is `seeded`: it judges and refuses nothing. Raises
-    `SwitchUnreadableError`."""
+    `SwitchUnreadableError`, also when only the filling cannot be read."""
     filled, position = _switch(reader)
+    if filled is None:
+        raise SwitchUnreadableError
     return "unseeded" if not filled else "active" if position == "on" else "seeded"
 
 
 def position(reader: Reader) -> Position:
     """Where the switch of the roles stands. Raises `SwitchUnreadableError`."""
     return _switch(reader)[1]
+
+
+def position_or_none(reader: Reader) -> Position | None:
+    """`position` for a page and for a record of what stood there: None when it cannot be read."""
+    try:
+        return position(reader)
+    except SwitchUnreadableError:
+        return None
 
 
 def position_for(tx: Tx, actor_id: str) -> Position:
@@ -134,7 +166,7 @@ def _admin_in_session(tx: Tx, actor_id: str) -> bool:
 def surely_on(reader: Reader) -> bool:
     """For what is closed unless the roles are on (Intake): unreadable is closed."""
     try:
-        return access_state(reader) == "active"
+        return position(reader) == "on"
     except SwitchUnreadableError:
         return False
 
@@ -148,7 +180,7 @@ def is_seeded(reader: Reader) -> bool:
 def in_force(reader: Reader) -> bool | None:
     """For a page of an admin: are the roles on? None: that cannot be read, and the page says so."""
     try:
-        return access_state(reader) == "active"
+        return position(reader) == "on"
     except SwitchUnreadableError:
         return None
 

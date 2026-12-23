@@ -316,6 +316,7 @@ def test_only_a_human_admin_session_reads_the_access(project_db: Any) -> None:
     assert client.get(paths[1]).json() == {"state": "unseeded", "revisions": [], "roles": []}
     assert client.get(paths[0]).json() == {
         "state": "unseeded",
+        "position": "off",
         "restricted": [],
         "lastRestrictionSeq": 0,
     }
@@ -428,6 +429,11 @@ def test_one_access_response_never_mixes_two_commits(
     if path.endswith("/preview"):
         assert after.status_code == 409  # the operation no longer applies
     elif path.endswith("/state"):
-        assert after.json() == {"state": "seeded", "restricted": ["u-r"], "lastRestrictionSeq": 1}
+        assert after.json() == {
+            "state": "seeded",
+            "position": "off",
+            "restricted": ["u-r"],
+            "lastRestrictionSeq": 1,
+        }
     else:
         assert after.json()["revisions"][-1]["revision"] == 2 and after.json()["roles"] == []

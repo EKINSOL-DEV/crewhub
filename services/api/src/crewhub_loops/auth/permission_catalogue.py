@@ -1210,6 +1210,7 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", f"{_I}/requests/{{request_id}}/files/{{attachment_id}}/remove"): ("intake.erase",),
     # settings
     ("PUT", "/api/features/global/{key}"): ("settings.global_feature",),
+    ("POST", "/api/project-access/enforcing/off"): ("settings.global_feature",),
     ("POST", "/api/ticket-templates"): ("settings.templates",),
     ("POST", "/api/ticket-templates/starters"): ("settings.templates",),
     ("PUT", "/api/ticket-templates/{name}"): ("settings.templates",),

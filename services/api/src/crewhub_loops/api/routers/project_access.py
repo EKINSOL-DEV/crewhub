@@ -6,6 +6,7 @@ A human admin's own session only: an admin key, a terminal login and every agent
 answer the state and empty lists, and a marking or a conversion writes the restriction event
 only."""
 
+import sqlite3
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
@@ -35,6 +36,7 @@ from crewhub_loops.contracts.auth import (
     RoleContentsResponse,
     RoleContentsSaved,
 )
+from crewhub_loops.db.reading import ReadTx
 from crewhub_loops.domain import (
     first_version,
     project_access,
@@ -42,6 +44,7 @@ from crewhub_loops.domain import (
     restriction,
     role_changes,
     role_contents_changes,
+    roles_switch,
 )
 from crewhub_loops.domain.projects import get_project
 
@@ -85,15 +88,34 @@ _AdminSession = Annotated[Principal, Depends(require_admin_session)]
 _OwnerSession = Annotated[Principal, Depends(require_owner_session)]
 
 
+def _state_or_none(reader: ReadTx) -> str | None:
+    """None, not an error: whether the roles are off is asked here too, also after Off."""
+    try:
+        return project_access.stored_state(reader)
+    except sqlite3.Error:
+        return None
+
+
 @router.get("/access/state")
 def access_state(_: _AdminSession, state: StateDep) -> dict[str, object]:
-    """The installation's access state, the restricted people and the newest restriction event."""
+    """The installation's access state, where the switch of the roles stands (null: that cannot be
+    read), the restricted people and the newest restriction event."""
     with state.db.reading() as reader:
         return {
-            "state": project_access.stored_state(reader),
+            "state": _state_or_none(reader),
+            "position": project_access.position_or_none(reader),
             "restricted": project_access.restricted_ids(reader),
             "lastRestrictionSeq": project_access.last_restriction_seq(reader),
         }
+
+
+@router.post("/project-access/enforcing/off", dependencies=[Depends(require_admin)])
+def roles_off(owner: _OwnerSession, state: StateDep) -> dict[str, object]:
+    """The owner turns the project roles off. It asks nothing else (`roles_switch`)."""
+    roles_switch.turn_off(
+        state.db, state.bus, actor_id=owner.id, owner_user_id=state.settings.owner_user_id
+    )
+    return {"position": "off"}
 
 
 @router.get("/projects/{slug}/access")

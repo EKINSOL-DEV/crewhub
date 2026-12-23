@@ -2,6 +2,7 @@
 them is refused, an admin in their own session works on, Intake is closed, and taking access away
 goes on."""
 
+import sqlite3
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import replace
@@ -20,6 +21,7 @@ from crewhub_loops.domain import (
     agent_admin,
     agents,
     board,
+    project_access,
     role_asks,
     role_changes,
     role_contents_changes,
@@ -27,7 +29,7 @@ from crewhub_loops.domain import (
 )
 from crewhub_loops.domain.agent_admin import create_agent_rows
 from crewhub_loops.domain.tickets import create_ticket
-from crewhub_loops.domain.tx import write_tx
+from crewhub_loops.domain.tx import Tx, write_tx
 from test_intake_api import FORM, TRIAGER, api, routes  # noqa: F401 - fixtures
 from test_role_asks import ids, switch
 from test_role_changes import through
@@ -70,11 +72,17 @@ def _unfilled(db: Database) -> None:
         conn.execute("DELETE FROM project_access_seed")
 
 
+def _no_filling(db: Database) -> None:
+    """On, and nobody can read whether the roles were filled in. (A stored `false` is off.)"""
+    _put(db, "true")
+    _away(db, "project_access_seed")
+
+
 LOST: dict[str, Callable[[Database], None]] = {
     "an unknown value": _unknown,
     "not filled in": _unfilled,
     "no table of the switch": lambda db: _away(db, "global_features"),
-    "no table of the filling": lambda db: _away(db, "project_access_seed"),
+    "no table of the filling": _no_filling,
 }
 
 
@@ -321,3 +329,53 @@ def test_only_an_admin_in_their_own_session_still_moves_a_ticket(
     assert move(sam, "sam") == "refused"
     assert move(None, "ada") == "refused"  # a job of the server in their name
     assert move(ADA, "ada") == "planned"
+
+
+ASKS_THE_FILLING: tuple[Callable[[Any], object], ...] = (
+    project_access.is_seeded,
+    project_access.writes_access_rows,
+    project_access.access_state,
+    project_access.stored_state,
+)
+
+
+def test_a_value_that_says_off_is_off_without_the_table_of_the_filling(by_hand: Database) -> None:  # noqa: F811
+    _put(by_hand, "false")
+    _away(by_hand, "project_access_seed")
+    assert project_access.position(by_hand) == "off"
+    assert project_access.in_force(by_hand) is False and not project_access.surely_on(by_hand)
+    with write_tx(by_hand) as tx:
+        assert project_access.position_for(tx, "lead") == "off"  # an agent works on
+    # whoever asks whether the roles were filled in hears an error, never no
+    for ask in ASKS_THE_FILLING:
+        with pytest.raises((project_access.SwitchUnreadableError, sqlite3.Error)):
+            ask(by_hand)
+
+
+@pytest.mark.parametrize("stored", [None, "true", '"log"', '"off"', "0", "null"])
+def test_nothing_else_is_off_without_the_table_of_the_filling(
+    by_hand: Database,  # noqa: F811
+    stored: str | None,
+) -> None:
+    if stored is None:
+        with by_hand.write() as conn:
+            conn.execute("DELETE FROM global_features WHERE key='roles_enforced'")
+        assert project_access.position(by_hand) == "off"  # no row, and the table is there
+    else:
+        _put(by_hand, stored)
+    _away(by_hand, "project_access_seed")
+    with pytest.raises(project_access.SwitchUnreadableError):
+        project_access.position(by_hand)
+    assert project_access.in_force(by_hand) is None
+
+
+def test_a_transaction_that_ended_is_not_told_off(by_hand: Database) -> None:  # noqa: F811
+    _put(by_hand, "false")
+    _away(by_hand, "project_access_seed")
+    with by_hand.write() as conn:
+        tx = Tx(conn)
+        assert project_access.position(tx) == "off"
+        conn.execute("ROLLBACK")
+        with pytest.raises(project_access.SwitchUnreadableError):
+            project_access.position(tx)
+        conn.execute("BEGIN")

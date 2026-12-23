@@ -11,12 +11,13 @@ every project until an admin chooses again (`intake_reopened`).
   no file, or none that is known.
 * A change renews the file only when it was still right just before. Doubt that a start has not
   seen yet is never taken away by it.
-* Nothing here stops a start or a closing.
+* Nothing here stops a start or a closing. When the time cannot be taken out, the file goes at once.
 * Not noticed: a whole disk or a snapshot put back, and a folder that was moved aside and is moved
   back. Those keep every time as it was, so the guides have the file removed by hand."""
 
 import logging
 import os
+import sqlite3
 import stat
 import time
 from pathlib import Path
@@ -83,8 +84,18 @@ def closing(tx: "Tx") -> None:
     path = _path(tx.database)
     if path is None:
         return
-    tx.renew_mark = tx.renew_mark or _right(tx, path)
-    tx.execute("DELETE FROM meta WHERE key = ?", (KEY,))
+    try:
+        tx.renew_mark = tx.renew_mark or _right(tx, path)
+        tx.execute("DELETE FROM meta WHERE key = ?", (KEY,))
+    except sqlite3.Error as exc:
+        if not tx.conn.in_transaction:
+            raise  # SQLite ended it: nothing of the closing is saved
+        tx.renew_mark = False
+        log.error("Intake: its closing could not be noted (%s)", type(exc).__name__)
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as left:
+            log.error("Intake: the file %s could not be removed (%s)", path, type(left).__name__)
 
 
 def renew(db: Database) -> bool:

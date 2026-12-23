@@ -164,7 +164,10 @@ export const featureStateKeys = {
   all: ["feature-states"] as const,
   project: (slug: string) => ["feature-states", slug] as const,
 };
+/* CL-853: where the switch of the project roles stands (`GET /api/access/state`). */
+export const rolesSwitchKey = ["roles-switch"] as const;
 export const projectRoleKeys = {
+  all: ["project-roles"] as const,
   project: (slug: string) => ["project-roles", slug] as const,
   contents: (slug: string) => ["project-roles", slug, "contents"] as const,
 };

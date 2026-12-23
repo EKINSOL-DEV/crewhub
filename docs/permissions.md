@@ -168,6 +168,28 @@ While the state is not `active`, roles allow and refuse nothing. The answers say
 and not off. Then it refuses what the roles decide, except to an admin in their own browser session;
 a lead can still take somebody out of its own project.
 
+### Turning the roles off
+
+`POST /api/project-access/enforcing/off` turns the project roles off, from `on` and from `log`. There
+is nothing to fill in. Only the owner can do it, in their own browser session, and nobody can ask for
+it with a request that waits for a click. It answers `{"position": "off"}`, also when they were off
+already. `GET /api/access/state` says in `position` where the switch stands: `off`, `log`, `on`, or
+`null` when crewhub cannot read it. `state` is `null` when only that cannot be read, so the page can
+always say whether they are off.
+
+It is the way out, so it checks nothing about the projects, the roles or the rules, and it works when
+crewhub cannot read whether the roles are on. After it the write boundary for agents counts again as
+its own setting stands. When that setting says `off` or `log`, agents are no longer refused by it.
+
+It needs four things: the owner can log in, the table `meta` can be read, the table with the settings
+can be written, and so can the audit log. When the settings cannot be written it answers `unavailable` and nothing has changed.
+Then whoever runs the server has to repair the database first.
+
+- The owner's account is off: whoever runs the server runs `crewhub-users enable <owner>`, the owner
+  logs in again and turns the roles off.
+- `CHL_OWNER_USER_ID` names somebody else: put the right name back and restart. `crewhub-users` does
+  not help there.
+
 ### What a role contains, and who may change a status
 
 A human admin decides this per project, in their own browser session. It hangs on being an admin of

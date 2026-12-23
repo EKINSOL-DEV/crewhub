@@ -21,7 +21,7 @@ from crewhub_loops.api.security import HostOriginGuard
 from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import boundary_list
+from crewhub_loops.domain import boundary_list, features, project_access
 from crewhub_loops.domain.tickets import create_ticket_in_tx
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.settings import Settings
@@ -364,6 +364,50 @@ def test_who_cannot_write_now_stands_apart_and_a_former_lead_is_named(world: Dat
     assert _list(client)["rows"] == []
 
 
+def _keys_written(source: str) -> list[str]:
+    """The key of every write in `global_features` in this module, as the text has it. A name counts
+    as what its function puts in it, when that happens once and it is no argument."""
+    found = []
+    for f in ast.walk(ast.parse(source)):
+        if not isinstance(f, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        put: dict[str, list[str]] = {
+            a.arg: ["an argument"] for a in [*f.args.posonlyargs, *f.args.args, *f.args.kwonlyargs]
+        }
+        for node in ast.walk(f):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                put.setdefault(node.id, []).append("something else")
+        for node in ast.walk(f):
+            if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+                if len(put[node.targets[0].id]) == 1:
+                    put[node.targets[0].id] = [ast.unparse(node.value)]
+        for node in ast.walk(f):
+            if isinstance(node, ast.Call) and any(
+                isinstance(a, ast.Constant) and a.value == "global_features" for a in node.args
+            ):
+                keys = [a for a in node.args if isinstance(a, ast.Dict)]
+                text = ast.unparse(keys[0].values[0]) if len(keys) == 1 else "no key to read"
+                found.append(put[text][0] if len(put.get(text, [])) == 1 else text)
+    return found
+
+
+def test_the_switch_of_the_roles_can_only_write_its_own_setting() -> None:
+    source = (SRC / "domain" / "roles_switch.py").read_text()
+    keys = _keys_written(source)
+    assert keys and set(keys) == {"project_access.ENFORCED_KEY"}
+    assert source.count('"global_features"') == len(keys)  # each one was looked at
+    assert project_access.ENFORCED_KEY != features.AGENT_WRITE_BOUNDARY
+    for other in (
+        source.replace("key = project_access.ENFORCED_KEY", "key = features.AGENT_WRITE_BOUNDARY"),
+        source.replace('{"key": key}', '{"key": "agent_write_boundary"}'),
+        source.replace("key = project_access.ENFORCED_KEY", "key = given()", 1),
+        source.replace(
+            "key = project_access.ENFORCED_KEY", "key = project_access.ENFORCED_KEY; key = given()"
+        ),
+    ):
+        assert other != source and set(_keys_written(other)) != {"project_access.ENFORCED_KEY"}
+
+
 def test_only_one_road_sets_the_write_boundary() -> None:
     """Every place that writes a setting of the installation. A new one must ask for the list too."""
     callers, stores, sql = set(), set(), set()
@@ -392,7 +436,8 @@ def test_only_one_road_sets_the_write_boundary() -> None:
             ):
                 stores.add(name)
     assert callers == {"api/routers/inventory.py"}
-    assert stores == {"domain/features.py", "domain/settings_store.py"}
+    # `roles_switch` writes its own setting and never this one: the test below proves it
+    assert stores == {"domain/features.py", "domain/roles_switch.py", "domain/settings_store.py"}
     assert sql == {
         "db/migrations/024_agents_schema.sql",
         "db/migrations/059_bubbles_on_for_a_new_install.sql",
