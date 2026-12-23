@@ -127,6 +127,10 @@ def test_without_the_automations_package_the_server_starts_and_its_rules_wait(
     try:
         assert automation_decider.paused(project_db)
         assert "automations: not in this program; no automation rule runs" in caplog.text
+        assert (
+            "CHL_AUTOMATIONS_PLUGIN is on and needs it. Put the package back, or set CHL_AUTOMATIONS_PLUGIN back to off"
+            in caplog.text
+        )
         found = builtins(project_db, registry)["automations"]
         assert (found.state, found.reason) == ("unavailable", "bundled_missing")
         app.services["plugins"] = registry
@@ -145,6 +149,10 @@ def test_without_the_nudge_package_nobody_is_nudged_and_an_admin_sees_it(
     try:
         assert new_work_waits(app, "watchdog-nudge")  # never core's own nudge beside it
         assert "watchdog-nudge: not in this program; NOBODY IS NUDGED" in caplog.text
+        assert (
+            "CHL_BUILTIN_NUDGES_DECIDE is on and needs it. Put the package back, or set CHL_BUILTIN_NUDGES_DECIDE back to off"
+            in caplog.text
+        )
         (shown,) = [b for b in list_plugins(app, ADA).builtins if b.id == "watchdog-nudge"]
         assert (shown.state, shown.reason, shown.waits) == ("unavailable", "bundled_missing", True)
     finally:
@@ -181,6 +189,10 @@ def test_without_the_report_package_a_report_waits_and_is_written_when_it_is_bac
     assert made is not None
     try:
         assert "release-report: not in this program; no release report" in caplog.text
+        assert (
+            "CHL_BUILTIN_REPORT_DECIDES is on and needs it. Put the package back, or set CHL_BUILTIN_REPORT_DECIDES back to off"
+            in caplog.text
+        )
         (shown,) = [b for b in list_plugins(app, nick).builtins if b.id == "release-report"]
         assert (shown.state, shown.waits) == ("unavailable", True)
         _at(monkeypatch, 60)

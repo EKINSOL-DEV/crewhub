@@ -799,11 +799,18 @@ def _folder_names(directory: Path) -> set[str]:
         return set()
 
 
-def _not_there(registry: PluginRegistry, plugin_id: str, waits: str) -> None:
+def _not_there(registry: PluginRegistry, plugin_id: str, waits: str, switch: str) -> None:
     """The setting says that this package decides, and it is not in the program. The server starts,
     core does not take over, and an admin sees it (`registry.builtins`)."""
     registry.builtins.append(bundled.BuiltinState(plugin_id, "unavailable", "bundled_missing"))
-    log.error("built-in plugin %s: not in this program; %s", plugin_id, waits)
+    log.error(
+        "built-in plugin %s: not in this program; %s. %s is on and needs it."
+        " Put the package back, or set %s back to off, and start the server again",
+        plugin_id,
+        waits,
+        switch,
+        switch,
+    )
 
 
 def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
@@ -895,13 +902,28 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
         # a left-out folder of that name is told, and its events wait: as after a removal
         known = {b.id for b in registry.builtins} | {p.id for p in registry.left_out}
         if mode == "on" and AUTOMATIONS_ID not in known:
-            _not_there(registry, AUTOMATIONS_ID, "no automation rule runs, its events wait")
+            _not_there(
+                registry,
+                AUTOMATIONS_ID,
+                "no automation rule runs, its events wait",
+                "CHL_AUTOMATIONS_PLUGIN",
+            )
         nudges = state.settings.builtin_nudges_decide
         if nudges == "on" and plugin_answers.NUDGES not in known:
-            _not_there(registry, plugin_answers.NUDGES, "NOBODY IS NUDGED, no agent is woken")
+            _not_there(
+                registry,
+                plugin_answers.NUDGES,
+                "NOBODY IS NUDGED, no agent is woken",
+                "CHL_BUILTIN_NUDGES_DECIDE",
+            )
         reports = state.settings.builtin_report_decides
         if reports == "on" and plugin_answers.REPORTS not in known:
-            _not_there(registry, plugin_answers.REPORTS, "no release report is written, it waits")
+            _not_there(
+                registry,
+                plugin_answers.REPORTS,
+                "no release report is written, it waits",
+                "CHL_BUILTIN_REPORT_DECIDES",
+            )
         hook_load.install_automations(state.services, state.db, state.feature_states, mode)
         registry.hand_over = hook_load.hand_over_lifecycles(
             state.services,
