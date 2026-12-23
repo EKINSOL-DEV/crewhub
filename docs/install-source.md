@@ -138,8 +138,9 @@ If the port is occupied by another application, stop CrewHub, change `port` in
 A failed download or build exits with an error. Re-run the installer with the
 same `--dir` to retry; it reuses the checkout and keeps configuration and data.
 An incomplete Git clone must be moved aside at `<directory>/source` first.
-If the disk was full during the first installation, `config.json` can stay behind empty, and the
-installer then refuses. Remove that empty file and run the installer again.
+If an older installer was cut off while it wrote `config.json`, a part of it, or an empty file, can
+stay behind. Before there is a database the installer writes it again and says with which owner and
+port. Beside a database it refuses: put your own owner ID and port back in that file.
 On macOS the current checkout checks for a loaded service, an active smoke
 lock and a multiply linked service log before replacing dependencies, web
 assets or the launcher. Older checkouts run their original stopped check.
@@ -149,50 +150,97 @@ its lock is present, let the smoke check finish and verify the claim is
 cleared before retrying. If the virtual environment is missing, see
 [stopping the service with system Python](install-macos-service.md#stop-without-a-virtual-environment)
 before retrying. Keep the installer and source revision together.
-An installation interrupted by a power failure may leave `.install-lock`:
-remove that **empty directory only after checking no installer is running**.
+The installer refuses while CrewHub runs or starts, while `users` or `setup-code` is still open and
+while another installer runs; in the same way these refuse while it runs. After a kill or a power
+cut you have to remove nothing: run the installer again. It can say for a moment that another
+install is running, until the last program it had started has ended too. A **folder** named
+`.install-lock` is of an older installer: remove it **only after checking no installer is running**.
+(On a disk that cannot lock, and on a Linux without Python and `flock`, that holds for a file too.)
 
-**Each run of the installer makes the program again.** A package that you put into CrewHub's own
-Python environment by hand, a changed file in the built web app and a change in the start file
-`crewhub` are then gone. Your data, `config.json` and `source/plugins` stay.
+## Update
 
-Re-running does **not** update Git or switch versions. For an intentional update, stop the app and
-back up as below. On a Mac with the background service, the installer refuses while the service is
-loaded, also after a half update and a new login: run `~/.local/share/crewhub-source/crewhub service
-stop` first, and give the installer `--service`.
+**A new version is made beside the one you have. Only when it is whole does CrewHub switch to it.**
+Until that moment the version you have stays as it was, whatever goes wrong: no network, a full
+disk, a closed terminal, a plugin that does not fit.
 
-On the default `develop` branch, get the new version and run its installer:
+1. Stop CrewHub: Ctrl+C in its terminal. On a Mac with the background service:
+   `~/.local/share/crewhub-source/crewhub service stop`. The installer refuses while it runs.
+2. Make a [backup](#data-backup-and-removal).
+3. Update:
+
+   ```sh
+   bash ~/.local/share/crewhub-source/source/scripts/install-source.sh --update
+   ```
+
+   With the macOS service, add `--service --commit` and the full number of the reviewed commit. For
+   another branch or tag, add `--ref` and its name.
+
+**Does it say `unknown option: --update`?** Then your version is from before this way of updating.
+[Download the installer again](#install-and-create-your-account) and run that file, with your folder if
+you chose one: `bash install-source.sh --update`. The old way also works, this one time:
 
 ```sh
 git -C ~/.local/share/crewhub-source/source pull --ff-only
 bash ~/.local/share/crewhub-source/source/scripts/install-source.sh
 ```
 
-An installation pinned with `--commit` uses a detached checkout. Fetch and check out the new
-reviewed commit explicitly, then rerun the installer with its full SHA. Schema migrations may
-prevent downgrades. To roll back, restore a matching backup and source version together, and first
-[copy the uploaded files](#when-an-update-stops-halfway): an older version removes attachments that
-the older database does not know.
+**Without `--update` the installer does not update.** It then only puts a missing start command or
+missing settings right.
 
-**Before it changes anything, the installer checks the plugins in `source/plugins`.**
-If one does not fit the new version, it stops and names it. The installed program and
-your data are as they were, but `source/` is already the new version, so CrewHub
-refuses to start until you did one of these:
+### What changes on your disk
 
-- **Go back.** The message shows two commands: one checks out the installed commit, the
-  other runs the installer of that version. Run both, and do not start CrewHub between
-  them. At the first update with this installer the commit is not recorded yet; the
-  message then shows how to find it.
-- **Go on.** Fix the plugin and rerun the installer. Or rerun it with
-  `--leave-out <plugin>`: CrewHub then starts without the plugin and
-  [keeps its data](plugins.md#a-plugin-that-no-longer-fits-is-left-out). Give the
-  option every time you run the installer, as long as the plugin does not fit.
+At the first update `source/` moves to `versions/<date>-<commit>/`. From then on `source` is a link to
+the version that runs, so every path in this guide stays right. `git pull` does not work there any
+more: use `--update`.
 
-A pinned installation (`--commit`) must have no changes in `source/`, a plugin of your
-own included. With one, rerun the installer without `--commit` after the checkout.
+**Old versions stay, and CrewHub removes none by itself.** The first one is about 600 MB, each next
+one about 200 MB. After every update the installer lists them with their size, names what of yours is
+only in there, and gives the command that removes one:
 
-If you went back on the `develop` branch, run
-`git -C ~/.local/share/crewhub-source/source checkout develop` before the next update.
+```sh
+~/.local/share/crewhub-source/crewhub remove-version VERSION
+```
+
+It looks again at that moment, with CrewHub stopped, shows what goes and asks for your yes. It refuses the version that runs, a folder that
+the installer did not make, and one with work of yours that the present version does not have
+(also a commit that stands on no branch, or on one that is gone),
+and one that something in a version that stays points into.
+Three things it does not look for, and says so before it asks: a file that you only staged once (`git add`) and changed after it,
+the text of a tag that you deleted, and your own hooks and settings inside `.git`. Copy those yourself first.
+
+The versions share `tools/`: do not empty that folder.
+
+An update that was stopped leaves an unfinished folder in `versions/`. It is never used. The list
+says of it "cannot be used to go back", and you may remove it.
+
+### Your own plugins and changes
+
+- **Own plugins** in `source/plugins` come along by themselves. If the new version brings a plugin with
+  the same name, the update stops and says so: give yours another name first.
+- **Files of CrewHub that you changed, removed or committed:** the first update stops and names them.
+  To go on, add `--replace-my-changes`: the new version does not have them, and yours are kept. Later
+  updates only say where they are.
+- **A plugin that does not fit the new version:** the update stops and names it. Fix it, or add
+  `--leave-out <plugin>`: CrewHub then starts without it and
+  [keeps its data](plugins.md#a-plugin-that-no-longer-fits-is-left-out). Give the option at every
+  update, as long as it does not fit.
+- A package that you put into CrewHub's own Python environment by hand does not come along.
+
+### Go back to the version you had
+
+Stop CrewHub first.
+
+```sh
+~/.local/share/crewhub-source/crewhub go-back
+```
+
+This lists the versions you can go back to, each with its command. That command first says what it
+costs, and does it only with `--yes`. If the older version cannot read your database any more, nothing
+is changed: it then names the copies of the database that do fit, with the commands. **Save
+`data/uploads` first**: an older version can remove files that its database does not know.
+
+You cannot go back in this way when the update says "no way back". That happens when nobody can tell
+for certain which version was installed, for example after an older update that was cut off.
 
 ### The copy before a migration
 
@@ -208,7 +256,17 @@ database first and checks the copy. That happens at the first start, before the 
   however often a start fails.
 - **The installer asks before it changes anything** whether there is room (twice the database, plus
   700 MB for itself and the migration) and whether the database is whole. If not, it stops. The
-  installed program and your data are as they were; go back or go on as described above.
+  installed version and your data are as they were.
+- **Then it tries the update on a copy.** It migrates that copy with the program and every plugin,
+  and throws it away. If a migration does not work on your data, it stops there and says whose it
+  is, while the installed version is still whole. What this cannot see: a plugin whose own code
+  fails. With `--migrate-damaged` it does not try.
+- **That copy stands in `.downloads.<letters>`** in the installation folder, readable only by you, and
+  needs room there for as long as the trial runs: the size of the database, and up to as much again
+  for what a migration writes. Without that room the installer stops before it copies. If the
+  installer is killed or the power fails, the folder stays, **with your data in it**. The next run
+  removes it and says so. One that it cannot be sure of it leaves alone and names: look inside, and
+  remove it yourself.
 
 **If the database was damaged already,** going back is the safe way. To go on all the same, rerun the
 installer with `--migrate-damaged`, or give that word to `crewhub start` or `crewhub service restart`.
@@ -217,21 +275,13 @@ time. The copy is then called `damaged-before-...`. CrewHub never removes such a
 yourself when you no longer need it.
 
 **If the first start still refuses,** because the disk filled up after the check or because a
-migration failed, the new program is already installed. With the macOS service, first run `crewhub
+migration failed, the new version is already in place. With the macOS service, first run `crewhub
 service stop`: otherwise it tries again and again, and writes to its log each time. Then make room
-and start again, or go back:
-
-```sh
-git -C ~/.local/share/crewhub-source/source checkout COMMIT
-bash ~/.local/share/crewhub-source/source/scripts/install-source.sh
-```
-
-`git -C ~/.local/share/crewhub-source/source reflog` lists the commits you had; put the number of the
-one before the update in the place of `COMMIT`.
+and start again, or [go back](#go-back-to-the-version-you-had).
 
 **When the version you had refuses the database** ("made by a newer version"), the program had
-migrated already and something after it failed, for example a plugin. Then put a copy back too:
-follow the steps under "To go back to a copy" below, and take one of these copies in step 5:
+migrated already and something after it failed, for example a plugin. `crewhub go-back` then shows
+which copy fits, and these commands with the names filled in:
 
 ```sh
 cd ~/.local/share/crewhub-source/data/state && ls backup
@@ -250,6 +300,11 @@ called `kept-...`, and going back works in the same way.
 
 ## When an update stops halfway
 
+**Is `source` a link** (`ls -l ~/.local/share/crewhub-source`)? Then the version you have still works:
+start it, or run the installer again. If CrewHub says that `source/` does not exist, the update was cut
+off in the middle of the switch: run the installer from the newest folder in `versions/`, and it
+finishes it. The rest of this chapter is for an installation where `source` is still a folder.
+
 You closed the terminal, the network went away or the disk was full. CrewHub then does
 not start, also not at the next login on macOS, and it does not open your data. **Run the
 installer again**; the message shows the command. Do the same when `crewhub` does nothing
@@ -260,8 +315,8 @@ Update with the installer in `source/scripts/`, not with a file you saved earlie
 update with an older saved installer is cut off, CrewHub may start with a mix of the old
 and the new version and change your database without a copy. Do not start it and do not
 check out another version: first run the installer in `source/scripts/` to its end.
-Stop every `crewhub` command before an update, `users` and `setup-code` too: one that was
-already starting when the installer began is not held back. On a Mac a power cut in the first
+When you come from a version before this one, stop every `crewhub` command before the update, `users`
+and `setup-code` too: the old ones that were already starting are not held back. On a Mac a power cut in the first
 seconds of an update can lose the note that it began: macOS starts the writing and does not wait.
 
 When the file `crewhub` is gone, the macOS service still starts. Its log then says so, with
@@ -352,8 +407,7 @@ replace `COMMIT` and `COPY.db` by your own. Do the steps in this order:
 version had closed Intake because it needs a wider approval, or a check of its storage had failed, crewhub keeps
 no record of that. Once Intake is open again, requesters see what was chosen before.
 
-To update again later, first run `git checkout develop` in `source/`: a checked-out commit is
-on no branch, and `git pull` then refuses.
+To update again later, use `--update`, as in [Update](#update).
 
 ## Data, backup and removal
 
@@ -365,7 +419,8 @@ Everything lives under the chosen installation directory:
 | `data/state/` | SQLite database, including accounts and tickets |
 | `data/uploads/` | Uploaded files |
 | `run/` | Local agent socket and lock |
-| `source/` | Git checkout, Python environment and built web app |
+| `source` | The version that runs; after the first update a link to one in `versions/` |
+| `versions/` | Every version you had, whole: its files, Python environment and built web app |
 | `tools/` | Downloaded runtimes and dependency caches |
 | `crewhub` | Start and account-recovery command |
 
@@ -376,8 +431,8 @@ Only `127.0.0.1` is bound. The configured origin must match the browser URL; use
 
 For a complete local backup, **stop the server first**, then copy the entire
 installation directory to a private backup location. At minimum retain
-`config.json`, all of `data/` and the source commit ID (`git -C <directory>/source
-rev-parse HEAD`). Keep a full copy for easiest restoration at the original path.
+`config.json`, all of `data/` and the source commit ID (`cat <directory>/source/.crewhub-complete`,
+or before the first update `git -C <directory>/source rev-parse HEAD`). Keep a full copy for easiest restoration at the original path.
 Copying only `crewhub.db` while the server is running is not a safe backup.
 
 ### Putting a backup back

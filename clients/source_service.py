@@ -705,11 +705,6 @@ def main(root: Path, argv: list[str]) -> int:
         if args.check_ownership:
             print("crewhub-ownership-ok")
         return 0
-    if (
-        args.action in ("install", "start", "restart")
-        and (root / ".install-lock").exists()
-    ):
-        raise Refused("installation is being rebuilt; wait for the installer to finish")
     if args.action in ("install", "start", "restart"):
         refuse_half_update(root, service=True)
         service.check_log_links()  # before any launchctl call, lock or stop
@@ -731,15 +726,7 @@ def main(root: Path, argv: list[str]) -> int:
         )
     # As in the smoke script, take the command lock before probing the claim lock.
     with command_lock(root):
-        # Recheck after taking the service lock: the installer may have acquired
-        # its build lock between the first check and this one.
-        if (
-            args.action in ("install", "start", "restart")
-            and (root / ".install-lock").exists()
-        ):
-            raise Refused(
-                "installation is being rebuilt; wait for the installer to finish"
-            )
+        # (No installer can begin now: source_runtime holds the installation, source_files.in_use.)
         if args.action in LIFECYCLE:
             if args.require_claim:
                 service.require_smoke_lock()

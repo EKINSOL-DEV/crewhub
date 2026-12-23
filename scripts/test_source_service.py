@@ -70,6 +70,7 @@ class OwnershipTests(unittest.TestCase):
             patch.object(service, "os", SimpleNamespace(environ=env)),
             patch.object(service, "Service", self.make),
             patch.object(service, "command_lock", self.lock),
+            patch.object(runtime, "in_use", return_value=contextlib.nullcontext()),
             contextlib.redirect_stdout(self.output),
         ):
             return runtime.main(["--root", ".", "service", action, *options])
@@ -876,24 +877,28 @@ class ServiceTests(unittest.TestCase):
             self.s.check_stopped()
         (self.root / ".install-lock").mkdir()
         with self.assertRaisesRegex(runtime.Refused, "being rebuilt"):
-            service.main(self.root, ["restart"])
+            runtime.main(["--root", str(self.root), "service", "restart"])
 
-    def test_start_rechecks_build_lock_after_taking_service_lock(self):
-        lock = service.command_lock
+    def test_no_installer_begins_while_the_service_starts_but_stopping_never_waits(self):
+        """CL-926. The installer itself asks for `check-stopped` while it holds the lock."""
+        installer = os.open(self.root, os.O_RDONLY)
+        self.addCleanup(os.close, installer)
 
-        @contextlib.contextmanager
-        def acquire(root):
-            with lock(root):
-                (self.root / ".install-lock").mkdir()
-                yield
+        def starting(_service):
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(installer, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
-        with (
-            patch.object(service, "command_lock", acquire),
-            patch.object(service.Service, "start") as start,
-            self.assertRaisesRegex(runtime.Refused, "being rebuilt"),
-        ):
-            service.main(self.root, ["start"])
-        start.assert_not_called()
+        def cli(action):
+            return runtime.main(["--root", str(self.root), "service", action])
+
+        with patch.object(service.Service, "start", starting):
+            self.assertEqual(cli("start"), 0)
+            fcntl.flock(installer, fcntl.LOCK_EX | fcntl.LOCK_NB)  # it let go
+            with self.assertRaisesRegex(runtime.Refused, "being rebuilt"):
+                cli("start")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli("check-stopped"), 0)
+            self.assertEqual(cli("stop"), 0)
 
     def test_command_lock_of_a_dead_command_never_blocks_the_next(self):
         path = self.root / ".service-command.lock"

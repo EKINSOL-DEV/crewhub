@@ -6,7 +6,10 @@ import os
 import sqlite3
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import (
+    Callable,
+    Sequence,
+)
 from pathlib import Path
 
 OTHERS_KEPT = 2  # of each other database
@@ -122,7 +125,13 @@ def _to_disk(path: Path) -> None:
         os.close(fd)
 
 
-def copy(database: Path, final: Path, *, if_damaged: Path | None = None) -> Path:
+def copy(
+    database: Path,
+    final: Path,
+    *,
+    if_damaged: Path | None = None,
+    read: Callable[[Path], sqlite3.Connection] | None = None,
+) -> Path:
     """Copy `database` to `final` (0600). Until it is checked and on the disk it has one fixed
     other name in the same folder, which the next try removes: half a copy never looks good and
     never piles up. The caller keeps a second copy away (a lock). Damage in the database itself
@@ -143,7 +152,7 @@ def copy(database: Path, final: Path, *, if_damaged: Path | None = None) -> Path
     _remove_half(final.parent)
     try:
         tmp.touch(mode=0o600, exist_ok=False)
-        source, target = read_only(database), sqlite3.connect(tmp)
+        source, target = (read or read_only)(database), sqlite3.connect(tmp)
         try:
             source.backup(target, progress=waiting)
             if is_whole(target):

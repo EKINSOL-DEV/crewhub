@@ -133,16 +133,19 @@ service status and uninstall before retrying after an abrupt termination.
 
 ## Updates and removal
 
-Stop the service before following the source guide's manual update/backup steps,
-then run the source installer with `--service` again. Its launchd state is checked
-before rebuilding so a job waiting to restart cannot race a dependency rebuild.
+Stop the service, make a backup, and update with the full number of the reviewed commit:
 
-For an older foreground installation, stop it with Ctrl+C, back up its data,
-and explicitly check out the reviewed service-capable commit before enabling the
-service. Pinned installations have a detached checkout; do not use `git pull` to
-update them. Use the installer from that reviewed commit with `--commit` set to
-its full SHA and `--service`. The installer does not switch an existing checkout
-automatically, and refuses a different or edited source revision.
+```sh
+~/.local/share/crewhub-source/crewhub service stop
+bash ~/.local/share/crewhub-source/source/scripts/install-source.sh --update --service --commit COMMIT
+```
+
+The new version is made beside the present one, and CrewHub switches to it when it is whole. The
+service file keeps its paths. If the update stops, start the version you have with `crewhub service
+start`. Going back, own plugins and older versions: see [Update](install-source.md#update).
+
+For an older foreground installation, stop it with Ctrl+C, back up its data, and give the installer
+of the reviewed commit the same options.
 
 ```sh
 ~/.local/share/crewhub-source/crewhub service uninstall

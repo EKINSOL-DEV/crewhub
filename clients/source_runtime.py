@@ -7,6 +7,7 @@ optional macOS LaunchAgent runs this same local app, without external agent jobs
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
 import fcntl
 import importlib.util
@@ -21,6 +22,7 @@ import time
 from pathlib import Path
 
 from source_errors import Refused, refuse_half_update, refuse_newer_plugins, way_out
+from source_files import in_use, write_whole
 
 # CL-926: the real folder of THIS version, settled once, at the start. `<root>/source` may be a link,
 # and an update can point it at another version while this one runs. Everything of the program comes
@@ -97,6 +99,39 @@ def read_config(path: Path) -> tuple[str, int]:
     return owner, port
 
 
+def cut_off_owner(text: str) -> str | None:
+    """None when this is not the beginning of a config.json that `init` was writing. Otherwise the
+    owner in it, or "" when even that was cut off. (A power cut can leave zeros.)"""
+    text, begin = text.strip("\0"), '{"owner": "'
+    if begin.startswith(text):
+        return ""
+    owner, quote, rest = text.removeprefix(begin).partition('"')
+    if not text.startswith(begin) or not re.fullmatch(r"[a-z0-9-]*", owner):
+        return None
+    if not quote:
+        return ""
+    return owner if re.fullmatch(r', "port": \d*', rest) or ', "port": '.startswith(rest) else None
+
+
+def initialise(root: Path, owner: str, port: int) -> None:
+    """Saved choices stay. Only what an older installer was still writing when it was cut off is
+    written again, and only before there is a database: that one belongs to its owner."""
+    path = root / "config.json"
+    if path.exists():
+        cut = None
+        if not (root / "data/state/crewhub.db").exists():
+            with contextlib.suppress(OSError, ValueError):
+                cut = cut_off_owner(path.read_text(encoding="utf-8"))
+        if cut is None:
+            read_config(path)
+            return
+        with contextlib.suppress(Refused):
+            valid_config(cut, port)
+            owner = cut
+        print(f"config.json was cut off while it was written. Now: owner {owner}, port {port}")
+    write_whole(path, json.dumps({"owner": owner, "port": port}) + "\n")
+
+
 def copy_database(root: Path, *, damaged: bool = False) -> None:
     """A checked copy of the database beside `data/state`, before a half update may change it.
     The function comes from the source files: the installed program can be incomplete now."""
@@ -135,7 +170,8 @@ def migrate_first(env: dict[str, str], *, damaged: bool = False) -> None:
     before the service is loaded: that start has 60 seconds. Nothing to migrate: it does nothing."""
     argv = [program_python(), "-m", "crewhub_loops.serve", "--migrate-only"]
     argv += ["--migrate-damaged"] if damaged else []
-    if subprocess.run(argv, env=env, check=False).returncode:
+    # (close_fds: it holds the lock of in_use too, so no installer comes in when only we are killed.)
+    if subprocess.run(argv, env=env, check=False, close_fds=False).returncode:
         raise Refused("nothing was started; the reason is above")
 
 
@@ -168,34 +204,43 @@ def main(argv: list[str] | None = None) -> int:
     )
     users = commands.add_parser("users", help="account recovery; stop the server first")
     users.add_argument("args", nargs=argparse.REMAINDER)
+    back = commands.add_parser("go-back", help="go back to a version you had, or say why not")
+    back.add_argument("args", nargs=argparse.REMAINDER)
+    remove = commands.add_parser("remove-version", help="remove an older version")
+    remove.add_argument("args", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     root = args.root.resolve()
-    config_path = root / "config.json"
     if args.command == "init":
         valid_config(args.owner, args.port)
-        if not config_path.exists():
-            with config_path.open("x", encoding="utf-8") as file:
-                json.dump({"owner": args.owner, "port": args.port}, file)
-                file.write("\n")
-            config_path.chmod(0o600)
-        else:
-            read_config(config_path)
+        initialise(root, args.owner, args.port)
         return 0
     if args.command == "service":
         from source_service import main as service_main
 
-        return service_main(root, args.args)
-    owner, port = read_config(config_path)
+        # Stopping, looking and removing also work while the installer runs: it asks for them.
+        starts = {"install", "start", "restart"}.intersection(args.args)
+        with in_use(root) if starts else contextlib.nullcontext():
+            return service_main(root, args.args)
+    if args.command == "remove-version":
+        from source_remove import main as remove_version
+
+        return remove_version(root, args.args)
+    if args.command == "go-back":
+        from source_back import main as go_back
+
+        return go_back(root, args.args)
+    with in_use(root):
+        return launch(root, args)
+
+
+def launch(root: Path, args: argparse.Namespace) -> int:
+    """`start`, `serve`, `users` and `setup-code`, while the installation is in use."""
+    owner, port = read_config(root / "config.json")
     if len(os.fsencode(root / "run/api")) >= 104:
         raise Refused(
             "installation path is too long for the socket; use a shorter --dir"
         )
     after_backup = args.command == "start" and args.after_backup
-    if (root / ".install-lock").exists():
-        raise Refused(
-            "installation is being rebuilt; wait for the installer to finish. If none is "
-            f"running, a power cut left the empty folder {root / '.install-lock'}: remove it"
-        )
     if not after_backup:
         refuse_half_update(root, service=args.command == "serve")
     if args.command in ("start", "serve") and not (root / "crewhub").exists():

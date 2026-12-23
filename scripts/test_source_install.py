@@ -5,6 +5,7 @@ Run with: python3 -m unittest discover -s scripts -p test_source_install.py
 
 import contextlib
 import errno
+import fcntl
 import hashlib
 import importlib.abc
 import importlib.util
@@ -36,6 +37,7 @@ runtime = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(runtime)
 
 import source_errors  # noqa: E402 - beside the runtime
+import source_files  # noqa: E402 - beside the runtime
 from source_errors import LAUNCHER_END, half_updated, refuse_half_update, service_plist  # noqa: E402 - beside the runtime
 
 
@@ -148,6 +150,37 @@ class RuntimeTests(unittest.TestCase):
                 ):
                     self.call("init", "--owner", "other-owner", "--port", "18766")
                 self.assertEqual((self.root / "config.json").read_text(), content)
+
+    def test_a_config_that_was_cut_off_is_written_again_but_never_beside_a_database(self):
+        """CL-926. Older installers wrote it in place, so a full disk or a power cut left a part."""
+        path = self.root / "config.json"
+        whole = '{"owner": "anna", "port": 18765}\n'
+        for end in [0, 1, 9, 10, 13, 15, 16, 25, 27, 31]:  # up to all but the closing bracket
+            with self.subTest(cut=whole[:end]), contextlib.redirect_stdout(io.StringIO()) as said:
+                path.write_text(whole[:end])
+                self.call("init", "--owner", "admin", "--port", "18766")
+                owner = "anna" if end > 15 else "admin"
+                self.assertEqual(runtime.read_config(path), (owner, 18766))
+                self.assertIn(f"owner {owner}", said.getvalue())
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        (self.root / "data/state").mkdir(parents=True)
+        (self.root / "data/state/crewhub.db").touch()
+        path.write_text("")
+        with self.assertRaisesRegex(runtime.Refused, "repair"):
+            self.call("init", "--owner", "admin", "--port", "18766")
+        self.assertEqual(path.read_text(), "")
+
+    def test_a_config_is_there_whole_or_not_at_all(self):
+        path = self.root / "config.json"
+        before = path.read_text()
+        with (
+            patch.object(source_files, "to_disk", side_effect=OSError("disk full")),
+            self.assertRaises(OSError),
+        ):
+            source_files.write_whole(path, "new")
+        self.assertEqual(path.read_text(), before)
+        source_files.write_whole(path, "new")  # what the failed one left is no obstacle
+        self.assertEqual(path.read_text(), "new")
 
     def test_reserved_owner_and_invalid_port_refused_before_saving(self):
         for owner, port in (
@@ -583,8 +616,8 @@ if tool == 'git':
         helper = pathlib.Path(os.environ['TEST_RUNTIME']).parents[1] / 'scripts/publish_source_macos.py'
         shutil.copyfile(helper, dest / 'scripts/publish_source_macos.py')
         shared = pathlib.Path(os.environ['TEST_RUNTIME']).with_name('source_errors.py')
-        if shared.exists():
-            shutil.copyfile(shared, dest / 'clients/source_errors.py')
+        for name in ('source_errors.py', 'source_files.py'):
+            shutil.copyfile(shared.with_name(name), dest / 'clients' / name)
     elif args[0] == '-C':
         dest = pathlib.Path(args[1])
         if 'fetch' in args:
@@ -592,6 +625,8 @@ if tool == 'git':
         elif args[2:4] == ['rev-parse', 'HEAD']:
             fetched = dest / '.git/fetched'
             print(os.environ.get('TEST_GIT_HEAD') or (fetched.read_text() if fetched.exists() else '0' * 40))
+        elif args[2] == 'cat-file':
+            sys.exit(1)  # a version from before the updates of test_source_update.py
         elif args[2] == 'status':
             print(os.environ.get('TEST_GIT_DIRTY', ''), end='')
         elif args[2:] == ['remote', 'get-url', 'origin']:
@@ -963,6 +998,10 @@ else:
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("not a source install", result.stderr)
         self.assertEqual(list(self.install.iterdir()), [sentinel])
+        sentinel.rename(self.install / ".hidden")
+        self.assertIn("not a source install", self.run_install().stderr)
+        (self.install / ".hidden").unlink()  # empty: what a run leaves that was killed at once
+        self.assertEqual(self.run_install().returncode, 0)
 
     def test_build_failure_can_be_resumed(self):
         self.env["TEST_FAIL_BUILD"] = "1"
@@ -1083,13 +1122,6 @@ else:
         self.assertEqual(self.run_install().returncode, 0)
         (self.install / "crewhub").unlink()
         self.log.unlink()
-        # A signal at the very moment the lock is made.
-        makes = self.bin / "mkdir"
-        makes.write_text(
-            f"#!/bin/sh\n{shutil.which('mkdir')} \"$@\" || exit\n"
-            'case "$*" in *.install-lock) kill -TERM "$PPID" ;; esac\n'
-        )
-        makes.chmod(0o700)
         self.env["TEST_FAIL_BUILD"] = "1"
         self.assertNotEqual(self.run_install().returncode, 0)
         self.assertEqual(self.installed(), "unfinished")
@@ -1166,15 +1198,16 @@ else:
         self.assertEqual(list(self.install.glob(".downloads.*")), [])
 
     def test_a_second_interrupt_still_cleans_up_and_the_server_hears_the_next_one(self):
-        """CL-915. The slow `rmdir` stands for the cleanup of a large folder."""
+        """CL-915. The slow `rm` stands for the cleanup of a large folder."""
         script = self.installer.read_text()
         body = script[script.index("cleanup() {") : script.index("trap cleanup EXIT")]
         lock = self.root / "i/.install-lock"
-        lock.mkdir(parents=True)
+        lock.parent.mkdir()
+        lock.touch()
         probe = (
             f"set -euo pipefail\nunfinished=\ninstall_dir='{lock.parent}'\n{body}\n"
-            "locked=yes\nlauncher_tmp=x\nrm() { return 1; }\n"  # what cannot be removed does not keep the lock
-            'rmdir() { kill -INT $$; kill -HUP $$; kill -TERM $$; command rmdir "$1"; }\n'
+            "locked=yes\nlauncher_tmp=x\n"  # what cannot be removed does not keep the lock
+            'rm() { [ "$2" != x ] || return 1; kill -INT $$; kill -HUP $$; kill -TERM $$; command rm "$@"; }\n'
             "cleanup\n[ ! -e \"$install_dir/.install-lock\" ] && echo clean\n"
             "kill -INT $$\necho deaf\n"
         )
@@ -1197,6 +1230,71 @@ else:
         self.assertIn("another install is running", result.stderr)
         self.assertTrue(lock.is_dir())
         self.assertFalse((self.install / "source").exists())
+
+    def test_what_a_killed_installer_leaves_is_taken_over_but_nothing_else(self):
+        """CL-926. Only a file with our own text, or its beginning, and only under the held lock."""
+        self.assertEqual(self.run_install().returncode, 0)
+        lock = self.install / ".install-lock"
+        for left in ("Made by install-source.sh while it runs.\n", "Made by ins", ""):
+            with self.subTest(left=left):
+                lock.write_text(left)
+                self.assertEqual(self.run_install().returncode, 0)
+                self.assertFalse(lock.exists())
+        lock.write_text("notes of a person")
+        self.assertIn("another install is running", self.run_install().stderr)
+        self.assertEqual(lock.read_text(), "notes of a person")
+
+    def test_the_downloads_of_a_killed_run_go_and_the_update_goes_on_whatever_happens(self):
+        """CL-926. The mark a run makes is the one the next run accepts."""
+        (self.bin / "npm").unlink()
+        (self.bin / "npm").write_text("#!/bin/sh\nkill -9 $PPID\n")  # the step of the installer
+        (self.bin / "npm").chmod(0o700)
+        self.addCleanup(os.umask, os.umask(0))
+        self.run_install()
+        (left,) = self.install.glob(".downloads.*")
+        self.assertIn("a copy of your data", (left / ".made-by").read_text())
+        self.assertEqual(left.stat().st_mode & 0o777, 0o700)  # the shell that ran it had umask 0
+        self.assertEqual((left / ".made-by").stat().st_mode & 0o777, 0o600)
+        (self.bin / "npm").unlink()
+        (self.bin / "npm").symlink_to(self.bin / "fake")
+        kept = self.install / ".downloads.person"
+        kept.mkdir()
+        done = self.run_install()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(f"Removed the downloads of a run that was cut off: {left}", done.stdout)
+        self.assertIn(f"Left alone: {kept}", done.stdout)
+        self.assertEqual(list(self.install.glob(".downloads.*")), [kept])
+
+    def test_an_installer_and_a_use_of_the_installation_keep_each_other_out(self):
+        """CL-926. The kernel holds the lock, so it also ends with a kill."""
+        self.assertEqual(self.run_install().returncode, 0)
+        self.log.unlink()
+        for how, sentence in (
+            (fcntl.LOCK_SH, "CrewHub is running or starting"),
+            (fcntl.LOCK_EX, "another install is running"),
+        ):
+            with self.subTest(sentence=sentence):
+                held = os.open(self.install, os.O_RDONLY)
+                fcntl.flock(held, how)
+                refused = self.run_install()
+                os.close(held)
+                self.assertEqual(refused.returncode, 1)
+                self.assertIn(sentence, refused.stderr)
+                self.assertFalse(self.log.exists())  # nothing ran
+        with runtime.in_use(self.install):  # as a start does; a second start may come beside it
+            with runtime.in_use(self.install):
+                self.assertIn("running or starting", self.run_install().stderr)
+        seen = self.root / "seen"  # what a start says in the middle of an installation
+        (self.bin / "npm").unlink()
+        (self.bin / "npm").write_text(
+            f"#!/bin/sh\n'{sys.executable}' '{REPO}/clients/source_runtime.py' --root '{self.install}'"
+            f" setup-code 2>> '{seen}'\nexec '{self.bin}/fake-npm/npm' \"$@\"\n"
+        )
+        (self.bin / "npm").chmod(0o700)
+        (self.bin / "fake-npm").mkdir()
+        (self.bin / "fake-npm/npm").symlink_to(self.bin / "fake")
+        self.assertEqual(self.run_install().returncode, 0)
+        self.assertEqual(seen.read_text().count("installation is being rebuilt"), 2)
 
     def test_bad_arguments_do_not_create_installation(self):
         for args in (
@@ -1319,6 +1417,124 @@ else:
                 self.assertEqual(result.returncode, 0, result.stderr)
                 downloaded = any(call[0] == "curl" for call in self.calls())
                 self.assertEqual(downloaded, not accepted)
+
+
+class ClearDownloadsTests(unittest.TestCase):
+    """CL-926: a folder goes only when every condition holds. The embedded Python of the installer."""
+
+    TEXT = "Downloads. "
+
+    @classmethod
+    def setUpClass(cls):
+        script = (REPO / "scripts/install-source.sh").read_text()
+        body = script.split("<<'CLEAR_DOWNLOADS' || :\n", 1)[1].split("\nCLEAR_DOWNLOADS\n", 1)[0]
+        cls.module = {"__name__": "clear_downloads"}
+        exec(compile(body, "clear_downloads", "exec"), cls.module)  # noqa: S102 - our own installer
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="cd-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve() / "install"
+        self.root.mkdir()
+        self.left = self.make(".downloads.aB3dE6gH")
+
+    def make(self, name, root=None):
+        folder = (root or self.root) / name
+        (folder / "check/plugins/own").mkdir(parents=True)
+        (folder / "check/plugins/own/plugin.py").write_text("x" * 5000)
+        (folder / ".made-by").write_text(f"{self.TEXT}{name}\n")
+        return folder
+
+    def clear(self, lock="held"):
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            self.module["clear"](str(self.root), lock, self.TEXT)
+        return said.getvalue()
+
+    def stays(self, folder, why, **how):
+        said = self.clear(**how)
+        self.assertIn(f"Left alone: {folder} (", said)
+        self.assertIn(why, said)
+        self.assertIn("It can hold a copy of your data", said)
+        self.assertTrue(os.path.lexists(folder))
+
+    def test_all_six_hold_and_it_says_what_went_and_how_big_it_was(self):
+        outside = self.root.parent / "of-a-person"
+        outside.mkdir()
+        (outside / "file").write_text("mine")
+        (self.left / "link").symlink_to(outside)
+        (self.left / "check/plugins/own/link").symlink_to(outside / "file")
+        (self.left / "check/plugins/own").chmod(0o500)  # an own plugin can be read-only
+        said = self.clear()
+        self.assertRegex(said, rf"Removed .*{re.escape(str(self.left))} \(\d+ MB\)")
+        self.assertEqual(os.listdir(self.root), [])
+        self.assertEqual((outside / "file").read_text(), "mine")
+
+    def test_1_only_directly_in_the_installation(self):
+        deeper = self.make(".downloads.aB3dE6gH", self.root / "data")
+        self.clear()
+        self.assertTrue((deeper / "check/plugins/own/plugin.py").exists())
+
+    def test_2_only_exactly_our_name(self):
+        for name in (".downloads.aB3dE6gHi", ".downloads.aB3dE6g", ".downloads.aB3d-6gH", ".downloads."):
+            with self.subTest(name=name):
+                self.stays(self.make(name), "name")
+
+    def test_3_never_a_link(self):
+        real = self.left.rename(self.root.parent / self.left.name)
+        self.left.symlink_to(real)
+        self.stays(self.left, "not a folder")
+        self.assertTrue((real / "check/plugins/own/plugin.py").exists())
+
+    def test_4_only_of_the_same_user(self):
+        with patch("os.getuid", return_value=os.getuid() + 1):
+            self.stays(self.left, "somebody else")
+
+    def test_5_only_with_our_mark_and_its_right_content(self):
+        mark = self.left / ".made-by"
+        good = mark.read_text()
+        for text in ("", good[:-3], good + "x", good.replace("aB3d", "xxxx")):
+            with self.subTest(text=text):
+                mark.write_text(text)
+                self.stays(self.left, "no mark")
+        mark.unlink()
+        self.stays(self.left, "no mark")  # as every older installer leaves it
+        (self.root.parent / "good").write_text(good)
+        mark.symlink_to(self.root.parent / "good")
+        self.stays(self.left, "no mark")
+
+    def test_6_only_while_the_run_holds_the_lock(self):
+        for lock in ("unknown", ""):
+            self.stays(self.left, "cannot tell", lock=lock)
+
+    def test_never_onto_another_disk(self):
+        with patch.dict(self.module, {"mounted": lambda _path: True}):
+            self.stays(self.left, "another disk")
+        real = os.lstat
+        inside = str(self.left / "check/plugins/own/plugin.py")
+
+        def elsewhere(path, **how):
+            found = real(path, **how)
+            if str(path) != inside:
+                return found
+            return SimpleNamespace(st_dev=found.st_dev + 1, st_mode=found.st_mode, st_blocks=8)
+
+        with patch.object(os, "lstat", elsewhere):
+            self.stays(self.left, "another disk")
+        self.assertTrue(Path(inside).exists())
+
+    def test_an_error_is_said_and_the_next_run_goes_on_with_the_rest(self):
+        other = self.make(".downloads.zzzzzzzz")
+        real = shutil.rmtree
+        refuse = lambda path: real(path) if str(other) in str(path) else self.denied()  # noqa: E731
+        with patch("shutil.rmtree", refuse):
+            self.stays(self.left, "Permission denied")
+        self.assertFalse(other.exists())
+        self.assertTrue((self.left / ".made-by").exists())
+        self.assertIn("Removed", self.clear())
+
+    def denied(self):
+        raise PermissionError(errno.EACCES, "Permission denied")
 
 
 class DarwinProbeTests(unittest.TestCase):
@@ -1475,7 +1691,7 @@ class PublicationTests(unittest.TestCase):
         original = before + move + common + legacy.split(b"\n", 1)[1] + build
         self.assertEqual(
             hashlib.sha256(original).hexdigest(),
-            "330c7a3c8ea9ebb9676a1080064c77c4275941579909cdbc9805a7e2ba859dca",
+            "9f8b0706d615dc69716d1b08ae35cc4cba55adeb5207ca262ba8f100415d5970",
         )
 
 
