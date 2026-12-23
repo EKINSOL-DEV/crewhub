@@ -177,7 +177,9 @@ disk, a closed terminal, a plugin that does not fit.
 
 **Does it say `unknown option: --update`?** Then your version is from before this way of updating.
 [Download the installer again](#install-and-create-your-account) and run that file, with your folder if
-you chose one: `bash install-source.sh --update`. The old way also works, this one time:
+you chose one: `bash install-source.sh --update`. The old way also works, this one time. Does Git say
+`You are not currently on a branch`, for example after going back to a copy? Then first run
+`git -C ~/.local/share/crewhub-source/source checkout develop`.
 
 ```sh
 git -C ~/.local/share/crewhub-source/source pull --ff-only
@@ -238,6 +240,10 @@ This lists the versions you can go back to, each with its command. That command 
 costs, and does it only with `--yes`. If the older version cannot read your database any more, nothing
 is changed: it then names the copies of the database that do fit, with the commands. **Save
 `data/uploads` first**: an older version can remove files that its database does not know.
+
+**Do you use Intake? After going back, choose again under After acceptance what requesters see.** When the newer
+version had closed Intake because it needs a wider approval, or a check of its storage had failed, crewhub keeps
+no record of that. Once Intake is open again, requesters see what was chosen before.
 
 You cannot go back in this way when the update says "no way back". That happens when nobody can tell
 for certain which version was installed, for example after an older update that was cut off.
