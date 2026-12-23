@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from crewhub_loops.auth.deps import Principal
-from crewhub_loops.domain import intake_erase, intake_service
+from crewhub_loops.domain import intake_erase, intake_service, project_access
 from crewhub_loops.domain import intake_store as store
 from crewhub_loops.domain.plugin_intake_host import IntakeHost
 from crewhub_loops.domain.tx import write_tx
@@ -218,6 +218,27 @@ def test_nothing_is_written_in_the_name_of_who_can_send_nothing_any_more(
     )
     assert len(asked.app.db.query("SELECT 1 FROM p_intake_requests")) == 1
     asked.ok(TRIAGER, "POST", "/followups/refuse", body | {"reason": "No"})
+
+
+def test_with_the_roles_on_it_asks_the_right_of_the_requester_not_of_the_triager(
+    asked: Desk,
+) -> None:
+    db = asked.app.db
+    with db.reading() as reader:
+        assert project_access.access_state(reader) == "active"
+    own = {"title": "T", "body": "B"}
+    assert asked.call(TRIAGER, "POST", "/requests", own).status_code == 403  # may send none
+    body = choice(asked)
+    asked.roles(REQUESTER)
+    before = tuple(db.query(COUNTS)[0])
+    refused = asked.call(TRIAGER, "POST", "/followups/new", body)
+    assert refused.status_code == 403
+    assert refused.json()["error"]["message"] == intake_service.CANNOT_ASK
+    assert tuple(db.query(COUNTS)[0]) == before
+    asked.roles(REQUESTER, "intake")
+    asked.ok(TRIAGER, "POST", "/followups/new", body)
+    [new] = [own for own in mine(asked) if own["view"]["key"] == "AL-2"]
+    assert new["body"] == MORE
 
 
 def test_it_counts_for_the_day_and_is_never_refused_for_it(
