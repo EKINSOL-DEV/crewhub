@@ -70,7 +70,7 @@ OPEN_QUEUE_STATES = ("pending", "claimed", "uncertain", "forwarded")
 PICKED_UP = "picked_up"
 # The agent's card counts the ones still waiting after this long ("3 not picked up for a day").
 EXTERNAL_COUNTER_AFTER_S = 24 * 60 * 60
-_NOT_EXTERNAL = (
+NOT_EXTERNAL = (
     "recipient_id NOT IN (SELECT principal_id FROM agents WHERE external = 1)"  # postman's claim
 )
 
@@ -135,7 +135,7 @@ def list_deliveries(
     if skip_lane:  # a lane wake is drained only by the held transport (`reason='lane'`)
         clauses.append("reason != 'lane'")
     if due or transport:
-        clauses.append(_NOT_EXTERNAL)  # CL-314: nothing for an external agent is ever claimed
+        clauses.append(NOT_EXTERNAL)  # CL-314: nothing for an external agent is ever claimed
         # CL-329: an agent whose login expired takes nothing: its deliveries wait in order
         clauses.append(needs_login.HOLD_SQL)
     if due:
