@@ -604,6 +604,16 @@ def test_the_list_for_the_lead_and_who_may_read_it(client: TestClient) -> None:
     assert data["mode"] == "log" and data["capPerActorHour"] == 100
 
 
+def test_the_list_says_how_far_back_it_really_looks(client: TestClient) -> None:
+    from crewhub_loops.timeutil import iso_after
+
+    as_(client, OPERATOR)
+    for asked, back in ((90, 30), (30, 30), (7, 7)):
+        data = client.get(f"/api/write-boundary/record?days={asked}").json()
+        assert data["days"] == back
+        assert iso_after(-back * 86400 - 60) < data["since"] <= iso_after(-back * 86400)
+
+
 def test_a_system_write_never_meets_the_predicate(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

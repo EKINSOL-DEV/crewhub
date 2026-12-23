@@ -17,7 +17,7 @@ from crewhub_loops.auth.deps import (
     require_owner_session,
 )
 from crewhub_loops.auth.write_boundary import recorder_of, report
-from crewhub_loops.auth.write_boundary_record import FILE_NAME
+from crewhub_loops.auth.write_boundary_record import FILE_NAME, RETENTION_DAYS
 from crewhub_loops.contracts.agents import BoundaryListResponse
 from crewhub_loops.domain import boundary_list
 from crewhub_loops.domain.features import write_boundary_held, write_boundary_mode
@@ -38,10 +38,12 @@ def write_boundary_record(
         mode = write_boundary_mode(state.db, owner_user_id=state.settings.owner_user_id)
     except SwitchUnreadableError:
         mode = "unreadable"  # every judged write is refused then; the list itself stays readable
+    back = min(days, RETENTION_DAYS)  # older lines are removed: the answer says how far it looks
     found = report(
-        state.settings.state_dir / FILE_NAME, iso_after(-days * 86400), mode, recorder_of(state)
+        state.settings.state_dir / FILE_NAME, iso_after(-back * 86400), mode, recorder_of(state)
     )
-    return {**found, "held": write_boundary_held(state.db)}  # why, when it is not the setting
+    # `held`: why, when it is not the setting
+    return {**found, "days": back, "held": write_boundary_held(state.db)}
 
 
 @router.post("/write-boundary/before-on", dependencies=[Depends(require_admin)])

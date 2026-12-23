@@ -160,8 +160,8 @@ SETTING = "/api/features/global/agent_write_boundary"
     [
         (True, "roles", "such writes are refused now, because the project roles are on"),
         ("loog", "unreadable", "so every write that this checks is refused"),
-        ("log", None, "recording only; nothing is refused"),
-        (False, None, "recording only; nothing is refused"),
+        ("log", None, "The write boundary only records: it refuses nothing now."),
+        (False, None, "The write boundary only records: it refuses nothing now."),
     ],
 )
 def test_the_page_and_the_command_say_when_the_setting_does_not_count(

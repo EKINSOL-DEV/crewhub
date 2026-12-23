@@ -1479,22 +1479,42 @@ def cmd_queue(api: Api, args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+# The record does not keep in which mode a line was written, so each sentence says what the lines below can be.
+WRITE_BOUNDARY_SAYS = {
+    "off": "The write boundary is off: it checks, refuses and records nothing now."
+           " Lines below are from before it was turned off.",
+    "log": "The write boundary only records: it refuses nothing now."
+           " Lines below are writes that it would refuse if it were on.",
+    "on": "The write boundary is on: it refuses a write that an agent may not do there."
+          " Lines below from before it was turned on were only recorded.",
+}
+
+
 def cmd_write_boundary(api: Api, args: argparse.Namespace) -> int:
-    """CL-315: what the membership rule refuses (mode on) or would have refused (mode log): an operator's read."""
+    """CL-315: the writes of agents outside the write boundary, refused or only recorded: an operator's read."""
     data = api.request("GET", f"/api/write-boundary/record?days={int(args.days)}")
+    mode = data.get("mode")
     # an unknown mode says so: this line never promises that nothing is refused without knowing it
-    says = {"on": "such writes are refused now", "log": "recording only; nothing is refused", "off": "nothing is checked or recorded", "unreadable": "crewhub cannot read whether the project roles are on, so every write that this checks is refused"}.get(str(data.get("mode")), "what it does is not known here")
+    says = WRITE_BOUNDARY_SAYS.get(str(mode), f"mode {mode}  (what it does is not known here)")
+    if mode == "unreadable":
+        says = "mode unreadable  (crewhub cannot read whether the project roles are on, so every write that this checks is refused)"
     if data.get("held") == "roles":
-        says = "such writes are refused now, because the project roles are on; the setting itself does not count now"
-    lines = [f"mode {data.get('mode')}  ({says})  cap {data.get('capPerActorHour')} rows per actor per hour, {data.get('cappedHits')} hits counted over the cap"]
+        says = f"mode {mode}  (such writes are refused now, because the project roles are on; the setting itself does not count now)"
+    lines = [says,
+             f"cap {data.get('capPerActorHour')} rows per actor per hour, {data.get('cappedHits')} hits counted over the cap"]
     lines += [
         f"{r.get('hits'):>4}  {r.get('actor')}  {r.get('project')}  {r.get('method')} {r.get('road')}  {r.get('leg')}  {str(r.get('first'))[:16]} .. {str(r.get('last'))[:16]}"
         for r in data.get("rows", [])
     ]
     if data.get("mode") == "unreadable":
         lines.append("What is refused now is not written down.")
-    elif not data.get("rows"):
+    if data.get("readFailed"):
+        lines.append("The record could not be read, so this list may miss lines.")
+    elif not data.get("rows") and mode != "unreadable":
         lines.append("nothing recorded in this period")
+    back = data.get("days")  # an older server does not say it
+    if isinstance(back, int) and back < args.days:
+        lines.append(f"This looks back {back} days, not {args.days}: older lines are removed from this record.")
     emit(args, data, "\n".join(lines))
     return EXIT_OK
 
@@ -14884,7 +14904,7 @@ def build_parser() -> argparse.ArgumentParser:
     queue = sub.add_parser("queue", parents=[common], help="my deliveries and tickets")
     queue.add_argument("--line", type=int, metavar="N", help="only the comments that the line `[ev N]` counted, per ticket")
     queue.set_defaults(run=cmd_queue)
-    boundary = sub.add_parser("write-boundary", parents=[common], help="what the membership rule refuses, or would refuse while it only records (operators)")
+    boundary = sub.add_parser("write-boundary", parents=[common], help="writes of agents outside the write boundary: refused, or only recorded (operators)")
     boundary.add_argument("--days", type=int, default=7, help="how many days back (1 to 90, default 7)")
     boundary.set_defaults(run=cmd_write_boundary)
 
