@@ -305,6 +305,24 @@ Put both back before you start the service. Each restore asks you to type `resto
 
 Did you lose only files, and is the database good? Then leave out the restore of the `state-` folder.
 
+### When the disk is full
+
+An admin sees a notice on every page when less than 1 GB is left, or less than twice the size of the database. When
+the disk is full, who is signed in can still look, but nobody can sign in and no change is saved. What was saved before
+stays. **Free some space on the computer itself.** crewhub goes on by itself; a restart is not needed. Did it stop, then
+start it when there is room: a start on a full disk ends with a sentence that names the folder.
+
+- **Never remove** `crewhub.db`, `crewhub.db-wal` or `crewhub.db-shm` in `~/.local/state/crewhub-loops/state/`: your
+  work is in there. Also leave the other files in that folder alone, and the uploaded files in `uploads` beside it.
+- `~/.local/state/crewhub-loops/backup/` holds the daily copies (`state-...-daily`, and `uploads-...tar` with its
+  `.sha256`) and the copies from before an update (`crewhub-backup-...tar`). crewhub removes older daily copies by
+  itself, but never the ones from before an update. Remove one by hand only when you see in crewhub that all your work
+  is there and no update is halfway, and keep the newest two of each kind. Leave a folder `replaced-...` there, and a
+  folder `crewhub-rescued-...` in `state/` or your home folder: the only good copy of your work can be in it.
+- Begin with what has nothing to do with crewhub: downloads, old logs, programs you no longer use.
+
+Then look the next day whether a new daily copy was made: it needs room for the whole database.
+
 ### When the database file is gone
 
 This is about the moment that `crewhub.db` was removed, moved or replaced **while crewhub runs**. crewhub sees it

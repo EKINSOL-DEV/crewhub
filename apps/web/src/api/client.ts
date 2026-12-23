@@ -52,11 +52,18 @@ export function typedTextRefusal(error: unknown): string | null {
   return error instanceof ApiError && error.code === "text_key_like" ? error.message : null;
 }
 
+/** What the server or the page knows after a write that failed on a fault: nothing was saved, or doubt; and the same two when the disk of the server is full (CL-963). */
+export type Fault = "fault_nothing_saved" | "fault_maybe_saved" | "disk_full" | "disk_full_maybe_saved";
+const KNOWN_FAULTS: readonly string[] = ["fault_nothing_saved", "disk_full", "disk_full_maybe_saved"];
+export const isFault = (word: string): word is Fault => word === "fault_maybe_saved" || KNOWN_FAULTS.includes(word);
+/** Whether the change may have been saved after all: then a title never says that it failed. */
+export const maybeSaved = (word: string): boolean => word === "fault_maybe_saved" || word === "disk_full_maybe_saved";
+
 /** What is known after a write that got no refusal: the server's own word that nothing was saved, or doubt (another fault, a lost connection, an error of the page itself). `null` for a refusal:
     then nothing was saved. */
-export function faultOf(error: unknown): "fault_nothing_saved" | "fault_maybe_saved" | null {
+export function faultOf(error: unknown): Fault | null {
   if (error instanceof ApiError && error.status > 0 && error.status < 500) return null;
-  return error instanceof ApiError && error.code === "fault_nothing_saved" ? "fault_nothing_saved" : "fault_maybe_saved";
+  return error instanceof ApiError && KNOWN_FAULTS.includes(error.code) ? (error.code as Fault) : "fault_maybe_saved";
 }
 
 /** The message key after a write that failed: `refused` when the server refused it, else what is known after the fault. */

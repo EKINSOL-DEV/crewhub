@@ -29,7 +29,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from crewhub_loops.auth.agents import AgentKeyError, AgentKeys
-from crewhub_loops.auth.cli_common import close_db, open_db
+from crewhub_loops.auth.cli_common import close_db, full_disk, open_db
 from crewhub_loops.db.connection import Database
 from crewhub_loops.db.drain import DrainRequired
 from crewhub_loops.db.migrate import SchemaNewer, current_version, discover, exit_newer, migrate
@@ -221,7 +221,7 @@ def _import_lanes(args: argparse.Namespace) -> int:
     return 0
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def _run(argv: Sequence[str] | None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "import-lanes":
         try:
@@ -267,6 +267,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     finally:
         close_db(db)
     return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    try:
+        return _run(argv)
+    except (sqlite3.Error, OSError) as exc:
+        return full_disk(exc)
 
 
 if __name__ == "__main__":

@@ -427,6 +427,7 @@ def is_full(tx: Tx, error: sqlite3.Error) -> bool:
 def make_room(tx: Tx, error: sqlite3.Error) -> None:
     """A write of many rows cannot run again: it is refused, and the journal goes off and gives its
     memory back, so the next one goes through."""
+    error.journal_memory = True  # type: ignore[attr-defined]  # no disk is full (`fault_record`)
     tx.write_journal_on = False
     _fail(tx, "a change of many rows", error)
 

@@ -1,5 +1,6 @@
 """Shared by `crewhub-users` and `crewhub-agents`: open the API's database and seed it."""
 
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -8,6 +9,7 @@ from crewhub_loops.db.connection import Database
 from crewhub_loops.db.drain import DrainRequired
 from crewhub_loops.db.migrate import SchemaNewer, exit_newer
 from crewhub_loops.domain import journal_days
+from crewhub_loops.fault_record import FULL_MAYBE_SAVED, is_full
 from crewhub_loops.seed.config_loader import seed_all
 from crewhub_loops.settings import Settings
 
@@ -52,6 +54,15 @@ def close_db(db: Database) -> None:
     """The end of a command that began with `open_db`: what it wrote is counted for the day."""
     journal_days.command_ends(db)
     db.close()
+
+
+def full_disk(fault: sqlite3.Error | OSError) -> int:
+    """The end of a command on a full disk: the sentence that the page has too, no Python error.
+    Any other fault goes on as it was."""
+    if not is_full(fault):
+        raise fault
+    print(f"error: {FULL_MAYBE_SAVED[1]}", file=sys.stderr)
+    return 1
 
 
 def read_secret(path: str | None, *, prompt: str) -> str:

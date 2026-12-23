@@ -18,6 +18,7 @@ from crewhub_loops import __version__
 from crewhub_loops.api.state import AppState, get_state
 from crewhub_loops.contracts.auth import (
     DatabaseFileLost,
+    DiskLow,
     HealthChecks,
     HealthResponse,
     LaneWakesHealth,
@@ -243,14 +244,18 @@ def health(request: Request, state: Annotated[AppState, Depends(get_state)]) -> 
         journal.days = _journal_days(state)
         body["writeJournal"] = journal.dump()
         lost = getattr(state.services.get("database_file"), "lost", None)
+        low = getattr(state.services.get("disk_room"), "low", None)
         roles = _roles_unreadable(state)
         unversioned = _no_first_version(state) if principal.via == "session" else None
     else:
         body.pop("writeJournal", None)
-        roles = unversioned = lost = None
+        roles = unversioned = lost = low = None
     body.pop("databaseFile", None)
     if lost is not None:
         body["databaseFile"] = DatabaseFileLost.model_validate(asdict(lost)).dump()
+    body.pop("diskLow", None)
+    if low is not None:
+        body["diskLow"] = DiskLow.model_validate(asdict(low)).dump()
     body.pop("rolesUnreadable", None)
     body.pop("noFirstVersion", None)
     if unversioned is not None:

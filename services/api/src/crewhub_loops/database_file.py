@@ -22,7 +22,7 @@ from typing import Any, Literal, cast
 
 from crewhub_loops import checked_copy
 from crewhub_loops.db.connection import Database
-from crewhub_loops.fault_record import outside
+from crewhub_loops.fault_record import is_full, outside
 from crewhub_loops.timeutil import now_iso, utcnow
 
 log = logging.getLogger(__name__)
@@ -86,11 +86,7 @@ class _Open:
 
 
 def _why(exc: BaseException) -> Failed:
-    full = (
-        getattr(exc, "errno", None) in (errno.ENOSPC, errno.EDQUOT)
-        or getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL
-    )
-    return "full" if full else "failed"
+    return "full" if is_full(exc) else "failed"
 
 
 class DatabaseFile:

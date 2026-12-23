@@ -129,6 +129,9 @@ STATUS_BY_CODE: dict[str, int] = {
     # a fault nobody caught, on a request that can change something (`fault_record.py`)
     "fault_nothing_saved": 500,
     "fault_maybe_saved": 500,
+    "disk_full": 507,  # CL-963: the same faults, when the reason is that the disk is full
+    "disk_full_maybe_saved": 507,
+    "disk_full_sign_in": 507,
     # CL-592.8: every code the domain raises with an explicit `status=` at ALL its sites, listed so
     # that this table holds every code on the wire. The status is the sites' own: nothing changes at
     # run time (an explicit status still wins). A new code in the source missing here fails
@@ -330,5 +333,7 @@ def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
         logger.error("unhandled error", exc_info=exc)
-        code, message = fault_record.answer(request.method, request.scope.get("state") or {})
-        return JSONResponse(error_body(code, message), status_code=500)
+        code, message = fault_record.answer(
+            request.method, request.scope.get("state") or {}, exc, request.url.path
+        )
+        return JSONResponse(error_body(code, message), status_code=STATUS_BY_CODE[code])

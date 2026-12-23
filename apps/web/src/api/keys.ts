@@ -179,6 +179,7 @@ export const healthKeys = {
   writeJournal: ["health", "write-journal"] as const,
   rolesUnreadable: ["health", "roles-unreadable"] as const,
   databaseFile: ["health", "database-file"] as const,
+  diskLow: ["health", "disk-low"] as const,
   noFirstVersion: ["health", "no-first-version"] as const,
 };
 export const automationKeys = {

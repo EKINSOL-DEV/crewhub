@@ -10,10 +10,11 @@ rule, `docs/deploy.md`). Builders never run it against production: the operator 
 """
 
 import argparse
+import sqlite3
 import sys
 from collections.abc import Sequence
 
-from crewhub_loops.auth.cli_common import close_db, open_db
+from crewhub_loops.auth.cli_common import close_db, full_disk, open_db
 from crewhub_loops.auth.hosts import HostKeyError, HostKeys
 
 
@@ -29,7 +30,7 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def _run(argv: Sequence[str] | None) -> int:
     args = _parser().parse_args(argv)
     digest = sys.stdin.read(256).strip()  # never from argv; a digest is 64 characters
     db = open_db()
@@ -43,6 +44,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     state = "enrolled" if created else "already enrolled"
     print(f"{state} host {host_id} (key {fingerprint})")
     return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    try:
+        return _run(argv)
+    except (sqlite3.Error, OSError) as exc:
+        return full_disk(exc)
 
 
 if __name__ == "__main__":

@@ -53,6 +53,16 @@ export const useDatabaseFile = (enabled: boolean) =>
     retry: false,
   });
 
+/* A disk with crewhub's data is almost full (CL-963), given to a human admin only. */
+export const useDiskLow = (enabled: boolean) =>
+  useQuery({
+    queryKey: healthKeys.diskLow,
+    queryFn: async () => (await api.get<HealthResponse>("/api/health")).diskLow ?? null,
+    enabled: useAuthed() && enabled,
+    refetchInterval: 60_000,
+    retry: false,
+  });
+
 /* The roles are on and these projects have no first version of theirs, given to a human admin only. */
 export const useNoFirstVersion = (enabled: boolean) =>
   useQuery({

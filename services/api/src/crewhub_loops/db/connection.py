@@ -221,7 +221,8 @@ class Database:
         # The temporary tables (the write journal) stay in memory, 16 MB at most: in a
         # file, with its folder full, SQLite refuses every write on this connection. The cache
         # is larger than the limit, so nothing goes to a file. At the limit the journal gives way
-        # (`write_journal.is_full`). Sorting still uses the folder.
+        # (`write_journal.is_full`). Sorting still uses the folder. CL-963: in a file it could find
+        # its disk full at a COMMIT that did save the change, and `not_saved` would not be true.
         self._shared_conn.execute("PRAGMA temp.journal_mode = MEMORY")
         self._shared_conn.execute("PRAGMA temp.cache_size = 8000")
         self._shared_conn.execute("PRAGMA temp.max_page_count = 4000")
@@ -370,6 +371,7 @@ class Database:
                 block.active = (owner, _safe_site())
                 # busy_timeout does the waiting; at most 2 retries on top of it.
                 _retry_locked(lambda: self._shared_conn.execute("BEGIN IMMEDIATE"), 3)
+                no_room = False
                 try:
                     pending = delegated_in_flight.get()
                     state = None if pending is None else pending.begin(self._shared_conn)
@@ -378,11 +380,18 @@ class Database:
                         pending.finish(
                             self._shared_conn, state
                         )  # CL-643: raises: the transaction rolls back
-                    fault_record.unsure()  # from here it may be saved, also when COMMIT fails
+                    mark = fault_record.unsure()  # it may be saved, also when COMMIT fails
                     guard = commit_guard.get()
                     if guard is not None:
                         guard(self._shared_conn)  # raises: the whole transaction rolls back below
-                    self._shared_conn.execute("COMMIT")
+                    try:
+                        self._shared_conn.execute("COMMIT")
+                    except sqlite3.OperationalError as exc:
+                        # CL-963: no room for it: SQLite took the whole transaction back itself
+                        if fault_record.is_full(exc) and not self._shared_conn.in_transaction:
+                            fault_record.not_saved(mark)
+                            no_room = True
+                        raise
                 except WriteDropped:
                     if self._shared_conn.in_transaction:
                         with suppress(sqlite3.Error):
@@ -395,7 +404,8 @@ class Database:
                         with suppress(sqlite3.Error):  # never mask the original error
                             self._shared_conn.execute("ROLLBACK")
                             taken_back = True
-                    if not taken_back:  # also when SQLite had ended the transaction by itself
+                    # also when SQLite had ended the transaction by itself
+                    if not taken_back and not no_room:
                         fault_record.unsure()
                     if isinstance(exc, sqlite3.IntegrityError) and str(exc) == "agent_renamed":
                         from crewhub_loops.api.errors import ApiError

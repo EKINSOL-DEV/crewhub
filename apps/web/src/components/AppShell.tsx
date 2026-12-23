@@ -17,6 +17,7 @@ import { Icon, type IconName } from "./Icon";
 import { OwnerApproval } from "./ownerlogin/OwnerApproval";
 import { useToast } from "./Toast";
 import { DatabaseFileNotice } from "./DatabaseFileNotice";
+import { DiskLowNotice } from "./DiskLowNotice";
 import { LateNotice } from "./LateNotice";
 import { NeedsLoginNotice } from "./NeedsLoginNotice";
 import { NudgesNotice } from "./NudgesNotice";
@@ -191,6 +192,7 @@ export function AppShell() {
           )}
         </div>
         <DatabaseFileNotice />
+        <DiskLowNotice />
         <OwnerApproval />
         <PostmanNotice />
         <NudgesNotice />

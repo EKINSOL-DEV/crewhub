@@ -1,6 +1,6 @@
 {
  "db/__init__.py::<file>": "ad2e13b69c4fc1fd",
- "db/connection.py::<file>": "6ee5d035380e2c35",
+ "db/connection.py::<file>": "45497455de8ebd0a",
  "db/connection.py::AWAIT_SENTENCE": "3a5e4bc7e6146c6e",
  "db/connection.py::AuthorizerBusyError": "7d3155d3e350894b",
  "db/connection.py::AuthorizerBusyError.Pass:pass": "f8e211bd496e62be",
@@ -19,7 +19,7 @@
  "db/connection.py::Database.query": "9e1ee469fd86b518",
  "db/connection.py::Database.query_one": "0a51c1dac926044f",
  "db/connection.py::Database.reading": "7b4b2ed03775d1fa",
- "db/connection.py::Database.write": "896808b4da424833",
+ "db/connection.py::Database.write": "b7b45d3d75446d93",
  "db/connection.py::Expr:'One SQLite connection (WAL) shared by t": "2519f130c6dd4b3d",
  "db/connection.py::NESTED_SENTENCE": "c783ce92d7dd2bb8",
  "db/connection.py::NestedWriteBlockError": "2caa288d307c6998",

@@ -244,6 +244,7 @@ PINNED = {  # (class, method) -> [(number of the `with self.lock` block, stateme
         (1, 'pending.finish(self._shared_conn, state)'),
         (1, 'guard(self._shared_conn)'),
         (1, "self._shared_conn.execute('COMMIT')"),
+        (1, 'fault_record.is_full(exc) and (not self._shared_conn.in_transaction)'),
         (1, 'self._shared_conn.in_transaction'),
         (1, "self._shared_conn.execute('ROLLBACK')"),
         (1, 'self._shared_conn.in_transaction'),
@@ -706,7 +707,15 @@ def test_the_guard_of_the_lock_refuses_a_moved_or_changed_pinned_statement_and_a
         "                    if guard is not None:\n"
         "                        guard(self._shared_conn)  # raises: the whole transaction rolls back below\n"
     )
-    commit = '                    self._shared_conn.execute("COMMIT")\n'
+    commit = real[
+        real.index(
+            '                    try:\n                        self._shared_conn.execute("COMMIT")\n'
+        ) :
+    ]
+    commit = (
+        commit[: commit.index("                        raise\n")]
+        + "                        raise\n"
+    )
     assert _refused(mutated(guard + commit, commit + guard))
     # a pinned unlocked statement changed, a new method, a nested folder, another class, a module function
     assert _refused(

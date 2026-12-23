@@ -133,5 +133,8 @@ const enums = {
   "error.internal_error": "crewhub hit an unexpected error. Try again in a moment.",
   "error.fault_nothing_saved": "Something went wrong in crewhub, so nothing was saved. Try again in a moment. If it stays, tell an admin of crewhub.",
   "error.fault_maybe_saved": "Something went wrong in crewhub. Look whether your change was saved before you try again.",
+  "error.disk_full": "There is no room left on the computer that runs crewhub, so nothing was saved. Trying again does not help until there is room. Tell an admin of crewhub.",
+  "error.disk_full_maybe_saved": "There is no room left on the computer that runs crewhub. Look whether your change was saved before you try again.",
+  "error.disk_full_sign_in": "You cannot sign in now: there is no room left on the computer that runs crewhub. Somebody who can work on that computer must free some space.",
 } satisfies Record<string, string>; // literal keys stay: errorSentences.ts reads them
 export default enums;

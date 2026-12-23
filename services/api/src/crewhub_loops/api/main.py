@@ -56,6 +56,7 @@ from crewhub_loops.auth.write_boundary_record import FILE_NAME as WRITE_BOUNDARY
 from crewhub_loops.auth.write_boundary_record import Recorder
 from crewhub_loops.database_file import LOOK_S, DatabaseFile
 from crewhub_loops.db.connection import Database
+from crewhub_loops.disk_room import DiskRoom
 from crewhub_loops.domain import agents as agents_service
 from crewhub_loops.domain import (
     audit,
@@ -120,6 +121,8 @@ def build_state(settings: Settings) -> AppState:
         backup_gate.migrate(conn, settings)
     state = AppState(settings=settings, db=db, bus=Bus())
     state.services["database_file"] = file
+    beside = None if db.path == ":memory:" else Path(db.path)
+    state.services["disk_room"] = DiskRoom(beside, settings.uploads_dir)
     state.services["role_watch"] = held_roles.RoleWatch(db)
     days = journal_days.Watch(db, found)
     days.begin()  # at once: a start that ends before it serves must not leave the old stop behind
@@ -221,7 +224,8 @@ async def _pane_sweeper(state: AppState) -> None:
     disabled or revoked computer), so a snapshot never outlives its view because nobody called.
     CL-856: on the same beat, whether Intake stands still (one word in memory; the admins hear), and
     whether its last closing is written down beside the database (`intake_mark`: one row).
-    CL-963: and the sessions that were ended while the database could not write that."""
+    CL-963: and the sessions that were ended while the database could not write that, and the room
+    on the disks."""
     standstill = Standstill(state)
     while True:
         await asyncio.sleep(PANE_SWEEP_S)
@@ -243,6 +247,11 @@ async def _pane_sweeper(state: AppState) -> None:
                 await state.db.workers.run_sync(auth.remove_ended_sessions)
         except Exception:  # noqa: BLE001 - the timer never stops
             logger.warning("the clean-up of ended sessions failed", exc_info=True)
+        try:
+            if (room := state.services.get("disk_room")) is not None:
+                await state.db.workers.run_sync(room.tick)
+        except Exception:  # noqa: BLE001 - the timer never stops
+            logger.warning("the look at the room on the disk failed", exc_info=True)
         roles: held_roles.RoleWatch | None = state.services.get("role_watch")
         if roles is not None:
             await state.db.workers.run_sync(roles.tick)  # CL-853; a fault stays inside

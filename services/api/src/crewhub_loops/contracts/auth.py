@@ -671,6 +671,16 @@ class DatabaseFileLost(Response):
     failed: Literal["full", "failed"] | None = None
 
 
+class DiskLow(Response):
+    """A disk with crewhub's data is almost full (CL-963). Never a reason for `ok` to be false: a
+    restart is just what can fail then."""
+
+    free: int  # bytes
+    database: bool
+    uploads_refused: bool
+    no_room_for_copy: bool
+
+
 class HealthResponse(Response):
     ok: bool
     version: str
@@ -688,6 +698,7 @@ class HealthResponse(Response):
     )
     write_journal: WriteJournalHealth | None = None  # only for a human admin
     database_file: DatabaseFileLost | None = None  # only for a human admin, while it is so
+    disk_low: DiskLow | None = None  # only for a human admin, while it is so
     roles_unreadable: RolesUnreadable | None = None  # only for a human admin, while it is so
     # only for a human admin in their own browser, while it is so: it names projects
     no_first_version: NoFirstVersion | None = None

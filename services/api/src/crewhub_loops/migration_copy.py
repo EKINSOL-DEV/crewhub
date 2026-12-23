@@ -25,7 +25,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
-from crewhub_loops import checked_copy
+from crewhub_loops import checked_copy, disk_room
 from crewhub_loops.db.connection import Database
 from crewhub_loops.db.migrate import current_version, discover
 from crewhub_loops.owner_lock import OwnerLock
@@ -286,6 +286,8 @@ def is_due(settings: Settings) -> bool:
                 " then put a copy from the folder `backup`, or your own backup, in place as"
                 " crewhub.db" + (": docs/compose.md has the steps." if docker else ".")
             ) from None
+        if disk_room.is_why(exc, folders := [settings.db_path.parent]):
+            raise BackupGateRefused(disk_room.sentence(folders, unchanged=True)) from None
         raise BackupGateRefused(  # else a plugin could migrate without a copy
             f"migrations: REFUSED: could not look at the database ({exc}). Nothing was changed."
             " Start again."

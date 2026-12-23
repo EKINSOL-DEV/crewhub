@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { projectSetupLink } from "../components/onboarding/projectLinks";
+import { maybeSaved } from "../api/client";
 import { useAgents } from "../api/agents";
 import { isLiveLead, type AgentOut, type ProjectDraftsOut, type ProjectOut } from "../api/types";
 import { useBubblesFeature } from "../api/dm";
@@ -537,6 +538,8 @@ function FailureNotice({ failure, keyName, slug, agent, home, onBack }: { failur
     effort: failure.kind === "effort" ? failure.sentence : "",
     fault_nothing_saved: t("error.fault_nothing_saved"),
     fault_maybe_saved: t("error.fault_maybe_saved"),
+    disk_full: t("error.disk_full"),
+    disk_full_maybe_saved: t("error.disk_full_maybe_saved"),
     other: t("wizard.failed.other"),
   }[failure.kind];
   const back: { to: Step; label: string; focus: string } | null =
@@ -551,7 +554,7 @@ function FailureNotice({ failure, keyName, slug, agent, home, onBack }: { failur
   return (
     <Card variant="notice" state="attention" role="alert">
       <Card.Body>
-        <p className="notice-text"><span className="notice-title"><Icon name="alert" size="sm" />{t(failure.kind === "fault_maybe_saved" ? "common.error" : "wizard.failed.title")}</span><span className="notice-hint">{text}</span></p>
+        <p className="notice-text"><span className="notice-title"><Icon name="alert" size="sm" />{t(maybeSaved(failure.kind) ? "common.error" : "wizard.failed.title")}</span><span className="notice-hint">{text}</span></p>
         {back ? <div className="notice-actions"><Button size="sm" icon={<Icon name="arrow-left" size="sm" />} onClick={() => onBack(back.to, back.focus)}>{t(back.label)}</Button></div> : null}
       </Card.Body>
     </Card>

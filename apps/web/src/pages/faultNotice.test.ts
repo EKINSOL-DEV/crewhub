@@ -12,6 +12,10 @@ describe("after a fault a form says that nothing was saved only when the server 
     }
     expect([setupFailure(nothing), createFailure(nothing).kind]).toEqual(["fault_nothing_saved", "fault_nothing_saved"]);
     expect(createFailure(new ApiError(0, "network", "x")).kind).toBe("fault_maybe_saved"); // the answer was lost, perhaps not the change
+    for (const full of ["disk_full", "disk_full_maybe_saved"] as const) { // CL-963: the same two, when the disk of the server is full
+      const error = new ApiError(507, full, "x");
+      expect([faultOf(error), setupFailure(error), createFailure(error).kind]).toEqual([full, full, full]);
+    }
     const refused = new ApiError(409, "conflict", "x");
     expect([setupFailure(refused), createFailure(refused).kind]).toEqual(["other", "other"]);
   });
@@ -20,6 +24,7 @@ describe("after a fault a form says that nothing was saved only when the server 
     const shown = (error: unknown) => [failureKey(error, "own.failed"), refusalText(startRefusal(error), "own", (key) => key)];
     expect(shown(new ApiError(0, "network", "x"))).toEqual(["error.fault_maybe_saved", "error.fault_maybe_saved"]);
     expect(shown(new ApiError(500, "fault_nothing_saved", "x"))).toEqual(["error.fault_nothing_saved", "error.fault_nothing_saved"]);
+    expect(shown(new ApiError(507, "disk_full", "x"))).toEqual(["error.disk_full", "error.disk_full"]);
     expect(shown(new ApiError(403, "forbidden", "x"))).toEqual(["own.failed", "own.failed"]);
   });
 });

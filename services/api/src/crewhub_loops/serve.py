@@ -21,10 +21,10 @@ from types import FrameType
 from typing import Any
 
 import uvicorn
-from fastapi import FastAPI
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from uvicorn.protocols.http.httptools_impl import HttpToolsProtocol
 
-from crewhub_loops import backup_gate, desktop_proof, migration_copy, owner_lock
+from crewhub_loops import backup_gate, desktop_proof, disk_room, migration_copy, owner_lock
 from crewhub_loops.api.bus import close_all
 from crewhub_loops.api.stream import ABORT_KEY
 from crewhub_loops.db.connection import Database
@@ -223,16 +223,49 @@ class AbortingHttpProtocol(HttpToolsProtocol):
         self.scope[ABORT_KEY] = self.transport.abort  # type: ignore[literal-required]
 
 
+def one_sentence_when_full(app: ASGIApp, settings: Settings) -> ASGIApp:
+    """CL-963: a start that fails because the disk is full says that in one sentence, in place of
+    the page of Python errors. Any other failure is said as it was."""
+
+    async def lifespan(scope: Scope, receive: Receive, send: Send) -> None:
+        failed: Message | None = None
+
+        async def held(message: Message) -> None:
+            nonlocal failed
+            if message["type"] == "lifespan.startup.failed":
+                failed = message
+            else:
+                await send(message)
+
+        try:
+            await app(scope, receive, held)
+        except Exception as exc:
+            if failed is not None:
+                if disk_room.is_why(exc, folders := disk_room.of(settings)):
+                    # a migration or a seed can be in already: nothing is said about that
+                    said = disk_room.sentence(folders, unchanged=False)
+                    log.error("%s (%s)", said, type(exc).__name__)
+                    failed = {**failed, "message": ""}
+                await send(failed)
+            raise
+
+    async def entry(scope: Scope, receive: Receive, send: Send) -> None:
+        await (lifespan if scope["type"] == "lifespan" else app)(scope, receive, send)
+
+    return entry
+
+
 class AppFactory:
     """Keep the deadline local to the server and the app it starts."""
 
-    def __init__(self) -> None:
+    def __init__(self, settings: Settings) -> None:
         self.shutdown = ShutdownClock()
+        self.settings = settings
 
-    def __call__(self) -> FastAPI:
+    def __call__(self) -> ASGIApp:
         from crewhub_loops.api.main import create_app
 
-        return create_app(shutdown=self.shutdown)
+        return one_sentence_when_full(create_app(shutdown=self.shutdown), self.settings)
 
 
 async def close_sharing(
@@ -322,7 +355,7 @@ def make_config(settings: Settings) -> uvicorn.Config:
     """`proxy_headers=False`: nginx is the only TCP client and forwarded headers are never
     trusted; the socket has no proxy at all."""
     return uvicorn.Config(
-        AppFactory(),
+        AppFactory(settings),
         factory=True,
         http=AbortingHttpProtocol,
         host=settings.host,
@@ -483,6 +516,21 @@ def main() -> None:
     if args:  # Ctrl-C ends it at once, also in the middle of a long check: nothing is half done
         signal.signal(signal.SIGINT, signal.SIG_DFL)
     settings = Settings()
+    servers: list[Server] = []
+    try:
+        _start(settings, args, servers)
+    except (OSError, sqlite3.Error) as exc:
+        folders = disk_room.of(settings)
+        if not disk_room.is_why(exc, folders) or any(server.started for server in servers):
+            raise
+        # `--migrate-only` can have migrated before the disk was full
+        said = disk_room.sentence(folders, unchanged=not args)
+        log.error("%s (%s)", said, type(exc).__name__)
+        sys.exit(1)
+
+
+def _start(settings: Settings, args: list[str], servers: list[Server]) -> None:
+    """`servers` gets the server, for who must know whether it had started."""
     copies = migration_copy.wanted(settings)
     if copies and args and settings.db_path.is_file():
         try:
@@ -545,6 +593,7 @@ def main() -> None:
             source,
         )
         server = Server(make_config(settings))
+        servers.append(server)
         server.copies = settings.state_dir / "backup"  # also when this start makes none
         serve(server, unix, tcp_sock)
         started = server.started

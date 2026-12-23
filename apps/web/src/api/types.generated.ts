@@ -204,6 +204,9 @@ export type ApiErrorCode =
   | 'internal_error'
   | 'fault_nothing_saved'
   | 'fault_maybe_saved'
+  | 'disk_full'
+  | 'disk_full_maybe_saved'
+  | 'disk_full_sign_in'
   | 'action_in_flight'
   | 'admin_scope_required'
   | 'agent_limit'
@@ -1460,6 +1463,15 @@ interface DatabaseFileLost {
   failed: 'full' | 'failed' | null
 }
 
+/** A disk with crewhub's data is almost full (CL-963). Never a reason for `ok` to be false: a restart is just what can fail then. */
+interface DiskLow {
+  /** bytes */
+  free: number
+  database: boolean
+  uploadsRefused: boolean
+  noRoomForCopy: boolean
+}
+
 export interface HealthResponse {
   ok: boolean
   version: string
@@ -1476,6 +1488,8 @@ export interface HealthResponse {
   writeJournal?: WriteJournalHealth | null
   /** only for a human admin, while it is so */
   databaseFile: DatabaseFileLost | null
+  /** only for a human admin, while it is so */
+  diskLow: DiskLow | null
   /** only for a human admin, while it is so */
   rolesUnreadable: RolesUnreadable | null
   /** only for a human admin in their own browser, while it is so: it names projects */

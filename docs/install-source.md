@@ -444,6 +444,25 @@ installation directory to a private backup location. At minimum retain
 or before the first update `git -C <directory>/source rev-parse HEAD`). Keep a full copy for easiest restoration at the original path.
 Copying only `crewhub.db` while the server is running is not a safe backup.
 
+### When the disk is full
+
+An admin sees a notice on every page when less than 1 GB is left, or less than twice the size of the database. When
+the disk is full, who is signed in can still look, but nobody can sign in and no change is saved. What was saved before
+stays. **Free some space on the computer itself.** crewhub goes on by itself; a restart is not needed. Did it stop, then
+start it when there is room: a start on a full disk ends with a sentence that names the folder.
+
+- **Never remove** `crewhub.db`, `crewhub.db-wal` or `crewhub.db-shm` in `data/state/`: your work is in there. Also
+  leave the other files in that folder alone, and the uploaded files in `data/uploads/`.
+- `data/state/backup/` holds the copies from before an update (`before-...` and `kept-...-before-...`), your way back.
+  crewhub removes its own older copies by itself. Remove one by hand only when you see in crewhub that all your work
+  is there and no update is halfway, and keep the newest two. Leave any copy called `damaged-...`, a
+  `crewhub-before-....db` in `data/`, and a folder `set-aside-...` or `crewhub-rescued-...`, in `data/state/` or your
+  home folder: the only good copy of your work can be in it.
+- Begin with what has nothing to do with crewhub: downloads, old logs, programs you no longer use.
+
+An update needs room for a copy of the whole database, more than twice its size. Without that room it stops before it
+changes anything.
+
 ### When the database file is gone
 
 This is about the moment that `crewhub.db` was removed, moved or replaced **while crewhub runs**. crewhub sees it
