@@ -22,6 +22,21 @@ it("says that the record of changes stopped after a fault", async () => {
   expect(screen.queryByText("Nothing needs attention.")).toBeNull();
 });
 
+it.each([
+  [{ state: "failed", table: "agent_keys", shape: false }, "journal-failed", "Restart crewhub to start it again."],
+  [{ state: "failed", table: null, shape: false }, "journal-failed", "Restart crewhub to start it again."],
+  [{ state: "failed", table: "tickets", shape: true }, "journal-failed", "expects (table tickets). Changes are still saved. A restart does not help. Check that"],
+  [{ state: "on", unwatched: 1 }, "journal-unwatched", "Update the plugin. The log names it."],
+  [{ state: "on", unwatched: 2 }, "journal-unwatched", "does not watch 2 tables of plugins"],
+])("says whether a restart helps: %o", async (journal, place, says) => {
+  get.mockImplementation((url: string) =>
+    Promise.resolve(url === "/api/health" ? { writeJournal: { since: new Date().toISOString(), ...journal } } : { mode: "observe", stopped: false, monitoring: "ok", lastError: null, open: [] }));
+  render(<QueryClientProvider client={new QueryClient()}><StalledList enabled /></QueryClientProvider>);
+  const said = (await screen.findByTestId(place)).textContent ?? "";
+  expect(said).toContain(says);
+  expect(said.includes("Restart crewhub")).not.toBe(said.includes("A restart does not help."));
+});
+
 it("names an action of a plugin that crewhub does not know", async () => {
   get.mockImplementation((url: string) =>
     Promise.resolve(url === "/api/health" ? { writeJournal: { state: "on", unknown: ["gone.word (crewhub_plugin_some_plugin)"] } } : { mode: "observe", stopped: false, monitoring: "ok", lastError: null, open: [] }));

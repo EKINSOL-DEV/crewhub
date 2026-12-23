@@ -183,7 +183,11 @@ def health(request: Request, state: Annotated[AppState, Depends(get_state)]) -> 
     ).dump()
     if principal is not None and principal.is_human and principal.is_admin:
         journal = WriteJournalHealth.model_validate(
-            {**write_journal.status(), "unknown": write_journal.unknown_words()}
+            {
+                **write_journal.status(),
+                "unwatched": write_journal.unwatched(),
+                "unknown": write_journal.unknown_words(),
+            }
         )
         if project_access.access_state(state.db) != "active":  # they are there for that switch
             judged = journal_days.judged(state.db)

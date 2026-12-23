@@ -1408,6 +1408,10 @@ interface WriteJournalHealth {
   state: 'on' | 'off' | 'failed'
   since: string | null
   table: string | null
+  /** `table` does not have the shape it expects: a restart does not help */
+  shape: boolean
+  /** tables of plugins that do not have the shape it expects */
+  unwatched: number
   /** actions somebody named that crewhub does not know, a plugin mostly */
   unknown: string[]
   /** until the roles are switched on */

@@ -217,6 +217,13 @@ class Database:
         self._shared_conn.execute("PRAGMA foreign_keys = ON")
         # What is deleted or overwritten is wiped in the file, so an erased text is really gone
         self._shared_conn.execute("PRAGMA secure_delete = ON")
+        # The temporary tables (the write journal) stay in memory, 16 MB at most: in a
+        # file, with its folder full, SQLite refuses every write on this connection. The cache
+        # is larger than the limit, so nothing goes to a file. At the limit the journal gives way
+        # (`write_journal.is_full`). Sorting still uses the folder.
+        self._shared_conn.execute("PRAGMA temp.journal_mode = MEMORY")
+        self._shared_conn.execute("PRAGMA temp.cache_size = 8000")
+        self._shared_conn.execute("PRAGMA temp.max_page_count = 4000")
         if self.path != ":memory:":
             try:
                 # CL-292: a database made by a newer version is refused BEFORE the first statement

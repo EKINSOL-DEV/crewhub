@@ -40,6 +40,7 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import cached_property
 from typing import TYPE_CHECKING, Any
 from weakref import WeakSet
 
@@ -133,6 +134,7 @@ class Failure:
 
     since: str
     table: str | None
+    shape: bool = False  # the table does not have the shape expected: a restart does not help
 
 
 _dead: list[Failure] = []  # a failure switched the journal off for this process; the first counts
@@ -144,13 +146,33 @@ def enabled() -> bool:
     return not _dead and os.environ.get(ENV, "on").strip().lower() != "off"
 
 
-def status() -> dict[str, str | None]:
+_unfit: set[str] = set()  # tables of plugins that are there and do not fit the declaration
+
+
+def unwatched() -> int:
+    """How many tables of plugins the journal does not watch, while it goes on itself."""
+    with _lock:
+        return len(_unfit)
+
+
+def whole() -> str:
+    """For the proof of a day: "on" only when every table it knows is watched."""
+    state = "failed" if _dead else "on" if enabled() else "off"
+    return "unwatched" if state == "on" and unwatched() else state
+
+
+def status() -> dict[str, str | bool | None]:
     """For an admin's health answer: on, off by the setting, or failed (since when, which table)."""
     with _lock:
         failure = _dead[0] if _dead else None
     if failure is not None:
-        return {"state": "failed", "since": failure.since, "table": failure.table}
-    return {"state": "on" if enabled() else "off", "since": None, "table": None}
+        return {
+            "state": "failed",
+            "since": failure.since,
+            "table": failure.table,
+            "shape": failure.shape,
+        }
+    return {"state": "on" if enabled() else "off", "since": None, "table": None, "shape": False}
 
 
 # connection id -> (rows the journal's own statements changed, the connection's total_changes after
@@ -325,27 +347,50 @@ def _clear(conn: sqlite3.Connection) -> None:
             _let_through(exc)
 
 
-def _fail(tx: Tx, what: str, table: str | None = None) -> None:
-    """Disable the journal once. Cleanup must leave the write transaction intact. `table`: the
-    journal made a change of it fail."""
-    conn = tx.conn
+def _kind(exc: BaseException | None) -> str:
+    """The kind of a fault for the log, never its text: that can quote what was written."""
+    if exc is None:
+        return ""
+    return f", {getattr(exc, 'sqlite_errorname', None) or type(exc).__name__}"
+
+
+def _off(
+    what: str, exc: BaseException | None, table: str | None = None, shape: str | None = None
+) -> None:
+    """The journal is off for this process from now on. The first time says so."""
     with _lock:
-        first = not _dead
-        if first:
-            _dead.append(Failure(now_iso(), table))
+        if _dead:
+            return
+        _dead.append(Failure(now_iso(), shape or table, shape is not None))
+    if table is not None:
+        _say(
+            "write journal: it failed at a change of %s and is switched off for this process;"
+            " the change was made without it (%s%s)",
+            table,
+            what,
+            _kind(exc),
+            loud=True,
+        )
+    else:
+        _say("write journal: switched off for this process (%s%s)", what, _kind(exc))
+
+
+def _fail(
+    tx: Tx,
+    what: str,
+    exc: BaseException | None = None,
+    *,
+    table: str | None = None,
+    shape: str | None = None,
+) -> None:
+    """Disable the journal once. Cleanup must leave the write transaction intact. `table`: the
+    journal made a change of it fail. `shape`: a table that does not have the shape expected."""
+    _off(what, exc, table, shape)
+    conn = tx.conn
     _clear(conn)
     _active.discard(id(conn))
     if strict_on():
         _off_log(tx).append(f"failed ({what})")
-    if first and table is not None:
-        _say(
-            "write journal: it failed at a change of %s and is switched off for this process;"
-            " the change was made without it",
-            table,
-            loud=True,
-        )
-    elif first:
-        _say("write journal: switched off for this process (%s)", what)
     if not conn.in_transaction:
         raise sqlite3.OperationalError("Write transaction ended during journal cleanup")
 
@@ -360,12 +405,40 @@ _WRITE = re.compile(
 _ITS_OWN = re.compile(r"write.journal|write_scope_open")  # in the text of a constraint error
 
 
+def is_full(tx: Tx, error: sqlite3.Error) -> bool:
+    """Whether the memory of the temporary tables is about at its limit (`db/connection.py`), so
+    this error is the journal's own. Only for a write that cannot be tried without it: a statement
+    that stops gives its pages back, so after one large statement this does not see it."""
+    if (
+        getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_FULL
+        or not tx.conn.in_transaction
+    ):
+        return False
+    try:
+        pages, free, most = (
+            tx.conn.execute(f"PRAGMA temp.{name}").fetchone()[0]
+            for name in ("page_count", "freelist_count", "max_page_count")
+        )
+    except sqlite3.Error:
+        return False
+    return bool(pages - free + 8 >= most)
+
+
+def make_room(tx: Tx, error: sqlite3.Error) -> None:
+    """A write of many rows cannot run again: it is refused, and the journal goes off and gives its
+    memory back, so the next one goes through."""
+    tx.write_journal_on = False
+    _fail(tx, "a change of many rows", error)
+
+
 def may_be_the_cause(tx: Tx, sql: str, error: sqlite3.Error) -> bool:
     """Whether a statement that failed may have failed because of the journal: a write, on a
     connection that has the journal's triggers (also one that was left behind after the journal
     went off), with an error that stays the same when nothing changed. Busy, locked, interrupted
-    and a disk fault come and go, so they never count. A constraint counts only when it is one of
-    the journal's own tables. A plugin's statement never counts: it cannot reach these triggers."""
+    and a disk fault come and go, so they never count. Full counts: the journal's memory has a
+    limit, and a disk that is full refuses the second try as well. A constraint counts only when it
+    is one of the journal's own tables. A plugin's statement never counts: it cannot reach these
+    triggers."""
     conn = tx.conn
     code = getattr(error, "sqlite_errorcode", None)
     if code is None or not conn.in_transaction or tx.plugin_window or not _WRITE.match(sql):
@@ -374,7 +447,12 @@ def may_be_the_cause(tx: Tx, sql: str, error: sqlite3.Error) -> bool:
     if kind == sqlite3.SQLITE_CONSTRAINT:
         if _ITS_OWN.search(str(error)) is None:
             return False
-    elif kind not in (sqlite3.SQLITE_ERROR, sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_SCHEMA):
+    elif kind not in (
+        sqlite3.SQLITE_ERROR,
+        sqlite3.SQLITE_CORRUPT,
+        sqlite3.SQLITE_SCHEMA,
+        sqlite3.SQLITE_FULL,
+    ):
         return False
     try:
         return bool(_triggers(conn))
@@ -410,7 +488,7 @@ def set_aside(tx: Tx, sql: str, error: sqlite3.Error) -> Iterator[None]:
         raise error from None
     tx.write_journal_on = False
     found = _WRITE.match(sql)
-    _fail(tx, "statement", "" if found is None else found.group(1))
+    _fail(tx, "statement", error, table="" if found is None else found.group(1))
 
 
 @dataclass(frozen=True)
@@ -498,12 +576,29 @@ class Scope:
     footprint: tuple[Entry, ...]
     own_state: bool = False  # the caller's own row: no catalogue action decides it
 
+    @cached_property
+    def _by_row(self) -> dict[tuple[str, str, str | None, str | None], list[Entry]]:
+        found: dict[tuple[str, str, str | None, str | None], list[Entry]] = {}
+        for e in self.footprint:
+            found.setdefault((e.table, e.operation, e.object_id, e.key), []).append(e)
+        return found
+
+    def about(self, table: str, op: str, obj: str | None, key: str | None) -> Iterator[Entry]:
+        """The entries whose table, operation, object and row key fit this row (None in an entry:
+        any). By key, so a change of many rows does not lay each row beside the whole list."""
+        for o in {obj, None}:
+            for k in {key, None}:
+                yield from self._by_row.get((table, op, o, k), ())
+
+
+_NO_TABLE = "{}: not a table"
+
 
 def _problems(conn: sqlite3.Connection, table: str, g: Governed) -> list[str]:
     """What in a governed declaration does not fit the schema (checked BEFORE anything is made)."""
     columns = {r[1]: r[2] for r in conn.execute(f"PRAGMA main.table_info({table})")}  # noqa: S608
     if not columns:
-        return [f"{table}: not a table"]
+        return [_NO_TABLE.format(table)]
     found = [f"{table}: {problem}" for problem in g.key_problems(columns)]
     for col in (g.object_col, *g.key_cols, g.value_col):
         if col is not None and col not in columns:
@@ -625,6 +720,43 @@ def install(conn: sqlite3.Connection) -> bool:
     return True
 
 
+def _unwatched(conn: sqlite3.Connection) -> str | None:
+    """A table that has lost a trigger of the journal: SQLite takes them away with the table itself,
+    so also when a table is made again. A plugin's table counts from when it is there; one that does
+    not fit cannot be watched, and that is said once."""
+    has: dict[str, int] = dict(
+        conn.execute(
+            "SELECT tbl_name, count(*) FROM temp.sqlite_master"
+            " WHERE type = 'trigger' AND name LIKE 'wj_%' GROUP BY tbl_name"
+        ).fetchall()
+    )
+
+    def lost(table: str, g: Governed) -> bool:
+        return has.get(table, 0) < (4 if isinstance(g.key_col, tuple) else 3)
+
+    for table, g in GOVERNED.items():
+        if lost(table, g):
+            return table
+    for table, g in GOVERNED_PLUGINS.items():
+        if not lost(table, g):
+            if table in _unfit:  # an update of the plugin put it right
+                with _lock:
+                    _unfit.discard(table)
+            continue
+        wrong = _problems(conn, table, g)
+        if not wrong:
+            return table
+        there = wrong != [_NO_TABLE.format(table)]
+        with _lock:
+            new = there and table not in _unfit
+            (_unfit.add if there else _unfit.discard)(table)
+        if new:  # the name is a word of the code's own declaration
+            _say(
+                "write journal: table %s is not watched, it does not have the shape expected", table
+            )
+    return None
+
+
 def begin(tx: Tx) -> None:
     """At the start of a write transaction: install on first use, start from empty tables so
     nothing left by an earlier transaction is ever judged, and let the triggers record. Does
@@ -653,7 +785,10 @@ def begin(tx: Tx) -> None:
             if not conn.in_transaction:
                 raise
             if not install(conn):
-                _fail(tx, "the declaration does not fit the schema")
+                wrong = [table for table, g in GOVERNED.items() if _problems(conn, table, g)]
+                of = f": {', '.join(wrong)}" if wrong else ""
+                what = f"the declaration does not fit the schema{of}"
+                _fail(tx, what, shape=wrong[0] if wrong else None)
                 return
             left = None
         if left is not None:
@@ -667,7 +802,7 @@ def begin(tx: Tx) -> None:
         if not tx.conn.in_transaction:
             end(tx)
             raise
-        _fail(tx, "start")
+        _fail(tx, "start", exc)
 
 
 @contextmanager
@@ -698,7 +833,7 @@ def authorize(
         tx.write_journal_on = False
         if not tx.conn.in_transaction:
             raise
-        _fail(tx, "scope")
+        _fail(tx, "scope", exc)
         scope_id = 0
     try:
         yield
@@ -714,7 +849,7 @@ def authorize(
                 tx.write_journal_on = False
                 if not tx.conn.in_transaction:
                     raise
-                _fail(tx, "scope")
+                _fail(tx, "scope", exc)
 
 
 def _covered(
@@ -732,13 +867,9 @@ def _covered(
         return False  # a word of nobody approves nothing: a slip shows as a write not covered
     whole = cols == "*"  # an insert or a delete writes every group
     written = frozenset(c for c in cols.split(",") if c and c != "*")
-    for e in scope.footprint:
+    for e in scope.about(table, op, obj, key):
         if (
-            e.table == table
-            and e.operation == op
-            and (e.object_id is None or e.object_id == obj)
-            and (e.key is None or e.key == key)
-            and (e.columns is None or (not whole and written <= e.columns))
+            (e.columns is None or (not whole and written <= e.columns))
             and (e.value is None or e.value == val)
             and e.permits(scope)
         ):
@@ -771,6 +902,10 @@ def observe(tx: Tx) -> None:
     if not tx.write_journal_on:
         return
     try:
+        if gone := _unwatched(tx.conn):
+            tx.write_journal_on = False
+            _fail(tx, f"{gone} is not watched any more")
+            return
         scopes = tx.write_scopes
         rows = tx.conn.execute(
             "SELECT tbl, op, object_id, row_key, cols, val, scope_id, seq FROM temp.write_journal"
@@ -817,7 +952,7 @@ def observe(tx: Tx) -> None:
         _let_through(exc)
         if not tx.conn.in_transaction:
             raise
-        _fail(tx, "observation")
+        _fail(tx, "observation", exc)
 
 
 # A test that makes SYNTHETIC records on purpose (a statement no range covers, a journal it breaks)
@@ -881,6 +1016,7 @@ def revive() -> None:
     with _lock:
         _dead.clear()
         _off_logged.clear()
+        _unfit.clear()
 
 
 def last_seq(conn: sqlite3.Connection) -> int:
@@ -948,6 +1084,7 @@ def reset_process_state() -> None:
         _cursors["inspect"] = len(_strict_log)  # a test's look starts here; the judge's does not
         _dead.clear()
         _off_logged.clear()
+        _unfit.clear()
         _unsupported.clear()
         _own.clear()
         _active.clear()

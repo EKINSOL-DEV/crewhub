@@ -52,7 +52,9 @@ LEFT_OUT: dict[str, frozenset[str]] = {
     "agents": frozenset({"last_seen_at"}),
 }
 # Why a day does not count. Never free text.
-WHY = frozenset("off failed hole too_slow broken_off differs clock lists went_on command".split())
+WHY = frozenset(
+    "off failed unwatched hole too_slow broken_off differs clock lists went_on command".split()
+)
 KINDS = ("covered", "setup", "uncovered")
 
 
@@ -426,9 +428,9 @@ class Watch:
             )
             if self._since is not None:
                 self._since, self._base = now, _numbers()
-        state = write_journal.status()
-        if state["state"] != "on" and self._dead is None:
-            self._dead = "off" if state["state"] == "off" else "failed"
+        state = write_journal.whole()
+        if state != "on" and self._dead is None:
+            self._dead = state
             self._pending.append((now, self._dead))
             self._since = None
         crossed = self._since is not None and self._since.date() < now.date()
@@ -532,11 +534,11 @@ def command_ends(db: Database) -> None:
         return
     _running.clear()
     mark, now = {"at": _iso(command.at), "why": "command"}, _wall()
-    state = write_journal.status()["state"]
+    state = write_journal.whole()
 
     def tidy(day: Day) -> None:
         if state != "on":
-            day.broken.append({"at": _iso(now), "why": "off" if state == "off" else "failed"})
+            day.broken.append({"at": _iso(now), "why": state})
         elif mark in day.broken:
             day.broken.remove(mark)
 
@@ -693,5 +695,5 @@ def _too_slow(
 def judged(reader: Reader, today: date | None = None) -> Judged:
     unknown = len(write_journal.unknown_words())
     days, commands = _rows(reader, DAY), _rows(reader, COMMAND)
-    on = write_journal.status()["state"] == "on"
+    on = write_journal.whole() == "on"
     return judge(days, commands, today or _wall().date(), lists(), unknown=unknown, on=on)

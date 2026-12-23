@@ -141,9 +141,15 @@ what it did before the journal existed. Nothing is removed from the database, so
 **When the journal itself fails** it switches itself off until the next start, and the write goes on. When its own step made a statement fail, that
 statement runs once more without the journal. So a broken journal never stops somebody from revoking a key or switching an agent off. A real error (a
 key that exists already, a wrong column) stays that error, and the journal stays on. The log says so once, at level ERROR when it broke a change:
-`write journal: it failed at a change of agent_keys and is switched off for this process; the change was made without it`.
+`write journal: it failed at a change of agent_keys and is switched off for this process; the change was made without it (statement, SQLITE_ERROR)`.
+The last word is the kind of fault, never its text. It also goes off when a table has lost its watch, and names that table.
+**Its memory has a limit.** What it notes of one change stays in memory, 16 MB at most (more than 100,000 rows in one change), and never goes to the
+folder of temporary files. A larger change goes on without the journal, which is `failed` from then on. A full disk stays an error of its own.
+**A plugin's table that does not fit** what crewhub expects is not watched. The log names it once, `unwatched` in the health answer counts such tables, and
+those days do not count for the seven days. The journal goes on for every other table.
 **Where an admin sees it.** `GET /api/health` gives a signed-in human admin `writeJournal`: `state` (`on`, `off` by the setting, `failed`), `since` and
-`table`. The dashboard shows one line when it is `failed`. It never makes `ok` false.
+`table`, `shape` (that table does not have the shape expected, so a restart does not help) and `unwatched`. The dashboard shows one line when it is
+`failed`, and one when a plugin's table is not watched. It never makes `ok` false.
 
 **The seven days.** The dashboard also shows an admin how many full days in a row the journal watched; the roles need seven. A roll-out that keeps
 crewhub stopped for longer than ten minutes, or a version that watches other tables, lets the seven days begin again. So plan no roll-out in that

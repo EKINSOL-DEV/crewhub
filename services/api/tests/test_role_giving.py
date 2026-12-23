@@ -12,7 +12,7 @@ from crewhub_loops.auth.permission_roles import ROLES
 from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import project_access as access
-from crewhub_loops.domain import role_changes, write_journal
+from crewhub_loops.domain import role_changes, role_contents, write_journal
 from crewhub_loops.domain.held_roles import BY_HAND, held_roles
 from crewhub_loops.domain.restriction import standing_given
 from crewhub_loops.domain.tx import write_tx
@@ -412,13 +412,15 @@ def test_a_role_is_what_the_project_made_of_it(db: Database) -> None:
 
 
 def test_contents_that_cannot_be_read_give_nothing_and_never_stop_taking_away(
-    db: Database,
+    db: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _do(db, "give", "reviewer", "mate")
     _do(db, "give", "intake", "sam")
-    with db.write() as conn:
-        conn.execute("DROP TABLE project_own_role_actions")
-        conn.execute("DROP TABLE project_own_roles")
+
+    def unreadable(*_args: object) -> None:
+        raise sqlite3.OperationalError("no such table: project_own_roles")
+
+    monkeypatch.setattr(role_contents, "in_project", unreadable)
     assert _held(db, "sam") == _held(db, "mate") == set()
     assert "unavailable" in _refused(db, "give", "planner", "mate")
     _do(db, "take", "reviewer", "mate")

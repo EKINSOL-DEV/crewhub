@@ -15,6 +15,7 @@ from crewhub_loops.auth.permission_transitions import CREATIONS
 from crewhub_loops.auth.store import AuthStore
 from crewhub_loops.auth.write_catalogue import Governed
 from crewhub_loops.contracts.plugins import PluginDecision, PluginDecisionRequest
+from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import (
     agent_admin,
     features,
@@ -307,7 +308,7 @@ def test_a_failing_journal_never_fails_the_write_and_switches_itself_off_once(
         b = create_ticket(db, None, actor_id="nick", project="demo", title="b")
     assert (a["title"], b["title"]) == ("a", "b")  # both writes went through
     assert [r.getMessage() for r in caplog.records] == [
-        "write journal: switched off for this process (observation)"
+        "write journal: switched off for this process (observation, RuntimeError)"
     ]
     assert not wj.enabled()
 
@@ -343,8 +344,30 @@ def test_a_declaration_that_does_not_fit_the_schema_installs_nothing_and_fails_c
     with db.write() as conn:
         assert not conn.execute("SELECT 1 FROM temp.sqlite_master").fetchone()  # nothing made
     assert [r.getMessage() for r in caplog.records] == [
-        "write journal: switched off for this process (the declaration does not fit the schema)"
+        "write journal: switched off for this process"
+        " (the declaration does not fit the schema: tickets)"
     ]
+    assert (wj.status()["table"], wj.status()["shape"]) == ("tickets", True)
+
+
+def test_only_a_table_of_another_shape_says_that_a_restart_does_not_help(
+    monkeypatch: pytest.MonkeyPatch, strict_on: None
+) -> None:
+    db = _keys_world()
+    _break(db)
+    _revoke(db)  # the journal's own fault, at a change of a table
+    assert (wj.status()["state"], wj.status()["shape"]) == ("failed", False)
+    wj.revive()
+    other, _ = world()
+    wj.sandbox(other)
+    with other.exclusive("a test: the first write starts the journal") as conn:
+        wj._clear(conn)
+    monkeypatch.setattr(wj, "install", lambda _conn: False)  # and nothing is wrong with a table
+    _live(other)
+    with write_tx(other, None):
+        pass
+    assert (wj.status()["state"], wj.status()["table"]) == ("failed", None)
+    assert wj.status()["shape"] is False
 
 
 def test_a_scope_with_the_wrong_action_does_not_cover_a_row_that_names_another() -> None:
@@ -1343,6 +1366,7 @@ def test_a_broken_journal_never_stops_a_revoke(
     taken()
     loud = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
     assert len(loud) == 1 and f"at a change of {table}" in loud[0]
+    assert loud[0].endswith("(statement, SQLITE_ERROR)")  # the kind of fault, never its text
     assert wj.status()["state"] == "failed" and wj.status()["table"] == table
     assert _triggers_left(db) == 0
 
@@ -1356,6 +1380,149 @@ def test_a_broken_journal_leaves_a_refusal_of_the_database_as_it_is(strict_on: N
         tx.execute("UPDATE agents SET disabled = 7 WHERE principal_id = 'lead'")
     _revoke(db)
     assert _live(db) == {AGENTS[1]}
+
+
+@pytest.mark.parametrize("how", ["one trigger", "made again"])
+def test_a_table_that_is_no_longer_watched_is_noticed_and_named(
+    how: str, strict_on: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    db = _keys_world()
+    with db.exclusive("a test: a table loses its triggers") as conn:
+        if how == "one trigger":
+            conn.execute("DROP TRIGGER temp.wj_ticket_labels_u")
+        else:
+            made = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'ticket_labels'"
+            ).fetchone()[0]
+            conn.execute("DROP TABLE ticket_labels")
+            conn.execute(made)
+    _revoke(db)  # the change of another table goes on
+    assert _live(db) == {AGENTS[1]} and wj.status()["state"] == "failed"
+    assert [r.getMessage() for r in caplog.records if "switched off" in r.getMessage()] == [
+        "write journal: switched off for this process (ticket_labels is not watched any more)"
+    ]
+
+
+def test_a_plugins_table_that_does_not_fit_is_named_and_counted(
+    strict_on: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    db = _keys_world()
+    with db.exclusive("a test: a plugin of another version") as conn:
+        conn.execute("CREATE TABLE p_intake_files (project_id TEXT, file_id TEXT)")
+    _revoke(db)
+    _revoke(db, AGENTS[1])
+    assert (wj.status()["state"], wj.unwatched(), wj.whole()) == ("on", 1, "unwatched")
+    assert [r.getMessage() for r in caplog.records if "not watched" in r.getMessage()] == [
+        "write journal: table p_intake_files is not watched, it does not have the shape expected"
+    ]
+    with db.exclusive("a test: the plugin is taken out") as conn:
+        conn.execute("DROP TABLE p_intake_files")
+    _revoke(db)
+    assert wj.unwatched() == 0
+
+
+def _pragma(db, *names: str) -> list[object]:  # noqa: ANN001
+    with db.exclusive("a test: the settings of the temporary tables") as conn:
+        return [conn.execute(f"PRAGMA temp.{name}").fetchone()[0] for name in names]
+
+
+@pytest.mark.parametrize("where", ["a file", "in memory"])
+def test_every_connection_that_writes_keeps_the_journal_in_memory_with_a_limit(
+    where: str, tmp_path: Path
+) -> None:
+    """Every write goes through `Database`; no other module of the product installs the journal."""
+    db = Database(":memory:" if where == "in memory" else tmp_path / "one.db")
+    mode, cache, most = _pragma(db, "journal_mode", "cache_size", "max_page_count")
+    db.close()
+    assert mode == "memory" and most * 4096 <= 16_384_000
+    assert cache > most  # so no page of it is ever put in a file
+
+
+def _in_use(db) -> int:  # noqa: ANN001
+    pages, free = _pragma(db, "page_count", "freelist_count")
+    return int(pages) - int(free)  # type: ignore[call-overload]
+
+
+def test_a_row_is_laid_beside_the_entries_that_can_be_its_own_only() -> None:
+    many = tuple(wj.Entry("agent_keys", "update", "lead", f"fp-{n}") for n in range(500))
+    every_key = wj.Entry("agent_keys", "update", "lead")
+    anyone = wj.Entry("agent_keys", "update", None, "fp-7")
+    scope = wj.Scope(("keys.revoke",), (*many, every_key, anyone))
+
+    def about(*row: str | None) -> set[int]:
+        return {id(e) for e in scope.about("agent_keys", *row)}  # type: ignore[arg-type]
+
+    assert about("update", "lead", "fp-7") == {id(many[7]), id(every_key), id(anyone)}
+    assert about("update", "other", "fp-7") == {id(anyone)}
+    assert about("update", "other", "fp-8") == about("delete", "lead", "fp-7") == set()
+    assert about("update", None, None) == set()  # a row with no object fits no named one
+
+
+def _nearly_full(db) -> None:  # noqa: ANN001
+    """Room for about a hundred rows more."""
+    with write_tx(db, None):
+        pass  # the journal is there
+    with db.exclusive("a test: little room for the journal") as conn:
+        pages = conn.execute("PRAGMA temp.page_count").fetchone()[0]
+        conn.execute(f"PRAGMA temp.max_page_count = {pages + 2}")
+
+
+COUNT = "UPDATE agent_keys SET last_used_at = coalesce(last_used_at, 0) + 1"
+
+
+def test_a_change_too_large_for_the_journal_goes_on_without_it_and_once(
+    strict_on: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    db = _keys_world()
+    with write_tx(db, None) as tx:
+        for n in range(400):
+            agent_keys._add_key(tx, "lead", f"fp-{n}", f"digest-{n}", "agent", "nick")
+    _nearly_full(db)
+    with write_tx(db, None) as tx:
+        tx.execute(COUNT)  # one statement, 402 rows: it stops halfway and runs again
+        for _ in range(3):
+            tx.execute(COUNT)
+    counts = {int(r[0]) for r in db.query("SELECT last_used_at FROM agent_keys")}
+    assert counts == {4}  # nothing is lost, nothing is counted twice
+    with write_tx(db, None) as tx:  # right after it: an agent off, and a table nobody watches
+        agent_keys.set_disabled_in_tx(tx, "lead", True)
+        tx.execute("UPDATE meta SET value = value")
+    assert db.query_one("SELECT disabled FROM agents WHERE principal_id = 'lead'")[0] == 1
+    loud = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(loud) == 1 and loud[0].endswith("(statement, SQLITE_FULL)")
+    assert wj.status()["state"] == "failed" and wj.status()["table"] == "agent_keys"
+    assert _triggers_left(db) == 0 and _in_use(db) <= 20
+
+
+def test_many_rows_in_one_call_are_refused_once_and_then_go(
+    strict_on: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """`executemany` may have used up its rows, so it never runs again by itself."""
+    db = _keys_world()
+    _nearly_full(db)
+    many = "UPDATE agent_keys SET last_used_at = ? WHERE fingerprint = 'fp-lead'"
+    with pytest.raises(sqlite3.OperationalError, match="full"), write_tx(db, None) as tx:
+        tx.executemany(many, ((n,) for n in range(600)))
+    assert db.query_one("SELECT max(last_used_at) FROM agent_keys")[0] is None
+    assert wj.status()["state"] == "failed"
+    said = [r.getMessage() for r in caplog.records if "switched off" in r.getMessage()]
+    assert len(said) == 1 and said[0].endswith("(a change of many rows, SQLITE_FULL)")
+    with write_tx(db, None) as tx:
+        tx.executemany(many, ((n,) for n in range(600)))
+    assert int(db.query_one("SELECT max(last_used_at) FROM agent_keys")[0]) == 599
+
+
+def test_a_full_disk_is_not_the_journals_fault(strict_on: None) -> None:
+    db = _keys_world()
+    with db.exclusive("a test: the database itself is full") as conn:
+        conn.execute(f"PRAGMA main.max_page_count = {_main_pages(conn)}")
+    with pytest.raises(sqlite3.OperationalError, match="full"), write_tx(db, None) as tx:
+        tx.execute("UPDATE agent_keys SET last_used_at = hex(randomblob(60000))")
+    assert wj.status()["state"] == "on"
+
+
+def _main_pages(conn: sqlite3.Connection) -> int:
+    return int(conn.execute("PRAGMA main.page_count").fetchone()[0])
 
 
 @pytest.mark.parametrize("what", ["off", "lead", "touch"])
@@ -1479,7 +1646,8 @@ def test_only_a_write_with_a_lasting_error_is_tried_again() -> None:
     write = "UPDATE agent_keys SET last_used_at = 't'"
     lasting = _raises(sqlite3.SQLITE_ERROR)
     with write_tx(db, None) as tx:
-        assert wj.may_be_the_cause(tx, write, lasting)
+        for code in (sqlite3.SQLITE_ERROR, sqlite3.SQLITE_FULL):
+            assert wj.may_be_the_cause(tx, write, _raises(code)), code
         for sql in (
             "SELECT 1 FROM agent_keys", "SAVEPOINT a", "ROLLBACK TO a", "RELEASE a",
             "INSERT OR FAIL INTO agent_keys (fingerprint) VALUES ('x')",
@@ -1487,7 +1655,7 @@ def test_only_a_write_with_a_lasting_error_is_tried_again() -> None:
             assert not wj.may_be_the_cause(tx, sql, lasting), sql
         for code in (
             sqlite3.SQLITE_BUSY, sqlite3.SQLITE_BUSY_SNAPSHOT, sqlite3.SQLITE_LOCKED,
-            sqlite3.SQLITE_INTERRUPT, sqlite3.SQLITE_IOERR, sqlite3.SQLITE_FULL,
+            sqlite3.SQLITE_INTERRUPT, sqlite3.SQLITE_IOERR,
         ):  # fmt: skip
             assert not wj.may_be_the_cause(tx, write, _raises(code)), code
         with pytest.raises(sqlite3.IntegrityError) as real:
@@ -1550,7 +1718,7 @@ def test_an_error_of_a_plugin_never_switches_the_journal_off() -> None:
             with pytest.raises(error, match=text):
                 own.execute(sql)
         assert own._tx.write_journal_on
-    assert wj.status() == {"state": "on", "since": None, "table": None}
+    assert wj.status() == {"state": "on", "since": None, "table": None, "shape": False}
     assert _triggers_left(db) and _live(db) == {"lead", AGENTS[1]}
 
 
@@ -1579,7 +1747,8 @@ def test_an_admin_sees_the_state_of_the_journal_and_health_stays_green(
         return health.health(request, state)  # type: ignore[arg-type]
 
     admin = Principal("nick", "user", "N", "session", role="admin")
-    quiet = {"since": None, "table": None, "unknown": [], "days": None}
+    quiet = {"since": None, "table": None, "shape": False, "unwatched": 0}
+    quiet |= {"unknown": [], "days": None}
     assert seen(admin)["writeJournal"] == {**quiet, "state": "on"}
     monkeypatch.setenv(wj.ENV, "off")
     assert seen(admin)["writeJournal"] == {**quiet, "state": "off"}

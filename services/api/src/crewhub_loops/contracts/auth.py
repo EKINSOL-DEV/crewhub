@@ -622,6 +622,8 @@ class WriteJournalHealth(Response):
     state: Literal["on", "off", "failed"]
     since: str | None = None
     table: str | None = None
+    shape: bool = False  # `table` does not have the shape it expects: a restart does not help
+    unwatched: int = 0  # tables of plugins that do not have the shape it expects
     # actions somebody named that crewhub does not know, a plugin mostly
     unknown: list[str] = []
     days: WriteJournalDays | None = None  # until the roles are switched on

@@ -177,7 +177,10 @@ class Tx:
             try:
                 cursor = (self.conn.executemany if many else self.conn.execute)(sql, params)
             except sqlite3.Error as error:
-                # `executemany` may have used up its rows: never a second time
+                # `executemany` may have used up its rows: never a second time, but the next
+                # write goes through
+                if many and write_journal.is_full(self, error):
+                    write_journal.make_room(self, error)
                 if many or not write_journal.may_be_the_cause(self, sql, error):
                     raise
                 with write_journal.set_aside(self, sql, error):

@@ -230,7 +230,7 @@ def test_a_journal_that_fell_out_costs_every_day_it_is_out(
 ) -> None:
     clock = Clock()
     watch = begin(db, clock)
-    monkeypatch.setattr(write_journal, "status", lambda: {"state": "failed"})
+    monkeypatch.setattr(write_journal, "whole", lambda: "failed")
     watch.look()
     clock.on(days=1)
     watch.look()
@@ -333,6 +333,19 @@ def test_a_key_used_before_the_stop_costs_nothing_and_after_it_somebody_worked(
         with db.write() as conn:
             conn.execute("UPDATE agent_keys SET last_used_at = ?", (used,))
         assert look_back(db, clock) == jd.Found(NOON, why)
+
+
+def test_a_day_with_a_table_that_is_not_watched_does_not_count(db: Database) -> None:
+    with db.exclusive("a test: a plugin of another version") as conn:
+        conn.execute("CREATE TABLE p_intake_files (project_id TEXT, file_id TEXT)")
+    clock = Clock()
+    watch = begin(db, clock)
+    write(db)
+    clock.on(minutes=1)
+    watch.look()
+    assert meta(db, f"write_journal_day:{DAY}")["broken"][-1]["why"] == "unwatched"
+    with db.reading() as reader:
+        assert jd.judged(reader, DAY + timedelta(days=1)).good == 0
 
 
 def test_a_start_whose_sum_is_broken_off_skips_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -609,7 +622,7 @@ def test_a_start_waits_for_no_other_writer_and_that_day_does_not_count(
     watch = jd.Watch(db, jd.Found(), wall=lambda: clock.at, running=lambda: clock.ran)
     with monkeypatch.context() as patch:
         patch.setattr(jd, "write_tx", busy)
-        patch.setattr(jd.write_journal, "status", lambda: {"state": "off"})
+        patch.setattr(jd.write_journal, "whole", lambda: "off")
         watch.begin()
     assert watch._since is None  # nobody watches, so no stretch begins
 
@@ -674,6 +687,6 @@ def test_every_reader_of_meta_names_a_key() -> None:
 
 def test_only_the_fixed_words_are_kept() -> None:
     assert jd.WHY == {
-        "off", "failed", "hole", "too_slow", "broken_off", "differs", "clock", "lists",
+        "off", "failed", "unwatched", "hole", "too_slow", "broken_off", "differs", "clock", "lists",
         "went_on", "command",
     }  # fmt: skip

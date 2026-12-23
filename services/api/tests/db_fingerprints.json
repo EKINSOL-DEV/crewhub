@@ -1,11 +1,11 @@
 {
  "db/__init__.py::<file>": "ad2e13b69c4fc1fd",
- "db/connection.py::<file>": "30340f3bb32bd038",
+ "db/connection.py::<file>": "eebd43c6574a4db6",
  "db/connection.py::AWAIT_SENTENCE": "3a5e4bc7e6146c6e",
  "db/connection.py::AuthorizerBusyError": "7d3155d3e350894b",
  "db/connection.py::AuthorizerBusyError.Pass:pass": "f8e211bd496e62be",
  "db/connection.py::Database": "f7bcc881e283ba4b",
- "db/connection.py::Database.__init__": "5e1291033981f95c",
+ "db/connection.py::Database.__init__": "df43762a42d65bea",
  "db/connection.py::Database.authorizer_open": "d0fa1155ebf3cefe",
  "db/connection.py::Database.authorizing": "08880632805cdb88",
  "db/connection.py::Database.checkpoint_on_start": "27c8e6a07c70093d",

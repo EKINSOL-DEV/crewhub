@@ -83,8 +83,11 @@ export function StalledList({ enabled }: { enabled: boolean }) {
       ) : null}
       {journal?.state === "failed" ? (
         <Card.State role="status" data-testid="journal-failed">
-          {t(journal.table ? "watchdog.card.journalTable" : "watchdog.card.journal", { since: formatMomentSentence(t, journal.since ?? "", { lang }), table: journal.table ?? "" })}
+          {t(journal.shape ? "watchdog.card.journalShape" : journal.table ? "watchdog.card.journalTable" : "watchdog.card.journal", { since: formatMomentSentence(t, journal.since ?? "", { lang }), table: journal.table ?? "" })}
         </Card.State>
+      ) : null}
+      {journal?.state === "on" && journal.unwatched ? (
+        <Card.State role="status" data-testid="journal-unwatched">{t(journal.unwatched === 1 ? "watchdog.card.journalUnwatched.one" : "watchdog.card.journalUnwatched.other", { n: journal.unwatched })}</Card.State>
       ) : null}
       {journal?.unknown?.length ? (
         <Card.State role="status" data-testid="journal-unknown">{t("watchdog.card.journalUnknown", { names: journal.unknown.join(", ") })}</Card.State>
