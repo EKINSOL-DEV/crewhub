@@ -32,7 +32,7 @@ const scope: PluginScopeOut = {
 };
 const row: PluginReviewOut = {
   pluginId: "label-checks", channel: "stable", revision: 3, comparison: "a".repeat(64),
-  requested: scope, approved: scope, state: "consent", actions: ["revoke"],
+  requested: scope, approved: scope, state: "consent", actions: ["revoke"], chooseAgain: false,
 };
 
 function markup(review: PluginReviewOut) {
@@ -40,6 +40,12 @@ function markup(review: PluginReviewOut) {
 }
 
 describe("project plugin permissions", () => {
+  it("says at an approval that comes back what requesters see after it", () => {
+    const said = "requesters see only the outcome, until somebody with the role project admin";
+    expect(markup({ ...row, chooseAgain: true })).toContain(said);
+    expect(markup(row)).not.toContain(said);
+  });
+
   it("shows owner opt-in only as a separate choice for the selected project and channel", () => {
     const admin = markup(row);
     expect(admin).toContain("label-checks · stable · Design (demo)");

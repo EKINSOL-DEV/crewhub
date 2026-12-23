@@ -2463,9 +2463,24 @@ export interface IntakePolicyOut {
   publishedAt: string | null
 }
 
+/** `opened`: as it was read. The whole ticket is refused when Intake was closed since. */
 export interface IntakeVisibilityRequest {
   revision: number
   visibility: IntakeVisibility
+  opened?: string
+}
+
+interface IntakeChooseOut {
+  accepted: number
+  comments: number
+}
+
+/** `visibility`: what a requester sees now. `choose`: Intake was closed here and is open again, and until somebody chooses that is the outcome only. */
+export interface IntakeVisibilityOut {
+  revision: number
+  visibility: IntakeVisibility
+  opened: string
+  choose: IntakeChooseOut | null
 }
 
 export interface IntakeUploadOut {
@@ -2672,6 +2687,12 @@ export interface IntakeProjectOut {
   held: number
   /** Nobody here may handle a sensitive request. For who publishes or reads the inbox; else false */
   secondPersonMissing: boolean
+  /** Nothing can be changed here now, everything stays readable: a sentence for this reader */
+  standstill: string | null
+  /** The last closing is not written down, so an older backup would not be noticed: for an admin */
+  unmarked: string | null
+  /** What requesters see is still to be chosen; for who chooses it or reads the inbox, else false */
+  choose: boolean
   /** Each kind the project knows and its rule, for whoever may name them; else empty */
   classes: Record<string, IntakeRule>
   canSubmit: boolean
@@ -3414,6 +3435,8 @@ export interface PluginReviewOut {
   approved: PluginScopeOut | null
   state: 'historical' | 'restore' | 'inactive' | 'unavailable' | 'pending' | 'stale' | 'consent' | 'ready'
   actions: PluginDecision[]
+  /** Intake, with accepted requests: after an approval it is chosen again what requesters see */
+  chooseAgain: boolean
 }
 
 export interface PluginReviewsResponse {

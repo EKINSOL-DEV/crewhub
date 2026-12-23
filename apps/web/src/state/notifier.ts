@@ -17,7 +17,7 @@ export const DEVICE_EVENT = "chl:notify-device";
 
 /** CL-856: what an Intake notice says, and the page its click opens. Null: the first page this person has, for the second person their request. */
 export const INTAKE_PAGES = {
-  request: "inbox", answered: "inbox", followup: "inbox", person_needed: "inbox", correction_waiting: null, correction_retracted: null, withdrawn: null, question: "requests", accepted: "requests", declined: "requests", reply: "requests", correction_confirmed: "inbox", correction_refused: "inbox", correction_lapsed: "inbox", policy_published: "policies", prompt_published: "prompts", rules_looser: null,
+  request: "inbox", answered: "inbox", followup: "inbox", person_needed: "inbox", correction_waiting: null, correction_retracted: null, withdrawn: null, question: "requests", accepted: "requests", declined: "requests", reply: "requests", correction_confirmed: "inbox", correction_refused: "inbox", correction_lapsed: "inbox", policy_published: "policies", prompt_published: "prompts", rules_looser: null, record_stopped: null, record_off: null,
 } as const;
 type IntakePageName = (typeof INTAKE_PAGES)[keyof typeof INTAKE_PAGES];
 const goToIntake = (slug: string, name: IntakePageName) => window.location.assign(intakePath(slug, name ? { name } : undefined));

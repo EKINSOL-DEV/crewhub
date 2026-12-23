@@ -8,7 +8,7 @@ import { Intake } from "./Intake";
 afterEach(() => { vi.useRealTimers(); });
 
 function openView(
-  page: { name: "prompts" } | { name: "review"; requestId: string },
+  page: { name: "prompts" | "visibility" } | { name: "review"; requestId: string },
   data: object, read: () => unknown, write: () => unknown,
 ) {
   vi.useFakeTimers();
@@ -73,6 +73,21 @@ test("a second person who says no while the request changed reads the new text f
   expect(view.queryByRole("alert")).toBeNull();
 });
 
+test("while nothing can be changed the server's sentence is read and what was typed stays", async () => {
+  const said = "This cannot be done just now. Try again later.";
+  const page = { name: "review", requestId: "R1" } as const;
+  const proposal = {
+    scope: { projectId: "design", requestId: "R1", policyRevision: 1, promptRevision: 1, revision: 2 }, key: "DE-6", title: "Labels",
+    body: "Text", files: [], messages: [], hasNotes: false, author: "Reviewer", before: ["sensitive"], after: ["copy"], reason: "Only a word",
+  };
+  const { view, click } = openView(page, { name: page.name, proposal }, () => proposal, () => { throw new ApiError(503, "unavailable", said, { reason: "standstill" }); });
+  await click("Say no");
+  fireEvent.change(view.getByLabelText(/Why not/), { target: { value: "It is about money" } });
+  await click("Send your no");
+  expect(view.getByRole("alert")).toHaveTextContent(said);
+  expect(view.getByLabelText(/Why not/)).toHaveValue("It is about money");
+});
+
 test("reloading a prompt drops advice from the previous lead or rules but preserves the edited draft", async () => {
   const settings = { defaultText: "Default", safety: "Safety", versions: [] };
   const draft = "Explain weekly totals";
@@ -109,4 +124,18 @@ test("a refusal that says what a person can do is read in the server's words, an
   detail = { reason: "else" };
   await click("Confirm correction");
   expect(view.getByRole("alert")).toHaveTextContent("Could not save this change");
+});
+
+test("after Intake came back the page says that a choice is waiting, and the same value again is a choice too", async () => {
+  const page = { name: "visibility" } as const;
+  let current: object = { revision: 2, visibility: "outcome", opened: "7.0", choose: { accepted: 3, comments: 5 } };
+  const write = vi.fn(() => { current = { revision: 3, visibility: "outcome", opened: "7.0", choose: null }; return 3; });
+  const { view, click } = openView(page, { name: page.name, current }, () => current, write);
+  expect(view.getByRole("heading", { name: "Choose what requesters see" })).toBeInTheDocument();
+  expect(view.getByText(/^Accepted requests: 3\. Comments written since it closed: 5\./)).toBeInTheDocument();
+  expect(view.getByLabelText("What the requester can see")).toHaveValue("outcome");
+  await click("Save this choice");
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(view.queryByText("Choose what requesters see")).toBeNull();
+  expect(view.getByText("Save visibility")).toBeDisabled();
 });

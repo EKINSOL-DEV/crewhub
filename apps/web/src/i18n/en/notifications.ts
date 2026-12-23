@@ -123,6 +123,8 @@ const notifications: Record<string, string> = {
   "notify.intake.correction_lapsed": "The requester replied, so your correction no longer counts. Look again and propose it anew",
   "notify.intake.policy_published": "New guardrails, published by {who}",
   "notify.intake.rules_looser": "The rules ask less for {classes}. Open requests with a class that still asks for a person: {held}",
+  "notify.intake.record_stopped": "Nothing can be changed in Intake: this server keeps no record of changes any more. Restart crewhub.",
+  "notify.intake.record_off": "Nothing can be changed in Intake: the record of changes is switched off. Take CHL_WRITE_JOURNAL=off away and restart crewhub.",
   "notify.intake.prompt_published": "New triage text, published by {who}",
   "notify.intake.news": "News about your requests",
   "notify.intake.seen": "Mark as seen",

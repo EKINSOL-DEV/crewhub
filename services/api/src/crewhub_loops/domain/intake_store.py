@@ -10,6 +10,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Final, Literal, get_args
 
+from crewhub_loops.domain import intake_mark
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.projects import require_active_project
 from crewhub_loops.domain.tx import Tx
@@ -122,6 +123,8 @@ def _record(
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (project_id, event_id, stream_id, revision, kind, actor_id, body, now_iso()),
         )
+    if stream_id == "@visibility":  # a copy from before this choice is an older one too
+        intake_mark.closing(tx)
     # A failed scope may turn off the diagnostic journal during a write. Intake
     # requires it, so let the caller's savepoint roll the whole event back.
     if not tx.write_journal_on:
@@ -172,7 +175,7 @@ def append(
     if stream_id == "@visibility":
         if (
             kind != "publish_policy"
-            or set(payload) != {"visibility"}
+            or set(payload) != {"visibility", "after"}
             or payload["visibility"] not in ("ticket", "outcome")
         ):
             raise ValueError("Invalid Intake visibility")

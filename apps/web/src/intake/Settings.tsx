@@ -1,5 +1,5 @@
 import { useContext, useState } from "react";
-import type { IntakePolicyOut, IntakePolicyRequest, IntakeVisibilityRequest } from "../api/types";
+import type { IntakePolicyOut, IntakePolicyRequest, IntakeVisibilityOut } from "../api/types";
 import { Button, Card, Chip, Field } from "../components/primitives";
 import { useT } from "../i18n";
 import { IntakeAccess } from "./Directory";
@@ -88,20 +88,23 @@ export function Ends() {
   return n > 0 ? <p><Chip tone="warn" className="chip-wrap">{t(n === 1 ? "intake.ends.one" : "intake.ends.other", { n })}</Chip></p> : null;
 }
 
-export function Visibility({ current, work }: { current: IntakeVisibilityRequest; work: Work }) {
+export function Visibility({ current, work }: { current: IntakeVisibilityOut; work: Work }) {
   const { t } = useT();
   const [visibility, select] = useState(current.visibility);
+  const { choose, revision, opened } = current;
   return <Card>
+    {choose && <Card.Header title={t("intake.choose.title")} />}
     <Card.Body className="stack">
+      {choose && <><p>{t("intake.choose.now")}</p><p>{t("intake.choose.counts", { n: choose.accepted, m: choose.comments })}</p></>}
       <Field control="select" label={t("intake.show")} value={visibility} hint={t("intake.visibilityHint")}
         disabled={work.busy} onChange={(event) => select(event.target.value === "ticket" ? "ticket" : "outcome")}>
         <option value="ticket">{t("intake.show.ticket")}</option>
         <option value="outcome">{t("intake.show.outcome")}</option>
       </Field>
       <div className="cluster">
-        <Button disabled={work.busy || visibility === current.visibility} variant="primary"
-          onClick={() => work.run((api) => api.setVisibility({ revision: current.revision, visibility }))}>
-          {t("intake.saveVisibility")}
+        <Button disabled={work.busy || (!choose && visibility === current.visibility)} variant="primary"
+          onClick={() => work.run((api) => api.setVisibility({ revision, visibility, opened }))}>
+          {t(choose ? "intake.choose.save" : "intake.saveVisibility")}
         </Button>
       </div>
     </Card.Body>

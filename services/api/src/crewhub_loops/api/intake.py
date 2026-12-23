@@ -6,7 +6,7 @@ The host is core's own authority, never a plugin object. Without one every route
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Annotated
 from uuid import uuid4
 
@@ -22,12 +22,16 @@ from crewhub_loops.auth.deps import Principal, require_human
 from crewhub_loops.contracts import intake_api as dto
 from crewhub_loops.domain import intake_advice as advice
 from crewhub_loops.domain import intake_store as store
+from crewhub_loops.domain import write_journal
 from crewhub_loops.domain.common import judged_last
 from crewhub_loops.domain.intake_access import Host, absent
 from crewhub_loops.domain.intake_history import Guardrails, InvalidDecisionError, Scope
 from crewhub_loops.domain.intake_lead import Preview, PreviewAnswers, PreviewPlan, Prompts
+from crewhub_loops.domain.intake_look import looking
+from crewhub_loops.domain.intake_navigation import cannot_close, directory
 from crewhub_loops.domain.intake_service import Intake
-from crewhub_loops.domain.tx import write_tx
+from crewhub_loops.domain.plugin_intake_host import IntakeHost
+from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.domain.typed_text import Typed, TypedTextRefusedError, check_typed, plain
 from crewhub_loops.uploads.gate import CHARGED_MARK, GATE_MARK
 from crewhub_loops.uploads.service import RateLimiter
@@ -49,20 +53,72 @@ def private(response: Response) -> None:
     response.headers["Cache-Control"] = "private, no-store"
 
 
+def _recorded(tx: Tx) -> None:
+    """Whether this change is in the record of changes. It only looks. Both halves are needed: when
+    the last tally fails, the record is off at once, but this write still says that it is on."""
+    if not (tx.write_journal_on and write_journal.enabled()):
+        raise store.UnavailableError("The record stopped during this change")
+
+
 @dataclass(frozen=True)
 class Endpoint:
     app: AppState
     actor: Principal
     project_id: str
     host: Host | None
+    closing: bool = False  # asked to show the requester less
 
     def run[T](self, call: Callable[[Intake], T], typed: list[Typed] | None = None) -> T:
         with self.service(typed) as service:
             return call(service)
 
+    def read[T](self, call: Callable[[Intake], T]) -> T:
+        """What only reads. While no change can be recorded it reads in a window that has no way to
+        write, so everything stays readable."""
+        if write_journal.enabled():
+            return self.run(call)
+        with self._answers() as host, looking(self.app.db) as tx:
+            return call(Intake(tx, self.actor, self.project_id, host))
+
+    def _stands_still(self) -> ApiError:
+        """Who has a page here hears why nothing can be changed. Nobody else hears that it is on."""
+        host = self.host
+        if isinstance(host, IntakeHost):
+            with looking(self.app.db) as tx:
+                found = directory(tx, self.actor, host)
+                less = self.closing and Intake(tx, self.actor, self.project_id, host).shows_ticket()
+            for entry in found.projects:
+                if entry.project_id == self.project_id and entry.standstill:
+                    closing = less and "visibility" in entry.pages
+                    said = cannot_close(self.actor) if closing else entry.standstill
+                    return ApiError("unavailable", said, {"reason": "standstill"})
+        return absent()
+
     @contextmanager
     def service(self, typed: list[Typed] | None = None) -> Iterator[Intake]:
-        """Everything of one request, in one write. One answer to a restricted person for all that
+        """Everything of one request, in one write. None is begun while it cannot be recorded, and
+        when the record stopped during this very change, that change is gone whole. But what closed
+        something (`Intake.closed`) is never taken back for it."""
+        if self.host is not None and not write_journal.enabled():
+            raise self._stands_still()
+        with self._answers() as host:
+            check = check_typed(typed) if typed else None
+            made: list[Intake] = []
+
+            def look(tx: Tx) -> None:
+                if not made[0].closed:
+                    _recorded(tx)
+
+            with write_tx(self.app.db, self.app.bus, before_save=look) as tx, judged_last(check):
+                made.append(Intake(tx, self.actor, self.project_id, host))
+                yield made[0]
+                # Now too, before any automation starts for a change that is lost already. The
+                # ticket of an acceptance and the files of a message come after the event
+                look(tx)
+
+    @contextmanager
+    def _answers(self) -> Iterator[Host]:
+        """One answer to a restricted person for all that
         is not theirs: no such project, an archived one, Intake off, no role, not approved,
         somebody else's request. So nobody learns from it which projects exist, or where Intake
         is on."""
@@ -70,14 +126,12 @@ class Endpoint:
             raise ApiError("forbidden", "A human session is required")
         if self.host is None:
             raise absent()
-        check = check_typed(typed) if typed else None
         try:
-            with write_tx(self.app.db, self.app.bus) as tx, judged_last(check):
-                yield Intake(tx, self.actor, self.project_id, self.host)
+            yield self.host
         except TypedTextRefusedError:
             raise  # about their own words, judged after everything else
         except store.UnavailableError:
-            raise absent() from None
+            raise (absent() if write_journal.enabled() else self._stands_still()) from None
         except store.ConflictError:
             raise ApiError(
                 "version_conflict", "Reload the current Intake request or setting"
@@ -174,7 +228,7 @@ def human_routes(
 
     @router.get("/requests")
     def own(api: Annotated[Endpoint, Depends(endpoint)]) -> dto.IntakeOwnOut:
-        return api.run(
+        return api.read(
             lambda s: dto.IntakeOwnOut.model_validate(s.own_page(), from_attributes=True)
         )
 
@@ -225,7 +279,7 @@ def human_routes(
         api: Annotated[Endpoint, Depends(endpoint)],
         service: UploadsDep,
     ) -> StreamingResponse:
-        row = api.run(lambda s: s.file(request_id, attachment_id)) or service.get(attachment_id)
+        row = api.read(lambda s: s.file(request_id, attachment_id)) or service.get(attachment_id)
         if row is None:
             raise absent()
         return file_response(service, row, download=True)
@@ -237,7 +291,7 @@ def human_routes(
         before: Annotated[str | None, Query(max_length=64)] = None,
     ) -> dto.IntakeInboxOut:
         """What is open. `closed`: a page of what ended, newest first, `before` that request."""
-        page = api.run(
+        page = api.read(
             lambda s: dto.IntakeInboxOut.model_validate(
                 s.page(closed=closed, before=before), from_attributes=True
             )
@@ -273,7 +327,7 @@ def human_routes(
 
     @router.get("/corrections/{request_id}")
     def review(request_id: str, api: Annotated[Endpoint, Depends(endpoint)]) -> dto.IntakeReviewOut:
-        row = api.run(
+        row = api.read(
             lambda s: dto.IntakeReviewOut.model_validate(
                 s.review_correction(request_id), from_attributes=True
             )
@@ -317,7 +371,7 @@ def human_routes(
 
     @router.get("/policies")
     def history(api: Annotated[Endpoint, Depends(endpoint)]) -> list[dto.IntakePolicyOut]:
-        return api.run(_history)
+        return api.read(_history)
 
     @router.post("/policies")
     def publish(body: dto.IntakePolicyRequest, api: Annotated[Endpoint, Depends(endpoint)]) -> int:
@@ -326,15 +380,16 @@ def human_routes(
         )
 
     @router.get("/visibility")
-    def visibility(api: Annotated[Endpoint, Depends(endpoint)]) -> dto.IntakeVisibilityRequest:
-        revision, value = api.run(lambda s: s.visibility())
-        return dto.IntakeVisibilityRequest(revision=revision, visibility=value)
+    def visibility(api: Annotated[Endpoint, Depends(endpoint)]) -> dto.IntakeVisibilityOut:
+        now = api.read(lambda s: s.visibility())
+        return dto.IntakeVisibilityOut.model_validate(now, from_attributes=True)
 
     @router.put("/visibility")
     def change_visibility(
         body: dto.IntakeVisibilityRequest, api: Annotated[Endpoint, Depends(endpoint)]
     ) -> int:
-        return api.run(lambda s: s.set_visibility(body.visibility, body.revision))
+        closing = replace(api, closing=body.visibility == "outcome")
+        return closing.run(lambda s: s.set_visibility(body.visibility, body.revision, body.opened))
 
     @router.post("/clarifications")
     def clarify(body: dto.IntakeClassesRequest, api: Annotated[Endpoint, Depends(endpoint)]) -> int:
@@ -345,7 +400,7 @@ def human_routes(
 
     @router.get("/prompts")
     def prompts(api: Annotated[Endpoint, Depends(endpoint)]) -> dto.IntakePromptsOut:
-        versions = api.run(lambda s: _prompts(s).history())
+        versions = api.read(lambda s: _prompts(s).history())
         return dto.IntakePromptsOut(
             default_text=advice.DEFAULT_PROMPT,
             safety=advice.SAFETY,
@@ -382,7 +437,7 @@ def human_routes(
     ) -> dto.IntakePreviewOut:
         # Every preview asks a lead to do work
         limit: RateLimiter = api.app.services.setdefault("intake_previews", RateLimiter(20, 3600))
-        if not limit.charge(api.actor.id):
+        if write_journal.enabled() and not limit.charge(api.actor.id):
             raise ApiError("rate_limited", "Too many previews this hour. Try again later.")
         adapter = preview(api.app) if callable(preview) else preview
         return _preview(api, body, adapter, answers)

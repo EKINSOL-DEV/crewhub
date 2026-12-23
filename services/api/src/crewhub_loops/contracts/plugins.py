@@ -273,6 +273,8 @@ class PluginReviewOut(Response):
         "historical", "restore", "inactive", "unavailable", "pending", "stale", "consent", "ready"
     ]
     actions: list[PluginDecision]
+    # Intake, with accepted requests: after an approval it is chosen again what requesters see
+    choose_again: bool = False
 
 
 class PluginReviewsResponse(Response):

@@ -6,9 +6,8 @@ declaration allow. The page or the command behind it rechecks everything, those 
 and says so when it refuses.
 """
 
-import sqlite3
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, cast
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import permission_catalogue, permission_check
@@ -20,51 +19,20 @@ from crewhub_loops.contracts.intake_navigation import (
     IntakePage,
     IntakeProjectOut,
 )
-from crewhub_loops.db.reading import ReadTx
-from crewhub_loops.domain import intake_notices
+from crewhub_loops.domain import intake_mark, intake_notices, intake_reopened, write_journal
 from crewhub_loops.domain.intake_history import InvalidDecisionError, Rule
+from crewhub_loops.domain.intake_look import Look
 from crewhub_loops.domain.intake_service import Intake
 from crewhub_loops.domain.intake_store import UnavailableError
 from crewhub_loops.domain.plugin_intake_host import IntakeHost
 from crewhub_loops.domain.plugin_permissions import AccessRequest, PluginPolicy
-from crewhub_loops.domain.tx import Tx, not_frozen
+from crewhub_loops.domain.tx import Tx
 from crewhub_loops.plugins import intake_guard
 
 if TYPE_CHECKING:
     from crewhub_loops.plugins.loader import Installed
 
 REFUSED = frozenset({"forbidden", "conflict", "owner_only", "not_found"})
-
-
-class Look(ReadTx):
-    """One read window in which every question is asked once: the projects share most of them, and
-    within the window an answer cannot change. It has no way to write."""
-
-    def __init__(self, window: ReadTx, verified: frozenset[str]) -> None:
-        self._window = window
-        self._rows: dict[object, list[sqlite3.Row]] = {}
-        self.verified_plugin_storage = verified
-
-    def query(
-        self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
-    ) -> list[sqlite3.Row]:
-        asked = (sql, tuple(params.items()) if isinstance(params, dict) else params)
-        if asked not in self._rows:
-            self._rows[asked] = self._window.query(sql, params)
-        return list(self._rows[asked])
-
-    def query_one(
-        self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
-    ) -> sqlite3.Row | None:
-        return next(iter(self.query(sql, params)), None)
-
-    def query_tuples(
-        self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
-    ) -> list[tuple[Any, ...]]:
-        return [tuple(row) for row in self.query(sql, params)]
-
-    def assert_not_frozen(self, actor_id: str) -> None:
-        not_frozen(self, actor_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +70,47 @@ def _kinds(service: Intake) -> dict[str, Rule]:
         return service.class_rules()
     except InvalidDecisionError:  # damaged guardrails: the project stays in the list
         return {}
+
+
+def standstill(entry: IntakeProjectOut, actor: Principal) -> str | None:
+    """Intake keeps a record of every change. While this server cannot, nothing is changed and
+    everything stays readable: what each reader can do about it."""
+    state = write_journal.status()["state"]
+    if state == "on":
+        return None
+    if actor.is_admin:
+        step = (
+            "Start crewhub again. If this comes back, read the server log at 'write journal'."
+            if state == "failed"
+            else f"Take the setting {write_journal.ENV}=off away and start crewhub again."
+        )
+        return f"Nothing can be changed in Intake: this server keeps no record of changes. {step}"
+    if "inbox" in entry.pages or entry.review_targets or "visibility" in entry.pages:
+        return "Nothing can be changed in Intake now. An admin of crewhub must solve this."
+    return "This cannot be done just now. Try again later."
+
+
+UNMARKED = (
+    "crewhub could not write down that Intake was closed. If an older backup is put back now,"
+    " requesters may see the full ticket again. crewhub tries again every hour. Look at the free"
+    " space and the rights of the folder; the log of crewhub names it."
+)
+
+
+def cannot_close(actor: Principal) -> str:
+    """Showing the requester less is a line in Intake's own history, so without the record of
+    changes it waits. What does close now, for who has that page: Intake off for the project."""
+    if not actor.is_admin:
+        return (
+            "This cannot be saved now: crewhub keeps no record of changes. An admin of crewhub can"
+            " close it now by switching Intake off for this project."
+        )
+    return (
+        "This cannot be saved now: crewhub keeps no record of changes. To close it now, switch"
+        " Intake off for this project. People from outside then read nothing of it any more; a page"
+        " they have open closes within a minute, as long as crewhub answers. Switch it on again and"
+        " they see only the outcome, until somebody chooses here what they see."
+    )
 
 
 def _links(
@@ -183,6 +192,8 @@ def _links(
         second_person_missing=("policies" in pages or "inbox" in pages)
         and not intake_notices.holders(tx, project, "sensitive_reviewer"),
         classes=_kinds(service) if can_classify else {},
+        choose=("visibility" in pages or "inbox" in pages)
+        and intake_reopened.to_choose(tx, project),
         can_submit="requests" in pages and declared("intake.submit"),
         can_reply="requests" in pages
         and declared("intake.reply")
@@ -211,6 +222,7 @@ def directory(reader: Tx | Look, actor: Principal, host: IntakeHost) -> IntakeDi
     tx = cast(Tx, reader)  # only its reading half is used here, and `Look` has no other
     if intake_guard.ID not in tx.verified_plugin_storage:
         return result
+    unmarked = actor.is_admin and intake_mark.missing(tx, host.app.db)
     # Every project where it is on, or was. `_links` asks the one reader of roles what the caller
     # may do
     for row in tx.query(
@@ -227,6 +239,8 @@ def directory(reader: Tx | Look, actor: Principal, host: IntakeHost) -> IntakeDi
                 raise
             continue
         if entry is not None:
+            entry.standstill = standstill(entry, actor)
+            entry.unmarked = UNMARKED if unmarked else None
             result.projects.append(entry)
     if actor.restricted:
         slugs = {p.project_id: p.slug for p in result.projects if "requests" in p.pages}

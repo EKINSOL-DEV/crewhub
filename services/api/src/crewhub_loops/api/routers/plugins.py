@@ -47,6 +47,7 @@ AUDIT = {  # CL-592.1: audit actions of this router's writes, with their evidenc
     # CL-859: a human admin removes a built-in plugin here, or restores it (target: the plugin)
     "plugins.builtin.remove": {"plugin", "revision"},
     "plugins.builtin.restore": {"plugin", "revision"},
+    "intake.older_copy": set(),  # CL-856: a start found an older copy of the database
     "plugins.review": {"plugin", "channel", "revision"},
     "plugins.disable": {"plugin", "revision"},
     # CL-259: a human admin switches a plugin on or off for one project (target: the project)

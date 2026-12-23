@@ -27,7 +27,7 @@ import crewhub_loops
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.contracts.common import HistoryField
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import write_journal
+from crewhub_loops.domain import intake_mark, write_journal
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.timeutil import now_iso
 
@@ -129,6 +129,8 @@ class Tx:
         self.plugin_window = (
             False  # a plugin's own statement runs now, under its rule (`OwnTables`)
         )
+        self.database = ":memory:"  # the path of the file, set by `write_tx`
+        self.renew_mark = False  # CL-856: Intake was closed here (`intake_mark.closing`)
         self.ended = False  # set when `write_tx` is over (commit or rollback): no more writes
 
     @contextmanager
@@ -262,6 +264,8 @@ class Tx:
         )
         assert cur.lastrowid is not None
         self.max_seq = max(self.max_seq, cur.lastrowid)
+        if type_ in intake_mark.EVENTS:
+            intake_mark.closing(self)
         made = len(self.automation_candidates) if self.observer is not None else 0
         if type_ == "ticket.updated" and not self.in_automation:
             if _assigned_to(payload or {}) is not None:
@@ -579,7 +583,11 @@ def _group_site(opener: str) -> str:
 
 @contextmanager
 def write_tx(
-    db: Database, bus: Bus | None = None, *, after_commit: Callable[[], None] | None = None
+    db: Database,
+    bus: Bus | None = None,
+    *,
+    after_commit: Callable[[], None] | None = None,
+    before_save: Callable[[Tx], None] | None = None,
 ) -> Iterator[Tx]:
     """One `BEGIN IMMEDIATE` transaction; commit, then `after_commit`, then notify the bus. Rolls
     back on any error.
@@ -588,11 +596,19 @@ def write_tx(
     it, so it can bring an in-memory copy of the committed data up to date (the ticket-link
     prefixes follow the project keys this way). The change is committed by then: a failing hook is
     logged and swallowed, never turned into an error for a request that succeeded, and the streams
-    are woken all the same."""
+    are woken all the same.
+
+    `before_save` is one last look, after the automations and after the journal was tallied, so at
+    everything this write did. It raises: the whole write is taken back. It only LOOKS:
+    nothing records a change made here any more, so a look that changed a row takes the whole write
+    back too (one that makes a table, or saves by itself, is not seen). Only a write that may not be
+    saved without the record of changes gives it (a fixed list: `tests/test_before_save.py`); every
+    other write goes on when that record fails, taking access away above all."""
     outcome: dict[str, bool] = {}
     with db.write(outcome) as conn:
         tx = Tx(conn)
         tx.observer = db.event_observer
+        tx.database = db.path
         tx.verified_plugin_storage = verified_storage(db)
         if write_journal.strict_on():
             tx.strict_db = db
@@ -611,6 +627,13 @@ def write_tx(
                 tx.automation_decider = automation_decider.of(db)
                 automation_run.run(tx)
             write_journal.observe(tx)  # CL-853 S4: only counts and logs, never refuses
+            if before_save is not None:
+                written = conn.total_changes
+                before_save(tx)
+                if conn.total_changes != written:
+                    name = getattr(before_save, "__qualname__", type(before_save).__qualname__)
+                    logger.error("the last look %s wrote; the whole change is taken back", name)
+                    raise RuntimeError("A last look before a change is saved may not write")
         finally:
             write_journal.end(tx)  # the journal stops recording on every exit
             tx.ended = True  # whatever follows is the commit or the rollback of this block
@@ -619,6 +642,8 @@ def write_tx(
     # Committed (the block above raised nothing).
     for line in tx.warnings:
         logger.warning("%s", line)
+    if tx.renew_mark:
+        intake_mark.renew(db)
     if after_commit is not None:
         try:
             after_commit()

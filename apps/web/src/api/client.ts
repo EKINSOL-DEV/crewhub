@@ -31,7 +31,7 @@ export function nameKeyLikeRefusal(error: unknown): string | null {
 export function intakeRefusal(error: unknown): string | null {
   if (!(error instanceof ApiError)) return null;
   const reason = (error.detail as { reason?: unknown } | null)?.reason;
-  return (error.code === "forbidden" && reason === "status_rule") || (error.code === "validation_error" && reason === "kind_name") ? error.message : null;
+  return (error.code === "forbidden" && reason === "status_rule") || (error.code === "validation_error" && reason === "kind_name") || (error.code === "unavailable" && reason === "standstill") ? error.message : null;
 }
 
 /** CL-731: the server's own sentence when a lead start was refused because no computer can ever claim it (`conflict`, reason

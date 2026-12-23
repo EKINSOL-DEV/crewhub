@@ -69,6 +69,7 @@ from crewhub_loops.domain import (
 )
 from crewhub_loops.domain import features as feature_service
 from crewhub_loops.domain.agent_validation import check_agent_home
+from crewhub_loops.domain.intake_standstill import Standstill
 from crewhub_loops.links.service import setup as setup_links
 from crewhub_loops.plugins.loader import PluginLifecycle, start_plugin_timers
 from crewhub_loops.seed.features import DEFAULT_FILE, seed_features
@@ -194,13 +195,25 @@ PANE_SWEEP_S = 3.0
 async def _pane_sweeper(state: AppState) -> None:
     """CL-532 slice B: every few seconds the pane channel's own sweep (expiry, idle, a signed-out
     owner, a
-    disabled or revoked computer), so a snapshot never outlives its view because nobody called."""
+    disabled or revoked computer), so a snapshot never outlives its view because nobody called.
+    CL-856: on the same beat, whether Intake stands still (one word in memory; the admins hear), and
+    whether its last closing is written down beside the database (`intake_mark`: one row)."""
+    standstill = Standstill(state)
     while True:
         await asyncio.sleep(PANE_SWEEP_S)
         try:
             await state.db.workers.run_sync(pane_service.sweep, state)
         except Exception:  # noqa: BLE001 - the timer never stops
             logger.warning("the pane channel sweep failed", exc_info=True)
+        try:
+            await state.db.workers.run_sync(standstill.sweep)
+        except Exception:  # noqa: BLE001 - the timer never stops
+            logger.warning("the notice that Intake stands still failed", exc_info=True)
+        try:
+            if (mark := state.services.get("intake_mark")) is not None:
+                await state.db.workers.run_sync(mark.sweep)
+        except Exception:  # noqa: BLE001 - the timer never stops
+            logger.warning("the file about the last closing of Intake failed", exc_info=True)
 
 
 def assert_route_checks(app: FastAPI) -> None:

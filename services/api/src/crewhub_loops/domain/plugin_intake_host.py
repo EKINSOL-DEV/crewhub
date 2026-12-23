@@ -19,8 +19,10 @@ from crewhub_loops.domain import (
     intake_notices,
     plugin_permissions,
     project_access,
+    write_journal,
 )
 from crewhub_loops.domain.intake_lead import Run
+from crewhub_loops.domain.intake_look import looking
 from crewhub_loops.domain.intake_store import UnavailableError
 from crewhub_loops.domain.plugin_permissions import (
     AccessRequest,
@@ -190,26 +192,38 @@ class IntakeHost:
             )
         ):
             raise ValueError("Invalid publication cursor")
+        if not write_journal.enabled():  # nothing is being written: what is there is committed
+            with looking(self.app.db) as tx:
+                return self._published(tx, actor, project, setting, after, before)
         committed: list[OwnerNotice] = []
         with write_tx(self.app.db, after_commit=lambda: committed.extend(batch)) as tx:
-            plugin_permissions.require_session(tx, actor)
-            if not actor.is_admin or actor.id != self.owner(tx):
-                raise ApiError("owner_only", "Only the owner may read Intake publications")
-            if self._active(tx, project) is None:
-                raise UnavailableError("Intake is not active in this project")
-            lookup = (
-                "SELECT revision FROM p_intake_history WHERE project_id=? AND stream_id=?"
-                " AND kind=? AND json_extract(payload,'$.owner_id')=?"
-            )
-            key = (project, f"@{setting}", f"publish_{setting}", actor.id)
-            if before is None:
-                rows = tx.query(
-                    lookup + " AND revision>? ORDER BY revision LIMIT 100", (*key, after)
-                )
-            else:
-                rows = tx.query(
-                    lookup + " AND (?=0 OR revision<?) ORDER BY revision DESC LIMIT ?",
-                    (*key, before, before, NOTICE_PAGE_SIZE + 1),
-                )
-            batch = tuple(OwnerNotice(project, setting, row["revision"]) for row in rows)
+            batch = self._published(tx, actor, project, setting, after, before)
         return tuple(committed)
+
+    def _published(
+        self,
+        tx: Tx,
+        actor: Principal,
+        project: str,
+        setting: Setting,
+        after: int,
+        before: int | None,
+    ) -> tuple[OwnerNotice, ...]:
+        plugin_permissions.require_session(tx, actor)
+        if not actor.is_admin or actor.id != self.owner(tx):
+            raise ApiError("owner_only", "Only the owner may read Intake publications")
+        if self._active(tx, project) is None:
+            raise UnavailableError("Intake is not active in this project")
+        lookup = (
+            "SELECT revision FROM p_intake_history WHERE project_id=? AND stream_id=?"
+            " AND kind=? AND json_extract(payload,'$.owner_id')=?"
+        )
+        key = (project, f"@{setting}", f"publish_{setting}", actor.id)
+        if before is None:
+            rows = tx.query(lookup + " AND revision>? ORDER BY revision LIMIT 100", (*key, after))
+        else:
+            rows = tx.query(
+                lookup + " AND (?=0 OR revision<?) ORDER BY revision DESC LIMIT ?",
+                (*key, before, before, NOTICE_PAGE_SIZE + 1),
+            )
+        return tuple(OwnerNotice(project, setting, row["revision"]) for row in rows)

@@ -1,5 +1,5 @@
 /** One Intake view of one project. The server says which views this person has. */
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, intakeRefusal } from "../api/client";
 import type { IntakeClient } from "../api/intake";
@@ -7,6 +7,7 @@ import { Button } from "../components/primitives";
 import { useT } from "../i18n";
 import { Inbox, Requests, Review } from "./Requests";
 import { Closed } from "./Closed";
+import { IntakeAccess } from "./Directory";
 import { Prompts } from "./Prompts";
 import { OwnerNotices } from "./OwnerNotices";
 import { Policies, Visibility } from "./Settings";
@@ -42,7 +43,7 @@ function Body({ api, data, work, reload }: {
     case "review": return <Review proposal={data.proposal} work={work} />;
     case "prompts": return <Prompts key={data.settings.versions.at(-1)?.revision} settings={data.settings} work={work} reload={reload} />;
     case "policies": return <Policies key={data.versions.at(-1)?.revision} versions={data.versions} work={work} />;
-    case "visibility": return <Visibility key={data.current.revision} current={data.current} work={work} />;
+    case "visibility": return <Visibility key={data.current.revision + " " + data.current.opened} current={data.current} work={work} />;
   }
 }
 
@@ -108,6 +109,7 @@ function ActiveView({ api, page, identity, onAnswered }: { api: IntakeClient; pa
       }
     },
   };
+  const access = useContext(IntakeAccess);
   // A new proposal may arrive before the directory removes this review link.
   const said = result.data?.name === "review" && result.data.proposal.scope.revision === answered?.revision ? answered.said : null;
   const gone = page.name === "review" && result.error instanceof ApiError && result.error.code === "not_found";
@@ -122,6 +124,8 @@ function ActiveView({ api, page, identity, onAnswered }: { api: IntakeClient; pa
         void result.refetch();
       }}>{t("pageError.reload")}</Button>
     </div>
+    {access?.standstill && !error && <p role="status">{access.standstill}</p>}
+    {access?.unmarked && <p role="status">{access.unmarked}</p>}
     {saved && <p role="status">{t(saved)}</p>}
     {error && <p role="alert">{rule ?? t(error)}</p>}
     {gone ? <p role="status">{t(answered?.said ?? "intake.review.gone")}</p>

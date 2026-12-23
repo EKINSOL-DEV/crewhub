@@ -43,14 +43,14 @@ export function useAttach(upload: IntakeClient["upload"], disabled: boolean): { 
     const left: typeof refused = [];
     for (const file of picked.slice(0, MAX_FILES - files.length)) {
       if (file.size > MAX_BYTES) {
-        left.push({ name: file.name, why: "intake.files.tooLarge" });
+        left.push({ name: file.name, why: t("intake.files.tooLarge") });
         continue;
       }
       try {
         const sent = await upload(file);
         setFiles((held) => [...held, sent]);
       } catch (problem) {
-        left.push({ name: file.name, why: (problem instanceof ApiError && PROBLEMS[problem.code]) || "intake.files.failed" });
+        left.push({ name: file.name, why: problem instanceof ApiError && problem.code === "unavailable" ? problem.message : t((problem instanceof ApiError && PROBLEMS[problem.code]) || "intake.files.failed") });
       }
     }
     setRefused(left);
@@ -69,7 +69,7 @@ export function useAttach(upload: IntakeClient["upload"], disabled: boolean): { 
       </div>}
       {(error || refused.length > 0) && <div role="alert" className="stack">
         {error && <Chip tone="warn" className="chip-wrap">{t(error)}</Chip>}
-        {refused.map(({ name, why }, i) => <div key={i}><Chip tone="warn" className="chip-wrap">{t("intake.files.left", { name })}</Chip> {t(why)}</div>)}
+        {refused.map(({ name, why }, i) => <div key={i}><Chip tone="warn" className="chip-wrap">{t("intake.files.left", { name })}</Chip> {why}</div>)}
       </div>}
       <input ref={picker} type="file" multiple hidden accept={KINDS} aria-hidden="true" tabIndex={-1} data-testid="intake-files" onChange={(event) => {
         const picked = Array.from(event.target.files ?? []);

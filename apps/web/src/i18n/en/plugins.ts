@@ -28,6 +28,7 @@ const plugins: Record<string, string> = {
   "plugins.review.state.stale": "The previous approval no longer applies. Review the current request.",
   "plugins.review.state.consent": "An admin approved access. The owner must separately allow checks that can block changes.",
   "plugins.review.state.ready": "The current request is approved. The plugin runs when its project switch and every feature it requires are on.",
+  "plugins.review.chooseAgain": "When this approval is given again, requesters see only the outcome, until somebody with the role project admin in this project chooses under After acceptance.",
   "plugins.review.action.approve": "Approve access",
   "plugins.review.action.opt_in": "Allow blocking checks",
   "plugins.review.action.withdraw": "Withdraw blocking checks",

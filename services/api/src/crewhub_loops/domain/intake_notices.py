@@ -12,7 +12,14 @@ from collections.abc import Collection
 from typing import Literal
 
 from crewhub_loops.api.errors import ApiError
-from crewhub_loops.domain import held_roles, intake_views, plugins, project_access
+from crewhub_loops.domain import (
+    agent_access,
+    held_roles,
+    intake_reopened,
+    intake_views,
+    plugins,
+    project_access,
+)
 from crewhub_loops.domain import intake_store as store
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.notifications import INTAKE, prefs_of
@@ -40,6 +47,8 @@ What = Literal[
     "policy_published",
     "prompt_published",
     "rules_looser",
+    "record_stopped",
+    "record_off",
 ]
 # What reading ONE request raises when its history is damaged. A fault of the database is not here
 DAMAGED = (ApiError, store.UnavailableError, ValueError, LookupError, TypeError, AttributeError)
@@ -98,6 +107,16 @@ def looser(tx: Tx, project: str, owner: str, by: str, classes: tuple[str, ...], 
     how many open requests still have a class that asks for a person. Not who published them."""
     for person in sorted({owner, *holders(tx, project, "sensitive_reviewer")} - {by}):
         _tell(tx, project, person, "rules_looser", None, by=by, classes=list(classes), held=held)
+
+
+def stands_still(tx: Tx, project: str, *, failed: bool) -> None:
+    """Nothing can be changed in Intake until crewhub is started again: every human admin."""
+    away = project_access.restricted_ids(tx)
+    for row in tx.query("SELECT principal_id AS id FROM users ORDER BY principal_id"):
+        person = str(row["id"])
+        if person not in away and agent_access.is_human_admin(tx, person):
+            what: What = "record_stopped" if failed else "record_off"
+            _tell(tx, project, person, what, None, by="system")
 
 
 def submitted(tx: Tx, project: str, request_id: str, by: str) -> None:
@@ -178,8 +197,7 @@ def commented(tx: Tx, ticket: sqlite3.Row, comment_id: str, by: str) -> None:
             )
             if source is None or not plugins.state_of(tx, project, intake_guard.ID)[0]:
                 return
-            shown = store.history(tx, project, "@visibility")
-            if shown and shown[-1].payload.get("visibility") != "ticket":
+            if not intake_reopened.shows_ticket(tx, project):
                 return
             if comment_id not in intake_views.hidden_comments(tx, str(ticket["id"])):
                 answered(tx, project, str(source["request_id"]), "reply", by)

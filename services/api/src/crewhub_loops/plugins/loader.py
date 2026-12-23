@@ -40,11 +40,12 @@ from crewhub_loops.contracts.plugins import (
     SUPPORTED_SDKS,
     PluginManifest,
 )
-from crewhub_loops.domain import lifecycle, plugin_answers, plugin_permissions
+from crewhub_loops.domain import intake_mark, lifecycle, plugin_answers, plugin_permissions
 from crewhub_loops.domain.feature_inventory import AUTOMATIONS_ID, default_of
 from crewhub_loops.domain.plugins import tell_admins_left_out
 from crewhub_loops.domain.projects import get_project
 from crewhub_loops.domain.tickets import get_ticket
+from crewhub_loops.domain.tx import mark_storage
 from crewhub_loops.plugins import (
     bundled,
     fit,
@@ -849,6 +850,10 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
             directory,
             conflicting_package=any(intake_guard.claims(p.id) for p in registry.left_out),
         )
+        mark = state.services["intake_mark"] = intake_mark.Mark(state.db)
+        if not mark.start():
+            mark_storage(state.db, intake_guard.ID, verified=False)
+            state.services["intake_storage"] = "unavailable"
         for folder, manifest in prepared.ordered:  # only now does an SDK 2 plugin touch the DB
             if manifest.id in found.without_migrations:
                 _keep_tables(registry, manifest, folder)

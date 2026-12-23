@@ -12,6 +12,7 @@ from crewhub_loops.domain import (
     agent_access,
     intake_advice,
     intake_notices,
+    intake_reopened,
     intake_rules,
     status_rules,
     tickets,
@@ -79,6 +80,10 @@ class Review:
 
 
 class Intake(Session):
+    # This write showed somebody less than before, so it stands even when the record of changes
+    # fails at its very end. Who may say so is a fixed list (`tests/test_before_save.py`)
+    closed = False
+
     def _events(self, stream: str) -> Events:
         return store.history(self.tx, self.project_id, stream)
 
@@ -657,33 +662,52 @@ class Intake(Session):
             for e in self._events("@policy")
         )
 
-    def visibility(self) -> tuple[int, Visibility]:
+    def visibility(self) -> views.Visible:
         self.require("intake.requester_view")
+        now = intake_reopened.choice(self.tx, self.project_id)
         versions = self._events("@visibility")
-        if not versions:
-            return 0, "ticket"
-        value = versions[-1].payload.get("visibility")
-        if value not in ("ticket", "outcome"):
-            raise store.UnavailableError("Invalid Intake visibility")
-        return versions[-1].revision, value
+        accepted = len(intake_reopened.accepted(self.tx, self.project_id)) if now.open else 0
+        return views.Visible(
+            versions[-1].revision if versions else 0,
+            now.visibility,
+            str(intake_reopened.closed(self.tx, self.project_id)),
+            views.Choose(
+                accepted, intake_reopened.written_since(self.tx, self.project_id, now.since)
+            )
+            if accepted
+            else None,
+        )
 
-    def set_visibility(self, visibility: Visibility, expected_revision: int) -> int:
+    def set_visibility(
+        self, visibility: Visibility, expected_revision: int, opened: str = ""
+    ) -> int:
+        """`opened`: where the reader saw it stand. Closed since then: the whole ticket is not shown
+        on what they read before. Showing less never waits for that."""
         self.require("intake.requester_view")
         if visibility not in ("ticket", "outcome"):
             raise ValueError("Invalid requester visibility")
-        return store.append(
+        now = intake_reopened.closed(self.tx, self.project_id)
+        if visibility == "ticket" and opened != str(now):
+            raise store.ConflictError("Intake was closed here since this was read")
+        stricter = visibility == "outcome" and self.shows_ticket()
+        revision = store.append(
             self.tx,
             self.project_id,
             "@visibility",
             expected_revision,
             "publish_policy",
             self.actor.id,
-            {"visibility": visibility},
+            {"visibility": visibility, "after": now.kept()},
         )
+        self.closed = stricter
+        return revision
+
+    def shows_ticket(self) -> bool:
+        """Whether a requester reads the ticket now."""
+        return intake_reopened.shows_ticket(self.tx, self.project_id)
 
     def _render(self, request_id: str, events: Events) -> views.Request:
-        versions = self._events("@visibility")
-        visible = not versions or versions[-1].payload.get("visibility") == "ticket"
+        visible = self.shows_ticket()
         number = store.reserved_number(self.tx, self.project_id, request_id)
         if number is None:
             raise store.UnavailableError("Missing Intake reservation")

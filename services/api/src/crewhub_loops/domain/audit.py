@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 from crewhub_loops.api.errors import ApiError
-from crewhub_loops.domain import approval_context
+from crewhub_loops.domain import approval_context, intake_mark
 from crewhub_loops.domain.agent_validation import key_like
 from crewhub_loops.domain.tx import Tx, dumps
 from crewhub_loops.textsafe import BAD_CHARS
@@ -235,6 +235,8 @@ def record(
         ),
     )
     assert cur.lastrowid is not None
+    if intake_mark.closes(action, target_id, evidence):
+        intake_mark.closing(tx)
     return cur.lastrowid
 
 

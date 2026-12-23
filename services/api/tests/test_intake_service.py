@@ -60,6 +60,10 @@ def prepare_intake(project_db: Database, *, switched: bool = True) -> None:
         )
         if switched:
             conn.execute("INSERT INTO project_plugins VALUES ('pr_1','intake',1,1,'t','ada')")
+            conn.execute(
+                "INSERT INTO audit_entries (ts,actor_id,action,target_id,evidence,outcome) VALUES"
+                """ ('t','ada','plugins.enable','pr_1','{"plugin":"intake","revision":1}','enabled')"""
+            )
         for i, (actor, roles) in enumerate(
             (
                 (REQUESTER, ("intake",)),

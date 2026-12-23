@@ -57,6 +57,7 @@ export function PluginReview({ row, project, busy, onDecision }: {
     <section className="plugin-review" aria-label={title}>
       <h3>{title}</h3>
       <p>{t(`plugins.review.state.${row.state}`)}</p>
+      {row.chooseAgain && <p>{t("plugins.review.chooseAgain")}</p>}
       <div className="plugin-review-scopes">
         {row.requested && <Scope scope={row.requested} heading={t("plugins.review.requested")} />}
         {row.approved && JSON.stringify(row.approved) !== JSON.stringify(row.requested) &&

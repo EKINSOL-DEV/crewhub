@@ -14,7 +14,7 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit, intake_store, plugin_receipts, plugins
+from crewhub_loops.domain import audit, intake_reopened, intake_store, plugin_receipts, plugins
 from crewhub_loops.domain.feature_enablement import Graph
 from crewhub_loops.domain.intake_history import Scope
 from crewhub_loops.domain.intake_lead import Lead, Prompts, Run
@@ -337,5 +337,6 @@ def test_installation_settings_and_project_visibility_use_different_rights(app: 
             host.permits(tx, replace(ADMIN, via="key"), PROJECT, "intake.policy_publish")
         with pytest.raises(ApiError, match="forbidden"):
             Intake(tx, TRIAGER, PROJECT, host).set_visibility("ticket", 0)
-        assert Intake(tx, ADMIN, PROJECT, host).set_visibility("ticket", 0) == 1
+        now = str(intake_reopened.closed(tx, PROJECT))
+        assert Intake(tx, ADMIN, PROJECT, host).set_visibility("ticket", 0, now) == 1
         assert seen == [Change("intake", "stable", PROJECT, "intake.requester_view", None)]

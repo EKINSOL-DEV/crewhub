@@ -11,7 +11,7 @@ import { ClosedRequest, Inbox, Requests } from "./Requests";
 import { Policies } from "./Settings";
 
 const project: IntakeProjectOut = {
-  projectId: "design", active: true, slug: "design", name: "Design", pages: ["requests"], reviewTargets: [], reviewKeys: {}, waiting: 0, classified: 0, held: 0, secondPersonMissing: false, classes: {},
+  projectId: "design", active: true, slug: "design", name: "Design", pages: ["requests"], reviewTargets: [], reviewKeys: {}, waiting: 0, classified: 0, held: 0, secondPersonMissing: false, choose: false, standstill: null, unmarked: null, classes: {},
   canSubmit: true, canReply: true, canClassify: false, canDecline: false, destinations: [],
 };
 
@@ -324,11 +324,14 @@ test("withdraw, and taking a proposal back, are asked once more before anything 
   expect(triage).toEqual([["POST", "/api/intake/design/retractions", scope]]);
 });
 
-test("a refused file is named, and the page says that it is not sent", async () => {
-  const work: Work = { busy: false, upload: () => Promise.reject(new ApiError(415, "unsupported_media_type", "no")), run() {} };
+test.each([
+  ["unsupported_media_type", "no", "Attach a picture"],
+  ["unavailable", "Nothing can be changed: try later.", "Nothing can be changed: try later."],
+] as const)("a refused file is named, and the page says that it is not sent (%s)", async (code, message, said) => {
+  const work: Work = { busy: false, upload: () => Promise.reject(new ApiError(415, code, message)), run() {} };
   const view = render(<MemoryRouter><IntakeAccess.Provider value={project}><Requests rows={[]} work={work} /></IntakeAccess.Provider></MemoryRouter>);
   fireEvent.change(view.getByTestId("intake-files"), { target: { files: [new File(["x"], "house.exe")] } });
-  expect(await view.findByRole("alert")).toHaveTextContent("house.exe is not attached and will not be sent. Attach a picture");
+  expect(await view.findByRole("alert")).toHaveTextContent("house.exe is not attached and will not be sent. " + said);
 });
 
 test("with Intake off a triager reads everything and finds no button or field", () => {

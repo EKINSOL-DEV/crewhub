@@ -14,7 +14,7 @@ from crewhub_loops.contracts.plugins import (
     PluginReviewOut,
     PluginScopeOut,
 )
-from crewhub_loops.domain import agent_access, plugin_receipts, project_access
+from crewhub_loops.domain import agent_access, intake_reopened, plugin_receipts, project_access
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.plugin_permissions import AccessRequest, require_session, reviewed_before
 from crewhub_loops.domain.plugin_receipts import Target
@@ -149,6 +149,11 @@ def _review(
             row.actions.insert(0, "opt_in")
     else:
         row.state = "ready"
+    row.choose_again = (
+        item.reserved_intake
+        and not {"approve", "opt_in"}.isdisjoint(row.actions)
+        and bool(intake_reopened.accepted(reader, project))
+    )
     return row, request
 
 

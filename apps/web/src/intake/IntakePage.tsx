@@ -45,6 +45,10 @@ function ProjectIntake({ project, personal = false, said, onSaid }: { project: I
   return <IntakeAccess.Provider value={project}>
     <section className="stack intake-page" aria-label={t("board.tab.intake")}>
       {!personal && <IntakeLinks project={project} area={area} requestId={requestId} />}
+      {project.choose && !personal && current.name !== "visibility" && <div className="cluster" role="status">
+        <p>{t("intake.choose.waits")}{!project.pages.includes("visibility") && <> {t("intake.choose.who")}</>}</p>
+        {project.pages.includes("visibility") && <Button size="sm" to={intakePath(project.slug, { name: "visibility" })}>{t("intake.choose.open")}</Button>}
+      </div>}
       {said && !(current.name === "review" && current.requestId === said.requestId) && <p role="status">{t(said.text)}</p>}
       <Intake personId={directory.personId} api={api} page={current} onAnswered={(text) => { if (current.name === "review") onSaid?.(current.requestId, text); }} />
     </section>

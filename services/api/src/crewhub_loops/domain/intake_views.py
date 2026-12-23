@@ -1,5 +1,6 @@
 """Explicit projections of Intake facts. The service checks ownership before projecting."""
 
+import sqlite3
 from dataclasses import dataclass
 from typing import Final, Literal
 
@@ -42,6 +43,22 @@ class Request:
     messages: tuple[Message, ...]
     reason: str | None
     ticket: Ticket | None
+
+
+@dataclass(frozen=True)
+class Choose:
+    """A choice is still to be made: the accepted requests, and the comments since it closed."""
+
+    accepted: int
+    comments: int
+
+
+@dataclass(frozen=True)
+class Visible:
+    revision: int
+    visibility: str  # what a requester sees now
+    opened: str  # goes back with the choice: it was not closed again since this was read
+    choose: Choose | None
 
 
 @dataclass(frozen=True)
@@ -261,6 +278,22 @@ def hidden_comments(reader: Reader, ticket_id: str) -> set[str]:
     return hidden
 
 
+def shown_comments(reader: Reader, ticket_id: str) -> list[sqlite3.Row]:
+    """The comments of a ticket that its requester reads, in their order."""
+    hidden = hidden_comments(reader, ticket_id)
+    return [
+        c
+        for c in reader.query(
+            "SELECT c.id, p.display_name AS author, c.body_text, c.created_at FROM comments c"
+            " JOIN principals p ON p.id = c.author_id WHERE c.ticket_id = ?"
+            " AND c.kind = 'normal' AND c.deleted_at IS NULL AND p.kind IN ('user','agent')"
+            " ORDER BY c.rowid",
+            (ticket_id,),
+        )
+        if c["id"] not in hidden
+    ]
+
+
 def _ticket(
     reader: Reader,
     project: str,
@@ -278,26 +311,12 @@ def _ticket(
     )
     if row is None:
         return None
-    hidden = hidden_comments(reader, ticket_id)
     discussion = tuple(
         Message(
             i, str(c["author"]), str(c["body_text"]), of_comment(reader, project, request, c["id"])
         )
         # Numbered after the hidden ones are left out: a gap would tell that there is one
-        for i, c in enumerate(
-            (
-                c
-                for c in reader.query(
-                    "SELECT c.id, p.display_name AS author, c.body_text FROM comments c"
-                    " JOIN principals p ON p.id = c.author_id WHERE c.ticket_id = ?"
-                    " AND c.kind = 'normal' AND c.deleted_at IS NULL AND p.kind IN ('user','agent')"
-                    " ORDER BY c.rowid",
-                    (ticket_id,),
-                )
-                if c["id"] not in hidden
-            ),
-            1,
-        )
+        for i, c in enumerate(shown_comments(reader, ticket_id), 1)
     )
     return Ticket(
         row["key"],

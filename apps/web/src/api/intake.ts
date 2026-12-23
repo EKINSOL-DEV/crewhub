@@ -3,7 +3,7 @@ import type {
   IntakeAcceptRequest, IntakeClassesRequest, IntakeDeclineRequest, IntakeInboxOut, IntakeMessageRequest,
   IntakeModerateRequest, IntakeOwnerNoticesOut, IntakeOwnOut, IntakePolicyOut, IntakePolicyRequest, IntakeReplyRequest,
   IntakePreviewOut, IntakePreviewRequest, IntakePromptRequest, IntakePromptsOut, IntakeRestoreRequest,
-  IntakeRefuseRequest, IntakeReviewOut, IntakeScopeRequest, IntakeSubmitRequest, IntakeUploadOut, IntakeVisibilityRequest,
+  IntakeRefuseRequest, IntakeReviewOut, IntakeScopeRequest, IntakeSubmitRequest, IntakeUploadOut, IntakeVisibilityOut, IntakeVisibilityRequest,
 } from "./types";
 
 type Transport = <T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown) => Promise<T>;
@@ -49,7 +49,7 @@ export function intakeClient(projectId: string, send: Transport) {
     moderate: (body: IntakeModerateRequest) => post("/followups", body),
     history: () => send<IntakePolicyOut[]>("GET", root + "/policies"),
     publish: (body: IntakePolicyRequest) => post("/policies", body),
-    visibility: () => send<IntakeVisibilityRequest>("GET", root + "/visibility"),
+    visibility: () => send<IntakeVisibilityOut>("GET", root + "/visibility"),
     setVisibility: (body: IntakeVisibilityRequest) => send<number>("PUT", root + "/visibility", body),
   };
 }

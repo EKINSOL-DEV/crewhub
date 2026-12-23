@@ -394,6 +394,8 @@ class IntakeNoticePayload(Response):
         "policy_published",
         "prompt_published",
         "rules_looser",
+        "record_stopped",
+        "record_off",
     ]
     key: str | None
     # of `rules_looser`: the classes that ask less now, and how many open requests still have a

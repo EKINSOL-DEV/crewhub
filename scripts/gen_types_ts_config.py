@@ -204,6 +204,7 @@ MIRRORED: tuple[str, ...] = (
     "IntakeSubmitRequest",
     "IntakeTicketOut",
     "IntakeTriageOut",
+    "IntakeVisibilityOut",
     "IntakeVisibilityRequest",
     "JobOut",
     "JobsResponse",

@@ -6,11 +6,20 @@ from typing import Any
 
 import pytest
 
+from crewhub_loops.api import intake as intake_routes
 from crewhub_loops.api import security, shows_outside
 from crewhub_loops.api.routers import intake
-from crewhub_loops.domain import plugin_receipts
+from crewhub_loops.domain import (
+    automation_run,
+    intake_files,
+    intake_mark,
+    plugin_receipts,
+    restriction,
+    write_journal,
+)
 from crewhub_loops.domain.intake_advice import DEFAULT_PROMPT
 from crewhub_loops.domain.intake_service import Intake
+from crewhub_loops.domain.intake_standstill import Standstill
 from crewhub_loops.domain.plugin_permissions import AccessRequest
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.plugins.intake_package import current_host
@@ -94,6 +103,13 @@ def _on(real_door: Any) -> None:
             real_door.state, OWNER, request, decision=decision, expected_revision=n
         )
     _switch(real_door.state, "plugins", True, 0, OWNER, plugin="intake")
+
+
+@pytest.fixture
+def own_record(real_door: Any) -> None:
+    """For a test that breaks the record of changes on purpose: what it misses then is not judged as
+    a write of the product that nobody watched."""
+    write_journal.sandbox(real_door.db)
 
 
 def test_the_app_serves_the_routes_judged_here(real_door: Any) -> None:
@@ -383,3 +399,565 @@ def test_what_a_write_answers_leaves_the_text_from_outside_out_for_such_a_progra
     assert patch(ref, changed["version"], marks)["bodyMarkdown"].strip() == "Show them all"
     version = _ok(tess, "GET", ours)["ticket"]["version"]
     assert patch(ours, version, {})["bodyMarkdown"].strip() == "Our own"
+
+
+def test_while_no_change_can_be_recorded_everything_stays_readable_and_each_reads_why(
+    real_door: Any, person: Any, tess: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sam = _signed_in(real_door, "sam", "member")
+    owner = _signed_in(real_door, "adam", "admin")
+    _roles(real_door, 5, "rina", tess="triager", sam="sensitive_reviewer")
+    _send(person)
+
+    def project(client: Any) -> Any:
+        return next(iter(client.get("/api/intake").json()["projects"]), None)
+
+    before = [_ok(person, "GET", f"{ROOT}/requests"), _ok(tess, "GET", f"{ROOT}/inbox")]
+    assert project(person)["standstill"] is None
+    monkeypatch.setenv("CHL_WRITE_JOURNAL", "off")
+    after = [_ok(person, "GET", f"{ROOT}/requests"), _ok(tess, "GET", f"{ROOT}/inbox")]
+    assert after == before
+    ask = {"title": "T", "body": "B"}
+    for client, words in (
+        (person, "This cannot be done just now. Try again later."),
+        (tess, "Nothing can be changed in Intake now. An admin of crewhub must solve this."),
+        (owner, "Take the setting CHL_WRITE_JOURNAL=off away and start crewhub again."),
+    ):
+        refused = client.post(f"{ROOT}/requests", json=ask)
+        error = refused.json()["error"]
+        assert (refused.status_code, error["detail"]) == (503, {"reason": "standstill"})
+        assert (
+            error["message"].endswith(words) and project(client)["standstill"] == error["message"]
+        )
+    # Who has no page here does not hear that there is an Intake
+    never = sam.post("/api/intake/pr_none/requests", json=ask)
+    monkeypatch.setenv("CHL_WRITE_JOURNAL", "on")
+    _roles(real_door, 6, "rina")
+    monkeypatch.setenv("CHL_WRITE_JOURNAL", "off")
+    assert (sam.post(f"{ROOT}/requests", json=ask).text, project(sam)) == (never.text, None)
+
+
+def test_every_page_reads_the_same_while_no_change_can_be_recorded(
+    real_door: Any, person: Any, tess: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over every road that reads, so that a later one cannot be forgotten."""
+    owner = _signed_in(real_door, OWNER_ID, "admin")
+    _roles(real_door, 4, "rina", tess="triager")
+    _send(person)
+    [mine] = _ok(person, "GET", f"{ROOT}/requests")["requests"]
+    names = {"project_id": PROJECT, "request_id": mine["requestId"]}
+    names |= {"attachment_id": mine["files"][0]["id"], "ticket_id": "none"}
+    pages = [path.format(**names) for method, path in ROADS if method == "GET"]
+
+    def read() -> list[tuple[int, bytes]]:
+        asked = {"setting": "policy"}  # of the owner's notices; the other pages do not look at it
+        answers = [c.get(page, params=asked) for page in pages for c in (person, tess, owner)]
+        return [(a.status_code, a.content) for a in answers]
+
+    before = read()
+    assert {status for status, _ in before} <= {200, 403, 404}
+    opened = {pages[i // 3] for i, (status, _) in enumerate(before) if status == 200}
+    # Every page opened for somebody, but for the correction: none is open
+    assert set(pages) - opened == {f"{ROOT}/corrections/{mine['requestId']}"}
+    monkeypatch.setenv("CHL_WRITE_JOURNAL", "off")
+    assert read() == before
+
+
+@pytest.mark.parametrize("change", ["accept", "send"])
+@pytest.mark.usefixtures("own_record")
+def test_when_the_record_stops_during_a_change_nothing_of_it_stays(
+    real_door: Any, person: Any, tess: Any, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    file = _ok(person, "POST", f"{ROOT}/files", files={"file": ("w.txt", b"mon 3", "text/plain")})
+    ask = {"title": "Totals", "body": "Show them", "attachmentIds": [file["id"]]}
+    tables = ("tickets", "p_intake_requests", "p_intake_history", "p_intake_files", "events")
+    client, road, body = person, "requests", ask
+    if change == "accept":
+        _ok(person, "POST", f"{ROOT}/requests", json=ask)
+        [item] = _ok(tess, "GET", f"{ROOT}/inbox")["requests"]
+        judged = {"scope": item["scope"], "classes": ["copy"], "reason": "Small"}
+        revision = _ok(tess, "POST", f"{ROOT}/clarifications", json=judged)
+        client, road = tess, "acceptances"
+        body = {"scope": item["scope"] | {"revision": revision}, "destination": "backlog"}
+    monkeypatch.setattr(write_journal, "_dead", [])
+    place, name = (Intake, "accept") if change == "accept" else (intake_files, "join")
+    real = getattr(place, name)
+
+    def stops(first: Any, *args: Any, **more: Any) -> Any:
+        done = real(first, *args, **more)
+        tx = getattr(first, "tx", first)
+        tx.write_journal_on = False  # as at every real place where it stops
+        write_journal._fail(tx, "a test")  # noqa: SLF001
+        return done
+
+    def rows() -> list[Any]:
+        return [[tuple(r) for r in real_door.db.query(f"SELECT * FROM {t}")] for t in tables]  # noqa: S608
+
+    before = rows()
+    monkeypatch.setattr(place, name, stops)
+    refused = client.post(f"{ROOT}/{road}", json=body)
+    assert (refused.status_code, refused.json()["error"]["detail"]) == (
+        503,
+        {"reason": "standstill"},
+    )
+    assert rows() == before
+
+
+@pytest.mark.usefixtures("own_record")
+def test_every_admin_hears_once_that_intake_stands_still(
+    real_door: Any, person: Any, tess: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = _signed_in(real_door, OWNER_ID, "admin")
+    adam = _signed_in(real_door, "adam", "admin")
+    watch = Standstill(real_door.state)
+
+    def heard(client: Any) -> list[str]:
+        asked = {"notify": "true", "types": "intake.notice"}
+        return [
+            e["payload"]["what"] for e in _ok(client, "GET", "/api/events", params=asked)["events"]
+        ]
+
+    watch.sweep()
+    assert heard(owner) == []
+    monkeypatch.setattr(write_journal, "_dead", [write_journal.Failure("t", None)])
+    for _ in range(3):
+        person.post(f"{ROOT}/requests", json={"title": "T", "body": "B"})
+        watch.sweep()
+    assert heard(owner) == heard(adam) == ["record_stopped"]
+    assert heard(tess) == []
+
+
+AUTOMATIONS = "/api/projects/alpha/automations"
+LEFT = (
+    "tickets p_intake_requests p_intake_history p_intake_files attachments events comments"
+    " automation_runs ticket_labels labels deliveries ticket_history"
+).split()
+
+
+@pytest.fixture
+def owner(real_door: Any, person: Any, tess: Any) -> Any:
+    """Signed in; in the project a real automation gives every new ticket a label."""
+    client = _signed_in(real_door, OWNER_ID, "admin")
+    _ok(client, "POST", "/api/projects/alpha/labels", json={"name": "board", "color": "coral"})
+    _ok(client, "PUT", f"{AUTOMATIONS}/settings", json={"enabled": True, "version": 0})
+    label = {"type": "add_label", "label": "board"}
+    rule = {"name": "Label", "state": "on", "when": {"type": "created"}, "actions": [label]}
+    _ok(client, "POST", AUTOMATIONS, json=rule)
+    return client
+
+
+def _fails(monkeypatch: pytest.MonkeyPatch, where: str) -> None:
+    """The record breaks once: after an automation wrote something, or in its own last tally."""
+    monkeypatch.setattr(write_journal, "_dead", [])
+    if where == "automation":
+        real = automation_run._apply_add_label  # noqa: SLF001
+
+        def stops(tx: Any, *args: Any) -> Any:
+            done = real(tx, *args)
+            assert tx.query("SELECT 1 FROM ticket_labels") and tx.write_journal_on
+            tx.write_journal_on = False  # as at every real place where it stops
+            write_journal._fail(tx, "a test")  # noqa: SLF001
+            return done
+
+        monkeypatch.setattr(automation_run, "_apply_add_label", stops)
+    else:
+        tally = write_journal.observe
+
+        def breaks(tx: Any) -> None:
+            if not write_journal._dead:  # noqa: SLF001
+                tx.conn.execute("DROP TABLE temp.write_journal")
+            tally(tx)
+
+        monkeypatch.setattr(write_journal, "observe", breaks)
+
+
+def _kept(real_door: Any) -> dict[str, list[Any]]:
+    rows = {t: [tuple(r) for r in real_door.db.query(f"SELECT * FROM {t}")] for t in LEFT}  # noqa: S608
+    folder = real_door.state.settings.uploads_dir
+    return rows | {"disk": sorted(p for p in folder.rglob("*") if p.is_file())}
+
+
+def _to_accept(person: Any, tess: Any) -> dict[str, Any]:
+    _ok(person, "POST", f"{ROOT}/requests", json={"title": "Totals", "body": "Show them"})
+    [item] = _ok(tess, "GET", f"{ROOT}/inbox")["requests"]
+    judged = {"scope": item["scope"], "classes": ["copy"], "reason": "Small"}
+    revision = _ok(tess, "POST", f"{ROOT}/clarifications", json=judged)
+    return {"scope": item["scope"] | {"revision": revision}, "destination": "backlog"}
+
+
+@pytest.mark.parametrize("where", ["automation", "tally"])
+@pytest.mark.usefixtures("own_record")
+def test_a_record_that_fails_at_the_very_end_takes_an_acceptance_back_and_no_ordinary_ticket(
+    real_door: Any, person: Any, tess: Any, owner: Any, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    accept = _to_accept(person, tess)
+    before = _kept(real_door)
+    with monkeypatch.context() as broken:
+        _fails(broken, where)
+        refused = tess.post(f"{ROOT}/acceptances", json=accept)
+        assert write_journal.status()["state"] == "failed"
+        assert (refused.status_code, refused.json()["error"]["detail"]) == (
+            503,
+            {"reason": "standstill"},
+        )
+        assert _kept(real_door) == before
+    # The record is back, as after a start: the same click works, and once
+    key = _ok(tess, "POST", f"{ROOT}/acceptances", json=accept)
+    after = _kept(real_door)
+    more = {t: len(after[t]) - len(before[t]) for t in ("tickets", "automation_runs")}
+    assert more == {"tickets": 1, "automation_runs": 1}
+    assert tess.post(f"{ROOT}/acceptances", json=accept).status_code in (403, 409)
+    assert _kept(real_door) == after
+    labels = _ok(tess, "GET", f"/api/tickets/{key}")["ticket"]["labels"]
+    assert [found["name"] for found in labels] == ["board"]
+
+    # Everybody else's write goes on, with what the automation did
+    with monkeypatch.context() as broken:
+        _fails(broken, where)
+        made = _ok(owner, "POST", "/api/tickets", json={"project": "alpha", "title": "Ordinary"})
+        assert write_journal.status()["state"] == "failed"
+    assert len(_kept(real_door)["automation_runs"]) == len(after["automation_runs"]) + 1
+    shown = _ok(owner, "GET", f"/api/tickets/{made['ticket']['key']}")["ticket"]
+    assert [found["name"] for found in shown["labels"]] == ["board"]
+
+
+@pytest.mark.usefixtures("own_record")
+def test_a_file_whose_row_is_taken_back_leaves_nothing_on_disk(
+    real_door: Any, person: Any, tess: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = _kept(real_door)
+    week = {"file": ("week.txt", b"mon 3", "text/plain")}
+    real, asked = intake_routes._recorded, []  # noqa: SLF001
+
+    def at_the_end(tx: Any) -> None:
+        asked.append(len(_kept(real_door)["disk"]))
+        real(tx)
+
+    monkeypatch.setattr(intake_routes, "_recorded", at_the_end)
+    monkeypatch.setattr(write_journal, "_dead", [])
+    tally = write_journal.observe
+
+    def breaks(tx: Any) -> None:
+        if tx.query_one("SELECT 1 FROM p_intake_files"):  # not at the question before the upload
+            tx.conn.execute("DROP TABLE temp.write_journal")
+        tally(tx)
+
+    monkeypatch.setattr(write_journal, "observe", breaks)
+    assert person.post(f"{ROOT}/files", files=week).status_code == 503
+    assert asked[-1] == len(before["disk"]) + 1  # it was there
+    assert _kept(real_door) == before
+
+
+@pytest.mark.usefixtures("own_record")
+def test_the_last_look_writes_nothing(
+    real_door: Any, person: Any, tess: Any, owner: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    accept = _to_accept(person, tess)
+    real, wrote = intake_routes._recorded, []  # noqa: SLF001
+
+    def counted(tx: Any) -> None:
+        before = tx.conn.total_changes
+        try:
+            real(tx)
+        finally:
+            wrote.append(tx.conn.total_changes - before)
+
+    monkeypatch.setattr(intake_routes, "_recorded", counted)
+    with monkeypatch.context() as broken:
+        _fails(broken, "tally")
+        assert tess.post(f"{ROOT}/acceptances", json=accept).status_code == 503
+    _ok(tess, "POST", f"{ROOT}/acceptances", json=accept)
+    assert wrote == [0, 0, 0, 0]  # Intake's own look and the last one, refused and saved
+
+
+@pytest.mark.parametrize("what", ["Intake off", "role", "access", "account"])
+@pytest.mark.usefixtures("own_record")
+def test_taking_away_works_while_the_record_is_broken(
+    real_door: Any, person: Any, tess: Any, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    owner = _signed_in(real_door, OWNER_ID, "admin")
+    monkeypatch.setattr(write_journal, "_dead", [write_journal.Failure("t", None)])
+    assert tess.get(f"{ROOT}/inbox").status_code == 200  # still open: only reading is left
+    who, page = tess, "inbox"
+    if what == "Intake off":
+        _ok(owner, "PUT", SWITCH, json={"enabled": False, "revision": 1})
+        who, page = person, "requests"  # who triages goes on reading what was asked
+    elif what == "role":
+        with write_tx(real_door.db) as tx:
+            assert restriction.end_roles(tx, "tess", actor_id=OWNER_ID, project_id=PROJECT)
+    elif what == "access":
+        road = "/api/users/tess/restriction"
+        _ok(owner, "POST", road, json={"hash": _ok(owner, "POST", f"{road}/preview")["hash"]})
+    else:
+        _ok(owner, "PATCH", "/api/users/tess", json={"disabled": True})
+    assert who.get(f"{ROOT}/{page}").status_code in (401, 403, 404)
+
+
+@pytest.mark.usefixtures("own_record")
+def test_only_what_really_shows_the_requester_less_stands_when_the_record_fails_at_the_end(
+    real_door: Any, person: Any, tess: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The server compares in that very write; the same value again closes nothing."""
+    _roles(real_door, 4, "rina", tess="project_admin")
+    road = f"{ROOT}/visibility"
+
+    def stands() -> tuple[str, int]:
+        now = _ok(tess, "GET", road)
+        return now["visibility"], now["revision"]
+
+    def change(value: str, revision: int) -> int:
+        with monkeypatch.context() as broken:
+            _fails(broken, "tally")
+            asked = {"visibility": value, "revision": revision, "opened": opened}
+            status = tess.put(road, json=asked).status_code
+            assert write_journal.status()["state"] == "failed"
+        return int(status)
+
+    opened = _ok(tess, "GET", road)["opened"]
+    assert change("ticket", 0) == 503
+    assert stands() == ("ticket", 0)
+    assert change("outcome", 0) == 200
+    assert stands() == ("outcome", 1)
+    assert (change("outcome", 1), change("ticket", 1)) == (503, 503)
+    assert stands() == ("outcome", 1)
+
+
+@pytest.mark.usefixtures("own_record")
+def test_intake_off_gives_somebody_from_outside_nothing_any_more_also_with_a_broken_record(
+    real_door: Any, person: Any, tess: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Of a ticket that was accepted already: old links, files, the search, notices."""
+    owner = _signed_in(real_door, OWNER_ID, "admin")
+    file = _ok(person, "POST", f"{ROOT}/files", files={"file": ("w.txt", b"zebra", "text/plain")})
+    ask = {"title": "zebra", "body": "zebra", "attachmentIds": [file["id"]]}
+    _ok(person, "POST", f"{ROOT}/requests", json=ask)
+    [item] = _ok(tess, "GET", f"{ROOT}/inbox")["requests"]
+    judged = {"scope": item["scope"], "classes": ["copy"], "reason": "Small"}
+    revision = _ok(tess, "POST", f"{ROOT}/clarifications", json=judged)
+    accept = {"scope": item["scope"] | {"revision": revision}, "destination": "backlog"}
+    key = _ok(tess, "POST", f"{ROOT}/acceptances", json=accept)
+    later = {"file": ("later.txt", b"zebra", "text/plain")}
+    added = _ok(tess, "POST", "/api/attachments", files=later)["attachment"]["id"]
+    said = {"bodyMarkdown": "zebra", "attachmentIds": [added]}
+    _ok(tess, "POST", f"/api/tickets/{key}/comments", json=said)
+    [mine] = _ok(person, "GET", f"{ROOT}/requests")["requests"]
+    links = [f"{ROOT}/requests/{mine['requestId']}/files/{at}" for at in (file["id"], added)]
+    assert [person.get(link).content for link in links] == [b"zebra", b"zebra"]
+    assert _ok(person, "GET", "/api/intake")["notices"]
+
+    monkeypatch.setattr(write_journal, "_dead", [write_journal.Failure("t", None)])
+    _ok(owner, "PUT", SWITCH, json={"enabled": False, "revision": 1})
+    directory = _ok(person, "GET", "/api/intake")
+    assert (directory["projects"], directory["notices"]) == ([], [])
+    pages = [f"{ROOT}/requests", f"/api/tickets/{key}", f"/api/tickets/{key}/comments"]
+    pages += ["/api/tickets?q=zebra", "/api/board/alpha", "/api/events?notify=true"]
+    pages += [f"/api/attachments/{at}/raw" for at in (file["id"], added)]
+    for page in [*links, *pages]:
+        answer = person.get(page)
+        assert answer.status_code in (403, 404) and "zebra" not in answer.text, page
+
+
+def test_who_cannot_show_the_requester_less_now_reads_what_does_close(
+    real_door: Any, person: Any, tess: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = _signed_in(real_door, OWNER_ID, "admin")
+    pam = _signed_in(real_door, "pam", "member")
+    admins = {OWNER_ID: "project_admin", "pam": "project_admin"}
+    _roles(real_door, 5, "rina", tess="triager", **admins)
+    monkeypatch.setattr(write_journal, "_dead", [write_journal.Failure("t", None)])
+
+    def said(client: Any, visibility: str = "outcome") -> str:
+        asked = {"visibility": visibility, "revision": 0}
+        refused = client.put(f"{ROOT}/visibility", json=asked)
+        error = refused.json()["error"]
+        assert (refused.status_code, error["detail"]) == (503, {"reason": "standstill"})
+        return str(error["message"])
+
+    none = "This cannot be saved now: crewhub keeps no record of changes. "
+    assert said(owner) == none + (
+        "To close it now, switch Intake off for this project. People from outside then read nothing"
+        " of it any more; a page they have open closes within a minute, as long as crewhub answers."
+        " Switch it on again and they see only the outcome, until somebody chooses here what they see."
+    )
+    assert said(pam) == none + (
+        "An admin of crewhub can close it now by switching Intake off for this project."
+    )
+    # Only for who has that page, and only when it shows less
+    asked = {"visibility": "outcome", "revision": 0}
+    assert person.put(f"{ROOT}/visibility", json=asked).status_code == 404
+    ask = "Nothing can be changed in Intake now. An admin of crewhub must solve this."
+    assert said(tess) == said(pam, "ticket") == ask
+
+
+def test_who_shows_only_the_outcome_already_is_not_told_to_close_it(
+    real_door: Any, owner: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    road, less = f"{ROOT}/visibility", {"visibility": "outcome", "revision": 0}
+    _ok(owner, "PUT", road, json=less)
+    monkeypatch.setattr(write_journal, "_dead", [write_journal.Failure("t", None)])
+    refused = owner.put(road, json=less | {"revision": 1})
+    assert refused.status_code == 503
+    assert refused.json()["error"]["message"].startswith("Nothing can be changed in Intake: ")
+
+
+VISIBLE = f"{ROOT}/visibility"
+
+
+def _off_on(real_door: Any, owner: Any) -> None:
+    row = real_door.db.query_one("SELECT revision FROM project_plugins WHERE plugin_id='intake'")
+    off = _ok(owner, "PUT", SWITCH, json={"enabled": False, "revision": row["revision"]})
+    _ok(owner, "PUT", SWITCH, json={"enabled": True, "revision": off["revision"]})
+
+
+def _decide(owner: Any, *decisions: str) -> None:
+    for decision in decisions:
+        [review] = _ok(owner, "GET", "/api/projects/alpha/plugins/access")["reviews"]
+        assert decision in review["actions"]
+        # Said at the approval that comes back, and only there
+        assert review["chooseAgain"] == (
+            "approve" in review["actions"] or "opt_in" in review["actions"]
+        )
+        chosen = {"decision": decision, **{k: review[k] for k in ("revision", "comparison")}}
+        _ok(owner, "PUT", f"{SWITCH}/access/{review['channel']}", json=chosen)
+
+
+def _approved_again(_: Any, owner: Any) -> None:
+    _decide(owner, "revoke", "approve", "opt_in")
+
+
+def _allowed_again(_: Any, owner: Any) -> None:
+    _decide(owner, "withdraw", "opt_in")
+
+
+def _archived(_: Any, owner: Any) -> None:
+    for step in ("archive", "restore"):
+        revision = _ok(owner, "GET", "/api/projects/alpha")["project"]["revision"]
+        _ok(owner, "POST", f"/api/projects/alpha/{step}", json={"revision": revision})
+
+
+@pytest.fixture
+def seen(real_door: Any, person: Any, tess: Any) -> Any:
+    """What `rina` reads of her accepted ticket: its words, a file and a comment on it, news."""
+    owner = _signed_in(real_door, OWNER_ID, "admin")
+    _send(person)
+    [item] = _ok(tess, "GET", f"{ROOT}/inbox")["requests"]
+    judged = {"scope": item["scope"], "classes": ["copy"], "reason": "Small"}
+    revision = _ok(tess, "POST", f"{ROOT}/clarifications", json=judged)
+    accept = {"scope": item["scope"] | {"revision": revision}, "destination": "backlog"}
+    key = _ok(tess, "POST", f"{ROOT}/acceptances", json=accept)
+    later = {"file": ("later.txt", b"zebra", "text/plain")}
+    file = _ok(tess, "POST", "/api/attachments", files=later)["attachment"]["id"]
+    said = {"bodyMarkdown": "zebra", "attachmentIds": [file]}
+    _ok(tess, "POST", f"/api/tickets/{key}/comments", json=said)
+    [mine] = _ok(person, "GET", f"{ROOT}/requests")["requests"]
+
+    def comment_again() -> None:
+        _ok(tess, "POST", f"/api/tickets/{key}/comments", json={"bodyMarkdown": "zebra again"})
+
+    def read() -> tuple[bool, bool, int]:
+        page = person.get(f"{ROOT}/requests")
+        [row] = page.json()["requests"]
+        assert row["view"]["outcome"]["status"] == "accepted"  # never an error: the outcome stays
+        shown = row["ticket"] is not None
+        assert ("zebra" in page.text) == shown
+        for path in (f"/api/tickets/{key}", f"/api/tickets/{key}/comments", "/api/tickets?q=zebra"):
+            assert person.get(path).status_code in (403, 404), path
+        notices = [n["what"] for n in _ok(person, "GET", "/api/intake")["notices"]]
+        link = f"{ROOT}/requests/{mine['requestId']}/files/{file}"
+        return shown, person.get(link).status_code == 200, notices.count("reply")
+
+    read.owner, read.key, read.comment_again = owner, key, comment_again  # type: ignore[attr-defined]
+    return read
+
+
+def _finish(owner: Any, key: str) -> None:
+    ticket = _ok(owner, "GET", f"/api/tickets/{key}")["ticket"]
+    done = {"version": ticket["version"], "status": "done", "afterId": None}
+    _ok(owner, "POST", f"/api/tickets/{key}/move", json=done)
+
+
+@pytest.mark.parametrize("road", [_off_on, _approved_again, _allowed_again, _archived])
+def test_after_intake_came_back_a_requester_sees_only_the_outcome_until_somebody_chooses(
+    real_door: Any, person: Any, tess: Any, seen: Any, road: Any
+) -> None:
+    owner = seen.owner
+    assert seen() == (True, True, 1)  # the first time on: the whole ticket
+    before = _ok(owner, "GET", VISIBLE)
+    assert (before["visibility"], before["choose"]) == ("ticket", None)
+    if road is _archived:
+        _finish(owner, seen.key)
+    road(real_door, owner)
+    seen.comment_again()
+    assert seen() == (False, False, 1)  # and no news of a comment they are not shown
+    now = _ok(owner, "GET", VISIBLE)
+    assert (now["visibility"], now["choose"]) == ("outcome", {"accepted": 1, "comments": 1})
+
+    def choose(client: Any) -> bool:
+        [entry] = _ok(client, "GET", "/api/intake")["projects"]
+        return bool(entry["choose"])
+
+    assert [choose(c) for c in (owner, tess, person)] == [True, True, False]
+    # Somebody who still has the page from before it closed
+    stale = {"visibility": "ticket", "revision": 0}
+    for sent in (stale, stale | {"opened": before["opened"]}):
+        assert owner.put(VISIBLE, json=sent).status_code == 409
+    assert seen() == (False, False, 1)
+    full = {"visibility": "ticket", "revision": 0, "opened": now["opened"]}
+    assert _ok(owner, "PUT", VISIBLE, json=full) == 1
+    assert seen()[:2] == (True, True) and not choose(owner)
+    road(real_door, owner)  # and once more: that choice is over too
+    assert seen()[:2] == (False, False)
+    less = {"visibility": "outcome", "revision": 1}  # needs no fresh page
+    assert _ok(owner, "PUT", VISIBLE, json=less) == 2
+    assert _ok(owner, "GET", VISIBLE)["choose"] is None
+    assert seen()[:2] == (False, False)
+
+
+def test_an_admin_who_approved_and_comes_back_is_a_way_back_too(
+    real_door: Any, person: Any, tess: Any, seen: Any
+) -> None:
+    """Off and on again, or no admin for a while. A name or a password changes nothing."""
+    owner = seen.owner
+    amy = _signed_in(real_door, "amy", "admin")
+    _signed_in(real_door, "bea", "admin")
+    _decide(owner, "revoke")
+    _decide(amy, "approve")
+    _decide(owner, "opt_in")
+    revision = 0
+
+    def choose() -> None:
+        nonlocal revision
+        now = _ok(owner, "GET", VISIBLE)
+        full = {"visibility": "ticket", "revision": revision, "opened": now["opened"]}
+        revision = _ok(owner, "PUT", VISIBLE, json=full)
+        assert seen()[0]
+
+    choose()
+    for sent in ({"displayName": "Amy B"}, {"password": "another-long-one"}, {"disabled": False}):
+        _ok(owner, "PATCH", "/api/users/amy", json=sent)
+        assert seen()[0], sent
+    for step in ({"disabled": True}, {"disabled": False}):  # somebody who approved nothing here
+        _ok(owner, "PATCH", "/api/users/bea", json=step)
+        assert seen()[0]
+    for off, on in (
+        ({"disabled": True}, {"disabled": False}),
+        ({"role": "member"}, {"role": "admin"}),
+    ):
+        _ok(owner, "PATCH", "/api/users/amy", json=off)
+        assert _ok(person, "GET", "/api/intake")["projects"] == []  # closed
+        _ok(owner, "PATCH", "/api/users/amy", json=on)
+        assert seen()[:2] == (False, False)
+        choose()
+
+
+def test_only_an_admin_of_crewhub_hears_that_the_last_closing_is_not_written_down(
+    real_door: Any, person: Any, tess: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = _signed_in(real_door, OWNER_ID, "admin")
+    clients = (owner, tess, person)
+    said = [_ok(c, "GET", "/api/intake")["projects"][0]["unmarked"] for c in clients]
+    assert said == [None, None, None]
+    monkeypatch.setattr(intake_mark, "missing", lambda *_: True)
+    said = [_ok(c, "GET", "/api/intake")["projects"][0]["unmarked"] for c in clients]
+    assert said[0].startswith("crewhub could not write down that Intake was closed. If an older")
+    assert said[1:] == [None, None]

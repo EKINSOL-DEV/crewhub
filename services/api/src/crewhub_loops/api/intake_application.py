@@ -14,9 +14,9 @@ from crewhub_loops.auth.deps import Principal, require_human
 from crewhub_loops.contracts.intake_navigation import IntakeDirectoryOut
 from crewhub_loops.domain.intake_desk import LeadDesk
 from crewhub_loops.domain.intake_lead import Preview
-from crewhub_loops.domain.intake_navigation import Look, directory, nowhere
+from crewhub_loops.domain.intake_look import looking
+from crewhub_loops.domain.intake_navigation import directory, nowhere
 from crewhub_loops.domain.plugin_intake_host import IntakeHost
-from crewhub_loops.domain.tx import verified_storage
 
 type IntakeHostOf = Callable[[AppState], IntakeHost | None]
 
@@ -75,8 +75,8 @@ def application_routes(
             "SELECT 1 FROM project_plugins WHERE plugin_id = 'intake' LIMIT 1"
         ):
             return nowhere(actor)
-        with state.db.reading() as window:
-            return directory(Look(window, verified_storage(state.db)), actor, found)
+        with looking(state.db) as tx:
+            return directory(tx, actor, found)
 
     # One flat router: the start reads the routes of a router file, not of one nested in it
     found = desk if desk is None or isinstance(desk, LeadDesk) else CurrentDesk(desk)

@@ -69,6 +69,32 @@ def test_review_and_publication_streams_are_independent_and_revision_bound(db):
         assert store.reserved_number(tx, "another", "r1") is None
 
 
+def test_the_first_install_only_adds_and_leaves_every_existing_table_as_it_was(project_db):
+    def world():
+        made = {
+            r["name"]: (r["type"], r["tbl_name"], r["sql"])
+            for r in project_db.query("SELECT * FROM sqlite_schema")
+        }
+        rows = {
+            name: [tuple(r) for r in project_db.query(f'SELECT * FROM "{name}"')]
+            for name, (kind, _, sql) in made.items()
+            if kind == "table" and "VIRTUAL" not in sql
+        }
+        return made, rows
+
+    made, rows = world()
+    assert intake_guard.startup(project_db, ROOT) == "off"
+    made_after, rows_after = world()
+    assert made.items() <= made_after.items()
+    new = made_after.keys() - made.keys()
+    assert new and all(made_after[name][1].startswith("p_intake_") for name in new)
+    # one line in the list of what is installed, and nothing else
+    [line] = rows_after["plugin_schema"][len(rows["plugin_schema"]) :]
+    assert line[:2] == ("intake", 1)
+    rows_after["plugin_schema"].remove(line)
+    assert {name: rows_after[name] for name in rows} == rows
+
+
 def test_existing_journal_covers_only_ids_and_kind_on_first_install(project_db):
     with write_tx(project_db) as tx:
         assert tx.write_journal_on

@@ -207,6 +207,10 @@ API then makes no copy, and its log says so at every start.
    docker compose --project-name crewhub-loops --env-file ~/.config/crewhub/compose.env -f compose.yaml -f compose.local.yaml up -d --build
    ```
 
+**Do you use Intake? After going back, choose again under After acceptance what requesters see.** When the newer
+version had closed Intake because it needs a wider approval, or a check of its storage had failed, crewhub keeps
+no record of that. Once Intake is open again, requesters see what was chosen before.
+
 To update later, first go back to your branch: `git switch develop`.
 
 ## Stop it
@@ -224,6 +228,18 @@ step 4.
 Stop it first, with the command above. Then copy the whole `CHL_STATE_HOME` folder to a private place.
 To put a backup back, stop it, move the current `CHL_STATE_HOME` folder aside instead of deleting it, and put the
 copy in its place. Keep the owner of the folders (uid 1000, see step 3).
+
+**After putting a backup back, remove the file `state/intake-closed`** before you start crewhub:
+
+```bash
+rm -f YOUR_CHL_STATE_HOME/state/intake-closed
+```
+
+Then list the folder with `ls`: `crewhub.db` is there and `intake-closed` is gone. In every project with Intake,
+people from outside then see only the outcome of their requests, until an admin chooses again under After
+acceptance. crewhub notices most copies by itself, but not a whole disk, a snapshot, or a folder that you moved
+aside and later move back. So remove the file then too. crewhub also does not notice it when the owner is changed
+in the settings on the computer itself and then changed back: choose again yourself under After acceptance.
 
 **The uploads belong with the database.** Attachments are files in the uploads folder; the database only
 knows their names. Back them up together, and **copy the current uploads folder before you put an

@@ -86,8 +86,26 @@ class IntakePolicyOut(Response):
 
 
 class IntakeVisibilityRequest(Request):
+    """`opened`: as it was read. The whole ticket is refused when Intake was closed since."""
+
     revision: Revision
     visibility: IntakeVisibility
+    opened: str = Field(default="", max_length=64)
+
+
+class IntakeChooseOut(Response):
+    accepted: int
+    comments: int
+
+
+class IntakeVisibilityOut(Response):
+    """`visibility`: what a requester sees now. `choose`: Intake was closed here and is open again,
+    and until somebody chooses that is the outcome only."""
+
+    revision: int
+    visibility: IntakeVisibility
+    opened: str
+    choose: IntakeChooseOut | None
 
 
 class IntakeUploadOut(Response):

@@ -27,6 +27,12 @@ class IntakeProjectOut(Response):
     held: int
     # Nobody here may handle a sensitive request. For who publishes or reads the inbox; else false
     second_person_missing: bool
+    # Nothing can be changed here now, everything stays readable: a sentence for this reader
+    standstill: str | None = None
+    # The last closing is not written down, so an older backup would not be noticed: for an admin
+    unmarked: str | None = None
+    # What requesters see is still to be chosen; for who chooses it or reads the inbox, else false
+    choose: bool = False
     # Each kind the project knows and its rule, for whoever may name them; else empty
     classes: dict[str, Literal["allow", "needs_human", "refuse"]]
     can_submit: bool

@@ -11,7 +11,7 @@ export function visibleProjects(viewer: Viewer, data: IntakeDirectoryOut): Intak
   return data.projects.flatMap((project): IntakeProjectOut[] => {
     if (viewer.restricted) {
       return project.pages.includes("requests") ? [{
-        ...project, pages: ["requests"], reviewTargets: [], reviewKeys: {}, waiting: 0, classified: 0, held: 0, secondPersonMissing: false, classes: {}, destinations: [], canClassify: false, canDecline: false,
+        ...project, pages: ["requests"], reviewTargets: [], reviewKeys: {}, waiting: 0, classified: 0, held: 0, secondPersonMissing: false, choose: false, classes: {}, destinations: [], canClassify: false, canDecline: false,
       }] : [];
     }
     const pages = project.pages.filter((page) => {
