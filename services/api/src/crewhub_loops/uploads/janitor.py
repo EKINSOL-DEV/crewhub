@@ -4,6 +4,9 @@ CL-931: after an older backup is put back, the database does not know the files 
 after it. So a file is never removed because its row is missing or is an old draft again: it moves
 to `.aside` first and comes back by itself when the database knows it again. Only a file whose row
 says that a person deleted it is removed at once.
+
+CL-962: beside a database that was made anew because the right one was gone, nothing is known.
+Then the clean-up stops and says so (`_doubt`), however few the files are.
 """
 
 import logging
@@ -12,11 +15,11 @@ import threading
 import time
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from crewhub_loops.db.connection import Database
-from crewhub_loops.timeutil import iso_after, utcnow
+from crewhub_loops.timeutil import iso_after, parse_iso, utcnow
 from crewhub_loops.uploads import limits, store
 
 log = logging.getLogger(__name__)
@@ -37,8 +40,9 @@ class Swept:
     why: str = ""  # the reason of the last one
     aside: int = 0  # files in `.aside` after this round
     aside_bytes: int = 0
-    held: int = 0  # files without a row, when there are too many: nothing was moved or removed
+    held: int = 0  # files without a row, when `doubt` stopped it: nothing was moved or removed
     held_bytes: int = 0
+    doubt: str = ""
 
 
 def _size(path: Path) -> int:
@@ -67,6 +71,28 @@ def _done(swept: Swept, step: Callable[..., None], *args: object) -> bool | None
         swept.why = getattr(exc, "strerror", None) or str(exc)
         return False
     return True
+
+
+def _born(db: Database) -> datetime:
+    """When this database was made: its first migration writes this row, and nothing changes it."""
+    row = db.query_one("SELECT created_at FROM principals WHERE id = 'system'")
+    return parse_iso(row["created_at"]) if row else datetime.min.replace(tzinfo=UTC)
+
+
+def _doubt(
+    live: Collection[str], unknown: list[Path], older: set[Path]
+) -> tuple[str, Collection[Path]]:
+    """Why these files may well belong to another database, and which files. Empty: no doubt."""
+    # (A file of less than an hour can be the first upload, its row not yet written.)
+    if not live and any(_age(path) >= limits.STALE_TMP_SECONDS for path in unknown):
+        why = "the database knows no uploaded file at all, and there are %d (%.1f MB)"
+        return why, {*unknown, *older}
+    if older:
+        why = "%d uploaded files (%.1f MB) are older than the database, which does not know them"
+        return why, older
+    if len(unknown) > limits.MAX_UNKNOWN_FILES:
+        return "the database does not know %d uploaded files (%.1f MB)", unknown
+    return "", ()
 
 
 def sweep(
@@ -102,10 +128,31 @@ def sweep(
     let_go = store.aside_dir(root) / LET_GO
     going_on = let_go.is_file()
     unknown = [path for key, path in stored if key not in live]
-    if len(unknown) > limits.MAX_UNKNOWN_FILES and not going_on:
-        swept.held, swept.held_bytes = len(unknown), sum(map(_size, unknown))
+    born = _born(db)
+    # What LET-GO allowed for files older than the database stays, for this one database only.
+    let_older_go = let_go.with_name(f"{LET_GO}-{born:%Y%m%dT%H%M%S}")
+    # A move keeps the time of a file; a copy may not, but its key still has the month.
+    older = {
+        path
+        for key, path in [*stored, *((key, path) for _, key, path in waiting)]
+        if key not in live
+        and (key[:7] < f"{born:%Y/%m}" or time.time() - _age(path) < born.timestamp())
+        and not let_older_go.is_file()
+    }
+    swept.doubt, held = _doubt(live, unknown, older)
+    if held and not going_on:
+        swept.held, swept.held_bytes = len(held), sum(map(_size, held))
         _done(swept, store.ensure_aside, root)  # so that a person can put LET-GO in it
     else:
+        if going_on and older:
+            today = utcnow().date()
+            anew = [  # the days of those that are aside already begin now
+                _done(swept, store.set_aside_anew, root, key, path, today)
+                for day, key, path in waiting
+                if path in older and day != today
+            ]
+            if False not in anew:  # only then: without this name they stay
+                _done(swept, let_older_go.touch)
         _tidy(db, root, swept, stored, waiting, live, due, going_on=going_on)
         if going_on and sum(path.exists() for path in unknown) <= limits.MAX_UNKNOWN_FILES:
             _done(swept, store.discard, let_go)  # it counts once, never for a later restore
@@ -254,10 +301,10 @@ class Janitor:
         if self._news("held", swept.held) or again:
             self._held_told = now
             log.warning(
-                "uploads janitor: STOPPED, nothing is cleaned up: the database does not know"
-                " %d uploaded files (%.1f MB). Was an older backup put back? Then put the newer"
-                " database back to keep these files. To go on without them, make the empty file %s:"
-                " they then move aside and are removed after %d days.",
+                f"uploads janitor: STOPPED, nothing is cleaned up: {swept.doubt}. Was an older"
+                " backup put back, or did crewhub start with a new, empty database? Then put the"
+                " right database back to keep these files. To go on without them, make the empty"
+                " file %s: they then move aside and are removed after %d days.",
                 swept.held,
                 swept.held_bytes / limits.MIB,
                 folder / LET_GO,

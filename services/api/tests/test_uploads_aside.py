@@ -24,23 +24,28 @@ class World:
         self.root = root
         store.ensure_root(root)
 
-    def file(self, n: int, *, hours: float = 48) -> str:
-        key = f"2026/12/at_{n:012d}"
+    def file(self, n: int, *, hours: float = 48, month: str = "2026/12") -> str:
+        key = f"{month}/at_{n:012d}"
         path = self.root / key
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(key)
         os.utime(path, (time.time() - hours * 3600,) * 2)
         return key
 
-    def database(self, *bound: str, drafts: tuple[str, ...] = ()) -> Database:
+    def database(self, *bound: str, drafts: tuple[str, ...] = (), new: bool = False) -> Database:
+        """One of long ago that knows at least one file. `new`: made just now, and it knows none."""
         db = Database(":memory:")
         migrated(db)
+        if not (new or bound or drafts):
+            bound = ("2026/12/at_elsewhere00",)
         with db.write() as conn:
             conn.execute(
                 "INSERT INTO principals (id, kind, display_name, created_at)"
                 " VALUES ('ada','user','Ada',?)",
                 (OLD,),
             )
+            if not new:
+                conn.execute("UPDATE principals SET created_at = ? WHERE id = 'system'", (OLD,))
             for key in (*bound, *drafts):
                 conn.execute(
                     "INSERT INTO attachments (id, uploader_id, filename, mime, size, sha256,"
@@ -148,6 +153,107 @@ def test_many_unknown_files_stop_the_clean_up_until_a_person_lets_it_go_on(
     assert set(world.aside()) == {earlier, *unknown, draft} and not let_go.exists()
     server._run_once()
     assert set(world.aside()) == {*unknown, draft}
+
+
+@pytest.mark.parametrize("many", [1, 5, 10])
+def test_a_database_that_knows_no_file_at_all_never_costs_one(
+    world: World, monkeypatch, caplog, many: int
+) -> None:
+    """CL-962: the database was gone and the start made a new one. With ten files or fewer they were
+    set aside at once and removed after thirty days."""
+    files = [world.file(n) for n in range(many)]
+    server = janitor.Janitor(world.database(new=True), world.root)
+    for days in (0, 1, 31, 32, 60, 61):
+        on_day(monkeypatch, TODAY + timedelta(days=days))
+        server._run_once(startup=days == 0)
+    assert all(map(world.there, files)) and not world.aside()
+    assert caplog.text.count("STOPPED") == 1
+    assert f"knows no uploaded file at all, and there are {many} (" in caplog.text
+
+
+def test_files_older_than_the_database_stay_also_when_it_knows_newer_ones(
+    world: World, monkeypatch, caplog
+) -> None:
+    earlier, lost = world.file(1), world.file(2)
+    world.start(world.database())
+    lost_too, new = world.file(3), world.file(4, hours=0)
+    db = world.database(new, new=True)
+    with db.write() as conn:
+        born = f"{date.today()}T00:00:00.000Z"
+        conn.execute("UPDATE principals SET created_at = ? WHERE id = 'system'", (born,))
+    server = janitor.Janitor(db, world.root)
+    for days in (40, 41):
+        on_day(monkeypatch, TODAY + timedelta(days=days))
+        server._run_once()
+    assert set(world.aside()) == {earlier, lost} and world.there(lost_too) and world.there(new)
+    assert "3 uploaded files" in caplog.text and "older than the database" in caplog.text
+
+    (store.aside_dir(world.root) / "LET-GO").touch()  # a person says that they may go
+    server._run_once()
+    moved = TODAY + timedelta(days=41)  # the thirty days begin now, also for the first two
+    assert world.aside() == dict.fromkeys((earlier, lost, lost_too), moved)
+    on_day(monkeypatch, moved + timedelta(days=31))
+    server._run_once()
+    server._run_once()
+    assert not world.aside() and world.there(new) and caplog.text.count("STOPPED") == 1
+
+
+def test_files_that_an_earlier_version_put_aside_beside_a_new_database_stay(
+    world: World, monkeypatch, caplog
+) -> None:
+    lost = [world.file(n) for n in range(5)]
+    for key in lost:  # after the new database was made, so the day of the move says nothing
+        store.set_aside(world.root, key, TODAY + timedelta(days=5))
+    server = janitor.Janitor(world.database(new=True), world.root)
+    for days in (40, 41):
+        on_day(monkeypatch, TODAY + timedelta(days=days))
+        server._run_once()
+    assert set(world.aside()) == set(lost) and caplog.text.count("STOPPED") == 1
+
+
+def test_files_copied_back_with_a_new_time_are_known_by_the_month_of_their_upload(
+    world: World, monkeypatch, caplog
+) -> None:
+    lost = [world.file(n, hours=30, month="2026/11") for n in range(5)]
+    db = world.database(world.file(9, hours=0), new=True)
+    with db.write() as conn:  # made before the files were copied back
+        conn.execute("UPDATE principals SET created_at = ? WHERE id = 'system'", (OLD,))
+    server = janitor.Janitor(db, world.root)
+    for days in (0, 31, 32):
+        on_day(monkeypatch, TODAY + timedelta(days=days))
+        server._run_once()
+    assert all(map(world.there, lost)) and caplog.text.count("STOPPED") == 1
+
+
+def test_a_let_go_that_was_cut_off_starts_no_days_that_are_over(world: World, monkeypatch) -> None:
+    long_ago, today = world.file(1), world.file(2)
+    store.set_aside(world.root, long_ago, TODAY - timedelta(days=40))
+    store.set_aside(world.root, today, TODAY)
+    server = janitor.Janitor(world.database(new=True), world.root)
+    let_go = store.aside_dir(world.root) / "LET-GO"
+    let_go.touch()
+    with monkeypatch.context() as cut:
+        cut.setattr(store, "set_aside_anew", Mock(side_effect=KeyboardInterrupt))
+        with pytest.raises(KeyboardInterrupt):
+            server._run_once()
+    let_go.unlink()
+    server._run_once()
+    server._run_once()
+    assert set(world.aside()) == {long_ago, today}
+
+    let_go.touch()
+    server._run_once()
+    assert world.aside() == {long_ago: TODAY, today: TODAY}
+    on_day(monkeypatch, TODAY + timedelta(days=31))
+    server._run_once()
+    server._run_once()
+    assert not world.aside()
+
+
+def test_a_first_upload_in_flight_is_no_alarm(world: World, caplog) -> None:
+    first = world.file(1, hours=-0.01)
+    janitor.Janitor(world.database(new=True), world.root)._run_once()
+    assert world.there(first) and "STOPPED" not in caplog.text
 
 
 def test_a_let_go_that_was_not_needed_never_counts_for_a_later_restore(world: World) -> None:
