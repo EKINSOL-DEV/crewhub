@@ -9,16 +9,27 @@ from pathlib import Path
 
 import pytest
 
+from crewhub_loops.api.state import AppState
 from crewhub_loops.auth import agents as agent_keys
 from crewhub_loops.auth.permission_transitions import CREATIONS
 from crewhub_loops.auth.store import AuthStore
-from crewhub_loops.domain import agent_admin, features, ready_for_deploy
+from crewhub_loops.contracts.plugins import PluginDecision, PluginDecisionRequest
+from crewhub_loops.domain import (
+    agent_admin,
+    features,
+    plugin_receipts,
+    plugin_reviews,
+    ready_for_deploy,
+)
 from crewhub_loops.domain import write_journal as wj
 from crewhub_loops.domain.board import move_ticket
 from crewhub_loops.domain.ticket_write import TicketChange
 from crewhub_loops.domain.tickets import create_ticket, update_ticket
 from crewhub_loops.domain.tx import Tx, write_tx
 from test_park_kept_every_writer import AGENTS, world
+from test_plugin_permissions import ADMIN, OWNER, _install
+from test_plugin_permissions import app as app
+from test_plugin_receipts import approve, declared, mount, opt_in
 
 READY = "lb_awaiting_deploy"
 
@@ -580,7 +591,7 @@ def test_only_the_generated_trigger_strings_are_accepted() -> None:
 
 def test_every_governed_table_journals_a_real_insert_update_and_delete() -> None:
     """A slip in the generator (a column a delete trigger cannot read) fails here, not in a user's
-    write: for each governed table the three operations succeed and each leaves its journal row."""
+    write. Every mutable operation leaves a journal row. The receipt ledger rejects edits."""
     db, _ = world()
     t = create_ticket(db, None, actor_id="nick", project="demo", title="t")  # installs the journal
     tid = str(t["id"])
@@ -601,6 +612,11 @@ def test_every_governed_table_journals_a_real_insert_update_and_delete() -> None
             ("insert", copy_sql),
             ("update", "UPDATE tickets SET title = 'zz' WHERE id = 'tk_zz'"),
             ("delete", "DELETE FROM tickets WHERE id = 'tk_zz'"),
+        ),
+        "plugin_permission_receipts": (
+            ("insert", "INSERT INTO plugin_permission_receipts (project_id,receipt_id,plugin_id,channel,revision,decision,actor_id,saved_at) SELECT id,'demo:stable:1','demo','stable',1,'revoke','nick','t' FROM projects WHERE slug='demo'"),
+            ("update", "UPDATE plugin_permission_receipts SET actor_id='nick'"),
+            ("delete", "DELETE FROM plugin_permission_receipts"),
         ),
         "ticket_labels": (
             ("insert", "INSERT INTO ticket_labels (ticket_id, label_id) VALUES (?, 'lb_awaiting_deploy')"),
@@ -656,6 +672,11 @@ def test_every_governed_table_journals_a_real_insert_update_and_delete() -> None
         for op, sql in ops:
             with write_tx(db, None) as tx:
                 with db.authorizing(observe):
+                    if table == "plugin_permission_receipts" and op in {"update", "delete"}:
+                        with pytest.raises(sqlite3.IntegrityError, match="plugin_receipt_fixed"):
+                            tx.execute(sql)
+                        assert not tx.query("SELECT tbl, op FROM temp.write_journal")
+                        continue
                     tx.execute(sql, (tid,) if "?" in sql else ())
                 rows = tx.query("SELECT tbl, op FROM temp.write_journal")
                 assert [(r["tbl"], r["op"]) for r in rows] == [(table, op)], (table, op)
@@ -1124,26 +1145,67 @@ def _triggers_left(db) -> int:  # noqa: ANN001
     return len(db.query("SELECT 1 FROM temp.sqlite_master WHERE name LIKE 'wj_%'"))
 
 
-@pytest.mark.parametrize("part", ["wj_own", "wj_active", "write_journal"])
-def test_a_broken_journal_never_stops_a_revoke(
-    part: str, strict_on: None, caplog: pytest.LogCaptureFixture
-) -> None:
+def _taking_a_key():  # noqa: ANN202
     db = _keys_world()
+
+    def taken() -> None:
+        assert _live(db) == {AGENTS[1]}
+        assert len(db.query("SELECT 1 FROM audit_entries WHERE action = 'keys.revoke'")) == 1
+
+    return db, "agent_keys", lambda: _revoke(db), taken
+
+
+def _taking_a_plugin_decision(app: AppState, decision: PluginDecision):  # noqa: ANN202
+    """An approved plugin that the owner opted into, and the road of the settings page."""
+    _install(app)
+    proposal = mount(app, declared())
+    approve(app, proposal)
+    opt_in(app, proposal)
+    wj.sandbox(app.db)
+    actor = OWNER if decision == "withdraw" else ADMIN
+    (row,) = plugin_reviews.list_reviews(app, actor, "alpha")
+    body = PluginDecisionRequest(
+        decision=decision, revision=row.revision, comparison=row.comparison
+    )
+
+    def taken() -> None:
+        left = plugin_receipts.read(app.db, "pr_1", "demo", "stable")
+        assert (left.revision, left.consent) == (3, None)
+        assert (left.approval is None) == (decision == "revoke")
+        said = "SELECT 1 FROM audit_entries WHERE action = 'plugins.review' AND outcome = ?"
+        assert len(app.db.query(said, (decision,))) == 1
+
+    take = lambda: plugin_reviews.decide(app, actor, "alpha", "demo", "stable", body)  # noqa: E731
+    return app.db, "plugin_permission_receipts", take, taken
+
+
+@pytest.mark.parametrize("part", ["wj_own", "wj_active", "write_journal"])
+@pytest.mark.parametrize("what", ["a key", "revoke", "withdraw"])
+def test_a_broken_journal_never_stops_a_revoke(
+    what: PluginDecision,
+    part: str,
+    strict_on: None,
+    caplog: pytest.LogCaptureFixture,
+    request: pytest.FixtureRequest,
+) -> None:
+    if what == "a key":
+        db, table, take, taken = _taking_a_key()
+    else:
+        db, table, take, taken = _taking_a_plugin_decision(request.getfixturevalue("app"), what)
     if part == "write_journal":
         real = wj._run
         with db.write() as conn:  # a trigger whose table is gone
             real(conn, "DROP TABLE IF EXISTS temp.write_journal")
         with pytest.MonkeyPatch.context() as mp:  # `begin` would build it again
             mp.setattr(wj, "install", lambda _conn: True)
-            _revoke(db)
+            take()
     else:
         _break(db, part)
-        _revoke(db)
-    assert _live(db) == {AGENTS[1]}
-    assert len(db.query("SELECT 1 FROM audit_entries WHERE action = 'keys.revoke'")) == 1
+        take()
+    taken()
     loud = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
-    assert len(loud) == 1 and "at a change of agent_keys" in loud[0]
-    assert wj.status()["state"] == "failed" and wj.status()["table"] == "agent_keys"
+    assert len(loud) == 1 and f"at a change of {table}" in loud[0]
+    assert wj.status()["state"] == "failed" and wj.status()["table"] == table
     assert _triggers_left(db) == 0
 
 

@@ -6,7 +6,9 @@ the core for (commands and host tasks) is taken from its manifest into an immuta
 its code runs: `ctx.comment` needs `comment.create` and `ctx.host_task` needs `host_task.ask` and
 the task in the snapshot, whatever the manifest object says later."""
 
+import inspect
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 import httpx
 from fastapi import APIRouter
@@ -19,18 +21,46 @@ from crewhub_loops.plugins import loader_state
 from crewhub_loops.plugins.context import ContextBase, core_refusal
 from crewhub_loops.plugins.errors import PluginError
 
+if TYPE_CHECKING:
+    from crewhub_loops.domain.plugin_permissions import Change, Checks
+
 
 class HookCollector:
     """`ctx.hooks`: collects the marked functions (`@hookimpl`) of one plugin. Closed when
     `register(ctx)` returns; a later call (from a request or a timer) is refused."""
 
     def __init__(
-        self, plugin_id: str, refuse: Callable[[str], PluginError] = lambda m: PluginError(m)
+        self,
+        plugin_id: str,
+        refuse: Callable[[str], PluginError] = lambda m: PluginError(m),
+        guards: frozenset[str] = frozenset(),
     ) -> None:
         self._plugin_id = plugin_id
         self._refuse = refuse  # core's refusal, noted on the context's window (CL-859 R1a)
         self._impls: list[Callable[..., object]] = []
         self._open = True
+        self._declared = guards
+        self._checks: dict[tuple[str, str], Callable[[Change], bool]] = {}
+
+    def guard(self, name: str, check: Callable[["Change"], bool]) -> None:
+        """Register one declared decision during the same window as the other hooks."""
+        key = (self._plugin_id, name)
+        if (
+            not self._open
+            or name not in self._declared
+            or key in self._checks
+            or not callable(check)
+            or inspect.iscoroutinefunction(check)
+            or inspect.isgeneratorfunction(check)
+            or inspect.isasyncgenfunction(check)
+        ):
+            raise self._refuse(f"plugin {self._plugin_id}: invalid permission guard registration")
+        self._checks[key] = check
+
+    def checks(self) -> "Checks":
+        if self._open:
+            raise self._refuse(f"plugin {self._plugin_id}: registration is still open")
+        return dict(self._checks)
 
     def register(self, *impls: Callable[..., object]) -> None:
         if not self._open:
@@ -94,7 +124,9 @@ class Sdk2Context(ContextBase):
         super().__init__(
             manifest.model_copy(deep=True), db, bus, router, secret, transport, feature_states
         )
+        access = loader_state.of(self).reviewed.access
         self.hooks = HookCollector(
             manifest.id,
             lambda message: core_refusal(loader_state.of(self), message, "hooks_invalid"),
+            access.guards if access is not None else frozenset(),
         )

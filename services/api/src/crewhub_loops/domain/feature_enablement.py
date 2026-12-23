@@ -82,7 +82,12 @@ class Graph:
 
 
 def effective_ids(
-    reader: Reader, store: FeatureStateStore, project_id: str, graph: Graph
+    reader: Reader,
+    store: FeatureStateStore,
+    project_id: str,
+    graph: Graph,
+    *,
+    original: bool = False,
 ) -> frozenset[str]:
     """The IDs, built-in and plugin, that are effective in the project: ON (the store's decision;
     `default_of` when there is no row) and every requirement effective at a version its range
@@ -94,7 +99,10 @@ def effective_ids(
     (this function), because a hook of a feature whose requirement is off must not run. Today the
     two cannot differ: no installed plugin requires another feature. Whoever lets a plugin require
     one (step 13) decides then whether a route also refuses when a requirement is off."""
-    states = store.read(reader, project_id, graph.plugin_ids)
+    # A permission decision must recheck the full dependency chain on the writer's
+    # snapshot. An earlier comparison cannot certify the current mirror.
+    read = store.read_original if original else store.read
+    states = read(reader, project_id, graph.plugin_ids)
     effective: set[str] = set()
     for entry_id in graph.order:
         state = states.get(entry_id)
@@ -118,7 +126,12 @@ class EnabledIn:
 
 
 def enabled_in(
-    reader: Reader, store: FeatureStateStore, plugin_id: str, limit: int
+    reader: Reader,
+    store: FeatureStateStore,
+    plugin_id: str,
+    limit: int,
+    *,
+    excluded: frozenset[str] = frozenset(),
 ) -> list[EnabledIn]:
     """The live projects a plugin is switched ON for, by project ID, at most `limit`, with who
     switched it (the answer `Sdk2Context.enabled_projects` always gave). CL-859 R1a: a bundled
@@ -131,12 +144,15 @@ def enabled_in(
         for row in reader.query("SELECT id FROM projects WHERE archived_at IS NULL ORDER BY id"):
             state = store.get(reader, str(row["id"]), plugin_id)
             on = state.enabled if state is not None else default_of(plugin_id)
-            if on:
+            if on and row["id"] not in excluded:
                 out.append(EnabledIn(str(row["id"]), state.updated_by if state else ""))
                 if len(out) == limit:
                     break
         return out
-    return [EnabledIn(p, s.updated_by) for p, s in store.enabled_in(reader, plugin_id, limit)]
+    return [
+        EnabledIn(p, s.updated_by)
+        for p, s in store.enabled_in(reader, plugin_id, limit, excluded=excluded)
+    ]
 
 
 def enabled_by(

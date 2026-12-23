@@ -17,15 +17,21 @@ from fastapi import APIRouter, Depends, Query
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import StateDep
-from crewhub_loops.auth.deps import Principal, require_human
+from crewhub_loops.auth.deps import Principal, require_admin, require_human
 from crewhub_loops.contracts.plugins import (
     BuiltinOut,
+    Channel,
+    Id,
     LeftOutOut,
+    PluginDecisionOut,
+    PluginDecisionRequest,
     PluginOut,
+    PluginReviewsResponse,
     PluginSecretRequest,
     PluginsResponse,
     PluginSwitchRequest,
 )
+from crewhub_loops.domain import plugin_reviews
 from crewhub_loops.domain import plugins as plugin_service
 from crewhub_loops.domain.agent_access import require_human_admin
 from crewhub_loops.domain.projects import get_project
@@ -35,6 +41,7 @@ from crewhub_loops.plugins.secrets import SecretStore
 
 MOUNT_ORDER = 660  # CL-592.1: where create_app mounts this router (today's order)
 AUDIT = {  # CL-592.1: audit actions of this router's writes, with their evidence keys
+    "plugins.review": {"plugin", "channel", "revision"},
     "plugins.disable": {"plugin", "revision"},
     # CL-259: a human admin switches a plugin on or off for one project (target: the project)
     "plugins.enable": {"plugin", "revision"},
@@ -108,7 +115,7 @@ def _left_out(registry: PluginRegistry) -> list[LeftOutOut]:
 @router.get("/plugins")
 def list_plugins(
     state: StateDep,
-    _: Annotated[Principal, Depends(require_human)],
+    principal: Annotated[Principal, Depends(require_human)],
     project: Annotated[str | None, Query(max_length=64)] = None,
 ) -> PluginsResponse:
     registry = _registry(state)
@@ -118,6 +125,7 @@ def list_plugins(
             left_out=_left_out(registry),
             builtins=_builtins(registry),
             secrets_key=_store(state).key_state(),
+            has_plugin_reviews=plugin_reviews.has_plugin_reviews(state, principal, registry),
         )
     project_id = str(get_project(state.db, project)["id"])
     out = []
@@ -130,6 +138,28 @@ def list_plugins(
         builtins=_builtins(registry),
         secrets_key=_store(state).key_state(),
     )
+
+
+@router.get("/projects/{slug}/plugins/access")
+def review_plugins(
+    state: StateDep, slug: str, principal: Annotated[Principal, Depends(require_admin)]
+) -> PluginReviewsResponse:
+    return PluginReviewsResponse(reviews=plugin_reviews.list_reviews(state, principal, slug))
+
+
+@router.put(
+    "/projects/{slug}/plugins/{plugin_id}/access/{channel}", dependencies=[Depends(require_human)]
+)
+def decide_access(
+    state: StateDep,
+    slug: str,
+    plugin_id: Id,
+    channel: Channel,
+    body: PluginDecisionRequest,
+    principal: Annotated[Principal, Depends(require_admin)],
+) -> PluginDecisionOut:
+    revision = plugin_reviews.decide(state, principal, slug, plugin_id, channel, body)
+    return PluginDecisionOut(revision=revision)
 
 
 @router.put("/projects/{slug}/plugins/{plugin_id}")

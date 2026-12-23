@@ -195,8 +195,20 @@ def test_ranges_compare_actual_releases_and_prereleases() -> None:
     assert not includes_range("1.2.0", ">=1.2.0")
 
 
+def _intake(app: AppState, *, reserved: bool) -> Installed:
+    _install(app)
+    manifest = _manifest().model_copy(update={"id": "intake"})
+    ctx = Sdk2Context(manifest, app.db, app.bus, APIRouter(), lambda _: None)
+    item = Installed(manifest, Path(), context=ctx, guard_owner=ctx if reserved else None)
+    registry = app.services["plugins"]
+    registry.installed["intake"] = item
+    registry.enablement_graph = Graph({"demo": registry.get("demo").manifest, "intake": manifest})
+    return item
+
+
 def test_intake_cannot_be_enabled_by_omitting_its_checks(app: AppState) -> None:
-    request = AccessRequest("pr_1", replace(ReviewedManifest.of(_manifest()), id="intake"), ())
+    item = _intake(app, reserved=True)
+    request = AccessRequest("pr_1", ReviewedManifest.of(item.manifest), ())
     approval = Approval(app, ADMIN, request)
     with pytest.raises(ApiError, match="intake needs"), app.db.reading() as reader:
         require_ready(app, reader, request, approval=approval, consent=None, checks={})
@@ -410,9 +422,7 @@ def test_a_plugin_can_refuse_its_own_switch_off_but_a_bug_cannot_trap_it(
 
 @pytest.mark.parametrize("route", ["plugins", "features"])
 def test_intake_never_inherits_a_switch_without_explicit_opt_in(app: AppState, route: str) -> None:
-    _install(app)
-    manifest = _manifest().model_copy(update={"id": "intake"})
-    app.services["plugins"].installed["intake"] = Installed(manifest, Path())
+    _intake(app, reserved=True)
     with pytest.raises(ApiError, match="intake needs"):
         _switch(app, route, True, 0, plugin="intake")
     assert state_of(app.db, "pr_1", "intake") == (False, 0)
@@ -557,3 +567,14 @@ def test_a_body_error_rolls_back_and_a_notification_error_cannot_undo_a_commit(
     assert [r[0] for r in app.db.query("SELECT value FROM p_demo_log")] == ["saved"]
     assert "Plugin demo notification failed" in caplog.text
     assert "private notice" not in caplog.text
+
+
+@pytest.mark.parametrize("route", ["plugins", "features"])
+def test_a_third_party_plugin_named_intake_keeps_its_switch(app: AppState, route: str) -> None:
+    from crewhub_loops.plugins.loader import _switched_on
+
+    _intake(app, reserved=False)
+    _switch(app, route, True, 0, plugin="intake")
+    assert _switched_on(app, "pr_1", "intake")
+    _switch(app, route, False, 1, plugin="intake")
+    assert state_of(app.db, "pr_1", "intake") == (False, 2)

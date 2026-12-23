@@ -737,8 +737,12 @@ POST	/api/projects/{slug}/milestones	guard	auth.deps.bound_principal, auth.deps.
 POST	/api/projects/{slug}/milestones	write-boundary	exempt:project_admin_right	all
 GET	/api/projects/{slug}/milestones/progress	admin-scope	-	all
 GET	/api/projects/{slug}/milestones/progress	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
+GET	/api/projects/{slug}/plugins/access	admin-scope	refused by auth.deps.require_admin: 403 forbidden	all
+GET	/api/projects/{slug}/plugins/access	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
 PUT	/api/projects/{slug}/plugins/{plugin_id}	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
 PUT	/api/projects/{slug}/plugins/{plugin_id}	write-boundary	person-only	all
+PUT	/api/projects/{slug}/plugins/{plugin_id}/access/{channel}	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.require_human, auth.deps.scoped_principal	all
+PUT	/api/projects/{slug}/plugins/{plugin_id}/access/{channel}	write-boundary	person-only	all
 PUT	/api/projects/{slug}/release-target	admin-scope	-	all
 PUT	/api/projects/{slug}/release-target	guard	auth.authorize.require_admin_or_lead, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
 PUT	/api/projects/{slug}/release-target	write-boundary	exempt:agent_administration	all

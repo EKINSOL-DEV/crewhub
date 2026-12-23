@@ -25,7 +25,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Request, params
 from fastapi.routing import APIRoute
@@ -40,6 +40,7 @@ from crewhub_loops.contracts.plugins import (
     SUPPORTED_SDKS,
     PluginManifest,
 )
+from crewhub_loops.domain import plugin_permissions
 from crewhub_loops.domain.feature_inventory import default_of
 from crewhub_loops.domain.plugins import tell_admins_left_out
 from crewhub_loops.domain.projects import get_project
@@ -57,7 +58,6 @@ from crewhub_loops.settings import Settings
 
 if TYPE_CHECKING:
     from crewhub_loops.domain.feature_enablement import Graph
-    from crewhub_loops.domain.plugin_permissions import PluginPolicy
 
 MAX_MANIFEST_BYTES = 16 * 1024
 # CL-889: said of a plugin for an SDK that is gone; the person who reads it may not be its maker
@@ -82,7 +82,23 @@ class Installed:
     folder: Path
     version_applied: int = 0
     context: ContextBase | None = None
-    permission_policy: "PluginPolicy | None" = None
+    permission_policy: plugin_permissions.PluginPolicy | None = None
+    # Core alone may reserve one specific loaded context for vetoes. No production
+    # context is admitted until the trusted-provider path is wired.
+    guard_owner: Sdk2Context | None = field(default=None, repr=False)
+
+    # No production runner is installed. A future host adapter must bound each
+    # invocation and terminate it before returning, without sharing the writer.
+    guard_dispatch: plugin_permissions.GuardDispatch | None = field(default=None, repr=False)
+
+    @property
+    def reserved_intake(self) -> bool:
+        """Only our own package: a plugin of somebody else with this id is left out (CL-915)."""
+        return self.manifest.id == "intake" and self.guard_owner is not None
+
+    @property
+    def may_veto(self) -> bool:
+        return self.context is not None and self.context is self.guard_owner
 
     def current_review(self) -> ReviewedManifest | None:
         """Only the loader can attest to the reviewed manifest of a still-loaded context."""
@@ -194,6 +210,22 @@ def _read_checked(folder: Path) -> tuple[PluginManifest, fit.Misfit | None]:
         )
     else:
         misfit = _check_fields(manifest)
+    # after the misfit: another server's plugin may ask for an action this one does not know
+    if manifest.access is not None and misfit is None:
+        if manifest.id in bundled.BUNDLED_BUILT_INS:
+            raise PluginError(
+                f"plugin {name}: a built-in has its own switch",
+                reason="invalid_manifest",
+                plugin=name,
+            )
+        try:
+            plugin_permissions.AccessRequest.declared("manifest", ReviewedManifest.of(manifest))
+        except ValueError:
+            raise PluginError(
+                f"plugin {name}: invalid project access declaration",
+                reason="invalid_manifest",
+                plugin=name,
+            ) from None
     if name == CORE_PLUGIN:
         raise PluginError(
             f"plugin {name}: this id is the core's own", reason="invalid_manifest", plugin=name
@@ -416,13 +448,31 @@ def _enforced(plugin_id: str, title: str) -> params.Depends:
         except Exception as exc:  # noqa: BLE001
             _warn_once(plugin_id, type(exc).__name__)
             projects = [""]  # unreadable: refused like an off switch, never a 500
-        if not all(pid and _switched_on(state, pid, plugin_id) for pid in projects):
-            raise ApiError(
-                "plugin_off",
-                f"The {title} plugin is off for this project:"
-                " an admin switches it on in Settings > Plugins",
-                status=409,
-            )
+        for pid in projects:
+            result = _route_state(state, pid, plugin_id) if pid else "off"
+            if result == "on":
+                continue
+            if result == "denied":
+                message = (
+                    f"Access to the {title} plugin for this project was revoked"
+                    " or has not yet been approved."
+                )
+            elif result == "missing_access":
+                message = (
+                    f"This version of the {title} plugin no longer declares project access."
+                    " Ask an admin to restore a version that does."
+                )
+            elif result == "requirement":
+                message = (
+                    f"A feature required by the {title} plugin is off or unavailable"
+                    " in this project."
+                )
+            else:
+                message = (
+                    f"The {title} plugin is off for this project:"
+                    " an admin switches it on in Settings > Plugins"
+                )
+            raise ApiError("plugin_off", message, status=409)
 
     depends: params.Depends = Depends(dependency)
     return depends
@@ -438,18 +488,38 @@ def _warn_once(plugin_id: str, kind: str) -> None:
 
 
 def _switched_on(state: AppState, project_id: str, plugin_id: str) -> bool:
+    return _route_state(state, project_id, plugin_id) == "on"
+
+
+def _route_state(
+    state: AppState, project_id: str, plugin_id: str
+) -> Literal["on", "off", "denied", "missing_access", "requirement"]:
     """CL-852 (S3): the project switch. The OLD row decides (`feature_states.plugin_switch`) until
     the step that moves authority to the store; the mirror is compared and a drift is logged. A
     state that cannot be read is off: the route answers 409 `plugin_off`, never "on"."""
     try:
         if plugin_id in bundled.BUNDLED_BUILT_INS:  # CL-859 R1a: the built-in's own switch
             found = state.feature_states.get(state.db, project_id, plugin_id)
-            return found.enabled if found is not None else default_of(plugin_id)
+            enabled = found.enabled if found is not None else default_of(plugin_id)
+            return "on" if enabled else "off"
         found = state.feature_states.plugin_switch(state.db, project_id, plugin_id)
+        if found is None or not found.enabled:
+            return "off"
+        with state.db.reading() as reader:
+            try:
+                plugin_permissions.require_route_access(state, reader, project_id, plugin_id)
+            except plugin_permissions.MissingAccessError:
+                return "missing_access"
+            except plugin_permissions.UnavailableRequirementError:
+                return "requirement"
+            except ApiError as exc:
+                return "denied" if exc.code == "forbidden" else "off"
+    except ApiError:
+        return "off"
     except Exception as exc:  # noqa: BLE001
         _warn_once(plugin_id, type(exc).__name__)
-        return False
-    return found is not None and found.enabled
+        return "off"
+    return "on"
 
 
 def _refuse_routes_without_a_project(
@@ -875,7 +945,12 @@ def _mount_sdk2(
     state = loader_state.of(ctx)
     state.control.open()  # validated and migrated: the loader opens it
     _mount_router(app, state.router)
-    registry.installed[manifest.id].context = ctx
+    installed = registry.installed[manifest.id]
+    installed.context = ctx
+    if state.reviewed.access is not None:
+        installed.permission_policy = plugin_permissions.PluginPolicy.declared(
+            state.reviewed, ctx.hooks.checks()
+        )
 
 
 def _report_observation(registry: PluginRegistry) -> None:

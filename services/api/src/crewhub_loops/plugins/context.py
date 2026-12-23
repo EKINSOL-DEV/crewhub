@@ -29,7 +29,13 @@ from crewhub_loops.db.connection import (
     block_owner,
     plugin_writer,
 )
-from crewhub_loops.domain import comments, feature_enablement, host_tasks, write_journal
+from crewhub_loops.domain import (
+    comments,
+    feature_enablement,
+    host_tasks,
+    plugin_permissions,
+    write_journal,
+)
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.feature_states import FeatureStateStore
 from crewhub_loops.domain.hosts import working_host
@@ -290,6 +296,18 @@ def _declared_host_tasks(reviewed: ReviewedManifest) -> tuple[str, ...]:
     return ()
 
 
+class UnscopedCommentError(CoreRefusal, ApiError):
+    """Keep the registration refusal and give routes a safe HTTP response."""
+
+    def __init__(self, plugin: str) -> None:
+        ApiError.__init__(
+            self,
+            "forbidden",
+            "A plugin with prior project access cannot post an unscoped comment.",
+        )
+        self.reason, self.plugin = "refused", plugin
+
+
 class NestedWriteError(PluginError, ApiError):
     """CL-880: `ctx.write()` opened inside another `ctx.write()` of the same plugin on the same
     thread. A `PluginError` (the plugin's own mistake) that a route also answers as a 409 with
@@ -498,9 +516,19 @@ class ContextBase:
                 " in plugin.json",
             )
         body, body_text = comments.plugin_text_envelope(text, copied=copied)
-        with self._core_write("comment"):
-            return comments.create_comment(
-                self._db, self._bus, ref, actor_id=actor_id, body=body, body_text=body_text
+        with self._core_write("comment"), write_tx(self._db, self._bus) as tx:
+            project = str(get_ticket(tx, ref)["project_id"])
+            if plugin_permissions.reviewed_before(tx, project, self._st.plugin_id):
+                refusal = UnscopedCommentError(self._st.plugin_id)
+                self._st.control.record(refusal)
+                raise refusal
+            return comments.create_comment_in_tx(
+                tx,
+                ref,
+                timestamp_action="comment.create",
+                actor_id=actor_id,
+                body=body,
+                body_text=body_text,
             )
 
     def twg_installed(self, host_id: str) -> bool | None:
@@ -550,17 +578,38 @@ class ContextBase:
     def enabled_projects(self, limit: int) -> list[EnabledProject]:
         """The live projects THIS plugin is switched on for, by project id, at most `limit`.
         CL-713. Read through the feature state store (CL-852 S3): the same rows as before."""
-        return [
-            EnabledProject(id=r.project_id, updated_by=r.updated_by, refuse=self._removed)
-            for r in feature_enablement.enabled_in(
-                self._db, self._states, self._st.plugin_id, limit
+        if self._st.reviewed.access is not None:
+            raise core_refusal(self._st, "Project access cannot use an unscoped switch list")
+        with self._db.reading() as reader:
+            # Exclude reviewed projects before applying the caller's limit. An unrelated
+            # project with no receipt must still be visible to its original timer.
+            excluded = frozenset(
+                str(row["project_id"])
+                for row in reader.query(
+                    "SELECT DISTINCT project_id FROM plugin_permission_receipts WHERE plugin_id=?",
+                    (self._st.plugin_id,),
+                )
             )
-        ]
+            return [
+                EnabledProject(id=r.project_id, updated_by=r.updated_by, refuse=self._removed)
+                for r in feature_enablement.enabled_in(
+                    reader, self._states, self._st.plugin_id, limit, excluded=excluded
+                )
+            ]
 
     def enabled_by(self, project_id: str) -> str | None:
         """Who switched THIS plugin on (or last changed it) for the project, enabled or not; None
         when there is no row. CL-713."""
-        return feature_enablement.enabled_by(self._db, self._states, project_id, self._st.plugin_id)
+        if self._st.reviewed.access is not None:
+            raise core_refusal(self._st, "Project access cannot use an unscoped switch reader")
+        if not isinstance(project_id, str):
+            return None
+        with self._db.reading() as reader:
+            if plugin_permissions.reviewed_before(reader, project_id, self._st.plugin_id):
+                return None
+            return feature_enablement.enabled_by(
+                reader, self._states, project_id, self._st.plugin_id
+            )
 
     def host_task(
         self,

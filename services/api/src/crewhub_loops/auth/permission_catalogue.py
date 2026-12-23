@@ -954,6 +954,7 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("PUT", f"{_P}/features/{{feature_id}}"): ("project.feature_switch",),
     ("PUT", f"{_P}/rules"): ("project.rules",),
     ("PUT", f"{_P}/plugins/{{plugin_id}}"): ("plugin.switch",),
+    ("PUT", f"{_P}/plugins/{{plugin_id}}/access/{{channel}}"): ("plugin.switch",),
     # automations and scheduled tasks
     ("POST", f"{_P}/automations/proposals"): ("automation.propose",),
     ("POST", f"{_P}/scheduled-tasks/proposals"): ("automation.propose",),

@@ -90,6 +90,21 @@ MISFITS: list[tuple[str, dict[str, Any], str]] = [
         "hook_version",
     ),
     ("newer", {"sdk": 99}, "sdk_version"),
+    # nor does the project access it asks for stop the start (CL-854)
+    (
+        "future-access",
+        {
+            "sdk": 2,
+            "requires": {"hooks": ">=99.0.0"},
+            "access": {"permissions": [{"action": "new.action"}]},
+        },
+        "hook_version",
+    ),
+    (
+        "newer-access",
+        {"sdk": 99, "access": {"permissions": [{"action": "ticket.edit"}]}},
+        "sdk_version",
+    ),
 ]
 
 

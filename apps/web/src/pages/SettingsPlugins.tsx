@@ -5,9 +5,10 @@ import "../plugins/plugins.css";
 import { useT } from "../i18n";
 import { ApiError } from "../api/client";
 import { useProjectsAuthed } from "../components/board/queries";
-import { Card, Chip, Field } from "../components/primitives";
+import { Button, Card, Chip, Field } from "../components/primitives";
 import { useToast } from "../components/Toast";
 import { PluginSecrets } from "../plugins/PluginSecrets";
+import { PluginReviews, projectLabel } from "../plugins/PluginReviews";
 import { usePlugins, useSwitchPlugin } from "../api/plugins";
 import type { LeftOutPlugin, PluginOut } from "../plugins/types";
 import { useSession } from "../state/session";
@@ -84,7 +85,8 @@ function LeftOutCard({ plugin, all }: { plugin: LeftOutPlugin; all: readonly Lef
 export default function SettingsPluginsPage() {
   const { t } = useT();
   const plugins = usePlugins();
-  const projects = useProjectsAuthed().data?.projects ?? [];
+  const projectList = useProjectsAuthed();
+  const projects = projectList.data?.projects ?? [];
   const list = plugins.data?.plugins ?? [];
   const leftOut = plugins.data?.leftOut ?? [];
   const { isAdmin } = useSession();
@@ -95,7 +97,16 @@ export default function SettingsPluginsPage() {
       {leftOut.map((plugin) => (
         <LeftOutCard key={plugin.id} plugin={plugin} all={leftOut} />
       ))}
-      {plugins.isPending || (list.length === 0 && leftOut.length > 0) ? null : list.length === 0 ? (
+      {plugins.isError || projectList.isError ? (
+        <div className="cluster">
+          <p role="alert">{t("plugins.loadFailed")}</p>
+          <Button disabled={plugins.isFetching || projectList.isFetching} onClick={() => {
+            if (plugins.isError) void plugins.refetch();
+            if (projectList.isError) void projectList.refetch();
+          }}>{t("pageError.reload")}</Button>
+        </div>
+      ) : isAdmin && plugins.data?.hasPluginReviews && <PluginReviews projects={projects.filter((p) => !p.archivedAt)} />}
+      {!plugins.data || (list.length === 0 && leftOut.length > 0) ? null : list.length === 0 ? (
         <Card>
           <Card.Body>
             <p data-testid="plugins-none">{t("plugins.none")}</p>
@@ -115,7 +126,7 @@ export default function SettingsPluginsPage() {
               </p>
               <ul className="plugin-projects" aria-label={t("plugins.projects", { plugin: plugin.title })}>
                 {projects.map((p) => (
-                  <ProjectSwitch key={p.slug} plugin={plugin} slug={p.slug} name={p.name} />
+                  <ProjectSwitch key={p.slug} plugin={plugin} slug={p.slug} name={projectLabel(t, p)} />
                 ))}
               </ul>
               <PluginSecrets plugin={plugin} admin={isAdmin} keyState={keyState} />

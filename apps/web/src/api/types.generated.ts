@@ -337,6 +337,8 @@ type LeftOutReason = 'reserved_id' | 'prefix_overlap' | 'hook_version' | 'sdk_ve
 
 type Outcome = 'allow' | 'conditional' | 'deny'
 
+type PluginDecision = 'approve' | 'opt_in' | 'withdraw' | 'revoke'
+
 type RequestState = 'pending' | 'approved' | 'declined' | 'expired' | 'consumed'
 
 type RuleSource = 'default' | 'project' | 'ticket'
@@ -2619,12 +2621,58 @@ export interface PluginsResponse {
   builtins: BuiltinOut[]
   /** whether the operator's key file for the plugin secrets is usable here (`missing`: not placed) */
   secretsKey: SecretsKeyState
+  /** Settings only. No project names or decisions are exposed in this response. */
+  hasPluginReviews: boolean
 }
 
 export interface PluginSwitchRequest {
   enabled: boolean
   /** what the caller saw (0 = never set): compare-and-swap */
   revision: number
+}
+
+export interface PluginDecisionRequest {
+  decision: PluginDecision
+  revision: number
+  comparison: string
+}
+
+export interface PluginDecisionOut {
+  revision: number
+}
+
+export interface PluginActionOut {
+  action: string
+  status: Status | null
+  guards: string[]
+  required: string[]
+}
+
+export interface PluginScopeOut {
+  title: string
+  version: string
+  permissions: PluginActionOut[]
+  beforeDisable: string | null
+  prerequisites: Record<string, string>
+  hooksRange: string | null
+  hosts: string[]
+  installationWide: string[]
+  secretNames: string[]
+}
+
+export interface PluginReviewOut {
+  pluginId: string
+  channel: Channel
+  revision: number
+  comparison: string
+  requested: PluginScopeOut | null
+  approved: PluginScopeOut | null
+  state: 'historical' | 'restore' | 'inactive' | 'unavailable' | 'pending' | 'stale' | 'consent' | 'ready'
+  actions: PluginDecision[]
+}
+
+export interface PluginReviewsResponse {
+  reviews: PluginReviewOut[]
 }
 
 /** `unknown` = nothing is known yet (no watcher ever reported): the page says nothing. `since` is the moment a not-running state began, when the server knows it. No name, pane, host or path. */

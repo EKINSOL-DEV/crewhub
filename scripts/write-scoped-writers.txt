@@ -40,6 +40,7 @@ domain/lanes.py::_bind_host | agents | - | -
 domain/milestone_handoff.py::_hand_off_ticket | tickets | - | -
 domain/notifications.py::_store_dnd | users | - | -
 domain/notifications.py::_store_types | users | - | -
+domain/plugin_receipts.py::_append | plugin_permission_receipts | - | -
 domain/release_actions.py::_sync_carrier | tickets | - | -
 domain/release_actions.py::_to_review | tickets | - | -
 domain/setup_lead.py::_follow_lead | agents | - | -

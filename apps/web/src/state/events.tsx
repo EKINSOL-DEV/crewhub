@@ -4,6 +4,7 @@ import { useQueryClient, type InvalidateQueryFilters, type QueryClient, type Que
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { followStream, STREAM_URL, type StreamControl, type StreamStatus } from "../api/stream";
 import { onboardingKey, tutorialKey, deployKeys, activityKeys, archiveKeys, boardKeys, dmKeys, featureKeys, featureStateKeys, healthKeys, keys, labelKeys, milestoneKeys, miscKeys, agentKeys, projectExtraKeys, projectKeys, releaseKeys, repoKeys, reportKeys, ticketKeys, ticketListKeys, waitingKeys } from "../api/keys";
+import { pluginKeys } from "../api/plugins";
 import { ticketKeyQuery } from "../api/ticketKeys";
 import type { Envelope } from "../api/types";
 import { goTo } from "./nav";
@@ -15,6 +16,7 @@ import { useSession } from "./session";
 export const TICKET_DETAILS = "ticket:details";
 
 export function filterFor(key: QueryKey): InvalidateQueryFilters {
+  if (key.length === 1 && key[0] === pluginKeys.all[0]) return { queryKey: key, exact: true };
   return key[0] === TICKET_DETAILS ? { queryKey: ticketKeys.all, predicate: (q) => q.queryKey.length === 2 } : { queryKey: key };
 }
 
@@ -53,7 +55,8 @@ export function invalidationsFor(e: Envelope): QueryKey[] {
   if (e.type === "feature.updated" && !e.project && typeof e.payload.key === "string") out.push(featureKeys.global(e.payload.key));
   /* The scheduled-tasks brake is a reason on every project's table row (CL-849): its change refreshes every project's catalogue; an archived or restored project changes its own. */
   if (e.type === "feature.updated" && !e.project && e.payload.key === "scheduled_tasks_paused") out.push(featureStateKeys.all);
-  if ((e.type === "project.archived" || e.type === "project.restored") && e.project) out.push(featureStateKeys.project(e.project.slug));
+  // Archiving or restoring the only project with a receipt changes the installation's review card.
+  if ((e.type === "project.archived" || e.type === "project.restored") && e.project) out.push(featureStateKeys.project(e.project.slug), pluginKeys.all);
   if (e.project) out.push(boardKeys.project(e.project.slug), ticketListKeys.all, projectKeys.all);
   /* Milestones (CL-37, R20). Any event of a project can move the lists and their counts; a ticket event also the open
      milestone pages (detail, progress, tickets) and the burn-up (a prefix: whatever is mounted); a ticket that moved between

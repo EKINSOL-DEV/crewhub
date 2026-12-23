@@ -166,6 +166,12 @@ def collect(
             plugin=manifest.id,
         )
     reviewed = loader_state.of(ctx).reviewed
+    if reviewed.access is not None and (impls or ctx.timers):
+        raise PluginError(
+            f"plugin {reviewed.id}: project access cannot use unscoped hooks or timers",
+            reason="hooks_invalid",
+            plugin=reviewed.id,
+        )
     refuse_decision_hooks(reviewed, ctx, impls, decision_owner)
     return registration(ctx, reviewed, rank, impls=impls)
 

@@ -289,3 +289,17 @@ def test_audit_record_takes_only_short_identifiers_and_writes_one_entry_by_the_a
         "done",
     )
     assert json.loads(rows[0]["evidence"]) == {"feature": "aa", "command": "nudged"}
+
+
+def test_a_reviewed_plugin_writes_no_audit_entry_outside_its_access(project_db: Any) -> None:
+    with project_db.write() as conn:  # a withdrawn review stays a review
+        conn.execute(
+            "INSERT INTO plugin_permission_receipts"
+            " VALUES (?,'aa:stable:1','aa','stable',1,'revoke','ada','t',NULL)",
+            (PROJECT,),
+        )
+    d = dispatcher(Registration("aa", commands=("audit.record",)))
+    with write_tx(project_db, None) as tx:
+        with pytest.raises(ApiError, match="Prior project access"):
+            unit(d, tx, "aa").commands("aa", ADA, PROJECT).execute("audit.record", **AUDIT)
+    assert not project_db.query("SELECT 1 FROM audit_entries WHERE action LIKE 'plugins.feature%'")

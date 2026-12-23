@@ -11,9 +11,16 @@ secrets, declared hosts) are rules the loader checks, not a wall."""
 import re
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, Field, SecretStr, StringConstraints
+from pydantic import (
+    AfterValidator,
+    ConfigDict,
+    Field,
+    SecretStr,
+    StringConstraints,
+    model_validator,
+)
 
-from crewhub_loops.contracts.common import Request, Response
+from crewhub_loops.contracts.common import Request, Response, Status
 from crewhub_loops.semver import MANIFEST_VERSION_PATTERN, VERSION_PATTERN, validate_range
 
 SUPPORTED_SDKS = (2,)
@@ -53,6 +60,42 @@ class Requires(Request):
     features: dict[Id, VersionRange] = Field(default_factory=dict, max_length=16)
 
 
+GuardName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,47}$")]
+
+
+class AccessRule(Request):
+    """One exact project action, optionally bound to a single ticket status."""
+
+    model_config = ConfigDict(frozen=True)
+
+    action: Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_.]{1,79}$")]
+    status: Status | None = None
+    guards: tuple[GuardName, ...] = Field(default=(), max_length=16)
+    required: tuple[GuardName, ...] = Field(default=(), max_length=16)
+
+    @model_validator(mode="after")
+    def check_guards(self) -> "AccessRule":
+        if len(set(self.guards)) != len(self.guards) or len(set(self.required)) != len(
+            self.required
+        ):
+            raise ValueError("A guard name may appear only once in each list")
+        if not set(self.required) <= set(self.guards):
+            raise ValueError("Every required check must be a declared guard")
+        return self
+
+
+class PluginAccess(Request):
+    model_config = ConfigDict(frozen=True)
+
+    permissions: tuple[AccessRule, ...] = Field(default=(), max_length=64)
+    before_disable: GuardName | None = None
+
+    @property
+    def guards(self) -> frozenset[str]:
+        names = frozenset(g for rule in self.permissions for g in rule.guards)
+        return names if self.before_disable is None else names | {self.before_disable}
+
+
 class PluginManifest(Request):
     """`plugin.json`. Unknown fields are refused: a plugin cannot ask for what the core does not
     know."""
@@ -63,6 +106,7 @@ class PluginManifest(Request):
     # any number is read here: the loader leaves out a plugin of an SDK it does not speak (CL-915)
     sdk: int = Field(json_schema_extra={"enum": list(SUPPORTED_SDKS)})
     channel: Channel = "stable"  # CL-848; no field in plugin.json = stable
+    access: PluginAccess | None = None
     requires: Requires = Field(default_factory=Requires)  # CL-848; none = needs nothing
     contributes: Contributes = Field(default_factory=Contributes)
     secrets: list[SecretName] = Field(
@@ -153,8 +197,59 @@ class PluginsResponse(Response):
     builtins: list[BuiltinOut] = Field(default_factory=list)  # only the bundled built-ins
     # whether the operator's key file for the plugin secrets is usable here (`missing`: not placed)
     secrets_key: SecretsKeyState = "missing"
+    # Settings only. No project names or decisions are exposed in this response.
+    has_plugin_reviews: bool = False
 
 
 class PluginSwitchRequest(Request):
     enabled: bool
     revision: int = Field(ge=0)  # what the caller saw (0 = never set): compare-and-swap
+
+
+PluginDecision = Literal["approve", "opt_in", "withdraw", "revoke"]
+
+
+class PluginDecisionRequest(Request):
+    decision: PluginDecision
+    revision: int = Field(strict=True, ge=0)
+    comparison: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class PluginDecisionOut(Response):
+    revision: int
+
+
+class PluginActionOut(Response):
+    action: str
+    status: Status | None
+    guards: list[str]
+    required: list[str]
+
+
+class PluginScopeOut(Response):
+    title: str
+    version: str
+    permissions: list[PluginActionOut]
+    before_disable: str | None
+    prerequisites: dict[str, str]
+    hooks_range: str | None
+    hosts: list[str]
+    installation_wide: list[str]
+    secret_names: list[str]
+
+
+class PluginReviewOut(Response):
+    plugin_id: str
+    channel: Channel
+    revision: int
+    comparison: str
+    requested: PluginScopeOut | None
+    approved: PluginScopeOut | None
+    state: Literal[
+        "historical", "restore", "inactive", "unavailable", "pending", "stale", "consent", "ready"
+    ]
+    actions: list[PluginDecision]
+
+
+class PluginReviewsResponse(Response):
+    reviews: list[PluginReviewOut]

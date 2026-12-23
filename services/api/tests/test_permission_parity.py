@@ -1817,7 +1817,7 @@ def _plugin_secret(w: World, who: Any, state: str | None) -> Any:
     )  # the world's vault
 
 
-@probe("plugin.switch")
+@probe("plugin.switch", roads=(("PUT", "/api/projects/{slug}/plugins/{plugin_id}"),))
 def _plugin_switch(w: World, who: Any, state: str | None) -> Any:
     got = w.admin("GET", f"/api/plugins?project={PROJECT}").json()["plugins"]
     hello = next(p for p in got if p["id"] == "hello")
@@ -2700,6 +2700,12 @@ def test_every_doubted_caller_kind_is_probed_or_listed_with_a_reason() -> None:
 # `verification.ALLOW_ONE_ROAD`). One table (the PR 51 architecture review, candidate B): the names of the road
 # variants are read from it. Each variant is either probed on every named road or listed in the module.
 ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
+    "plugin.switch": {
+        (
+            "PUT",
+            "/api/projects/{slug}/plugins/{plugin_id}/access/{channel}",
+        ): "plugin.switch:review-road",
+    },
     "plugin.secrets": {
         ("DELETE", "/api/plugins/{plugin_id}/secrets/{name}"): "plugin.secrets:delete-road",
     },
@@ -2848,6 +2854,38 @@ VARIANTS_LISTED = verification.VARIANTS  # the module holds them: the preview re
 # A variant has its own probe. Each request must reach the exact alternate route, and
 # its caller and state use the same catalogue letter and refusal rules as the primary row.
 VariantProbe = Callable[[World, Principal, str | None, Road], Any]
+
+
+def _revoke_plugin_access(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    # A previous installation left an obsolete declaration. The project keeps its
+    # switch and the admin must still be able to revoke the old grant.
+    db = w.client.app.state.chl.db  # type: ignore[attr-defined]
+    plugin = f"old-{next(COUNTER)}"
+    project = project_id(w, PROJECT)
+    with db.write() as conn:
+        conn.execute(
+            "INSERT INTO plugin_permission_receipts"
+            " (project_id,receipt_id,plugin_id,channel,revision,decision,actor_id,saved_at,scope)"
+            " VALUES (?,?,?,'stable',1,'approve',?,'t','{}')",
+            (project, f"{plugin}:stable:1", plugin, WHO["admin"].id),
+        )
+    base = f"/api/projects/{PROJECT}/plugins"
+    rows = w.admin("GET", f"{base}/access").json()["reviews"]
+    row = next(r for r in rows if r["pluginId"] == plugin)
+    result = w.send(
+        who,
+        "PUT",
+        f"{base}/{plugin}/access/stable",
+        json={"revision": 1, "decision": "revoke", "comparison": row["comparison"]},
+    )
+    wrote(result, lambda response: response["revision"] == 2)
+    latest = db.query_one(
+        "SELECT decision FROM plugin_permission_receipts"
+        " WHERE project_id=? AND plugin_id=? ORDER BY revision DESC LIMIT 1",
+        (project, plugin),
+    )
+    assert latest["decision"] == ("revoke" if result.status_code == 200 else "approve")
+    return result
 
 
 def _remove_plugin_value(w: World, who: Principal, state: str | None, road: Road) -> Any:
@@ -4078,6 +4116,7 @@ VARIANT_PROBES: dict[str, VariantProbe] = {
     "milestone.members:held-creation-detach": _milestone_member,
     "milestone.members:transfer-source-check": _transfer,
     "plugin.secrets:delete-road": _remove_plugin_value,
+    "plugin.switch:review-road": _revoke_plugin_access,
     "project.create_archive:archive-and-restore": _archive_or_restore,
     "project.create_setup:start-from-repo": _project_from_repo,
     "project.feature_switch:plugin-system": _plugin_feature,

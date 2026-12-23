@@ -17,6 +17,7 @@ from crewhub_loops.hooks.errors import HookError
 from crewhub_loops.hooks.specs import SPECS
 from crewhub_loops.plugins import loader
 from crewhub_loops.plugins.loader import _enforced, _switched_on
+from plugin_switch_world import switch_app
 
 
 def manifest(plugin_id: str, **requires: Any) -> PluginManifest:
@@ -175,18 +176,25 @@ def test_enabled_by_returns_what_the_old_query_returned(project_db: Any) -> None
 def test_the_route_guard_reads_the_store_and_an_unreadable_state_is_off(
     project_db: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The project switch of every plugin route (`loader._switched_on`, called by the router
-    dependency; the 409 itself is the existing plugin tests', which pass unedited)."""
-    state = SimpleNamespace(db=project_db, feature_states=FeatureStateStore())
+    """The route and boolean probe agree on the project's switch, even on a failed read."""
+    state = switch_app(project_db)
 
     def on() -> bool:
-        return _switched_on(state, "pr_1", "hello")  # type: ignore[arg-type]
+        return _switched_on(state, "pr_1", "hello")
 
     assert not on()  # never switched
     switch_plugin(project_db, "pr_1", "hello", True)
     assert on()
     switch_plugin(project_db, "pr_1", "hello", False)
     assert not on()  # a row that is off
+    guard: Any = _enforced("hello", "Hello").dependency
+    request = SimpleNamespace(
+        path_params={"slug": "alpha"}, app=SimpleNamespace(state=SimpleNamespace(chl=state))
+    )
+    with pytest.raises(ApiError) as off:
+        guard(request, None)
+    assert (off.value.code, off.value.status) == ("plugin_off", 409)
+    assert "switches it on in Settings" in off.value.message
     switch_plugin(project_db, "pr_1", "hello", True)
     state.feature_states.verify(project_db, "pr_1")  # clean: the store has trusted the mirror
     assert state.feature_states.unclean() == []
@@ -209,10 +217,10 @@ def test_the_route_guard_reads_the_store_and_an_unreadable_state_is_off(
     assert not on()  # an unreadable state is off: the route says 409 `plugin_off`
 
     # the dependency itself: a project that is not there keeps its 404; a read that fails is 409
-    guard: Any = _enforced("hello", "Hello").dependency
-    request = SimpleNamespace(
-        path_params={"slug": "nope"}, app=SimpleNamespace(state=SimpleNamespace(chl=state))
-    )
+    with pytest.raises(ApiError) as switch_unreadable:
+        guard(request, None)
+    assert switch_unreadable.value.message == off.value.message
+    request.path_params["slug"] = "nope"
     with pytest.raises(ApiError) as missing:
         guard(request, None)
     assert missing.value.code == "not_found"
@@ -220,6 +228,7 @@ def test_the_route_guard_reads_the_store_and_an_unreadable_state_is_off(
     with pytest.raises(ApiError) as unreadable:
         guard(request, None)
     assert (unreadable.value.code, unreadable.value.status) == ("plugin_off", 409)
+    assert unreadable.value.message == off.value.message
 
 
 def test_the_dispatcher_takes_enablement_from_the_callers_reader_and_a_reader_cannot_isolate(

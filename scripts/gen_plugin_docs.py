@@ -106,6 +106,7 @@ NOT_PROMISED: dict[str, dict[str, str]] = {
     },
     "manifest": {
         **dict.fromkeys(("secrets", "hosts", "installationWide"), "must be empty in SDK 2: promised as empty, it could not be opened later"),
+        "access": "it works only once project access is active, so no plugin from outside can really use it yet; once promised, even widening it is refused",
     },
 }
 
@@ -249,9 +250,18 @@ def _as_the_loader_reads(schema: dict[str, Any]) -> None:
     schema["allOf"] = [{"if": asks, "then": tasks}, {"if": tasks, "then": asks}]
 
 
+def _refs(schema: dict[str, Any]) -> set[str]:
+    """The names of the `$defs` that a `$ref` in the schema points to."""
+    return {text.rsplit("/", 1)[1] for path, text, is_key in _walk(schema) if not is_key and path and path[-1] == "$ref"}
+
+
 def manifest_schema() -> dict[str, Any]:
     schema = PluginManifest.model_json_schema(by_alias=True)
     _as_the_loader_reads(schema)
+    # A field that is left out leaves its definitions behind, and a published definition is a promise too. One can hold another: repeat.
+    while unused := schema["$defs"].keys() - _refs(schema):
+        for name in unused:
+            del schema["$defs"][name]
     schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
     schema["$id"] = f"crewhub-plugin-manifest-sdk-{max(SUPPORTED_SDKS)}"
     return schema
@@ -395,6 +405,8 @@ def self_test(files: dict[str, Any]) -> list[str]:
     for key, rows in NOT_PROMISED.items():
         if any(name in published[key] or (name == EVERY and published[key]) for name in rows):
             failures.append(f"self-test: a name of {key!r} that is not promised is published")
+    if files["plugin-manifest.schema.json"]["$defs"].keys() - _refs(files["plugin-manifest.schema.json"]):
+        failures.append("self-test: a definition that nothing refers to is published")
     if not unknown_rows({**whole, "ctx": [n for n in whole["ctx"] if n != "timers"]}, PluginManifest.model_json_schema(by_alias=True)["properties"]):
         failures.append("self-test: a row of NOT_PROMISED for a name that is gone was not refused")
     spellings = ((str | None, typing.Optional[str], typing.Union[None, str]), (typing.Literal["b", "a"], typing.Literal["a", "b"]))  # noqa: UP007
