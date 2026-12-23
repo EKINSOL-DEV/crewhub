@@ -190,3 +190,20 @@ class ReaderContext:
     @staticmethod
     def _cannot() -> NoReturn:
         raise RuntimeError("a reader has no savepoint to isolate an implementation in")
+
+
+class KnownContext:
+    """What was enabled in one project at one moment, for a question that is asked later. It has no
+    reader."""
+
+    def __init__(self, project_id: str, enabled: Collection[str]) -> None:
+        self._project_id = project_id
+        self._enabled = frozenset(enabled)
+
+    def enabled(self, project_id: str) -> frozenset[str]:
+        if project_id != self._project_id:
+            raise ValueError("another project than the one that was read")
+        return self._enabled
+
+    def isolated(self) -> AbstractContextManager[None]:
+        ReaderContext._cannot()

@@ -1,23 +1,24 @@
 """The bundled `automations` plugin as the decider of the rules (`CHL_AUTOMATIONS_PLUGIN`).
 
 - `off` (the default): core plans, the plugin is not asked.
-- `compare`: core plans and acts. After the commit the plugin is asked the same question, and the
-  outcomes are counted in the log.
+- `compare`: core plans and acts. When the write is over the plugin is asked the same question
+  (`domain/beside.py`), and the outcomes are counted in the log.
 - `on`: the plugin plans. Core compares the whole answer with the stored rules before it acts."""
 
 import logging
 import threading
 import time
 from collections import Counter
-from dataclasses import dataclass
 
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import automation_decider as decider
 from crewhub_loops.domain import automations as rules
+from crewhub_loops.domain.beside import Beside, NoAnswerError, Question
 from crewhub_loops.domain.common import Reader
-from crewhub_loops.domain.feature_enablement import Graph, ReaderContext
+from crewhub_loops.domain.feature_enablement import Graph, KnownContext, ReaderContext
 from crewhub_loops.domain.feature_inventory import AUTOMATIONS_ID
 from crewhub_loops.domain.feature_states import FeatureStateStore
+from crewhub_loops.domain.tx import Tx
 from crewhub_loops.hooks import Dispatcher
 from crewhub_loops.hooks.nudge_views import AutomationFacts
 from crewhub_loops.plugins import automation_compare as compared
@@ -29,23 +30,15 @@ _NOTHING = rules.EventView("created", 0, "")
 _NOBODY = rules.ProjectView(None, frozenset(), {}, frozenset())
 
 
-@dataclass(frozen=True)
-class Asked:
-    project_id: str
-    question: compared.Question | None
-
-
 class AutomationHost:
-    def __init__(
-        self, db: Database, dispatcher: Dispatcher, states: FeatureStateStore, *, decides: bool
-    ) -> None:
-        self._db = db
+    def __init__(self, dispatcher: Dispatcher, states: FeatureStateStore, *, decides: bool) -> None:
         self._dispatcher = dispatcher
         self._states = states
         self.decides = decides
         self._lock = threading.Lock()
         self._counts: Counter[str] = Counter()
         self._reported = time.monotonic()
+        self.beside = Beside(AUTOMATIONS_ID)
 
     @property
     def available(self) -> bool:
@@ -56,7 +49,12 @@ class AutomationHost:
         graph = self._dispatcher.enablement_graph
         if not isinstance(graph, Graph):
             return "unavailable"
-        with self._dispatcher.session(ReaderContext(reader, self._states, graph)) as session:
+        return self._put(ReaderContext(reader, self._states, graph), project_id, asked)[0]
+
+    def _put(
+        self, unit: ReaderContext | KnownContext, project_id: str, asked: compared.Question
+    ) -> tuple[str, str]:
+        with self._dispatcher.session(unit) as session:
 
             def ask(facts: AutomationFacts) -> object:
                 found = session.run_targeted(
@@ -64,22 +62,12 @@ class AutomationHost:
                 )
                 return found.value if found.status == "ok" else None
 
-            return compared.answer(asked, ask)
+            return compared.judged(asked, ask)
 
     def accepts(self, rule: rules.RuleView) -> bool:
         """Every rule the validator stored is one the plugin can be asked about."""
         ticket = rules.TicketView("", "", "", "", "", frozenset(), "", "user")
         return compared.question([rule], _NOTHING, ticket, _NOBODY) is not None
-
-    def question(
-        self,
-        project_id: str,
-        enabled: list[rules.RuleView],
-        event: rules.EventView,
-        ticket: rules.TicketView,
-        project: rules.ProjectView,
-    ) -> Asked:
-        return Asked(project_id, compared.question(enabled, event, ticket, project))
 
     def check(
         self,
@@ -96,12 +84,38 @@ class AutomationHost:
         if outcome != "match":
             raise decider.UndecidedError(outcome)
 
-    def compare(self, questions: list[Asked]) -> None:
-        for asked in questions:
-            if asked.question is None:
-                self._count("refused")
-            else:
-                self._count(self._answer(self._db, asked.project_id, asked.question))
+    def compare(
+        self,
+        tx: Tx,
+        project_id: str,
+        enabled: list[rules.RuleView],
+        event: rules.EventView,
+        ticket: rules.TicketView,
+        project: rules.ProjectView,
+    ) -> None:
+        """Core has already decided. Only noted here; asked when the write is over."""
+
+        def make() -> Question:
+            asked = compared.question(enabled, event, ticket, project)
+            graph = self._dispatcher.enablement_graph
+            unit = None
+            if isinstance(graph, Graph):
+                effective = ReaderContext(tx, self._states, graph).enabled(project_id)
+                unit = KnownContext(project_id, effective)
+
+            def ask() -> str:
+                outcome, words = "refused" if asked is None else "unavailable", ""
+                if asked is not None and unit is not None:
+                    outcome, words = self._put(unit, project_id, asked)
+                self._count(outcome)
+                if not words:
+                    raise NoAnswerError(outcome)
+                return words
+
+            core = "not_asked" if asked is None else compared.words(asked.expected)
+            return Question(event.type, core, ask)
+
+        self.beside.note(tx.beside, make)
 
     def _count(self, outcome: str) -> None:
         with self._lock:
@@ -128,5 +142,5 @@ def install(db: Database, dispatcher: object, states: FeatureStateStore, mode: s
     """At every start, so an earlier app of the same database never leaves its own behind."""
     host = None
     if mode != "off" and isinstance(dispatcher, Dispatcher):
-        host = AutomationHost(db, dispatcher, states, decides=mode == "on")
+        host = AutomationHost(dispatcher, states, decides=mode == "on")
     decider.use(db, host)

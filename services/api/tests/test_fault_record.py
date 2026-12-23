@@ -305,6 +305,7 @@ ROADS = {
     ),
     "auth/permission_observer.py": {"Observer._start": OWN},
     "auth/write_boundary_record.py": {"Recorder.start": OWN},
+    "domain/beside.py": {"Beside._started": OWN},
     "domain/claude_install.py": {
         "_Watchdog.__init__": "it only closes a connection",
         "start": AFTER,

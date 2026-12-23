@@ -75,7 +75,7 @@ from crewhub_loops.domain.intake_standstill import Standstill
 from crewhub_loops.fault_record import recording
 from crewhub_loops.links.service import setup as setup_links
 from crewhub_loops.plugins.loader import PluginLifecycle, start_plugin_timers
-from crewhub_loops.plugins.who_decides import log_switches
+from crewhub_loops.plugins.who_decides import last_lines, log_switches
 from crewhub_loops.seed.features import DEFAULT_FILE, seed_features
 from crewhub_loops.serve import close_sharing
 from crewhub_loops.settings import Settings
@@ -486,6 +486,7 @@ def create_app(
                     )
             finally:  # also when a step above fails: its error then ends the server with code 1
                 _finish_database(state.db, clock, safe=safe)
+                last_lines(state.services, state.db)  # CL-862: only the log, waits for nothing
 
     # No docs or schema routes: they sit outside `/api` guards' reach and list every route.
     app = FastAPI(

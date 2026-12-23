@@ -28,7 +28,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.auth import caller
 from crewhub_loops.contracts.common import HistoryField
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import intake_mark, write_journal
+from crewhub_loops.domain import beside, intake_mark, write_journal
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.timeutil import now_iso
 
@@ -107,8 +107,8 @@ class Tx:
         # event it did not reach is offered again by the job next tick
         self.automation_deadline: float | None = None
         self.automation_decider: Any = None  # who plans the rules, None: core
-        # what the automations plugin is asked after the commit, while it is only compared
-        self.automation_questions: list[Any] = []
+        # what the built-in plugins are asked when this write is over, while they only run along
+        self.beside: beside.Notes = []
         # CL-853: what the roles answered (`role_asks`), and how many at each open savepoint
         self.role_answers: list[Any] = []
         self._answered: list[tuple[str, int]] = []
@@ -633,8 +633,9 @@ def write_tx(
     saved without the record of changes gives it (a fixed list: `tests/test_before_save.py`); every
     other write goes on when that record fails, taking access away above all."""
     outcome: dict[str, bool] = {}
-    with db.write(outcome) as conn:
+    with beside.handing_over() as notes, db.write(outcome) as conn:
         tx = Tx(conn)
+        tx.beside = notes
         tx.observer = db.event_observer
         tx.database = db.path
         tx.verified_plugin_storage = verified_storage(db)
@@ -682,14 +683,6 @@ def write_tx(
             after_commit()
         except Exception:
             logger.exception("after_commit hook failed; the change is committed")
-    if tx.automation_questions:
-        from crewhub_loops.domain import automation_decider  # noqa: PLC0415 - only while compared
-
-        try:
-            if (decider := automation_decider.of(db)) is not None:
-                decider.compare(tx.automation_questions)
-        except Exception:
-            logger.exception("the automations plugin was not compared; the change is committed")
     # Wake the streams.
     if bus is not None and tx.max_seq:
         bus.notify(tx.max_seq)

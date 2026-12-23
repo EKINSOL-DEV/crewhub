@@ -194,20 +194,36 @@ def question(
         return None
 
 
-def answer(asked: Question, ask: Callable[[AutomationFacts], object]) -> Comparison:
+def words(rules: tuple[tuple[int, str, tuple[bool, ...]], ...]) -> str:
+    """A plan for the log: `rule:result:actions`, a rule by its number and an action as x or -."""
+    return (
+        " ".join(
+            ":".join([str(i), result, *(["".join("-x"[a] for a in actions)] if actions else [])])
+            for i, result, actions in rules
+        )
+        or "no_rules"
+    )
+
+
+def judged(asked: Question, ask: Callable[[AutomationFacts], object]) -> tuple[Comparison, str]:
+    """The comparison, and the plugin's plan in `words` when there is one."""
     try:
         reply = ask(asked.facts)
     except Exception:  # noqa: BLE001 - a failed comparison cannot fail the caller
-        return "unavailable"
+        return "unavailable", ""
     if reply is None:
-        return "unavailable"
+        return "unavailable", ""
     if type(reply) is not AutomationDecision:
-        return "malformed"
+        return "malformed", ""
     try:
         reply.__post_init__()
     except (AttributeError, TypeError, ValueError):
-        return "malformed"
-    return "match" if reply.rules == asked.expected else "difference"
+        return "malformed", ""
+    return "match" if reply.rules == asked.expected else "difference", words(reply.rules)
+
+
+def answer(asked: Question, ask: Callable[[AutomationFacts], object]) -> Comparison:
+    return judged(asked, ask)[0]
 
 
 def compare(

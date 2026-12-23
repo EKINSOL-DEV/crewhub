@@ -1730,7 +1730,8 @@ def test_with_the_shadow_off_the_bounded_shutdown_order_is_pinned_statement_for_
     assert [ast.unparse(begin), ast.unparse(unsafe)] == [BOUNDED_SHUTDOWN[0], "safe = False"]
     assert isinstance(guarded, ast.Try)  # whatever fails in there, the last write still runs
     assert [ast.unparse(n) for n in guarded.finalbody] == [
-        "_finish_database(state.db, clock, safe=safe)"
+        "_finish_database(state.db, clock, safe=safe)",
+        "last_lines(state.services, state.db)",
     ]
     final = [begin, *guarded.body]
     (switched,) = [

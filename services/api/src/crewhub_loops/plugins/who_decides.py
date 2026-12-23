@@ -4,10 +4,12 @@ start, shows here."""
 
 import logging
 from collections.abc import Mapping
+from contextlib import suppress
 from typing import Literal
 
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import automation_decider, lifecycle, plugin_answers
+from crewhub_loops.domain.beside import Beside
 from crewhub_loops.domain.builtin_plugins import Builtin
 from crewhub_loops.settings import PLUGIN_SWITCHES, Settings
 
@@ -29,6 +31,17 @@ def log_switches(settings: Settings) -> None:
         if getattr(settings, name) != Settings.model_fields[name].default
     ]
     log.info("switches of the built-in plugins: %s", ", ".join(changed) or "all at their default")
+
+
+def last_lines(services: Mapping[str, object], db: Database) -> None:
+    """The last act of a stop: what became of the comparisons. A start without these lines before it
+    ended badly, and its days do not count. Waits for nothing and never raises."""
+    with suppress(Exception):
+        judges = [lifecycle.of(db, feature) for feature in lifecycle.FEATURES]
+        for judge in (automation_decider.of(db), services.get("scheduled_decider"), *judges):
+            queue = getattr(judge, "beside", None)
+            if isinstance(queue, Beside) and (not getattr(judge, "decides", True) or queue.used):
+                queue.close()
 
 
 def _by(decides: bool, there: bool) -> By:

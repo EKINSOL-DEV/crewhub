@@ -1,16 +1,19 @@
 """Who decides what the automations of a project do with one event: core, or the bundled plugin.
 
-With no decider core plans, as always. A decider that compares asks the plugin after the commit and
-changes nothing. A decider that decides asks it inside the transaction, and core applies the answer
-only when it is right for the STORED rules. Without a right answer nothing of the event is applied:
-the ticket change goes on and the event waits (`automation_recovery`)."""
+With no decider core plans, as always. A decider that compares notes the question for when the write
+is over (`beside.py`) and changes nothing. A decider that decides asks inside the transaction, and
+core applies the answer only when it is right for the STORED rules. Without a right answer nothing
+of the event is applied: the ticket change goes on and the event waits (`automation_recovery`)."""
 
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Protocol
 from weakref import WeakKeyDictionary
 
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import automations as rules
 from crewhub_loops.domain.common import Reader
+
+if TYPE_CHECKING:
+    from crewhub_loops.domain.tx import Tx
 
 
 class UndecidedError(Exception):
@@ -36,16 +39,15 @@ class Decider(Protocol):
         project: rules.ProjectView,
     ) -> None: ...
 
-    def question(
+    def compare(
         self,
+        tx: "Tx",
         project_id: str,
         enabled: list[rules.RuleView],
         event: rules.EventView,
         ticket: rules.TicketView,
         project: rules.ProjectView,
-    ) -> object: ...
-
-    def compare(self, questions: list[Any]) -> None: ...
+    ) -> None: ...
 
     def report(self) -> None: ...
 

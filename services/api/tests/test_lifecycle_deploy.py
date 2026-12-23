@@ -20,7 +20,14 @@ from crewhub_loops.domain.labels import AWAITING_DEPLOY_ID
 from crewhub_loops.domain.tickets import create_ticket, get_ticket, update_ticket
 from crewhub_loops.hooks.nudge_views import DeployFacts
 from crewhub_loops.timeutil import now_iso
-from lifecycle_world import asker, check_failure_is_local, decide_with, failed, start_without
+from lifecycle_world import (
+    asker,
+    check_failure_is_local,
+    compared,
+    decide_with,
+    failed,
+    start_without,
+)
 
 
 def test_a_failed_package_stops_new_deploys_of_this_server_only():
@@ -110,10 +117,10 @@ def test_an_answer_the_facts_do_not_support_changes_nothing_and_blocks_nothing(w
 def test_a_comparison_counts_differences_and_core_decides(world):
     right = decide_with(world, "deploy", "compare")
     claim(world)
-    assert (right.asked, right.differed) == (1, 0)
+    assert compared(right) == (1, 0, 0)
     wrong = decide_with(world, "deploy", "compare", ask=lambda *_: 1 / 0)
     assert cancel(world, 2)["state"] == "cancelling"
-    assert (wrong.asked, wrong.differed) == (1, 1)
+    assert compared(wrong) == (1, 1, 0)
 
 
 def test_without_the_package_only_a_new_deploy_waits_and_rights_come_first(world, monkeypatch):

@@ -2,6 +2,7 @@
 
 import itertools
 import json
+import threading
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -22,7 +23,7 @@ from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.hooks.nudge_views import AutomationDecision
 from crewhub_loops.plugins import automation_host
 from crewhub_loops.timeutil import parse_iso, to_iso, utcnow
-from test_automation_candidate import ROOT, stored_event
+from test_automation_candidate import ROOT, stored_event, switch_automations
 from test_automation_candidate import dispatcher as dispatcher
 
 ADMIN = Principal(id="ada", kind="user", display_name="Ada", via="session", role="admin")
@@ -52,6 +53,27 @@ def change(db, ticket=None):
     with write_tx(db) as tx:
         ticket = ticket or tx.query_one("SELECT id FROM tickets")["id"]
         return tx.emit("ticket.created", actor_id="ada", ticket_id=ticket)
+
+
+def test_a_plugin_that_runs_along_is_asked_beside_the_write(project_db, plugin, monkeypatch):
+    """It hangs: the change and its rule are saved, and answer. Switched off meanwhile: no false difference."""
+    stored_event(project_db)
+    plugin.mode("compare")
+    host = automation_decider.of(project_db)
+    put, go, threads = host._put, threading.Event(), []
+
+    def hangs(*asked):
+        threads.append(threading.get_ident())
+        go.wait(5)
+        return put(*asked)
+
+    monkeypatch.setattr(host, "_put", hangs)
+    change(project_db)
+    assert effects(project_db)[1] == 1 and host.beside.asked == 0
+    switch_automations(project_db, False, 1)
+    go.set()
+    assert host.beside.settle(5) and (host.beside.asked, host.beside.differed) == (1, 0)
+    assert threads and threading.get_ident() not in threads
 
 
 def effects(db):
@@ -224,6 +246,7 @@ def test_a_wrong_answer_changes_nothing_while_it_is_only_compared(
     monkeypatch.setattr(session, "run_targeted", lambda *args, **kwargs: wrong)
     change(project_db)
     assert effects(project_db)[1] == 1
+    assert automation_decider.of(project_db).beside.settle(5)
     assert automation_decider.of(project_db)._counts == {"difference": 1}
 
 

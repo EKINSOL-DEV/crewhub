@@ -11,7 +11,7 @@ from crewhub_loops.domain import features, lifecycle, release_actions, releases
 from crewhub_loops.domain.tickets import create_ticket, get_ticket
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.hooks.nudge_views import ReleaseFacts
-from lifecycle_world import asker, check_failure_is_local, decide_with, start_without
+from lifecycle_world import asker, check_failure_is_local, compared, decide_with, start_without
 
 
 @pytest.fixture
@@ -115,10 +115,10 @@ def test_an_answer_the_facts_do_not_support_starts_nothing_new(project_db, draft
 def test_a_comparison_counts_differences_and_core_decides(project_db, draft):
     right = decide_with(project_db, "releases", "compare")
     opened = request(project_db, draft)
-    assert (right.asked, right.differed) == (1, 0)
+    assert compared(right) == (1, 0, 0)
     wrong = decide_with(project_db, "releases", "compare", ask=lambda *_: ("publish", None))
     assert withdraw(project_db, opened)["publish_requested_at"] is None
-    assert (wrong.asked, wrong.differed) == (1, 1)
+    assert compared(wrong) == (1, 1, 0)
 
 
 def test_without_the_package_what_was_asked_finishes_and_nothing_new_starts(project_db, draft):

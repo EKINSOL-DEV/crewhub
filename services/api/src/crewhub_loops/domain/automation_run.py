@@ -356,7 +356,7 @@ def _run_event(tx: Tx, candidate: dict[str, Any]) -> None:
             if decider.decides:
                 decider.check(tx, *question)
             else:
-                tx.automation_questions.append(decider.question(*question))
+                decider.compare(tx, *question)
         planned = rules.plan(live, event, ticket, facts)
         for item in planned:
             if item.result != "would_act" or item.rule.id in finished:

@@ -71,12 +71,20 @@ def asker(feature: str) -> Callable[[object], object]:
 def decide_with(db: Database, feature: str, mode: str = "plugin", ask: Any = None) -> Any:
     """This server lets the package judge (or `ask`, a made-up answer). Returns the judge."""
     if ask is not None:
-        judge = lifecycle.Decider(feature, ask, decides=mode == "plugin")  # type: ignore[arg-type]
+        judge = lifecycle.Decider(  # type: ignore[arg-type]
+            feature, ask, decides=mode == "plugin", later=lambda *question: lambda: ask(*question)
+        )
         lifecycle.use(db, {feature: judge})  # type: ignore[dict-item]
         return judge
     modes = {feature: mode}
     lifecycle_setup.install(db, dispatcher_of(feature), FeatureStateStore(), modes, ())  # type: ignore[arg-type]
     return lifecycle._deciders[db][feature]  # type: ignore[index]
+
+
+def compared(judge: Any) -> tuple[int, int, int]:
+    """Asked, different and fallen away, once every question that waits beside the writes is asked."""
+    assert judge.beside.settle(5)
+    return judge.beside.asked, judge.beside.differed, judge.beside.lost
 
 
 def failed(feature: str) -> dict[str, object]:

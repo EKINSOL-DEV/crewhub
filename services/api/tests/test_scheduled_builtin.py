@@ -18,6 +18,7 @@ from crewhub_loops.plugins import bundled, hook_load, loader
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import parse_iso, to_iso
 from crewhub_loops.watchdog import scheduled_setup
+from lifecycle_world import compared
 from test_hooks_loading import bare
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -114,23 +115,23 @@ def test_the_plugin_finds_the_same_rules_broken_in_a_task_and_a_proposal(world):
     ]  # fmt: skip
     kinds += [tasks.ProposalFacts(*n) for n in itertools.product((4, 5), (9, 10), (19, 20))]
     ask = judge._check
-    assert ask(world.db, kinds[0]) == tasks.task_rules(kinds[0])
+    assert ask(kinds[0])() == tasks.task_rules(kinds[0])
     rules = package_module()
     for facts in kinds:  # the rules themselves: through the dispatcher only once of each kind
         if isinstance(facts, tasks.TaskFacts):
             assert tuple(rules.broken_rules(facts)) == tasks.task_rules(facts), facts
         else:
             assert tuple(rules.full(facts)) == tasks.proposal_rules(facts), facts
-    assert ask(world.db, tasks.ProposalFacts(5, 0, 20)) == ("open", "project")
+    assert ask(tasks.ProposalFacts(5, 0, 20))() == ("open", "project")
 
 
 def test_a_task_can_be_switched_off_while_the_plugin_differs_or_fails(world, caplog):
-    def fails(reader, facts):
+    def fails():
         raise RuntimeError("no answer")
 
     row = tasks.list_tasks(world.db, tasks.get_project(world.db, "alpha"))[0]
-    for check in (fails, lambda reader, facts: ("name_invalid",)):
-        judge = tasks.Decider(None, decides=True, check=check)
+    for answer in (fails, lambda: ("name_invalid",)):
+        judge = tasks.Decider(None, decides=True, check=lambda facts, ask=answer: ask)
         row = tasks.update_task(
             world.db,
             None,
@@ -142,8 +143,8 @@ def test_a_task_can_be_switched_off_while_the_plugin_differs_or_fails(world, cap
             skills_dir=Path(),
             decider=judge,
         )
-        assert row["state"] == "off" and (judge.asked, judge.differed) == (1, 1)
-    assert "differs from core on the rules" in caplog.text
+        assert row["state"] == "off" and compared(judge) == (1, 1, 0)
+    assert "the plugin differs from core" in caplog.text
 
 
 def test_a_due_slot_runs_once_through_the_plugin(world):
@@ -252,10 +253,11 @@ def test_who_decides_by_default_in_a_comparison_and_in_a_folder_without_the_pack
     assert scheduled_setup.make_decider(world.state, Settings()) is None  # nothing is switched on
     both = decider(world, "compare")
     assert tasks.tick(world.db, None, now=world.due, decider=both) == 1
-    assert (both.asked, both.differed) == (1, 0)
-    wrong = tasks.Decider(lambda *_: "daily_cap", decides=False)
+    assert compared(both) == (1, 0, 0)
+    core = lambda *_: pytest.fail("asked inside the write")  # noqa: E731
+    wrong = tasks.Decider(core, decides=False, later=lambda *_: lambda: "daily_cap")
     assert tasks.tick(world.db, None, now=world.due + timedelta(hours=2), decider=wrong) == 1
-    assert (wrong.asked, wrong.differed) == (1, 1)
+    assert compared(wrong) == (1, 1, 0)
     world.state.services["hooks"] = None
     assert decider(world, plugins_dir=tmp_path) is None  # somebody's own folder: core goes on
     world.state.services["plugins"].builtins = [

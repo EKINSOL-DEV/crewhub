@@ -43,6 +43,7 @@ from crewhub_loops.domain.automations import Problem, display_name
 from crewhub_loops.domain.automations import _agent_problem as lead_problem
 from crewhub_loops.domain.automations import _is_plain as is_plain_line
 from crewhub_loops.domain.automations import _may_propose as may_propose
+from crewhub_loops.domain.beside import Beside, NoAnswerError, Question, known
 from crewhub_loops.domain.common import Reader, clip, get_principal
 from crewhub_loops.domain.deliveries import (
     PROJECT_ARCHIVED,
@@ -304,10 +305,8 @@ class ProposalFacts:
     open_in_project_max: int = PROPOSALS_OPEN_PER_PROJECT
 
 
-def task_rules(f: TaskFacts) -> tuple[str, ...]:
-    """Every rule of lengths and numbers that a task breaks, by its code. The built-in plugin holds
-    the same rules (`plugins/scheduled-tasks`), and is asked at every save (`Decider.ask_rules`)."""
-    broken = {
+def _task_codes(f: TaskFacts) -> dict[str, bool]:
+    return {
         "name_invalid": not (1 <= f.name_length <= f.name_max and f.name_plain),
         "instruction_missing": f.instruction_length == 0,
         "instruction_too_long": f.instruction_length > f.instruction_max,
@@ -318,16 +317,24 @@ def task_rules(f: TaskFacts) -> tuple[str, ...]:
         "task_hourly_cap": f.runs_per_hour > f.hour_max,
         "project_daily_cap": f.runs_per_hour > 0 and f.runs_per_day > f.day_max,
     }
-    return tuple(code for code, is_broken in broken.items() if is_broken)
 
 
-def proposal_rules(f: ProposalFacts) -> tuple[str, ...]:
-    broken = {
+def task_rules(f: TaskFacts) -> tuple[str, ...]:
+    """Every rule of lengths and numbers that a task breaks, by its code. The built-in plugin holds
+    the same rules (`plugins/scheduled-tasks`), and is asked at every save (`Decider.ask_rules`)."""
+    return tuple(code for code, is_broken in _task_codes(f).items() if is_broken)
+
+
+def _proposal_codes(f: ProposalFacts) -> dict[str, bool]:
+    return {
         "open": f.open_of_lead >= f.open_of_lead_max,
         "day": f.today_of_lead >= f.today_of_lead_max,
         "project": f.open_in_project >= f.open_in_project_max,
     }
-    return tuple(code for code, is_broken in broken.items() if is_broken)
+
+
+def proposal_rules(f: ProposalFacts) -> tuple[str, ...]:
+    return tuple(code for code, is_broken in _proposal_codes(f).items() if is_broken)
 
 
 def _rule_problem(code: str, f: TaskFacts) -> Problem:
@@ -382,7 +389,7 @@ def _load(
 
 
 def validate(
-    reader: Reader,
+    tx: Tx,
     project: sqlite3.Row,
     raw: Any,
     skills_dir: Path,
@@ -407,7 +414,7 @@ def validate(
         of_state = [Problem("state", "state_invalid", f"state is one of {', '.join(STATES)}")]
         state = "draft"
     of_agent: list[Problem] = []
-    agent = _check_agent(reader, project_id, raw.get("agent"), of_agent)
+    agent = _check_agent(tx, project_id, raw.get("agent"), of_agent)
     instruction = raw.get("instruction")
     if not isinstance(instruction, str) or not instruction.strip():
         instruction = ""
@@ -429,7 +436,7 @@ def validate(
                 "mcpNames", "mcp_later", "MCP server names are not supported yet (a later slice)"
             )
         ]
-    others, per_hour, per_day = _load(reader, project_id, spec, state, editing)
+    others, per_hour, per_day = _load(tx, project_id, spec, state, editing)
     facts = TaskFacts(
         name_length=len(name.strip()),
         name_plain=name.isprintable(),
@@ -443,7 +450,7 @@ def validate(
     )
     broken = task_rules(facts)
     if decider is not None:
-        decider.ask_rules(reader, facts, broken)
+        decider.ask_rules(tx, facts, broken)
     rules = {code: _rule_problem(code, facts) for code in broken}
 
     def of(*codes: str) -> list[Problem]:
@@ -1310,26 +1317,30 @@ class SlotFacts:
     grace_s: int = GRACE_S
 
 
-class SlotRefusedError(Exception):
+class SlotRefusedError(NoAnswerError):
     """The plugin gave no answer, or one that the facts do not support."""
 
 
 class Decider:
     """The built-in plugin as judge (CL-861, `watchdog/scheduled_setup.py`). `ask` None: it is not
-    available, and no new run starts. `decides` False: core decides and a difference is logged."""
+    available, and no new run starts. `decides` False: core decides, the plugin is asked when
+    the write is over (`beside.py`) and a difference is logged. `check` and `later` make a question
+    now that is asked then: it holds its own facts and no reader."""
 
     def __init__(
         self,
         ask: Callable[[Reader, str, SlotFacts], str | None] | None,
         *,
         decides: bool,
-        check: Callable[[Reader, TaskFacts | ProposalFacts], tuple[str, ...]] | None = None,
+        check: Callable[[TaskFacts | ProposalFacts], Callable[[], tuple[str, ...]]] | None = None,
+        later: Callable[[Reader, str, SlotFacts], Callable[[], str | None]] | None = None,
     ) -> None:
         self._ask = ask
         self._check = check
+        self._later = later
         self.decides = decides
-        self.asked = self.differed = 0
         self._unanswered: set[str] = set()  # the tasks whose last answer could not be used
+        self.beside = Beside("scheduled tasks")
 
     @property
     def unavailable(self) -> bool:
@@ -1340,55 +1351,58 @@ class Decider:
         for them the last time. The next good answer ends that."""
         return [t for t in tasks_on if self.decides and t in self._unanswered]
 
-    def judge(self, tx: Tx, task: sqlite3.Row, facts: SlotFacts) -> str | None:
+    def judge(self, reader: Reader, task: sqlite3.Row, facts: SlotFacts) -> str | None:
         """The plugin's answer, checked: it may name any reason that is true, and may say "run" only
         when there is none. So it can never start what a limit forbids."""
         if self._ask is None:
             raise SlotRefusedError("unavailable")
         self._unanswered.add(str(task["id"]))
-        skip = self._ask(tx, str(task["project_id"]), facts)
-        reasons = slot_reasons(facts)
-        if skip not in reasons if skip is not None else reasons:
-            raise SlotRefusedError("not_supported")
+        skip = self._checked(self._ask(reader, str(task["project_id"]), facts), facts)
         self._unanswered.discard(str(task["id"]))
         return skip
 
-    def ask_rules(
-        self, reader: Reader, facts: TaskFacts | ProposalFacts, own: tuple[str, ...]
-    ) -> None:
-        """Whether the plugin finds the same rules broken for a task that is saved or proposed.
-        Core's own answer always counts: a save starts no run, so a plugin that fails or differs is
-        logged and never stands between a person and a task (to switch it off, for one)."""
-        if self._check is None:
-            return
-        self.asked += 1
-        try:
-            same = set(self._check(reader, facts)) == set(own)
-        except Exception:  # noqa: BLE001 - no answer is a difference, never an agreement
-            same = False
-        if not same:
-            self.differed += 1
-            log.warning(
-                "scheduled tasks: the plugin differs from core on the rules of a task (%d of %d)",
-                self.differed,
-                self.asked,
-            )
+    @staticmethod
+    def _checked(skip: str | None, facts: SlotFacts) -> str | None:
+        reasons = slot_reasons(facts)
+        if skip not in reasons if skip is not None else reasons:
+            raise SlotRefusedError("not_supported")
+        return skip
 
-    def compare(self, tx: Tx, task: sqlite3.Row, facts: SlotFacts, own: str | None) -> None:
-        """Never raises: core has already decided."""
-        self.asked += 1
-        try:
-            same = self.judge(tx, task, facts) == own
-        except Exception:  # noqa: BLE001 - no answer is a difference, never an agreement
-            same = False
-        if not same:
-            self.differed += 1
-            log.warning(
-                "scheduled tasks: the plugin differs from core (%d of %d), task %s",
-                self.differed,
-                self.asked,
-                task["id"],
-            )
+    def ask_rules(self, tx: Tx, facts: TaskFacts | ProposalFacts, own: tuple[str, ...]) -> None:
+        """Whether the plugin finds the same rules broken for a task that is saved or proposed.
+        Core's own answer always counts, also when the plugin decides the slots: a save starts no
+        run. So it is only noted here and never stands between a person and a task."""
+        check = self._check
+        if check is None:
+            return
+
+        def make() -> Question:
+            ask = check(facts)
+            kind = "task" if isinstance(facts, TaskFacts) else "proposal"
+            codes = _task_codes(facts) if isinstance(facts, TaskFacts) else _proposal_codes(facts)
+
+            def words(broken: Iterable[str]) -> str:
+                return " ".join(sorted({known(code, codes) for code in broken})) or "good"
+
+            return Question(kind, words(own), lambda: words(ask()))
+
+        self.beside.note(tx.beside, make)
+
+    def compare(self, tx: Tx, project_id: str, facts: SlotFacts, own: str | None) -> None:
+        """Core has already decided. Only noted here; asked when the write is over."""
+
+        def make() -> Question:
+            if self._later is None:
+                raise SlotRefusedError("unavailable")
+            ask = self._later(tx, project_id, facts)
+
+            def word() -> str:
+                skip = ask()
+                return "run" if skip is None else known(skip, {*SLOT_WORDS, str(facts.problem)})
+
+            return Question("slot", own or "run", word)
+
+        self.beside.note(tx.beside, make)
 
 
 def tick(db: Database, bus: Bus | None, *, now: datetime, decider: Decider | None = None) -> int:
@@ -1537,6 +1551,10 @@ def delivery_target_state(reader: Reader, row: sqlite3.Row, now: datetime) -> st
     return agent_state(reader, str(row["recipient_id"]), now)
 
 
+# beside `facts.problem`, which is a word of core as well
+SLOT_WORDS = ("previous_run_open", "hourly_cap", "daily_cap", "agent_not_running", "agent_busy")
+
+
 def slot_reasons(facts: SlotFacts) -> tuple[str, ...]:
     """Every reason that holds against a run, the first rule first: the order is the order of what
     is cheapest and most absolute. Core's own answer is the first; the plugin's must be one."""
@@ -1610,7 +1628,7 @@ def _skip_reason(
         return decider.judge(tx, task, facts), agent or None
     own = next(iter(slot_reasons(facts)), None)
     if decider is not None:
-        decider.compare(tx, task, facts, own)
+        decider.compare(tx, str(task["project_id"]), facts, own)
     return own, agent or None
 
 

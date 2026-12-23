@@ -2,7 +2,8 @@
 
 `CHL_LIFECYCLE_DECIDER`, read ONCE at the start, is for all three together:
 - `core` (the default): the rules in the feature's own module. `CHL_<FEATURE>_DECIDER=compare` then
-  asks that one package the same question and logs a difference;
+  asks that one package the same question when the write is over (`beside.py`), and a difference is
+  logged;
 - `plugin`: the packages decide, all three or none (`plugins/lifecycle_setup.py`). Core still owns
   the clock, the rights, the revisions, the limits and every write, and it refuses an answer that
   the facts do not support.
@@ -15,12 +16,16 @@ rules. With `core` and `compare` nothing is refused."""
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Literal, get_args
+from typing import TYPE_CHECKING, Literal, get_args
 from weakref import WeakKeyDictionary
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
+from crewhub_loops.domain.beside import Beside, NoAnswerError, Question
 from crewhub_loops.domain.common import Reader
+
+if TYPE_CHECKING:
+    from crewhub_loops.domain.tx import Tx
 
 log = logging.getLogger(__name__)
 
@@ -42,26 +47,27 @@ class Choices:
     refusals: tuple[str, ...] = ()
 
 
-class AnswerError(Exception):
+class AnswerError(NoAnswerError):
     """No answer, or one the facts do not support. It carries a fixed word, no text of a package."""
-
-    def __init__(self, reason: str) -> None:
-        super().__init__(reason)
-        self.reason = reason
 
 
 # (reader, project id, facts) -> (action, refusal), exactly one of them
 Ask = Callable[[Reader, str, Mapping[str, object]], tuple[str | None, str | None]]
+# The same question, made now and asked later: it holds its own facts and no reader
+Later = Callable[[Reader, str, Mapping[str, object]], Callable[[], tuple[str | None, str | None]]]
 
 
 class Decider:
     """One built-in package as the judge. `ask` None: it is not there."""
 
-    def __init__(self, feature: Feature, ask: Ask | None, *, decides: bool) -> None:
+    def __init__(
+        self, feature: Feature, ask: Ask | None, *, decides: bool, later: Later | None = None
+    ) -> None:
         self.feature = feature
         self._ask = ask
+        self._later = later
         self.decides = decides
-        self.asked = self.differed = 0
+        self.beside = Beside(feature)
 
     @property
     def missing(self) -> bool:
@@ -74,7 +80,11 @@ class Decider:
         true, and may go on only when there is none."""
         if self._ask is None:
             raise AnswerError("unavailable")
-        action, refusal = self._ask(reader, project_id, facts)
+        return self._checked(self._ask(reader, project_id, facts), own)
+
+    @staticmethod
+    def _checked(answer: tuple[str | None, str | None], own: Choices) -> str | None:
+        action, refusal = answer
         if refusal is None:
             supported = action == own.action and not own.refusals
         else:
@@ -83,23 +93,21 @@ class Decider:
             raise AnswerError("not_supported")
         return refusal
 
-    def compare(
-        self, reader: Reader, project_id: str, facts: Mapping[str, object], own: Choices
-    ) -> None:
-        """Never raises: core has already decided."""
-        self.asked += 1
-        try:
-            same = self.judge(reader, project_id, facts, own) == next(iter(own.refusals), None)
-        except Exception:  # noqa: BLE001 - no answer is a difference, never an agreement
-            same = False
-        if not same:
-            self.differed += 1
-            log.warning(
-                "%s: the package differs from core (%d of %d)",
-                self.feature,
-                self.differed,
-                self.asked,
-            )
+    def compare(self, tx: "Tx", project_id: str, facts: Mapping[str, object], own: Choices) -> None:
+        """Core has already decided. Only noted here; asked when the write is over."""
+
+        def make() -> Question:
+            if self._later is None:
+                raise AnswerError("unavailable")
+            ask = self._later(tx, project_id, facts)
+
+            def word() -> str:
+                action, refusal = ask()
+                return str(refusal or action)
+
+            return Question(str(facts["operation"]), next(iter(own.refusals), own.action), word)
+
+        self.beside.note(tx.beside, make)
 
 
 _deciders: WeakKeyDictionary[Database, dict[Feature, Decider]] = WeakKeyDictionary()
@@ -124,7 +132,7 @@ def require_started(db: Database, feature: Feature) -> None:
 
 def decide(
     db: Database,
-    reader: Reader,
+    tx: "Tx",
     feature: Feature,
     project_id: str,
     facts: Mapping[str, object],
@@ -140,10 +148,10 @@ def decide(
     if decider is None:
         return first
     if not decider.decides:
-        decider.compare(reader, project_id, facts, own)
+        decider.compare(tx, project_id, facts, own)
         return first
     try:
-        return decider.judge(reader, project_id, facts, own)
+        return decider.judge(tx, project_id, facts, own)
     except AnswerError as exc:
         log.error("%s: no usable answer of the package (%s)", feature, exc.reason)
     except Exception as exc:  # noqa: BLE001 - whatever is wrong, a way back stays open
