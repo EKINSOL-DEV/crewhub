@@ -20,6 +20,10 @@ hunk of `git diff --no-renames --unified=0 <base> HEAD -- <the fixed files>` (ba
 origin/develop and HEAD; in the merge tool's local merge commit, which the tool vouches for with the file `<worded file>.base`, HEAD^1, develop's side); blank lines and
 removed lines need nothing. FILES includes the list of non-additive migration exceptions.
 
+WITHOUT that file an added line cannot be judged here: the check names the lines and ends with exit 3 (not judged, never 0), and
+check.sh says that the step did not run and that the whole check is not green. The check before a merge always sets the file, and then
+a line without a word is refused with exit 1.
+
 Fail closed: when the merge base cannot be read (no origin/develop, a shallow clone without it) the
 check fails and says what to fetch; it never guesses a base and never fetches by itself. The ONE
 exception: GITHUB_ACTIONS=true with an unreadable base prints a NOTE and passes (CI has no base in a
@@ -48,6 +52,7 @@ FILES = (
     "scripts/migrations-not-additive.txt",  # the merge tool reads FILES as string literals: the same text as MIGRATION_EXCEPTIONS
 )
 WORD_ENV = "CHL_BASELINE_ADDITIONS_WORDED_FILE"
+NOT_JUDGED = 3  # neither good nor refused
 BLANK = " \t\r\v\f"  # POSIX [[:space:]]: the merge tool's shell reads the same set as blank
 BASE_REF = "refs/remotes/origin/develop"  # never the short name: a local branch can shadow it
 
@@ -222,13 +227,19 @@ def main() -> int:
     if not bad:
         print(f"baselines: no added line against {base[:12]} ({len(FILES)} files)")
         return 0
-    print(
-        f"FAIL: {len(bad)} baseline line(s) added against {base[:12]}: the baselines only shrink. "
-        "A line may be added only with the coordinator's word naming it literally."
-    )
+    if worded is None:
+        print(
+            f"NOT JUDGED: {len(bad)} baseline line(s) added against {base[:12]}, and {WORD_ENV} is not "
+            "set: only the coordinator's word, naming each line literally, allows them."
+        )
+    else:
+        print(
+            f"FAIL: {len(bad)} baseline line(s) added against {base[:12]}: the baselines only shrink. "
+            "A line may be added only with the coordinator's word naming it literally."
+        )
     for line in bad[:20]:
         print(f"  + {line[:160]}")
-    return 1
+    return NOT_JUDGED if worded is None else 1
 
 
 if __name__ == "__main__":

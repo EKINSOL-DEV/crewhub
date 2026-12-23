@@ -621,7 +621,7 @@ def test_the_git_calls_are_independent_of_the_callers_directory_and_of_git_confi
     fake = FakeGit()
     monkeypatch.setattr(growth, "_git", fake)
     monkeypatch.delenv(growth.WORD_ENV, raising=False)
-    assert growth.main() == 1
+    assert growth.main() == growth.NOT_JUDGED == 3
     (diff,) = [call for call in fake.calls if call[0] == "diff"]
     for flag in ("--no-color", "--text", "--no-ext-diff", "--no-textconv", "--no-renames"):
         assert flag in diff, flag  # without these a git setting can hide every added line
@@ -716,7 +716,29 @@ def test_an_unavailable_base_fails_locally_and_is_only_a_note_in_ci_and_every_di
     monkeypatch.setattr(growth, "_git", FakeGit(diff=None))
     assert growth.main() == 1  # CI, base readable, the diff itself failed: a failure
     monkeypatch.setattr(growth, "_git", FakeGit())
-    assert growth.main() == 1  # CI with a readable base: checked, and the added lines fail
+    assert (
+        growth.main() == 3
+    )  # CI with a readable base: checked; no word can be there, so never good
+
+
+def test_added_lines_without_the_word_file_are_not_judged_and_with_it_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    growth = _growth()
+    monkeypatch.setattr(growth, "_git", FakeGit())
+    monkeypatch.delenv(growth.WORD_ENV, raising=False)
+    assert growth.main() == 3
+    said = capsys.readouterr().out
+    assert "NOT JUDGED: 2" in said and "+ new group two | why" in said  # never silent
+    word = tmp_path / "word.txt"
+    word.write_text("new group one | why\n")
+    monkeypatch.setenv(growth.WORD_ENV, str(word))
+    assert growth.main() == 1  # the word names one of the two
+    word.write_text("new group one | why\nnew group two | why\n")
+    assert growth.main() == 0
+    monkeypatch.delenv(growth.WORD_ENV)
+    monkeypatch.setattr(growth, "_git", FakeGit(diff=""))
+    assert growth.main() == 0  # an ordinary branch needs no setting
 
 
 def test_git_runs_without_the_callers_git_variables_and_keeps_its_config_files(

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The check: lint, typecheck, the web build and the repo-wide guards. Exit 1 if any step failed.
+# The check: lint, typecheck, the web build and the repo-wide guards. Exit 1 if any step failed; exit 3 and CHECK NOT COMPLETE if none failed but a step could not run: that is not green.
 #
 # "A fresh start" (the owner, 6/10): every test was removed from the repo and tests come back from zero under new rules.
 # The test steps are the API's in-memory pytest set (services/api/tests, 4 xdist workers from 6 cores up, else 3, whole files per worker: CL-635, CL-680) and the web's vitest (CL-328); there is no
@@ -48,6 +48,20 @@ mark() { { printf '%s\n' "$1" >>"$failed_file"; } 2>/dev/null || mark_lost=1; }
 # the call is { ( fn <folder> ) >/dev/null || rc=$?; } 2>/dev/null, so a failing command or a killed subshell says nothing (no path, no "line N: PID Killed") and `set -e` cannot end the check. Only the fixed sentences of say_fail come out.
 say_fail() { echo "guard self-test failed: $1"; mark "$2"; }
 run() { local name=$1; shift; step "$name"; "$@" || mark "$name"; }
+# A step that compares with something only a setting can name. Exit 3 of its script = without the setting there is nothing to compare with: not good and not failed, so it is kept by name and
+# the check ends as CHECK NOT COMPLETE. Every other exit is as for `run`. The names are kept in this shell, not in a file: nothing a step does can lose them.
+not_run=
+run_compared() {
+  local name=$1 rc=0; shift; step "$name"; "$@" || rc=$?
+  case $rc in 0) ;; 3) not_run+="  - $name"$'\n' ;; *) mark "$name" ;; esac
+}
+# Said at the start, before the long steps: which setting is missing here, and what that means. The scripts themselves decide; their lines come at their own step.
+missing_setting() {
+  local setting=$1 meaning=$2 rc=0; shift 2; "$@" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 3 ] || printf '\033[33mMISSING SETTING\033[0m: %s is not set. %s That step will stand as NOT RUN, and this check cannot end green.\n' "$setting" "$meaning"
+}
+missing_setting PLUGIN_API_BASE "The plugin API cannot be compared with its last release: develop does not give that release here (name the commit that holds it)." python3 -I scripts/check_plugin_api_compat.py
+missing_setting CHL_BASELINE_ADDITIONS_WORDED_FILE "This branch adds lines to the lists that may only shrink, and only the word of the coordinator allows them." python3 scripts/check_baseline_growth.py
 
 # -- web --------------------------------------------------------------------------------------
 # npm ci only when the installed tree is not the lockfile's (it takes the longest of the web steps)
@@ -128,7 +142,7 @@ run "built-in plugins: plugins/bundled.json holds the hash of every package as i
 docs_step_rc=0
 grep -qF 'scripts/gen_plugin_docs.py --check' "$failed_file" 2>/dev/null || docs_step_rc=$?  # 1 = not failed; 0 = failed, 2 = unreadable
 if [ "$mark_lost" -eq 0 ] && [ "$docs_step_rc" -eq 1 ]; then
-  run "plugin API: 2.x promise against the released baseline (scripts/check_plugin_api_compat.py)" python3 -I scripts/check_plugin_api_compat.py
+  run_compared "plugin API: 2.x promise against the released baseline (scripts/check_plugin_api_compat.py)" python3 -I scripts/check_plugin_api_compat.py
 else
   step "plugin API: 2.x promise against the released baseline (scripts/check_plugin_api_compat.py)"
   echo "not run: the plugin docs step above did not pass, so the folder's text is not cleared to be compared or printed"
@@ -437,7 +451,7 @@ run "write road: GOVERNED_TABLES, WRITE_INVENTORY and their bites (scripts/check
 run "role readers: only the listed places read the project roles (scripts/check_role_readers.py)" python3 scripts/check_role_readers.py
 run "standing writers: every place that changes a lead, a member or an account's standing is listed (scripts/check_standing_writers.py)" python3 scripts/check_standing_writers.py
 run "write sites: every governed write site is reached by the API test run (scripts/check_write_sites.py, CL-853 B2b)" bash -c "cd $API && $UV run python ../../scripts/check_write_sites.py \"\$TMPDIR/write-sites-seen.json\""
-run "write baselines only shrink: no added line against the merge base of origin/develop (scripts/check_baseline_growth.py, CL-853 B1)" python3 scripts/check_baseline_growth.py
+run_compared "write baselines only shrink: no added line against the merge base of origin/develop (scripts/check_baseline_growth.py, CL-853 B1)" python3 scripts/check_baseline_growth.py
 run "migration review: inventory and classifier cases" python3 -m unittest discover -s scripts -p test_check_migrations.py
 run "migration review: new core and plugin SQL against origin/develop (CL-893)" python3 scripts/check_migrations.py
 
@@ -526,6 +540,7 @@ box_test=tests/test_client_intake_box.py
 if [ ! -f "$API/$box_test" ] || grep -q "^SKIPPED.* $box_test" "$api_out" 2>/dev/null; then
   printf '\033[33mWARNING\033[0m: the test of the closed box (%s) did NOT run here: it needs Linux with bubblewrap and a systemd of this user. So this check does not show that the box is closed. This does not fail the check.\n' "$box_test"
 fi
+[ -z "$not_run" ] || printf '\nNOT RUN (a setting is missing, see the start of this check):\n%s' "$not_run"
 if [ -s "$failed_file" ] || [ "$mark_lost" -ne 0 ]; then
   printf '\nfailed steps:\n'
   { sed 's/^/  - /' "$failed_file"; } 2>/dev/null || echo "  - the list of failed steps could not be read"
@@ -533,6 +548,10 @@ if [ -s "$failed_file" ] || [ "$mark_lost" -ne 0 ]; then
   { rm -f "$failed_file"; } 2>/dev/null || true
   printf '\n\033[31mCHECK FAILED\033[0m\n'
   exit 1
+fi
+if [ -n "$not_run" ]; then
+  printf '\n\033[33mCHECK NOT COMPLETE\033[0m (no step failed, but not every step ran: this is not a green check)\n'
+  exit 3
 fi
 { rm -rf -- "$GATE_TMP"; } 2>/dev/null || true  # green: nothing to debug; a failed run keeps .tmp/ until the next one
 printf '\n\033[32mCHECK OK\033[0m (lint, typecheck, build, guards and the in-memory API tests)\n'

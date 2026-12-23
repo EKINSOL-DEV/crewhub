@@ -14,6 +14,10 @@ never reads as a first release. THE TRUSTED PREVIOUS RELEASE is the BASE's relea
 base with origin/develop); a base that cannot be read refuses. One exception: in CI (GITHUB_ACTIONS=true), whose checkout holds only
 the head, an unreadable base is said loudly and the head's own released/ is used; the local merge check before every merge reads
 the base and fails closed.
+NOT COMPARED (exit 3, never 0): without PLUGIN_API_BASE this check cannot know the trusted release when the base cannot be read, or when
+an earlier commit of this branch promoted a release that develop does not hold yet. The current files are still held against that
+earlier release, and a break is refused. Any other released/ that is not the base's stays refused, and so does everything once
+PLUGIN_API_BASE is set: the check before a merge always sets it.
 Once the base holds a release, the head may not go back to the marker, and the head's released/ may only be that release unchanged
 or exactly the head's current files (a promotion in this branch); the current files are compared with the BASE's release.
 A release replaces the baseline with `gen_plugin_docs.py --promote`, which checks the exact candidate bytes
@@ -492,6 +496,9 @@ def load_baseline(folder: Path) -> dict[str, Any] | None:
     return _released(sorted(p.name for p in folder.iterdir()), lambda n: read_json(folder / n, f"released/{n}"), "released/")
 
 
+NOT_COMPARED = 3  # neither good nor refused: check.sh says the step did not run, and the whole check is not green
+
+
 class BaseUnreadable(Refused):  # noqa: N818
     """The base commit or its released/ cannot be read from git."""
 
@@ -517,6 +524,20 @@ def base_entries(ref: str | None = None) -> dict[str, bytes] | None:
     return entries or None
 
 
+def promoted_before(head: Mapping[str, Any]) -> str | None:
+    """The commit of this branch (after the merge base with origin/develop) that made released/ as the head has it, when it was a real
+    promotion there: exactly the current files of that commit. None: this branch never promoted what the head holds."""
+    here = "docs/plugin-api"
+    log = _git("log", "--first-parent", "-1", "--format=%H", "origin/develop..HEAD", "--", f"{here}/released").decode().strip()
+    if not log:
+        return None
+    for name in FILES:
+        current = _git("cat-file", "blob", f"{log}:{here}/{name}")
+        if _git("cat-file", "blob", f"{log}:{here}/released/{name}") != current or strict_loads(current, "a promoted file") != head[name]:
+            return None
+    return log
+
+
 def _git(*args: str) -> bytes:
     try:
         done = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, check=False, timeout=30)  # noqa: S603, S607 (fixed git reads)
@@ -534,6 +555,7 @@ def check(
     ci: bool | None = None,
     *,
     release: bool = False,
+    promoted: Callable[[Mapping[str, Any]], str | None] = promoted_before,
 ) -> tuple[int, list[str]]:
     """(exit code, lines). Every line is a fixed sentence, a hash, a count or a validated version.
 
@@ -545,13 +567,16 @@ def check(
     if found:
         return 1, [f"plugin API compatibility: refused: {len(found)} symlinks in docs/plugin-api/ (none is followed)"]
     ci = os.environ.get("GITHUB_ACTIONS") == "true" if ci is None else ci
+    named = "PLUGIN_API_BASE" in os.environ
     said: list[str] = []
     try:
         try:
             entries = base()
         except BaseUnreadable:
-            if not ci:
+            if not ci and named:
                 raise
+            if not ci:
+                return NOT_COMPARED, ["plugin API compatibility: not compared: the base cannot be read (fetch origin/develop, or set PLUGIN_API_BASE)"]
             said = ["plugin API compatibility: NOTE: the base is not readable in CI (a one-commit checkout); compared with the head's"
                     " own released/ only. The local merge check before the merge compares with the base and fails closed."]
             entries = None
@@ -566,6 +591,13 @@ def check(
         if trusted is not None and head is None:
             return 1, [*said, "plugin API compatibility: refused: released/ went back to the bootstrap marker after a release", END]
         if head is not None and head != trusted and head != now:
+            made = None if named or ci or release else _made_before(promoted, head)
+            if made is not None:
+                breaks, _note = compare(head, now)
+                if breaks:
+                    return 1, [*said, *breaks, END]
+                return NOT_COMPARED, [*said, f"plugin API compatibility: not compared: commit {made[:12]} of this branch promoted a release that"
+                                      f" develop does not hold yet; set PLUGIN_API_BASE={made[:12]} when that is the release to compare with"]
             refusal = "plugin API compatibility: refused: released/ is neither the base's release nor the current files promoted"
             return 1, [*said, refusal, END]
         if release:
@@ -815,7 +847,51 @@ def self_test() -> list[str]:
         failures.append("self-test: a duplicate nested key was read")
     except Refused:
         pass
-    return failures + _self_test_files() + _self_test_env()
+    setting = os.environ.pop("PLUGIN_API_BASE", None)  # the check before a merge sets it: the self-test says itself when it is there
+    try:
+        return failures + _self_test_files() + _self_test_env() + _self_test_promoted()
+    finally:
+        if setting is not None:
+            os.environ["PLUGIN_API_BASE"] = setting
+
+
+def _made_before(promoted: Callable[[Mapping[str, Any]], str | None], head: Mapping[str, Any]) -> str | None:
+    try:
+        return promoted(head)
+    except BaseUnreadable:  # a file the commit does not hold, or history that is not here: no proof, so it stays refused
+        return None
+
+
+def _self_test_promoted() -> list[str]:
+    """Without PLUGIN_API_BASE: a release this branch promoted earlier is not compared (never good), a break against it is refused, and a
+    released/ nobody promoted is refused. With PLUGIN_API_BASE all of them are refused."""
+    failures = []
+    marker = {BOOTSTRAP: json.dumps(BOOTSTRAP_DATA).encode()}
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp)
+            older, newer, broken = fixture(), fixture(), fixture()
+            newer["hook-api.json"]["version"] = broken["hook-api.json"]["version"] = "2.99.0"
+            newer["hook-api.json"]["commands"].append("zzcommand.two")
+            broken["hook-api.json"]["commands"].clear()
+            for name, now, made, setting, want in (
+                ("promoted earlier in this branch", newer, "a" * 40, None, NOT_COMPARED),
+                ("a break against that release", broken, "a" * 40, None, 1),
+                ("a released/ nobody promoted", newer, None, None, 1),
+                ("promoted earlier, with the setting", newer, "a" * 40, "a" * 40, 1),
+            ):
+                cur = top / sha(name)
+                _write(cur, now)
+                _write(cur / "released", older)
+                os.environ.pop("PLUGIN_API_BASE", None)
+                if setting:
+                    os.environ["PLUGIN_API_BASE"] = setting
+                got = check(cur, top, lambda: marker, False, promoted=lambda _head, made=made: made)[0]
+                if got != want:
+                    failures.append(f"self-test: {name}: exit {got}, expected {want}")
+    finally:
+        os.environ.pop("PLUGIN_API_BASE", None)
+    return failures
 
 
 def _self_test_env() -> list[str]:
@@ -832,12 +908,17 @@ def _self_test_env() -> list[str]:
             def gone() -> dict[str, bytes] | None:
                 raise BaseUnreadable("the base commit cannot be read")
 
-            for value, rc in (("true", 0), ("1", 1), ("TRUE", 1), ("", 1), (None, 1)):
+            for value, rc in (("true", 0), ("1", 3), ("TRUE", 3), ("", 3), (None, 3)):  # 3: not compared, never good
                 os.environ.pop("GITHUB_ACTIONS", None)
+                os.environ.pop("PLUGIN_API_BASE", None)
                 if value is not None:
                     os.environ["GITHUB_ACTIONS"] = value
                 if check(cur, top, gone)[0] != rc:
                     failures.append(f"self-test: GITHUB_ACTIONS={value!r}: expected exit {rc} for an unreadable base")
+            os.environ.pop("GITHUB_ACTIONS", None)
+            os.environ["PLUGIN_API_BASE"] = "a" * 40
+            if check(cur, top, gone)[0] != 1:
+                failures.append("self-test: a PLUGIN_API_BASE that cannot be read was not refused")
             os.environ["GITHUB_ACTIONS"] = "true"
             os.environ["PLUGIN_API_BASE"] = ""
             if check(cur, top)[0] != 1:
@@ -935,8 +1016,8 @@ def _self_test_files() -> list[str]:
         _write(rel, fixture())
         expect("a released/ that is neither the base's release nor the current files", 1)
         _write(cur, fixture())
-        # an unreadable base: locally a hard failure; in CI only the comparison with the base is skipped, every other rule holds
-        expect("an unreadable base, locally", 1, gone=True)
+        # an unreadable base: locally not compared, never good (refused with PLUGIN_API_BASE: `_self_test_env`); in CI only the comparison with the base is skipped, every other rule holds
+        expect("an unreadable base, locally", NOT_COMPARED, gone=True)
         expect("an unreadable base in CI, the head's own release kept", 0, gone=True, ci=True)
         _write(cur, breaking)
         expect("an unreadable base in CI, a break against the head's own release", 1, gone=True, ci=True)
