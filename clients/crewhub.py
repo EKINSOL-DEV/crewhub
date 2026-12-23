@@ -46,7 +46,7 @@ Copy this file to another folder only together with them.
     crewhub project types                        (the project types the server offers and what each means; a ticket with no --body in a project WITH a type gets one tip naming that type's template; --template is the explicit choice)
     crewhub watch --label NAME [--for me] [--types a,b] [--project SLUG]
     crewhub deliver next [--limit N] [--reason R]  (postman: forward due deliveries through herdr)
-    crewhub deliveries list [--state S] [--due] | requeue DL --confirm-no-sender
+    crewhub deliveries list [--state S] [--due] | requeue DL --confirm-no-sender   (the newest first; --due: in the order they go out)
     crewhub deliveries settle --to AGENT --before TIME [--confirm N --code CODE]   (operators: end waiting comments and mentions without delivery; without --confirm it only counts)
     crewhub ticket have-read KEY --through COMMENT [--confirm N --code CODE]   (your own waiting notices on a ticket you have really read, up to that comment; without --confirm it only counts)
     crewhub lane show-input NAME [--session S]   (read-only: state, length, hash; the text only on a TTY)
@@ -4562,8 +4562,7 @@ def cmd_deliveries_list(api: Api, args: argparse.Namespace) -> int:
     query = [f"limit={args.limit}"]
     if args.state:
         query.append(f"state={args.state}")
-    if args.due:
-        query.append("due=1")
+    query.append("due=1" if args.due else "newest=1")  # the last ones: on a server with some history the oldest 20 say nothing (CL-932)
     data = api.request("GET", "/api/deliveries?" + "&".join(query))
     lines = [
         f"{d['id']} {d['state']} {d['reason']} to {d['recipientId']} attempts={d['attempts']}"

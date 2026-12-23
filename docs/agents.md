@@ -588,7 +588,8 @@ for the same list gets it without the chat messages. A ticket notice that its re
   when something new is due, or when the last one worked: postman looked at one or more of its deliveries (delivered, seen, given up, or put
   off because the recipient was in the way) and others are still due, because one run takes five. It comes at once when something was finished
   or something due was never looked at; when all was looked at and nothing was finished, at most once in 5 minutes. A postman that does
-  nothing gets one wake-up. Delete the file to force a new one.
+  nothing gets one wake-up. Delete the file to force a new one. While text of a person stands in the postman's own input field, or the field
+  cannot be read, it is not prompted: the watcher looks again after 30 seconds.
 
 ## Releases (leads)
 

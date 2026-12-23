@@ -146,6 +146,7 @@ def list_deliveries(
     due: Annotated[int, Query(ge=0, le=1)] = 0,
     limit: Annotated[int, Query(ge=1, le=20)] = 20,
     reason: Annotated[DeliveryReason | None, Query()] = None,
+    newest: Annotated[int, Query(ge=0, le=1)] = 0,
 ) -> DeliveriesResponse:
     _sweep(state)
     rows = delivery_service.list_deliveries(
@@ -155,6 +156,7 @@ def list_deliveries(
         limit=limit,
         viewer_id=principal.id,
         reason=reason,
+        newest_first=bool(newest),
     )
     return DeliveriesResponse(deliveries=[delivery_out(r) for r in rows])
 

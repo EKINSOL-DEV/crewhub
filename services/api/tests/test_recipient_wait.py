@@ -755,14 +755,14 @@ def test_a_look_from_before_the_clock_went_back_is_no_recent_look(world: World) 
     assert (world.states(), len(world.looks)) == ({"pending": 1}, 2)
 
 
-def test_a_lease_from_before_the_clock_went_back_holds_only_its_own(world: World) -> None:
+def test_a_lease_from_before_the_clock_went_back_holds_nobody(world: World) -> None:
     world.comments(2)
     world.now += timedelta(days=1)
     first = world.request("POST", "/api/deliveries/claim")  # and its client crashes
     world.now -= timedelta(days=1)
     second = world.request("POST", "/api/deliveries/claim")
-    assert second is not None
-    assert second["delivery"]["id"] != first["delivery"]["id"]
+    assert second["delivery"]["id"] == first["delivery"]["id"]  # and the order stays
+    assert second["attemptId"] != first["attemptId"]
 
 
 def test_an_alarm_that_waits_says_it_when_one_more_waits(world: World) -> None:
@@ -1074,3 +1074,18 @@ def test_a_lane_wake_that_gets_too_old_behind_a_full_field_is_told(
         f"postman: for {LEAD}: 2 notices waited since 2026-12-21 17:51 UTC: input field not free;"
         " a lane wake is too old now and ends"
     ]
+
+
+def test_text_in_the_postmans_field_is_said_once(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """CL-932: otherwise nothing tells why no wake-up goes."""
+    said = "the postman's field holds text"
+    world.box[watch.POSTMAN] = "taken"
+    world.comments(1)
+    world.watch(10)
+    assert (world.woken, capsys.readouterr().err.count(said)) == (0, 1)
+    del world.box[watch.POSTMAN]
+    world.watch(10)
+    assert world.woken > 0
+    assert said not in capsys.readouterr().err

@@ -9,6 +9,7 @@ from typing import Any
 import crewhub as cli
 import pytest
 
+from crewhub_loops import timeutil
 from crewhub_loops.domain import deliveries
 from test_recipient_wait import (  # noqa: F401  (`client` and `world` are fixtures)
     LEAD,
@@ -179,7 +180,8 @@ def test_what_the_claim_would_not_send_now_is_not_counted(world: World) -> None:
     with world.db.write() as conn:
         conn.execute("UPDATE deliveries SET ticket_id = ? WHERE id = ?", (away, ids[3]))
         conn.execute("UPDATE projects SET archived_at = 'x' WHERE slug = ?", (slug,))
-        conn.execute("UPDATE deliveries SET next_attempt_at = '2027' WHERE id = ?", (ids[4],))
+        put_off = timeutil.to_iso(world.now + timedelta(minutes=1))
+        conn.execute("UPDATE deliveries SET next_attempt_at = ? WHERE id = ?", (put_off, ids[4]))
     got = claim(world)
     with world.db.write() as conn:
         conn.execute("UPDATE projects SET archived_at = NULL WHERE slug = ?", (slug,))

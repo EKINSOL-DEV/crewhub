@@ -103,7 +103,7 @@ def get_delivery(reader: Reader, delivery_id: str, *, viewer_id: str | None = No
 
 # CL-925: who has a delivery in somebody's hands now, until its lease ends. Nothing else for them is
 # claimed, so a second client cannot type the next line before this one. A lease that ends later
-# than a hold can (the clock was set back) keeps only its own delivery waiting. Scheduled
+# than a hold can (the clock was set back) keeps nobody waiting: see `_LEASE_OVER_SQL`. Scheduled
 # runs are not part of it: they can go to another lane than the recipient's.
 _IN_HAND_SQL = (
     "(SELECT recipient_id FROM deliveries WHERE state = 'claimed' AND lease_until >= :now"
@@ -111,10 +111,15 @@ _IN_HAND_SQL = (
 )
 
 
+# A lease is over when its time has passed, and also when it ends later than any lease can: then the
+# clock was wrong when it was made, and nobody may wait until that moment comes (CL-932).
+_LEASE_OVER_SQL = "(lease_until < :now OR lease_until > :hold_end)"
+
+
 def _due_sql() -> str:
     return (
         "((state = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= :now))"
-        " OR (state = 'claimed' AND lease_until < :now AND attempt_started_at IS NULL))"
+        f" OR (state = 'claimed' AND {_LEASE_OVER_SQL} AND attempt_started_at IS NULL))"
     )
 
 
@@ -136,12 +141,14 @@ def list_deliveries(
     transport: bool = False,
     reason: str | None = None,
     skip_lane: bool = False,
+    newest_first: bool = False,
 ) -> list[sqlite3.Row]:
-    """Oldest first. `due` = claimable now (retry time passed, or a claim nobody started), and then
-    in turn: the first of every recipient before the second of anybody, and among those who was
-    tried longest ago (CL-925: hundreds for one never keep another one's waiting).
-    Such a list that is full ends with the newest of all: the watcher wakes the postman when it
-    sees one it did not see before, also when hundreds wait and the last wake-up was ignored.
+    """Oldest first, or `newest_first` (not with `due`, which has its own order). `due` =
+    claimable now (retry time passed, or a claim nobody started), and then in turn: the first of
+    every recipient before the second of anybody, and among those who was tried longest ago
+    (CL-925: hundreds for one never keep another one's waiting). Such a list that is full ends
+    with the newest of all: the watcher wakes the postman when it sees one it did not see
+    before, also when hundreds wait and the last wake-up was ignored.
     `reason` keeps only one kind (the postman's fast path asks for `dm`)."""
     clauses: list[str] = [] if transport else [dm.delivery_visibility_sql()]
     params: dict[str, object] = {
@@ -191,7 +198,8 @@ def list_deliveries(
                 rows[-1:] = newest
         return rows
     return reader.query(
-        f"SELECT * FROM deliveries{where} ORDER BY rowid LIMIT :limit",  # noqa: S608
+        f"SELECT * FROM deliveries{where} ORDER BY rowid{' DESC' if newest_first else ''}"  # noqa: S608
+        " LIMIT :limit",
         params,
     )
 
@@ -581,7 +589,7 @@ def _others_first(reader: Reader, row: sqlite3.Row, now: datetime) -> bool:
                 "recipient": row["recipient_id"],
                 "id": row["id"],
                 "long": to_iso(now - WAITED_LONG),
-                "now": to_iso(now),
+                **delivery_wait.hold_params(now),
             },
         )
         is not None
@@ -761,7 +769,8 @@ def _lane_seen_fresh(reader: Reader, seen: sqlite3.Row, now: datetime) -> bool:
 
 # not typed yet: pending, or claimed whose lease ran out before /started (a crashed postman)
 _UNSTARTED_SQL = (
-    "(d.state = 'pending' OR (d.state = 'claimed' AND d.lease_until < :now"
+    "(d.state = 'pending' OR (d.state = 'claimed'"
+    " AND (d.lease_until < :now OR d.lease_until > :hold_end)"
     " AND d.attempt_started_at IS NULL))"
 )
 
@@ -787,7 +796,8 @@ _ELIGIBLE_LANE_SQL = (
     f" AND a.principal_id NOT IN {delivery_wait.HELD_SQL}"  # CL-925, by the name it goes to
     f" AND a.principal_id NOT IN {_IN_HAND_SQL}"
     " AND ((d.state = 'pending' AND (d.next_attempt_at IS NULL"
-    " OR d.next_attempt_at <= :now)) OR (d.state = 'claimed' AND d.lease_until < :now"
+    " OR d.next_attempt_at <= :now)) OR (d.state = 'claimed'"
+    " AND (d.lease_until < :now OR d.lease_until > :hold_end)"
     " AND d.attempt_started_at IS NULL))"
     " AND d.created_at >= :stale"
     # the CURRENT rules (mode, lane allowlist, lead list): a wake they no longer allow is never due
@@ -807,7 +817,11 @@ _ELIGIBLE_LANE_SQL = (
     "  json_each(h.sessions) j WHERE h.host = o.host"
     "  AND json_extract(j.value, '$.name') = o.session AND json_extract(j.value, '$.ok') = 1"
     "  AND json_extract(j.value, '$.at') >= :fresh))"
-    " ORDER BY d.rowid LIMIT 1"
+    # in turn, as the other deliveries: first the lead whose wake was tried longest ago (CL-932)
+    " ORDER BY (SELECT max(t.updated_at) FROM deliveries t"
+    "  WHERE t.recipient_id = d.recipient_id AND t.reason = 'lane'"
+    "  AND t.updated_at > t.created_at AND t.updated_at <= :now), d.rowid"
+    " LIMIT 1"
 )
 
 
@@ -968,7 +982,7 @@ def claim(
                 claimed = tx.execute(
                     "UPDATE deliveries SET state = 'claimed', updated_at = :now"  # noqa: S608
                     f" WHERE id = :id AND {_due_sql()}",
-                    {"now": to_iso(moment), "id": row["id"]},
+                    {**delivery_wait.hold_params(moment), "id": row["id"]},
                 )
                 if claimed.rowcount == 1:
                     _settle_withdrawn(tx, row, actor_id, verdict.code)
@@ -980,7 +994,7 @@ def claim(
                 claimed = tx.execute(
                     "UPDATE deliveries SET state = 'claimed', updated_at = :now"  # noqa: S608
                     f" WHERE id = :id AND {_due_sql()}",
-                    {"now": to_iso(moment), "id": row["id"]},
+                    {**delivery_wait.hold_params(moment), "id": row["id"]},
                 )
                 if claimed.rowcount == 1:
                     _finish(
@@ -999,7 +1013,7 @@ def claim(
                 claimed = tx.execute(
                     "UPDATE deliveries SET state = 'claimed', updated_at = :now"  # noqa: S608
                     f" WHERE id = :id AND {_due_sql()}",
-                    {"now": to_iso(moment), "id": row["id"]},
+                    {**delivery_wait.hold_params(moment), "id": row["id"]},
                 )
                 if claimed.rowcount == 1:
                     _finish(
@@ -1029,7 +1043,7 @@ def claim(
                             "attempt": attempt_id,
                             "lease": lease_until,
                             "session": session,
-                            "now": to_iso(moment),
+                            **delivery_wait.hold_params(moment),
                             "id": row["id"],
                         },
                     )
@@ -1623,7 +1637,7 @@ def settle_dead_lane_wakes(tx: Tx, now: datetime, actor_id: str = "system") -> N
         "SELECT d.* FROM deliveries d JOIN agents a ON a.principal_id = d.recipient_id"  # noqa: S608
         " WHERE d.reason = 'lane' AND " + _UNSTARTED_SQL + " AND a.disabled = 1"
         " AND a.successor_id IS NOT NULL ORDER BY d.rowid LIMIT 200",
-        {"now": to_iso(now)},
+        {**delivery_wait.hold_params(now)},
     ):
         _alias_retarget(tx, row)
     cutoff = to_iso(now - timedelta(seconds=LANE_STALE_SECONDS))
@@ -1633,7 +1647,7 @@ def settle_dead_lane_wakes(tx: Tx, now: datetime, actor_id: str = "system") -> N
         " WHERE d.reason = 'lane' AND " + _UNSTARTED_SQL + ""
         " AND (la.id IS NULL OR la.state != 'open' OR d.created_at < :cutoff)"
         " ORDER BY d.rowid LIMIT 200",
-        {"now": to_iso(now), "cutoff": cutoff},
+        {**delivery_wait.hold_params(now), "cutoff": cutoff},
     ):
         gone = row["alert_state"] != "open"
         if not gone:  # CL-925: too old because its recipient is in the way: that is said now
@@ -1647,7 +1661,7 @@ def settle_dead_lane_wakes(tx: Tx, now: datetime, actor_id: str = "system") -> N
             "SELECT d.* FROM deliveries d JOIN lane_alerts la ON la.id = d.lane_alert_id"  # noqa: S608
             " WHERE d.reason = 'lane' AND " + _UNSTARTED_SQL + " AND la.kind = 'quiet'"
             " AND la.state = 'open' AND " + mark_sql + " ORDER BY d.rowid LIMIT 200",
-            {"now": to_iso(now)},
+            {**delivery_wait.hold_params(now)},
         ):
             _settle_withdrawn(tx, row, actor_id, code)
     # a wake the CURRENT mode, lane allowlist or lead list no longer allows ends here too, so it is
@@ -1663,8 +1677,8 @@ def settle_dead_lane_wakes(tx: Tx, now: datetime, actor_id: str = "system") -> N
         " OR (:all_leads = 1 AND la.lead_id NOT IN (" + LEAD_AGENT_SQL + ")))"
         " ORDER BY d.rowid LIMIT 200"
     )
-    params = {
-        "now": to_iso(now),
+    params: dict[str, object] = {
+        **delivery_wait.hold_params(now),
         "nudge": int(_mode_is_nudge(tx)),
         **_nudge_params(),
     }
@@ -1704,10 +1718,16 @@ def sweep(db: Database, bus: Bus | None, now: datetime | None = None) -> list[st
         settle_dead_lane_wakes(tx, moment)
         settle_unpicked_external(tx, moment)
         settle_seen(tx)  # marked before this version knew what it means
+        # nothing is put off longer than a hold: the clock was wrong then, and it is due (CL-932)
+        tx.execute(
+            "UPDATE deliveries SET next_attempt_at = :now"
+            " WHERE state = 'pending' AND next_attempt_at > :hold_end",
+            {**delivery_wait.hold_params(moment)},
+        )
         rows = tx.query(
-            "SELECT * FROM deliveries WHERE state = 'claimed' AND lease_until < ?"
+            f"SELECT * FROM deliveries WHERE state = 'claimed' AND {_LEASE_OVER_SQL}"  # noqa: S608
             " AND attempt_started_at IS NOT NULL ORDER BY rowid",
-            (to_iso(moment),),
+            {**delivery_wait.hold_params(moment)},
         )
         for row in rows:
             _finish(
@@ -1721,17 +1741,24 @@ def sweep(db: Database, bus: Bus | None, now: datetime | None = None) -> list[st
             )
             swept.append(str(row["id"]))
         # a claimed notification whose `/sent` never came: it may have been sent, never resend
-        # (a Planned notice that was not surely said forgets its tickets: they are reported again)
+        # (a Planned notice that was not surely said forgets its tickets: they are reported again).
+        # One that was claimed in the future is over too: the clock was wrong then (CL-932)
+        over = "claimed_at IS NOT NULL AND (claimed_at < :limit OR claimed_at > :hold_end)"
+        times: dict[str, object] = {
+            **delivery_wait.hold_params(moment),
+            "limit": iso_after(-NOTIFICATION_LEASE_SECONDS, base=moment),
+        }
         tx.execute(
-            "DELETE FROM planned_notice WHERE notification_id IN (SELECT id FROM notifications"
-            " WHERE sent_at IS NULL AND claimed_at IS NOT NULL AND claimed_at < ?"
-            " AND code IN (?, ?))",
-            (iso_after(-NOTIFICATION_LEASE_SECONDS, base=moment), *sorted(PLANNED_CODES)),
+            "DELETE FROM planned_notice"  # noqa: S608 - a constant
+            " WHERE notification_id IN (SELECT id FROM notifications"
+            f" WHERE sent_at IS NULL AND {over}"
+            " AND code IN (:one, :other))",
+            {**times, **dict(zip(("one", "other"), sorted(PLANNED_CODES), strict=True))},
         )
         tx.execute(
-            "UPDATE notifications SET sent_at = ?, outcome = 'uncertain'"
-            " WHERE sent_at IS NULL AND claimed_at IS NOT NULL AND claimed_at < ?",
-            (to_iso(moment), iso_after(-NOTIFICATION_LEASE_SECONDS, base=moment)),
+            "UPDATE notifications SET sent_at = :now, outcome = 'uncertain'"  # noqa: S608
+            f" WHERE sent_at IS NULL AND {over}",
+            times,
         )
     return swept
 

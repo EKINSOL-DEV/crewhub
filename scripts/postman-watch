@@ -202,6 +202,7 @@ class Nudger:
         self.retry_at: float | None = None
         self.backoff = FAIL_BACKOFF
         self.said_waiting = False
+        self.said_field = False  # one line for as long as the field is not free
         self.dm_hold_until: float | None = None
         self.lane_hold_until: float | None = None
         self.down = False  # the last check could not reach the API: it backs off, the DM poll waits with it
@@ -329,6 +330,17 @@ class Nudger:
         except self.client.HerdrDown:
             return "down"
 
+    def field_free(self) -> bool:
+        """Is there nothing in the postman's own input field? Text of a person there is never typed over, and a field nobody can read counts as taken.
+        Our own wake-up that was not submitted is no person's text: the next one may follow it, as before."""
+        try:
+            box = self.client.read_box(self.session, POSTMAN)
+        except self.client.BoxUnreadable:
+            return False
+        if box is None:
+            return False
+        return box.state in ("empty", "ghost") or (box.state == "typed" and not box.text.replace(PROMPT, "").strip())
+
     def prompt(self, now: float) -> None:
         try:
             done = self.client.run_herdr(
@@ -379,9 +391,10 @@ class Nudger:
             return False
 
     def recover_receipts(self, now: float) -> None:
-        """Direct mode: while a receipt is left in the receipts directory (a send whose confirmation did not reach the API), keep trying to
+        """While a receipt is left in the receipts directory (a send whose confirmation did not reach the API), keep trying to
         confirm it, with its own backoff (5 s doubling to 60 s), whether or not anything is due. A row that is already `started` or
-        `uncertain` is never due, so without this a receipt could wait for the next restart. The run flushes receipts before it claims."""
+        `uncertain` is never due, so without this a receipt could wait for the next restart. The run flushes receipts before it claims. In lane mode it is the run for chat
+        messages, which this watcher makes itself anyway: the other notices stay the postman's."""
         if not self.receipts_waiting():
             self.receipt_retry_at, self.receipt_backoff = None, FAIL_BACKOFF
             return
@@ -389,7 +402,7 @@ class Nudger:
             self.soon(self.receipt_retry_at)
             return
         started = time.monotonic()
-        self.run_dm_delivery(None)
+        self.run_dm_delivery(None if self.mode == MODE_DIRECT else "dm")
         finished = now + (time.monotonic() - started)  # the lock wait and the run took time: the pause starts when they end
         if self.receipts_waiting():
             self.receipt_retry_at = finished + self.receipt_backoff
@@ -404,8 +417,8 @@ class Nudger:
         due = self.due()
         self.backoff = FAIL_BACKOFF  # the API answered
         self.down = False
+        self.recover_receipts(now)
         if self.mode == MODE_DIRECT:
-            self.recover_receipts(now)
             if not due:
                 self.said_waiting = False
             elif self.direct_hold_until is not None and now < self.direct_hold_until:
@@ -448,6 +461,13 @@ class Nudger:
         if self.last_prompt is not None and 0 <= now - self.last_prompt < DEBOUNCE:
             self.retry_at = self.last_prompt + DEBOUNCE
             return
+        if not self.field_free():  # looked at last, right before the typing
+            if not self.said_field:
+                log("the postman's field holds text or cannot be read: no wake-up is typed until it is empty")
+                self.said_field = True
+            self.retry_at = now + BUSY_RETRY
+            return
+        self.said_field = False
         self.prompted = {i: str(d["updatedAt"]) for i, d in due.items()}
         save_prompted(self.state, self.prompted)  # first: a crash or a restart after this must not prompt again
         self.prompt(now)
