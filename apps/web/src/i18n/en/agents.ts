@@ -286,7 +286,7 @@ export default {
   "chat.tooMany": "A chat message holds 10 files at most.",
   "chat.sendLimit": "Chat limit reached: {n} messages an hour in this thread. The next one is possible at {time}.",
   "chat.sendKeyLike": "That looks like a key or a secret, so it was not sent. Remove it from the message and send again.",
-  "chat.sendFileGone": "One of the attached files is no longer available. Remove it and attach it again.",
+  "chat.sendFileGone": "One of the attached files cannot be sent. It may already be in an earlier message: look in the chat first. To send it again, remove it here and attach it again.",
   "chat.dropHint": "Drop files to attach them",
   "agents.bubbles.sendError": "Could not send. Retry to send the same message once.",
   "agents.bubbles.send": "Send",

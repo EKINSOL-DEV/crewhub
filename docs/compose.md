@@ -93,3 +93,42 @@ docker compose --project-name crewhub-loops --env-file ~/.config/crewhub/compose
 Use the same project name and files as for `up`. You do not need `-v`: your data lives in the
 folders under `CHL_STATE_HOME`, not in Docker volumes. Start it again with the command of
 step 4.
+
+## Back up and put a backup back
+
+Stop it first, with the command above. Then copy the whole `CHL_STATE_HOME` folder to a private place.
+To put a backup back, stop it, move the current `CHL_STATE_HOME` folder aside instead of deleting it, and put the
+copy in its place. Keep the owner of the folders (uid 1000, see step 3).
+
+**The uploads belong with the database.** Attachments are files in the uploads folder; the database only
+knows their names. Back them up together, and **copy the current uploads folder before you put an
+older database back**. The older database does not know the attachments that were added after it. CrewHub
+then protects those files, but only for a while:
+
+- They move to `.aside` inside the uploads folder, each day in its own folder. Put the newer database
+  back, start CrewHub, and they return by themselves.
+- **After 30 days in `.aside` they are removed for good.** The log gives the number. The days follow the
+  computer's clock: one that is wrong by weeks, ahead or behind, can end them early.
+- With more than 10 files the database does not know, the clean-up stops, and the log says
+  `STOPPED` at the start and once a week. Put the newer database back, or make the empty file `<CHL_STATE_HOME>/uploads/.aside/LET-GO`
+  to go on without them: at the next hourly round or start they move to `.aside`, where the 30 days begin.
+- **A CrewHub version from before this protection removes such files at its first start.** When you
+  go back to an older version, your own copy of the uploads folder is the only protection.
+
+What you find afterwards depends on what you put back:
+
+- **The database and the uploads:** newer attachments are only in the folder you moved aside, so keep it.
+  An attachment that was deleted after the backup is back: delete it again.
+- **Only the database:** newer attachments are protected as above. An attachment that was deleted after the
+  backup is in the list again, but its file is gone.
+
+See the log, or make `LET-GO`, with these commands. The second one works while CrewHub runs and the log has
+said `STOPPED`:
+
+```sh
+docker compose --project-name crewhub-loops --env-file ~/.config/crewhub/compose.env -f compose.yaml -f compose.local.yaml logs api
+docker compose --project-name crewhub-loops --env-file ~/.config/crewhub/compose.env -f compose.yaml -f compose.local.yaml exec api touch /data/uploads/.aside/LET-GO
+```
+
+The log names the folder as the container sees it: `/data/uploads`. On your own computer that is the
+`uploads` folder inside your `CHL_STATE_HOME`.

@@ -298,7 +298,7 @@ crewhub ticket new --project acme-press --title "…" --body-file body.md --atta
 - At most **5 files** per command, each a **regular file of at most 20 MiB** (a directory, a pipe or a larger file is refused before anything is sent; the
   server's own limits are 20 MiB a file, 2 uploads at a time, 200 uploads an hour). The type is read from the bytes, not from the name.
 - If the comment is refused after the upload (for example you may not comment there), the command takes the files away again and says so; if that fails
-  too, the drafts stay yours and the server deletes unbound drafts after 24 hours.
+  too, the drafts stay yours. After 24 hours nobody can open an unsent file any more; the server keeps it 30 days longer in a folder of its own, then removes it.
 
 ### Changing a ticket's description or title (CL-319)
 

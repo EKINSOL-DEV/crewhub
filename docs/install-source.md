@@ -183,6 +183,36 @@ installation directory to a private backup location. At minimum retain
 rev-parse HEAD`). Keep a full copy for easiest restoration at the original path.
 Copying only `crewhub.db` while the server is running is not a safe backup.
 
+### Putting a backup back
+
+Stop the server first. Move the current `data/` folder aside instead of deleting it, and put the whole
+`data/` folder of the backup in its place. Use the source version that belongs to it.
+
+**The uploads belong with the database.** Attachments are files in the uploads folder; the database only
+knows their names. Back them up together, and **copy the current uploads folder before you put an
+older database back**. The older database does not know the attachments that were added after it. CrewHub
+then protects those files, but only for a while:
+
+- They move to `.aside` inside the uploads folder, each day in its own folder. Put the newer database
+  back, start CrewHub, and they return by themselves.
+- **After 30 days in `.aside` they are removed for good.** The log gives the number. The days follow the
+  computer's clock: one that is wrong by weeks, ahead or behind, can end them early.
+- With more than 10 files the database does not know, the clean-up stops, and the log says
+  `STOPPED` at the start and once a week. Put the newer database back, or make the empty file `data/uploads/.aside/LET-GO`
+  to go on without them: at the next hourly round or start they move to `.aside`, where the 30 days begin.
+- **A CrewHub version from before this protection removes such files at its first start.** When you
+  go back to an older version, your own copy of the uploads folder is the only protection.
+
+What you find afterwards depends on what you put back:
+
+- **The database and the uploads:** newer attachments are only in the folder you moved aside, so keep it.
+  An attachment that was deleted after the backup is back: delete it again.
+- **Only the database:** newer attachments are protected as above. An attachment that was deleted after the
+  backup is in the list again, but its file is gone.
+
+The log is what CrewHub prints in the terminal where you started it. The macOS service shows it with
+`crewhub service logs`.
+
 To uninstall, stop the server and remove the installation directory. **This also
 deletes all accounts, tickets and uploads**: keep a backup first if you need them.
 For a foreground install, no system service or shell profile entry needs removing.
