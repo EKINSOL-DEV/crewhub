@@ -12,6 +12,7 @@ import { Button, Card, Field } from "../components/primitives";
 import { useT } from "../i18n";
 import { CommandOnly, PhoneFlow, PhoneScreen } from "../mobile/flow";
 import { usePageLayout } from "../mobile/layout";
+import { formatDayInFull } from "../lib/time";
 import { useBrand } from "../state/brand";
 import { useSession } from "../state/session";
 import { expectedOwnerOf, fromHash, setupFailure, setupProblems, type SetupFailure } from "./setupRules";
@@ -111,6 +112,11 @@ export default function SetupPage() {
           <h1 className="section-title" id="setup-title">{road ? t("guided.account.title") : t("setup.title")}</h1>
           <p className="page-sub">{road ? t("guided.account.lead") : t("setup.sub")}</p>
         </div>
+        {status.data?.earlierCopy ? (
+          <Card variant="notice" state="attention" data-testid="setup-earlier">
+            <Card.Body><p className="notice-text">{t("setup.earlier", { day: formatDayInFull(status.data.earlierCopy) })}</p></Card.Body>
+          </Card>
+        ) : null}
         {failure ? (
           <Card variant="notice" state="attention" role="alert" tabIndex={-1} ref={alertRef} data-testid="setup-error">
             <Card.Body>

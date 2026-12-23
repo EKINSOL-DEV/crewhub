@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import Field
 
-from crewhub_loops import has_run
+from crewhub_loops import earlier_copies, has_run
 from crewhub_loops.api.body_cap import parse_capped
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.routers.auth import _user_out, cookie_secure
@@ -74,10 +74,15 @@ def setup_of(state: Annotated[AppState, Depends(get_state)]) -> SetupService:
 def setup_status(
     service: Annotated[SetupService, Depends(setup_of)],
     state: Annotated[AppState, Depends(get_state)],
-) -> dict[str, bool]:
+) -> dict[str, bool | str | None]:
+    open_now = service.needs_setup()
+    # `earlierCopy` (CL-962): only while there is no account at all, and only a day.
     # `leadChosen` (CL-303): false only while a fresh database waits for its lead to be named
     return {
-        "needsSetup": service.needs_setup(),
+        "needsSetup": open_now,
+        "earlierCopy": earlier_copies.newest_day(state.db, state.settings.state_dir)
+        if open_now
+        else None,
         "leadChosen": not setup_lead.lead_pending(state.db),
     }
 

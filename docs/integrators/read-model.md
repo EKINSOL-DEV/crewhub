@@ -95,7 +95,7 @@ These routes serve other purposes or require different access.
 | `/api/events/stream` | The stream, in `events.md`. |
 | `/api/onboarding` | Admin only: the first-start onboarding steps with their live facts (the wizard's state). |
 | `/api/tutorial` | Admin only: the onboarding tutorial's run and checklist (a sample project that reaches no agent). |
-| `/api/setup/status` | Public first-start setup: `{needsSetup}` and nothing else. |
+| `/api/setup/status` | Public first-start setup: `needsSetup`, `leadChosen` and, only while there is no account at all, `earlierCopy`: the day of the newest copy from before this database, or `null`. |
 | `/api/instance/brand` | Public (the login page shows it before sign-in): the instance's `{subtitle, markColour}` and nothing else (CL-582). `PUT` is the owner's own session only. |
 | `/api/users` | Admin only (people with their roles). Use `/api/principals`. |
 | `/api/projects/key-check` | Admin only, used by the project form. |

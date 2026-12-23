@@ -3,6 +3,7 @@
 const onboarding: Record<string, string> = {
   "setup.title": "Set up crewhub",
   "setup.sub": "Create the first admin account. You need the setup code from the computer crewhub runs on.",
+  "setup.earlier": "crewhub has copies of an earlier database on this computer, the newest from {day}. Was your work here before? Then do not set up anew: the guide says how to put a copy back.",
   "setup.token": "Setup code",
   "setup.token.hint": "Paste the one-time code from the terminal. For a service install, the code lasts ten minutes. To get a new one, run ~/.local/bin/crewhub service setup-code on this computer.",
   "setup.token.hintOld": "For a source install, run <install-dir>/crewhub setup-code (by default ~/.local/share/crewhub-source/crewhub setup-code). Source codes last 24 hours. For a development checkout use make setup-code. For containers use the setup-token file or run crewhub-setup-token in the api container.",
