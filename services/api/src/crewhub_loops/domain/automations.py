@@ -1340,31 +1340,45 @@ def pause_for_removed_agent(tx: Tx, name: str, *, actor_id: str) -> tuple[list[s
     found = naming(tx, name)
     paused = []
     for old in (row for row in found if row["state"] == "on"):
-        automation_id, slug = str(old["id"]), str(old["slug"])
-        tx.execute(
-            "UPDATE automations SET state = 'off', version = version + 1, updated_by = ?,"
-            " updated_at = ? WHERE id = ?",
-            (actor_id, now_iso(), automation_id),
-        )
-        row = _live(tx, str(old["project_id"]), automation_id)
-        _revision(tx, automation_id, row["version"], actor_id, view(old, slug), view(row, slug))
-        audit.record(
-            tx,
-            actor_id=actor_id,
-            action="automations.update",
-            target_id=automation_id,
-            evidence={
-                "automationId": automation_id,
-                "name": old["name"],
-                "changed": ["state"],
-                "before": {"state": "on"},
-                "after": {"state": "off"},
-                "version": row["version"],
-            },
-            outcome="updated",
-        )
-        paused.append(f"{old['name']} ({slug})")
+        _pause(tx, old, str(old["slug"]), actor_id)
+        paused.append(f"{old['name']} ({old['slug']})")
     return paused, [f"{row['name']} ({row['slug']})" for row in found if row["state"] != "on"]
+
+
+def _pause(tx: Tx, old: sqlite3.Row, slug: str, actor_id: str) -> None:
+    automation_id = str(old["id"])
+    tx.execute(
+        "UPDATE automations SET state = 'off', version = version + 1, updated_by = ?,"
+        " updated_at = ? WHERE id = ?",
+        (actor_id, now_iso(), automation_id),
+    )
+    row = _live(tx, str(old["project_id"]), automation_id)
+    _revision(tx, automation_id, row["version"], actor_id, view(old, slug), view(row, slug))
+    audit.record(
+        tx,
+        actor_id=actor_id,
+        action="automations.update",
+        target_id=automation_id,
+        evidence={
+            "automationId": automation_id,
+            "name": old["name"],
+            "changed": ["state"],
+            "before": {"state": "on"},
+            "after": {"state": "off"},
+            "version": row["version"],
+        },
+        outcome="updated",
+    )
+
+
+def paused_instead(tx: Tx, row: sqlite3.Row, slug: str, *, actor_id: str) -> bool:
+    """An automation that would run now (CL-943). It names an agent that was removed after a person
+    last chose it: it goes off and does nothing, also when there is an agent of that name again."""
+    shown = view(row, slug)
+    if removed_agents.gone_from(tx, "automation_revisions", shown, agents_of) is None:
+        return False
+    _pause(tx, row, slug, actor_id)
+    return True
 
 
 def put_settings(

@@ -526,9 +526,11 @@ def get_project(reader: Reader, slug: str) -> sqlite3.Row:
 
 
 def _with_removed(reader: Reader, shown: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return removed_agents.with_removed(
-        reader, "scheduled_task_revisions", shown, lambda task: {str(task["agent"])}
-    )
+    return removed_agents.with_removed(reader, "scheduled_task_revisions", shown, _agents)
+
+
+def _agents(shown: dict[str, Any]) -> set[str]:
+    return {str(shown["agent"])}
 
 
 def list_tasks(reader: Reader, project: sqlite3.Row) -> list[dict[str, Any]]:
@@ -864,35 +866,39 @@ def pause_for_removed_agent(tx: Tx, name: str, *, actor_id: str) -> tuple[list[s
     )
     paused = []
     for old in on_for(tx, name):
-        task_id, now = str(old["id"]), utcnow()
-        tx.execute(
-            "UPDATE scheduled_tasks SET state = 'off', next_run_at = NULL, version = version + 1,"
-            " updated_by = ?, updated_at = ? WHERE id = ?",
-            (actor_id, to_iso(now), task_id),
-        )
-        row = tx.query_one("SELECT * FROM scheduled_tasks WHERE id = ?", (task_id,))
-        assert row is not None
-        slug = str(old["slug"])
-        _revision(tx, task_id, row["version"], actor_id, view(old, slug), view(row, slug))
-        why = f"{name} was removed. Choose who takes this over and switch the task on"
-        _write_slot(tx, row, now, "agent_unknown", why, None, now)
-        audit.record(
-            tx,
-            actor_id=actor_id,
-            action="scheduled_tasks.update",
-            target_id=task_id,
-            evidence={
-                "taskId": task_id,
-                "name": old["name"],
-                "changed": ["state"],
-                "before": {"state": "on"},
-                "after": {"state": "off"},
-                "version": row["version"],
-            },
-            outcome="updated",
-        )
-        paused.append(f"{old['name']} ({slug})")
+        _pause(tx, old, name, utcnow(), actor_id)
+        paused.append(f"{old['name']} ({old['slug']})")
     return paused, [f"{t['name']} ({t['slug']})" for t in waiting]
+
+
+def _pause(tx: Tx, old: sqlite3.Row, name: str, now: datetime, actor_id: str) -> None:
+    """`old` with the slug of its project; `name` is the agent that was removed."""
+    task_id, slug = str(old["id"]), str(old["slug"])
+    tx.execute(
+        "UPDATE scheduled_tasks SET state = 'off', next_run_at = NULL, version = version + 1,"
+        " updated_by = ?, updated_at = ? WHERE id = ?",
+        (actor_id, to_iso(now), task_id),
+    )
+    row = tx.query_one("SELECT * FROM scheduled_tasks WHERE id = ?", (task_id,))
+    assert row is not None
+    _revision(tx, task_id, row["version"], actor_id, view(old, slug), view(row, slug))
+    why = f"{name} was removed. Choose who takes this over and switch the task on"
+    _write_slot(tx, row, now, "agent_unknown", why, None, now)
+    audit.record(
+        tx,
+        actor_id=actor_id,
+        action="scheduled_tasks.update",
+        target_id=task_id,
+        evidence={
+            "taskId": task_id,
+            "name": old["name"],
+            "changed": ["state"],
+            "before": {"state": "on"},
+            "after": {"state": "off"},
+            "version": row["version"],
+        },
+        outcome="updated",
+    )
 
 
 def put_settings(
@@ -1694,6 +1700,10 @@ def _slot(
     due slot is older than one interval (less the jitter) it is recorded `missed` with a note and
     the newest slot is judged in the SAME tick (a recovered task does not wait a tick, and a
     task under 2 minutes is not starved). So a task writes one row, or two after a gap."""
+    shown = view(task, str(task["slug"]))
+    gone = removed_agents.gone_from(tx, "scheduled_task_revisions", shown, _agents)
+    if gone is not None:  # CL-943: also when there is an agent of that name again
+        return _pause(tx, task, gone, now, SYSTEM)
     spec = json.loads(task["schedule_json"])
     slot = parse_iso(str(task["next_run_at"]))
     anchor = parse_iso(str(task["saved_at"] or task["created_at"])).replace(second=0, microsecond=0)

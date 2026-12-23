@@ -10,7 +10,14 @@ from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.store import add_principal, rename_principal
 from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit, delegations, lead_triage, request_ends, restriction
+from crewhub_loops.domain import (
+    audit,
+    delegations,
+    lead_triage,
+    removed_agents,
+    request_ends,
+    restriction,
+)
 from crewhub_loops.domain.agent_access import require_owner
 from crewhub_loops.domain.agent_validation import (
     validate_lane_name,
@@ -151,6 +158,7 @@ def create_agent_rows(
         )
     restriction.standing_given(tx, name, actor_id=actor_id, action=IDENTITY)
     request_ends.agent_made_or_removed(tx, name, made=True)
+    removed_agents.new_name(tx, name, actor_id=actor_id)
     validate_new_name(
         name
     )  # CL-681: where the audit below refuses it today, with the kind sentence

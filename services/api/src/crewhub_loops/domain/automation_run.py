@@ -324,6 +324,8 @@ def _run_event(tx: Tx, candidate: dict[str, Any]) -> None:
             continue
         if not rules._when_matches(view, event):
             continue
+        if rules.paused_instead(tx, row, str(project["slug"]), actor_id=SYSTEM):
+            continue
         bad = next((why for a in view.actions if (why := _refused(a)) is not None), None)
         if bad is None and rules.unreadable_filters(view.filters):
             bad = f"refused: {rules.FILTER_UNREADABLE}"

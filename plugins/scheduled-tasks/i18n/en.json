@@ -54,6 +54,7 @@
   "scheduled.view": "View",
   "scheduled.more": "More for {name}",
   "scheduled.agentRemoved": "{name} was removed. Choose who takes this over and switch the task on",
+  "scheduled.agentRemoved.on": "{name} was removed. Choose who takes this over",
   "scheduled.agentRemoved.again": "There is a new agent with that name: it is another one",
   "scheduled.switchOn.ask": "{name} was removed. There is a new agent with that name. Switch this on for the new one?",
   "scheduled.switchOn.confirm": "Switch on",

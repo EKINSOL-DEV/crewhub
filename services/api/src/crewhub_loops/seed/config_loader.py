@@ -39,7 +39,7 @@ from crewhub_loops.auth.store import add_account, add_principal
 from crewhub_loops.auth.write_catalogue import IDENTITY, Approval
 from crewhub_loops.contracts.releases import AppNoteMode, ReleaseRepo, ReleaseScheme
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import delegations, inventory, restriction
+from crewhub_loops.domain import delegations, inventory, removed_agents, restriction
 from crewhub_loops.domain.features import RELEASES
 from crewhub_loops.domain.project_rules import validate_project_key, validate_slug
 from crewhub_loops.domain.repos import insert_repo, report_backfill, split_full_name
@@ -353,6 +353,7 @@ def insert_agent(tx: Tx, agent: AgentSeed, now: str, *, action: Approval) -> boo
             ),
         )
     restriction.standing_given(tx, agent.name, actor_id="system", action=action)
+    removed_agents.new_name(tx, agent.name, actor_id="system")
     return True
 
 

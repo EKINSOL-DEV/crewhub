@@ -142,6 +142,7 @@
   "automations.actionsUnreadable": "The actions of this automation cannot be read, so it does not run. Choose its actions again and save it",
   "automations.filterUnreadable": "A filter of this automation cannot be read, so it does not run. Choose its filters again and save it",
   "automations.agentRemoved": "{name} was removed. Choose who takes this over and switch the automation on",
+  "automations.agentRemoved.on": "{name} was removed. Choose who takes this over",
   "automations.agentRemoved.again": "There is a new agent with that name: it is another one",
   "automations.switchOn.ask": "{name} was removed. There is a new agent with that name. Switch this on for the new one?",
   "automations.switchOn.confirm": "Switch on",

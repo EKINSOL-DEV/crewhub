@@ -33,9 +33,9 @@ export function scheduledTiming(t: ReturnType<typeof useT>["t"], list: Pick<Sche
 
 type T = ReturnType<typeof useT>["t"];
 
-/** CL-952: why this is not on: the agent it names was removed. In the form also that the name is in use again. */
+/** CL-952: the agent this names was removed. It is still on only when that was before a removal switched it off (CL-943). In the form also that the name is in use again. */
 export const removedText = (t: T, task: ScheduledTaskOut, form = false) =>
-  !task.agentRemoved ? "" : [t("scheduled.agentRemoved", { name: task.agentRemoved.name }), form && task.agentRemoved.again ? t("scheduled.agentRemoved.again") : ""].filter(Boolean).join(". ");
+  !task.agentRemoved ? "" : [t(task.state === "on" ? "scheduled.agentRemoved.on" : "scheduled.agentRemoved", { name: task.agentRemoved.name }), form && task.agentRemoved.again ? t("scheduled.agentRemoved.again") : ""].filter(Boolean).join(". ");
 
 /** The question before a task goes on for a new agent with the name of a removed one. */
 export const switchOnWords = (t: T, task: ScheduledTaskOut) =>
