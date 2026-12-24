@@ -7,7 +7,7 @@
   the plugin is loaded, on in the project and still declares the word. So every other move ends it
   without knowing of it, and a plugin that is off or gone leaves the ticket where it stood.
 - Who may: with a move, whoever may make that move. Without one (another word, or none, on the
-  same status) the rule of changing the order holds and `ticket.set_fields` is asked."""
+  same status): the right to set that status and `ticket.set_fields`, not the one on the order."""
 
 import sqlite3
 from collections.abc import Iterable, Mapping
@@ -17,7 +17,7 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.plugins import PluginManifest, PluginStatus
 from crewhub_loops.contracts.tickets import PluginStatusOut
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import role_asks
+from crewhub_loops.domain import role_asks, status_rules
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.tx import Tx
 from crewhub_loops.timeutil import now_iso
@@ -117,6 +117,14 @@ def _choose(tx: Tx, words: Words, name: str, ticket: sqlite3.Row) -> PluginStatu
     return PluginStatusOut(id=name, title=word.title, color=word.color)
 
 
+def require_change(tx: Tx, actor_id: str, ticket: sqlite3.Row) -> None:
+    """A word on the status the ticket has already: the right to set that status, and the right on
+    the fields. Not the right on the order of the column: the ticket keeps its place."""
+    status_rules.require_word(tx, actor_id, ticket)
+    on = ("ticket", str(ticket["id"]))
+    role_asks.ask(tx, actor_id, "ticket.set_fields", str(ticket["project_id"]), on=on)
+
+
 def follow_move(
     tx: Tx,
     words: Words,
@@ -124,9 +132,12 @@ def follow_move(
     before: tuple[sqlite3.Row, PluginStatusOut | None],
     ticket: sqlite3.Row,
     name: str | None,
+    *,
+    asked: bool = False,
 ) -> None:
     """After the move, in its transaction, so a refusal takes the move back too. `before`: the
-    ticket and its word as they were; `name`: the word asked for, None for no word."""
+    ticket and its word as they were; `name`: the word asked for, None for no word; `asked`: the
+    caller asked `require_change` already."""
     stood, had = before
     tid = str(ticket["id"])
     moved = stood["status_changed_at"] != ticket["status_changed_at"]
@@ -143,10 +154,8 @@ def follow_move(
     chosen = None if name is None else _choose(tx, words, name, ticket)
     if chosen is not None and now_has is not None and chosen.id == now_has.id:
         return
-    if not moved:
-        role_asks.ask(
-            tx, actor_id, "ticket.set_fields", str(ticket["project_id"]), on=("ticket", tid)
-        )
+    if not moved and not asked:
+        require_change(tx, actor_id, stood)
     if chosen is None:
         tx.execute("DELETE FROM ticket_plugin_status WHERE ticket_id = ?", (tid,))
     else:

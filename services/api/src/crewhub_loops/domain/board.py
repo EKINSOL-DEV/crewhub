@@ -179,10 +179,17 @@ def move_ticket(
             resolution=resolution,
             reason=reason,
             place=float(stood["position"]) if stays else None,
+            word_only=stays,
         )
-        status_rules.require_move(tx, actor_id, stood, ticket)
+        closing = ("resolution", "resolution_reason")
+        word_only = stays and all(stood[c] == ticket[c] for c in closing)
+        if word_only:  # nothing moves and the place stays: no question about the order
+            plugin_status.require_change(tx, actor_id, stood)
+        else:
+            status_rules.require_move(tx, actor_id, stood, ticket)
         if speaks:
-            plugin_status.follow_move(tx, words, actor_id, (stood, had), ticket, word)
+            before_it = (stood, had)
+            plugin_status.follow_move(tx, words, actor_id, before_it, ticket, word, asked=word_only)
         if waiting_on_id != KEEP_WAIT:
             ticket = waits.set_wait(tx, ticket, actor_id, waiting_on_id, record, explicit_move=True)
         return ticket
@@ -201,6 +208,7 @@ def move_ticket_in_tx(
     resolution: str | None = KEEP_RESOLUTION,
     reason: str | None = None,
     place: float | None = None,
+    word_only: bool = False,
 ) -> tuple[sqlite3.Row, int]:
     """`move_ticket` inside the caller's transaction: the moved ticket and the seq of its
     `ticket.moved` event.
@@ -211,6 +219,8 @@ def move_ticket_in_tx(
 
     `place` is the position itself, for a caller that moves many tickets in one write and chose
     free places for all of them first: `after_id` is then not looked at and nothing is renumbered.
+    `word_only`: the ticket keeps status and place for a plugin's word; when its resolution stays
+    too, the write is journalled under the right on the fields, not as a change of the order.
     """
     require_human_for_done(tx, actor_id, status)
     ticket = get_ticket(tx, ref)
@@ -289,6 +299,8 @@ def move_ticket_in_tx(
     clears_wait = changed and status == "done" and ticket["waiting_on_id"] is not None
     result = (resolution, reason)
     actions = _move_actions(ticket, status, result) if tx.write_journal_on else ()
+    if actions == ("ticket.reorder",) and word_only:
+        actions = ("ticket.set_fields",)
     removal = None
     if tx.write_journal_on and changed and ticket["status"] == "in_progress":
         stored = (ticket["resolution"], ticket["resolution_reason"])

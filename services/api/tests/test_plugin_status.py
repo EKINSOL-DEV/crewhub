@@ -1,5 +1,6 @@
 """CL-854: a plugin brings a word on top of a ticket's own status; the ticket is never its."""
 
+from contextlib import nullcontext
 from typing import Any
 
 import pytest
@@ -8,6 +9,7 @@ from pydantic import ValidationError
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
 from crewhub_loops.contracts.plugins import PluginManifest
+from crewhub_loops.domain import board as board_module
 from crewhub_loops.domain import history, plugin_status, tickets
 from crewhub_loops.domain.board import move_ticket
 from crewhub_loops.domain.cards import card_extras
@@ -171,11 +173,28 @@ def test_only_a_change_without_a_move_asks_for_the_right_on_the_fields(
         plugin_status.role_asks, "ask", lambda tx, who, what, *a, **k: asked.append(what)
     )
     board.move("in_progress", "demo:parts")
-    board.move("in_progress", "demo:parts")
     board.move("in_progress")
     assert asked == []
-    board.move("in_progress", None)
+    board.move("in_progress", "demo:parts")  # the same word again: still a write on the ticket
     assert asked == ["ticket.set_fields"]
+    board.move("in_progress", None)
+    assert asked == ["ticket.set_fields"] * 2
+
+
+def test_the_journal_names_the_fields_and_not_the_order_for_a_word_alone(
+    board: Board, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    named: list[tuple[str, ...]] = []
+
+    def scope(tx: Any, ticket: Any, status: str, result: Any, *, actions: Any) -> Any:
+        named.append(actions)
+        return nullcontext()
+
+    monkeypatch.setattr(board_module, "_move_scope", scope)
+    board.move("in_progress", "demo:parts")
+    board.move("in_progress", None)
+    board.move("in_progress")
+    assert named == [("ticket.move_work",), ("ticket.set_fields",), ("ticket.reorder",)]
 
 
 @pytest.mark.parametrize(
