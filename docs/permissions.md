@@ -321,7 +321,8 @@ already is no loss of the roles. What it lets through only where somebody let th
 an assigned ticket, shows as `conditional` before and after, because the roles ask the same. One
 thing stays a loss: an agent that owns a milestone in the project can choose the milestone of a
 ticket it is assigned today, and not once the roles decide. In the modes `off` and `log` nothing is
-refused yet, so everything such an agent may do by the catalogue counts as a loss.
+refused yet, so everything such an agent may do by the catalogue counts as a loss. The first
+version of the roles of one project is compared in the same way.
 
 In the `unseeded` state the preview compares catalogue ceilings with the standard role
 mapping (`basis: mapping`). An account that is off and an archived project then count as if they

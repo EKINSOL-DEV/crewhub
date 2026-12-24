@@ -3,6 +3,7 @@ the boundary leaves it (`domain/let_in.py`). In every other mode everything coun
 
 import json
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -11,7 +12,7 @@ import test_permission_parity as parity
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
-from crewhub_loops.auth import write_boundary
+from crewhub_loops.auth import role_counts, write_boundary
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.permission_preview import (
     PermissionPreviewRequest,
@@ -30,14 +31,7 @@ from crewhub_loops.settings import Settings
 from first_filling import seed
 from test_permission_parity import PROJECT, World
 from test_permission_parity import world as world
-from test_ties import (
-    AGENT,
-    Write,
-    as_outsider,
-    assigned,
-    at_the_boundary,
-    refused,
-)
+from test_ties import AGENT, Write, as_outsider, assigned, at_the_boundary, ok, refused, state
 from test_ties import roles as roles
 
 OUT = Standing(Principal("out", "agent", "", "key", agent_role="lead"), True, False, False)
@@ -247,3 +241,39 @@ def test_the_milestone_of_a_ticket_is_a_real_loss(
 
     assert at_the_boundary(world, monkeypatch, write()) == 200
     assert refused(as_outsider(world, roles, write()))
+
+
+def test_log_counts_the_milestone_of_a_ticket_also_when_it_was_given_after_the_filling(
+    world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    roles: dict[str, Any],  # noqa: F811
+) -> None:
+    """Nothing compares again before On, so the days on Log must show it when it is used."""
+    db, kept = state(world).db, []
+    counter = SimpleNamespace(put=kept.extend, gap=lambda why: kept.append(why))
+    monkeypatch.setitem(role_counts._of, db, counter)
+    mine = parity.milestone(world)  # nobody's, on the day of the filling
+    url = f"/api/milestones/{mine['key']}"
+    ok(world.admin("PATCH", url, json={"revision": mine["revision"], "ownerId": AGENT.id}))
+    monkeypatch.setattr(write_boundary, "_mode", lambda _: "on")
+    key = assigned(world)
+    for milestone in (mine["id"], None):  # put in it, and taken out again
+        body = {"version": world.version(key), "milestoneId": milestone}
+        write = "PATCH", f"/api/tickets/{key}", body
+        kept.clear()
+        ok(as_outsider(world, roles, write, at="log"))
+        world.changed(key)
+        (row,) = kept
+        said = dict(
+            zip(
+                "project action kind roles answer why apart tie almost account".split(),
+                row,
+                strict=True,
+            )
+        )
+        assert (said["action"], said["answer"], said["why"]) == (
+            "ticket.milestone",
+            "no",
+            "no role",
+        )
+        assert (said["account"], said["tie"], said["apart"]) == (AGENT.id, "", "")
