@@ -26,7 +26,6 @@ OPEN: tuple[Line, ...] = (
     # Every way to write once with a good answer, and what it wrote.
     Line("every_action", "on", "Not every action was tried with the roles on yet."),
     Line("notices", "on", "The notices about the roles were not seen on a real server yet."),
-    Line("trial", "on", "This version was not tried on a real server with the roles on yet."),
     # Also while something else is broken, and by a click on the page, on a phone and on a desktop.
     Line("off_again", "on", "Turning the project roles off was not tried on this version yet."),
     # Beside it stands how many open tickets were given before the record of changes began.
