@@ -24,7 +24,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
@@ -859,8 +859,7 @@ def _clear_retry(tx: Tx, release_id: str) -> None:
 
 
 # Bound unattended delivery. An older publication keeps its original marker, also after a long
-# outage or pause, so that it can be recovered explicitly (`automatic=False`). Nothing in the
-# program does that yet: no route, page or command. The log line and the page say so.
+# outage or pause: an admin can still have its report written (`write_given_up_in_tx`, CL-955).
 _AUTO_RETRY_WINDOW = timedelta(days=7)
 _DUE_RELEASE_REPORT = (
     "SELECT r.id, r.state, r.deleted_at, r.report_retry_at, r.published_at,"
@@ -869,14 +868,13 @@ _DUE_RELEASE_REPORT = (
     " WHERE source = 'release' AND source_ref = r.id) AS saved"
     " FROM releases r WHERE r.report_retry_at <= ?"
     " AND r.report_retry_label IS NOT NULL AND r.report_retry_step IS NOT NULL"
-    " AND (? IS NULL OR (r.published_at > ? AND r.report_retry_expired_at IS NULL))"
+    " AND r.published_at > ? AND r.report_retry_expired_at IS NULL"
     " ORDER BY r.report_retry_at, r.id LIMIT 1"
 )
 
 
-def _due(reader: Reader, now: datetime, *, automatic: bool) -> sqlite3.Row | None:
-    cutoff = to_iso(now - _AUTO_RETRY_WINDOW) if automatic else None
-    return reader.query_one(_DUE_RELEASE_REPORT, (to_iso(now), cutoff, cutoff))
+def _due(reader: Reader, now: datetime) -> sqlite3.Row | None:
+    return reader.query_one(_DUE_RELEASE_REPORT, (to_iso(now), to_iso(now - _AUTO_RETRY_WINDOW)))
 
 
 def _expired(reader: Reader, now: datetime) -> str | None:
@@ -892,7 +890,7 @@ def _expired(reader: Reader, now: datetime) -> str | None:
 
 def release_report_due(reader: Reader, *, now: datetime) -> bool:
     """A read-only hint. An expired marker needs one final, durable transition."""
-    return _due(reader, now, automatic=True) is not None or _expired(reader, now) is not None
+    return _due(reader, now) is not None or _expired(reader, now) is not None
 
 
 def retry_due_release_report(
@@ -901,7 +899,6 @@ def retry_due_release_report(
     *,
     target: report_input.ReportInput | None = None,
     stopping: Callable[[], bool] = lambda: False,
-    automatic: bool = False,
 ) -> bool:
     """Process at most one record due now. Recheck after acquiring the write lock
     because another writer may have acted or the clock may have moved back.
@@ -921,7 +918,7 @@ def retry_due_release_report(
             with suppress(Exception):
                 logger.warning(
                     "reports: the report of release %s could not be written within seven days."
-                    " It is given up, and crewhub cannot write it later yet",
+                    " It is given up. An admin can have it written on the page of the release",
                     expired,
                 )
         if pending is not None:
@@ -935,14 +932,13 @@ def retry_due_release_report(
             if stopping():
                 return False
             now = utcnow()
-            if automatic:
-                expired = _expired(tx, now)
-                if expired is not None:
-                    tx.execute(
-                        "UPDATE releases SET report_retry_expired_at = ? WHERE id = ?",
-                        (to_iso(now), expired),
-                    )
-            due = _due(tx, now, automatic=automatic)
+            expired = _expired(tx, now)
+            if expired is not None:
+                tx.execute(
+                    "UPDATE releases SET report_retry_expired_at = ? WHERE id = ?",
+                    (to_iso(now), expired),
+                )
+            due = _due(tx, now)
             if due is None:
                 return False
             release_id = str(due["id"])
@@ -956,13 +952,7 @@ def retry_due_release_report(
                     (to_iso(now + timedelta(minutes=5)), release_id),
                 )
             else:
-                historical = not automatic and (
-                    due["report_retry_expired_at"] is not None
-                    or due["published_at"] <= to_iso(now - _AUTO_RETRY_WINDOW)
-                )
-                written = _write_publication(
-                    tx, facts, recovered_publication=due["published_at"] if historical else None
-                )
+                written = _write_publication(tx, facts)
                 if pending is not None:
                     pending.capture(written)
             return True
@@ -973,6 +963,76 @@ def retry_due_release_report(
             with suppress(Exception):
                 _defer_unchanged_retry(db, due)
         raise
+
+
+# Why a report that was given up cannot be written now, with the sentence of the refusal.
+type Obstacle = Literal["archived", "plugin_removed", "switched_off"]
+_OBSTACLES: dict[Obstacle, str] = {
+    "archived": "This project is archived, so its release report cannot be written",
+    "plugin_removed": "The plugin Release reports is removed, so the report cannot be written",
+    "switched_off": "Release reports are off for this project, so the report cannot be written",
+}
+
+
+def given_up_since(reader: Reader, release: sqlite3.Row) -> str | None:
+    """Since when the report of this release is given up. None: it is not. Only a published
+    release without a report has one; an archived or deleted report counts as a report."""
+    since = release["report_retry_expired_at"]
+    if since is None or release["state"] != "published" or release["deleted_at"] is not None:
+        return None
+    saved = reader.query_one(
+        "SELECT 1 FROM reports WHERE source = 'release' AND source_ref = ?", (release["id"],)
+    )
+    return None if saved is not None else str(since)
+
+
+def obstacle(reader: Reader, project_id: str) -> Obstacle | None:
+    """What keeps a release report of this project from being written now; the page says it too."""
+    from crewhub_loops.domain.features import RELEASE_REPORT, RELEASES, feature_enabled
+
+    if reader.query_one(
+        "SELECT 1 FROM bundled_removals WHERE plugin_id = 'release-report' AND restored_at IS NULL"
+    ):
+        return "plugin_removed"
+    if reader.query_one(
+        "SELECT 1 FROM projects WHERE id = ? AND archived_at IS NOT NULL", (project_id,)
+    ):
+        return "archived"
+    on = feature_enabled(reader, project_id, RELEASE_REPORT)
+    return None if on and feature_enabled(reader, project_id, RELEASES) else "switched_off"
+
+
+def write_given_up_in_tx(tx: Tx, release: sqlite3.Row) -> WrittenReport | None:
+    """CL-955: the report of THIS release, which was given up, from the facts kept at its
+    publication and with that date (`recovered_at` keeps it out of the activity). None: it has a
+    report already, and nothing is written. It is written or refused: a refusal rolls back all of
+    it, so the release stays given up and can be asked again. The caller checked who asks."""
+    if given_up_since(tx, release) is None:
+        saved = tx.query_one(
+            "SELECT 1 FROM reports WHERE source = 'release' AND source_ref = ?", (release["id"],)
+        )
+        if saved is not None:
+            return None
+        raise ApiError(
+            "conflict", "The report of this release was not given up", {"reason": "not_given_up"}
+        )
+    why = obstacle(tx, str(release["project_id"]))
+    if why is not None:
+        raise ApiError("conflict", _OBSTACLES[why], {"reason": why})
+    facts = publication_facts(tx, str(release["id"]))
+    written = (
+        None
+        if facts is None
+        else _write_publication(tx, facts, recovered_publication=str(release["published_at"]))
+    )
+    if written is None:
+        raise ApiError(
+            "unavailable",
+            "The report could not be written now. Try again later",
+            {"reason": "not_written"},
+            status=503,
+        )
+    return written
 
 
 def _next_retry(previous: int | None) -> tuple[int, str]:

@@ -113,6 +113,14 @@ class PublishRequestInfo(Response):
     by: PrincipalRef
 
 
+class ReportGivenUp(Response):
+    """The report of this release was not written within seven days, and crewhub stopped trying.
+    `blocked`: why an admin cannot have it written now; null when nothing is in the way."""
+
+    since: str
+    blocked: Literal["archived", "plugin_removed", "switched_off"] | None = None
+
+
 class Release(ReleaseSummary):
     body: RichBody | None = None
     body_markdown: str | None = None
@@ -127,6 +135,7 @@ class Release(ReleaseSummary):
     suggested_version: str | None = None
     checklist: list[ReleaseChecklistItem]
     publish_request: PublishRequestInfo | None = None  # always serialized, null when none is open
+    report_given_up: ReportGivenUp | None = None  # CL-955: null unless its report was given up
 
 
 class ReleaseResponse(Response):

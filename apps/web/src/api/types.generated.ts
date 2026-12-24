@@ -4212,6 +4212,12 @@ export interface PublishRequestInfo {
   by: PrincipalRef
 }
 
+/** The report of this release was not written within seven days, and crewhub stopped trying. `blocked`: why an admin cannot have it written now; null when nothing is in the way. */
+interface ReportGivenUp {
+  since: string
+  blocked: 'archived' | 'plugin_removed' | 'switched_off' | null
+}
+
 export interface Release {
   id: string
   number: number
@@ -4242,6 +4248,8 @@ export interface Release {
   checklist: ReleaseChecklistItem[]
   /** always serialized, null when none is open */
   publishRequest: PublishRequestInfo | null
+  /** CL-955: null unless its report was given up */
+  reportGivenUp: ReportGivenUp | null
 }
 
 export interface ReleaseResponse {

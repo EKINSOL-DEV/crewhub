@@ -939,6 +939,8 @@ DELETE	/api/releases/{release_id}/publish-request	guard	auth.deps.bound_principa
 DELETE	/api/releases/{release_id}/publish-request	write-boundary	covered:release	all
 POST	/api/releases/{release_id}/publish-request	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 POST	/api/releases/{release_id}/publish-request	write-boundary	covered:release	all
+POST	/api/releases/{release_id}/report	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+POST	/api/releases/{release_id}/report	write-boundary	covered:release	all
 POST	/api/releases/{release_id}/tag	guard	api.routers.releases.require_human_or_lead, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 POST	/api/releases/{release_id}/tag	write-boundary	covered:release	all
 GET	/api/reports	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all

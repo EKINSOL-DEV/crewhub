@@ -113,7 +113,7 @@ const settings: Record<string, string> = {
   "settings.builtin.pending.removal": "Nothing is sent or written any more. The plugin itself goes at the next start of crewhub.",
   "settings.builtin.pending.restore": "Restored. The plugin itself comes back at the next start of crewhub.",
   "settings.builtin.confirmTitle": "Remove {name}?",
-  "settings.builtin.confirm.release-report": "No project gets a report of a published release from now on. A release published while it is removed gets none later either. A report that still waits to be written is given up seven days after its release, and crewhub cannot write it later yet.",
+  "settings.builtin.confirm.release-report": "No project gets a report of a published release from now on. A release published while it is removed gets none later either. A report that still waits to be written is given up seven days after its release. When the plugin is back, an admin can have it written on the page of that release.",
   "settings.builtin.confirm.watchdog-nudge": "No lead is told about a stalled or planned ticket from now on, in any project. Stalled tickets still show on the board.",
   "settings.handOver.title": "Who decides Deploy, Releases and Milestones",
   "settings.handOver.since": "Their built-in plugins decide all three since {date}.",

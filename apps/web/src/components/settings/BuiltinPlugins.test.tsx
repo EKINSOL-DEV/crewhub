@@ -44,7 +44,7 @@ it("removes with a reason and restores", () => {
   fireEvent.click(report.getByRole("button", { name: "Remove" }));
   const confirm = () => report.getAllByRole("button", { name: "Remove", hidden: true }).at(-1)!;
   expect(confirm()).toBeDisabled();
-  expect(report.getByText(/seven days after its release, and crewhub cannot write it later/)).toBeInTheDocument();
+  expect(report.getByText(/seven days after its release. When the plugin is back, an admin can have it written/)).toBeInTheDocument();
   fireEvent.change(report.getByLabelText("Why"), { target: { value: " not used " } });
   fireEvent.click(confirm());
   expect(send.mock.calls[1]?.[0]).toEqual({ id: "release-report", removed: true, reason: "not used", revision: 2 });

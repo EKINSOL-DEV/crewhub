@@ -492,6 +492,7 @@ ROADS = {
     f"DELETE {_RELEASE}/publish-request": "release.updated",
     f"POST {_RELEASE}/tag": "release.updated",
     f"POST {_RELEASE}/app-note": "release.updated",
+    f"POST {_RELEASE}/report": _PERSON,
     f"POST {_REPORT}": "report.created",
     f"POST {_REPORT}/archive": "report.archived",
     f"POST {_REPORT}/archive/{{batch}}/undo": "report.restored",

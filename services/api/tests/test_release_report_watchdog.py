@@ -14,6 +14,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.db.connection import Database, WriteDropped, commit_guard
 from crewhub_loops.domain import activity, automation_run, automations, reports
 from crewhub_loops.domain.features import RELEASE_REPORT, RELEASES
+from crewhub_loops.domain.releases import get_release
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import to_iso
@@ -457,12 +458,12 @@ def test_expiry_warns_once_and_leaves_the_next_report_due(
     assert _pending(db, release) == ("1.2.3", 0, to_iso(moment(60)))
     tick(Watchdog(db, Bus(), Settings.model_construct()), monkeypatch, week + 120)
     assert not reports.release_report_due(db, now=moment(week + 120))
-    warning.assert_called_once()  # once, and it says that nothing can write it later yet
+    warning.assert_called_once()  # once, and it says who can still have it written
     said = warning.call_args.args[0] % warning.call_args.args[1:]
-    assert release in said and "seven days" in said and "cannot write it later" in said
+    assert release in said and "seven days" in said and "An admin can have it written" in said
 
 
-def test_manual_recovery_uses_publication_date_without_a_new_activity_row(
+def test_a_report_written_later_uses_the_publication_date_without_a_new_activity_row(
     pending: tuple[Database, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     db, release = pending
@@ -470,9 +471,10 @@ def test_manual_recovery_uses_publication_date_without_a_new_activity_row(
     _at(monkeypatch, week)
     second = _published_release(db, 2, "second", ["Another"])
     _report_after(db, second)
-    assert not reports.retry_due_release_report(db, None, automatic=True)
+    assert not reports.retry_due_release_report(db, None)
     assert not reports.release_report_due(db, now=moment(week))
-    assert reports.retry_due_release_report(db, None)
+    with write_tx(db, None) as tx:
+        assert reports.write_given_up_in_tx(tx, get_release(tx, release))
     assert _pending(db, release) == (None, None, None)
     newest, cursor = reports.list_reports(db, limit=1)
     assert cursor and [row["source_ref"] for row in newest] == [second]

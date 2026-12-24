@@ -1794,6 +1794,19 @@ def _release_delete(w: World, who: Any, state: str | None) -> Any:
     return w.send(who, "DELETE", f"/api/releases/{r['id']}?revision={r['revision']}")
 
 
+@probe("release.report")
+def _release_report(w: World, who: Any, state: str | None) -> Any:
+    r = release(w)
+    with w.client.app.state.chl.db.write() as conn:  # published, and its report was given up
+        conn.execute(
+            "UPDATE releases SET state = 'published', published_at = ?, published_by = created_by,"
+            " report_retry_label = '1.0.0', report_retry_step = 6, report_retry_at = ?,"
+            " report_retry_expired_at = ? WHERE id = ?",
+            (*["2026-01-01T00:00:00.000Z"] * 3, r["id"]),
+        )
+    return w.send(who, "POST", f"/api/releases/{r['id']}/report")
+
+
 # -- batch 2 (CL-850 part B2b): a human admin only, the owner only, the reports -----------------------------------
 @probe("project.rules")
 def _rules(w: World, who: Any, state: str | None) -> Any:

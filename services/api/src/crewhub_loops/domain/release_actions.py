@@ -18,8 +18,18 @@ from urllib.parse import urlsplit
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, revision_conflict
+from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import body_revisions, lifecycle, report_input, role_asks, ticket_kind
+from crewhub_loops.domain import (
+    audit,
+    body_revisions,
+    lifecycle,
+    plugin_permissions,
+    report_input,
+    role_asks,
+    ticket_kind,
+)
+from crewhub_loops.domain.agent_access import require_human_admin
 from crewhub_loops.domain.archive import archive_ticket_tx, new_batch_id
 from crewhub_loops.domain.common import (
     Reader,
@@ -675,6 +685,39 @@ def publish_release(
         )
 
         written = release_report_after_publish(tx, release_id)
+        if pending is not None:
+            pending.capture(written)
+        return get_release(tx, release_id)
+
+
+def write_given_up_report(
+    db: Database,
+    bus: Bus | None,
+    release_id: str,
+    *,
+    principal: Principal,
+    target: report_input.ReportInput | None = None,
+) -> sqlite3.Row:
+    """CL-955: an admin, signed in here, has the report written that was given up after seven days.
+    Never a key and never an agent; audited. A release that has a report by now changes nothing."""
+    from crewhub_loops.domain.reports import write_given_up_in_tx  # noqa: PLC0415 - cycle
+
+    with report_input.pending(db, target) as pending, write_tx(db, bus, after_commit=pending) as tx:
+        plugin_permissions.require_session(tx, principal)
+        require_human_admin(tx, principal.id)
+        release = _live(tx, release_id)
+        written = write_given_up_in_tx(tx, release)
+        if written is None:
+            return release
+        report = written[1]
+        audit.record(
+            tx,
+            actor_id=principal.id,
+            action="releases.report.write",
+            target_id=release_id,
+            evidence={"report": str(report["id"]), "number": int(report["number"])},
+            outcome="written",
+        )
         if pending is not None:
             pending.capture(written)
         return get_release(tx, release_id)

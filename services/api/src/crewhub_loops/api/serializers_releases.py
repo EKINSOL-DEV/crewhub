@@ -16,8 +16,9 @@ from crewhub_loops.contracts.releases import (
     ReleaseSummary,
     ReleaseTicket,
     ReleaseVersioning,
+    ReportGivenUp,
 )
-from crewhub_loops.domain import outside
+from crewhub_loops.domain import outside, reports
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.releases import release_members, suggested_version
 
@@ -120,6 +121,13 @@ def _publish_request(row: sqlite3.Row, lookup: Lookup) -> PublishRequestInfo | N
     )
 
 
+def _report_given_up(reader: Reader, row: sqlite3.Row) -> ReportGivenUp | None:
+    since = reports.given_up_since(reader, row)
+    if since is None:
+        return None
+    return ReportGivenUp(since=since, blocked=reports.obstacle(reader, str(row["project_id"])))
+
+
 def release_out(reader: Reader, row: sqlite3.Row) -> Release:
     """The full release: snapshot members with their live status, carrier, people, checklist."""
     project = reader.query_one("SELECT * FROM projects WHERE id = ?", (row["project_id"],))
@@ -182,4 +190,5 @@ def release_out(reader: Reader, row: sqlite3.Row) -> Release:
         suggested_version=suggested_version(reader, row),
         checklist=_checklist(row, summary["app_note"]),
         publish_request=_publish_request(row, lookup),
+        report_given_up=_report_given_up(reader, row),
     )

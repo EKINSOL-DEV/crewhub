@@ -329,6 +329,13 @@ release.publish member | 403 publish_not_requested | Ask the lead to publish (pu
 release.publish operator | 403 forbidden | Only the requested lead can publish this release
 release.publish router | 403 forbidden | Only a person or a lead agent can do this
 release.publish service | 403 forbidden | The probe key may only write the team snapshot
+release.report admin_key | 403 forbidden | This route is outside the admin key scope
+release.report agent | 403 forbidden | Humans only
+release.report designated_lead | 403 forbidden | Humans only
+release.report member | 403 forbidden | Admin only
+release.report operator | 403 forbidden | Humans only
+release.report router | 403 forbidden | Humans only
+release.report service | 403 forbidden | The probe key may only write the team snapshot
 release.tag admin_key | 403 forbidden | This route is outside the admin key scope
 release.tag agent | 403 forbidden | Only the project lead can record a tag
 release.tag designated_lead | 403 publish_not_requested | No person has asked for this publish

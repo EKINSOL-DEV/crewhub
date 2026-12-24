@@ -241,7 +241,6 @@ class Watchdog:
                     self._db,
                     self._bus,
                     stopping=self._stop.is_set,
-                    automatic=True,
                     target=target,
                 )
         except Exception as exc:

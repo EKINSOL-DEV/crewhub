@@ -742,6 +742,14 @@ ACTIONS: tuple[Action, ...] = (
         note="a human admin (api/routers/projects.py:205-217)",
     ),
     _a(
+        "release.report",
+        "project",
+        "Have the report of a release written that was given up after seven days",
+        "-Y-------",
+        scope=INSTALLATION,
+        note="a human admin's own session, audited (domain/release_actions.py)",
+    ),
+    _a(
         "plugin.secrets",
         "settings",
         "Set or remove a plugin's declared secret",
@@ -1125,6 +1133,7 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", f"{_R}/app-note"): ("release.app_note",),
     ("POST", f"{_R}/publish"): ("release.publish",),
     ("POST", f"{_R}/tag"): ("release.tag",),
+    ("POST", f"{_R}/report"): ("release.report",),
     ("POST", f"{_P}/deploys"): ("deploy.manage",),
     ("POST", "/api/deploys/{ident}/cancel"): ("deploy.manage",),
     ("POST", "/api/deploys/{ident}/force-release"): ("deploy.manage",),
