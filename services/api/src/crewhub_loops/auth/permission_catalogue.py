@@ -1070,6 +1070,7 @@ _M = "/api/milestones/{ref}"
 _REP = "/api/projects/{slug}/reports"
 _MOVES = (
     "ticket.set_wait",
+    "ticket.set_fields",  # CL-854: a plugin's word on the status the ticket has already
     "ticket.move_plan",
     "ticket.move_work",
     "ticket.reorder",

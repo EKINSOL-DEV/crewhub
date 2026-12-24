@@ -344,7 +344,7 @@ def _close(w: World, who: Any, state: str | None) -> Any:
     return w.move(w.in_progress(), "done", who)
 
 
-@probe("ticket.set_fields")
+@probe("ticket.set_fields", roads=(("PATCH", "/api/tickets/{ref}"),))
 def _set_fields(w: World, who: Any, state: str | None) -> Any:
     return w.patch(w.ticket(), who, priority="high")
 
@@ -3079,6 +3079,9 @@ ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
         ("DELETE", "/api/tickets/{ref}/links/{link_id}"): "ticket.link:links-and-blockers-roads",
         ("POST", "/api/tickets/{ref}/links"): "ticket.link:links-and-blockers-roads",
     },
+    "ticket.set_fields": {
+        ("POST", "/api/tickets/{ref}/move"): "ticket.set_fields:plugin-word-road",
+    },
     "ticket.set_wait": {
         ("POST", "/api/tickets/{ref}/move"): "ticket.set_wait:move-road",
     },
@@ -3698,6 +3701,17 @@ def _wait_move(w: World, who: Principal, state: str | None, road: Road) -> Any:
         # A refused wait also leaves the move and ticket version untouched.
         assert ticket["status"] == "backlog" and ticket["waitingOn"] is None
         assert ticket["version"] == before
+    return got
+
+
+def _plugin_word(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    """CL-854: no word of a plugin, on the status the ticket has: the ticket keeps its place."""
+    key = w.ticket()
+    before = read_ticket(w, key)
+    got = w.move(key, before["status"], who, pluginStatus=None)
+    after = read_ticket(w, key)
+    assert after["status"] == before["status"]
+    assert (after["version"] > before["version"]) is (got.status_code == 200)
     return got
 
 
@@ -4527,6 +4541,7 @@ VARIANT_PROBES: dict[str, VariantProbe] = {
     "ticket.mark_ready:creation-label": _create_ready_ticket,
     "ticket.mark_ready:generic-patch-label": _edit_ready_labels,
     "ticket.milestone:transfer-and-clear": _transfer,
+    "ticket.set_fields:plugin-word-road": _plugin_word,
     "ticket.set_wait:move-road": _wait_move,
     "ticket.set_wait:replace-person-wait": _change_person_wait,
     "ticket.subtask:patch-assignee-road": _assign_subtask,
