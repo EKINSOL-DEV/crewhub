@@ -1774,7 +1774,14 @@ def indent(text: str, prefix: str) -> str:
     return "\n".join(prefix + line if line else line for line in text.split("\n"))
 
 
+def erased_by(erased: dict[str, Any]) -> str:
+    return f"{erased.get('by')}, {str(erased.get('at'))[:10]}."
+
+
 def comment_text(c: dict[str, Any]) -> str:
+    if erased := c.get("erased"):
+        more = " The other answers are on the card." if erased.get("answers") else ""
+        return f"The text of this comment was erased by {erased_by(erased)}{more}"
     if c.get("deletedAt"):
         return "[deleted]"
     system = (c.get("body") or {}).get("system") if c.get("kind") == "system" else None
@@ -2896,6 +2903,9 @@ def grill_lines(grill: dict[str, Any]) -> list[str]:
         choices = f" [choices{several}: {' | '.join(q['options'])}]" if q.get("options") else ""
         advice = f" [recommended: {q['recommended']}]" if q.get("recommended") else ""
         where = f"round {q.get('round', 1)}, " if len(rounds) > 1 else ""
+        if q.get("erased"):
+            lines.append(f"{where}{q['position']}. This question and its answer were erased by {erased_by(q['erased'])}")
+            continue
         lines.append(f"{where}{q['position']}. {q['question']}{choices}{advice} -> {answer}{note}")
     return lines
 
