@@ -676,7 +676,6 @@ def test_as_it_is_now_log_can_be_reached_and_on_cannot(
     monkeypatch.undo()
     assert {line.id: line.holds for line in roles_open.OPEN} == {
         "notices": "on",
-        "owner": "on",
     }
     assert len({line.id for line in roles_open.OPEN}) == len(roles_open.OPEN)
     _switch(ready.db, '"log"')
