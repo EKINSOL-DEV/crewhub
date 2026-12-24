@@ -15,6 +15,7 @@ import pytest
 
 from crewhub_loops.domain import export
 from door_checks import Route, check_route, door_cases
+from owner_id import OWNER_ID
 
 OWNER_ONLY = {
     "another admin": "owner_only"
@@ -294,3 +295,21 @@ CASES = door_cases(ROUTES)
 @pytest.mark.parametrize(("name", "half"), CASES, ids=[f"{n}-{h}" for n, h in CASES])
 def test_the_door_of_an_agent_write_route(real_door, name, half) -> None:  # type: ignore[no-untyped-def]
     check_route(real_door, ROUTES[name], half)
+
+
+def test_only_the_owner_gives_an_external_bot_more(real_door) -> None:  # type: ignore[no-untyped-def]
+    owner, o = real_door.session(OWNER_ID), {"origin": real_door.state.settings.public_url}
+    (bot,), (lead,) = _bots(real_door, owner, o, 1), _agents(real_door, owner, o, 1)
+
+    def give(who, wakes, per_hour):  # type: ignore[no-untyped-def]
+        body = {"perHour": per_hour, "wakes": wakes, "revision": bot["revision"]}
+        return who.put(_url(bot, "/external-limits"), json=body, headers=o)
+
+    admin = real_door.session("another-admin", "admin")
+    for wakes, per_hour in (([lead["name"]], 20), ([], 21), ([lead["name"]], 5)):
+        refused = give(admin, wakes, per_hour)
+        assert (refused.status_code, refused.json()["error"]["code"]) == (403, "owner_only")
+    assert give(real_door.key(bot["name"]), [lead["name"]], 20).status_code == 403
+    assert give(owner, [lead["name"]], 60).status_code == 200
+    shown = next(a for a in owner.get("/api/agents").json()["agents"] if a["id"] == bot["name"])
+    assert shown["externalLimits"] == {"perHour": 60, "wakes": [lead["name"]]}

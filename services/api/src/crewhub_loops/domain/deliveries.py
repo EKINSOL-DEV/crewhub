@@ -1812,6 +1812,17 @@ def sweep(
     return swept
 
 
+def wait_again(tx: Tx, row: sqlite3.Row, actor_id: str) -> None:
+    """The same line, `pending` as if it was never tried; old receipts go stale."""
+    tx.execute(
+        "UPDATE deliveries SET state = 'pending', attempts = 0, attempt_id = NULL,"
+        " attempt_started_at = NULL, lease_until = NULL, next_attempt_at = ?,"
+        " last_error = NULL, updated_at = ? WHERE id = ?",
+        (now_iso(), now_iso(), row["id"]),  # its wait starts now (`delivery_wait`)
+    )
+    _emit_updated(tx, row, "pending", actor_id)
+
+
 def requeue(db: Database, bus: Bus | None, delivery_id: str, actor_id: str) -> None:
     """Operator action: `uncertain`/`unroutable` -> `pending`, attempts 0, old receipts go stale.
     Refused with 409 `project_archived` on an archived project (a restore replays nothing either:
@@ -1845,13 +1856,7 @@ def requeue(db: Database, bus: Bus | None, delivery_id: str, actor_id: str) -> N
             raise ApiError(
                 "conflict", "The recipient marked this message as seen, so it is not sent again"
             )
-        tx.execute(
-            "UPDATE deliveries SET state = 'pending', attempts = 0, attempt_id = NULL,"
-            " attempt_started_at = NULL, lease_until = NULL, next_attempt_at = ?,"
-            " last_error = NULL, updated_at = ? WHERE id = ?",
-            (now_iso(), now_iso(), delivery_id),  # its wait starts now (`delivery_wait`)
-        )
-        _emit_updated(tx, row, "pending", actor_id)
+        wait_again(tx, row, actor_id)
 
 
 # CL-925: an operator ends waiting comment notices of one agent unsent. The code is what every

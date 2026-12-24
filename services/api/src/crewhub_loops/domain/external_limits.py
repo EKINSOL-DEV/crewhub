@@ -8,6 +8,8 @@ migration 134 hold the same two rules in the database, for a build that does not
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import TYPE_CHECKING
@@ -41,7 +43,7 @@ class Limits:
     wakes: tuple[str, ...]
 
 
-def _external(reader: Reader, agent_id: str) -> bool:
+def is_external(reader: Reader, agent_id: str) -> bool:
     return (
         reader.query_one(
             "SELECT 1 FROM agents WHERE principal_id = ? AND external = 1", (agent_id,)
@@ -78,7 +80,7 @@ def over(limit: int, frees_at: str) -> ApiError:
 
 def require_room(tx: Tx, actor_id: str) -> None:
     """One more comment or new ticket by `actor_id`. Asked before its event is written."""
-    if not _external(tx, actor_id):
+    if not is_external(tx, actor_id):
         return
     since = iso_after(-WINDOW_S)
     row = tx.query_one("SELECT count(*) AS n" + _WRITTEN, (actor_id, since))
@@ -94,10 +96,31 @@ def require_room(tx: Tx, actor_id: str) -> None:
     raise over(limit, str(frees["ts"]))
 
 
+@contextmanager
+def written_by(tx: Tx, actor_id: str) -> Iterator[None]:
+    """What goes out in here in the name of somebody else (a person whose saved answers are sent,
+    crewhub itself) is a write of `actor_id`: it wakes nobody whom that one may not wake."""
+    before, tx.writer = tx.writer, actor_id
+    try:
+        yield
+    finally:
+        tx.writer = before
+
+
 def may_wake(tx: Tx, actor_id: str, recipient_id: str, *, addressed: bool = True) -> bool:
     """May a write of `actor_id` wake this agent? `addressed`: the write is meant for them, so a no
-    refuses it whole. Otherwise it goes on and only this line is not made."""
-    if not _external(tx, actor_id):
+    refuses it whole. Otherwise it goes on and only this line is not made. In `written_by` the
+    question is asked for the one who writes as well; that one hears its own round's end."""
+    writer = tx.writer
+    if writer not in (None, actor_id, recipient_id) and not _may_wake(
+        tx, str(writer), recipient_id, addressed
+    ):
+        return False
+    return _may_wake(tx, actor_id, recipient_id, addressed)
+
+
+def _may_wake(tx: Tx, actor_id: str, recipient_id: str, addressed: bool) -> bool:
+    if not is_external(tx, actor_id):
         return True
     if tx.query_one(
         "SELECT 1 FROM external_agent_wakes WHERE agent_id = ? AND lead_id = ?",

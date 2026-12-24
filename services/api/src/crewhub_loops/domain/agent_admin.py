@@ -449,14 +449,16 @@ def set_agent_flag(
 
 
 def _end_waiting(tx: Tx, name: str, removed: list[str], actor_id: str) -> int:
-    """What the bot already sent to who went off the list, and is not being typed yet."""
+    """What the bot already sent to who went off the list, and is not being typed yet; also what
+    could not be delivered, which an operator could queue again. An `uncertain` line stays: it may
+    have been typed, and its late receipt still has to find it."""
     from crewhub_loops.domain.deliveries import settle_obsolete
 
     ended = 0
     for agent in removed:
         for line in tx.query(
             "SELECT d.* FROM deliveries d JOIN events e ON e.seq = d.event_seq"
-            " WHERE d.recipient_id = ? AND e.actor_id = ? AND (d.state = 'pending'"
+            " WHERE d.recipient_id = ? AND e.actor_id = ? AND (d.state IN ('pending', 'unroutable')"
             " OR (d.state = 'claimed' AND d.attempt_started_at IS NULL))",
             (agent, name),
         ):

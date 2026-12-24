@@ -128,6 +128,7 @@ class Tx:
         # CL-853: what the roles answered (`role_asks`), and how many at each open savepoint
         self.role_answers: list[Any] = []
         self._answered: list[tuple[str, int]] = []
+        self.writer: str | None = None  # whose write this is, under any name (`external_limits`)
         self.wrote = False  # CL-853: a row changed in it (set by `write_tx`, before COMMIT)
         self.asked = False  # CL-853: the roles were asked in it, or it says why not (`role_asks`)
         # CL-854: who asks the checks of plugins, what said yes in this write, and the time it took

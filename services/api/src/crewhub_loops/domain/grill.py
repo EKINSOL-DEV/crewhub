@@ -19,7 +19,14 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.grill import ANSWER_MAX, MAX_QUESTIONS, QuestionIn
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import comment_erase, comments, left_asker, role_asks, waits
+from crewhub_loops.domain import (
+    comment_erase,
+    comments,
+    external_limits,
+    left_asker,
+    role_asks,
+    waits,
+)
 from crewhub_loops.domain.agent_validation import redact_copied
 from crewhub_loops.domain.common import (
     CheckTyped,
@@ -479,7 +486,12 @@ def withdraw_round(
         if state["total"] == state["answered"] and state["unsent"]:
             # every question left is answered: send them now, as the last answer would have, but
             # as no reply of the person (no Review ticket moves back, no other wait is touched)
-            _send(tx, get_ticket(tx, str(ticket["id"])), _answerer(tx, ticket), withdrawer=actor_id)
+            # in the name of who answered, but a write of the one who withdraws: when that would
+            # wake somebody an external bot may not wake, the whole withdraw is refused and the
+            # saved answers stay in the open round
+            with external_limits.written_by(tx, actor_id):
+                fresh = get_ticket(tx, str(ticket["id"]))
+                _send(tx, fresh, _answerer(tx, ticket), withdrawer=actor_id)
         else:
             _clear_own_wait(tx, ticket, actor_id, round_no)
         return read(tx, ref)
