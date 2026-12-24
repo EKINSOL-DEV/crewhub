@@ -71,7 +71,7 @@ def _project(db: Any, slug: str) -> None:
 
 def _journal(monkeypatch: pytest.MonkeyPatch, **changed: Any) -> None:
     """What the write journal says about its days: all is well, but for `changed`."""
-    found = {"good": 7, "uncovered": 0, "setup": 0, "last": None, "stopped": None, "why": None}
+    found = {"good": 1, "uncovered": 0, "setup": 0, "last": None, "stopped": None, "why": None}
     found |= {"differs": None, "too_slow": False, "enough": not changed} | changed
     said = journal_days.Judged(**found)
     monkeypatch.setattr(roles_switch.journal_days, "judged", lambda _: said)
@@ -84,7 +84,7 @@ def ready(real_door: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     _boundary(real_door.db, '"on"')
     _first_versions(real_door.db)
     monkeypatch.setattr(roles_open, "OPEN", ())
-    monkeypatch.setattr(roles_switch, "days_on_log", lambda *_: 7)
+    monkeypatch.setattr(roles_switch, "days_on_log", lambda *_: 1)
     _journal(monkeypatch)
     return real_door
 
@@ -233,18 +233,19 @@ def test_on_is_refused_while_the_roles_cannot_be_read(
     assert "cannot be read now" in said and not any(t in said for t in tables)
 
 
-def test_on_is_refused_before_seven_whole_days(
+NO_LOG_DAY = "Log has not counted a whole day yet."
+NO_GOOD_DAY = "The write journal has no good day yet."
+
+
+def test_on_is_refused_before_one_whole_day(
     ready: Any, turn: Turn, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for n in (0, 6):
-        with monkeypatch.context() as mp:
-            mp.setattr(roles_switch, "days_on_log", lambda *_, n=n: n)
-            words = f"Log has counted {n} of the 7 whole days."
-            assert words in _refused(ready, turn, "log_days")
-        with monkeypatch.context() as mp:
-            _journal(mp, good=n)
-            words = f"The write journal has {n} of its 7 good days."
-            assert words in _refused(ready, turn, "journal_days")
+    with monkeypatch.context() as mp:
+        mp.setattr(roles_switch, "days_on_log", lambda *_: 0)
+        assert NO_LOG_DAY in _refused(ready, turn, "log_days")
+    with monkeypatch.context() as mp:
+        _journal(mp, good=0)
+        assert NO_GOOD_DAY in _refused(ready, turn, "journal_days")
 
 
 def _keep_days(db: Any, days: range = range(1, 8), **changed: Any) -> None:
@@ -286,15 +287,15 @@ class Counted:
         )
         _keep_days(self.db)
 
-    def click(self, days: int = 9) -> None:
-        """The owner's click of so many days ago, for the value that stands there now."""
+    def click(self, days: int = 9, at: str = "12:00:00.000") -> None:
+        """The owner's click of so many days ago (UTC), for the value that stands there now."""
         said = {"revision": roles_switch.revision(self.db), "value": "log"}
         with self.db.write() as conn:
             conn.execute(
                 "INSERT INTO audit_entries (ts, actor_id, action, target_id, evidence, outcome)"
                 " VALUES (?, ?, ?, ?, ?, 'set')",
                 (
-                    f"{datetime.now(UTC).date() - timedelta(days=days)}T12:00:00Z",
+                    f"{datetime.now(UTC).date() - timedelta(days=days)}T{at}Z",
                     OWNER_ID,
                     audit.GLOBAL_FEATURE_SET,
                     project_access.ENFORCED_KEY,
@@ -342,24 +343,38 @@ def _same_on_the_page(door: Any, good: int) -> None:
         m["id"]: m["sentence"]
         for m in page.get(STATE, params={"missing": "true"}).json()["missing"]
     }
-    words = f"Log has counted {good} of the 7 whole days."
-    assert said.get("log_days") == (None if good >= 7 else words)
+    assert said.get("log_days") == (None if good else NO_LOG_DAY)
 
 
 def test_the_switch_asks_the_days_that_were_counted_on_log(
     ready: Any, turn: Turn, counted: Counted, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     counted.click()
-    counted.keep(6)
-    assert "Log has counted 6 of the 7 whole days." in _refused(ready, turn, "log_days")
-    _same_on_the_page(ready, 6)
-    counted.file.execute("DELETE FROM role_counts")
-    counted.file.execute("DELETE FROM role_count_days")
-    counted.keep(7)
-    _same_on_the_page(ready, 7)
+    assert NO_LOG_DAY in _refused(ready, turn, "log_days")
+    _same_on_the_page(ready, 0)
+    counted.keep(1)
+    _same_on_the_page(ready, 1)
     # the days are there now; what only people can say still holds it back
     monkeypatch.setattr(roles_open, "OPEN", REAL_LIST)
     _refused(ready, turn, *(line.id for line in REAL_LIST))
+
+
+@pytest.mark.parametrize(
+    ("days", "at", "counts"),
+    [(2, "23:59:59.999", True), (1, "00:00:00.000", False), (1, "00:00:00.001", False)],
+)
+def test_the_day_after_a_click_just_before_midnight_counts(
+    ready: Any, turn: Turn, counted: Counted, days: int, at: str, counts: bool
+) -> None:
+    """Yesterday (UTC) was whole. Log went on in the last moment before it, or as it began."""
+    counted.click(days, at)
+    counted.keep(1)
+    _same_on_the_page(ready, int(counts))
+    if counts:
+        assert turn().status_code == 200
+        assert project_access.position_or_none(ready.db) == "on"
+    else:
+        assert NO_LOG_DAY in _refused(ready, turn, "log_days")
 
 
 @pytest.mark.parametrize(
@@ -372,7 +387,7 @@ def test_days_without_proof_are_none(
     counted.keep(7)
     if case != "by hand":  # Log written into the database: no click of the owner
         counted.click()
-        _same_on_the_page(ready, 7)
+        _same_on_the_page(ready, 1)
     if case == "another click":  # the same value written once more, past the owner
         with ready.db.write() as conn:
             conn.execute(
@@ -391,7 +406,7 @@ def test_days_without_proof_are_none(
         counted.live = None
     elif case == "today":
         counted.live = {"counting": True, "why": "queue"}
-    assert "Log has counted 0 of the 7 whole days." in _refused(ready, turn, "log_days")
+    assert NO_LOG_DAY in _refused(ready, turn, "log_days")
     _same_on_the_page(ready, 0)
 
 
@@ -406,12 +421,12 @@ def test_a_file_of_the_counts_that_cannot_be_read_holds_no_day(
 ) -> None:
     counted.click()
     counted.keep(7)
-    _same_on_the_page(ready, 7)
+    _same_on_the_page(ready, 1)
     path = tmp_path / "counts"
     if file == "damaged":
         path.write_bytes(b"this is no database" * 100)
     monkeypatch.setattr(role_counts, "read_counts", lambda _, *a, **k: READ_COUNTS(path, *a, **k))
-    assert "Log has counted 0 of the 7 whole days." in _refused(ready, turn, "log_days")
+    assert NO_LOG_DAY in _refused(ready, turn, "log_days")
     _same_on_the_page(ready, 0)
 
 
@@ -420,7 +435,7 @@ def test_a_fault_while_the_days_are_judged_holds_on_back(
 ) -> None:
     counted.click()
     counted.keep(7)
-    _same_on_the_page(ready, 7)
+    _same_on_the_page(ready, 1)
 
     def broken(*_: Any, **__: Any) -> None:
         raise RuntimeError("secret-cause")
@@ -440,20 +455,18 @@ def test_the_switch_asks_the_days_that_the_write_journal_kept(
     watch = SimpleNamespace(_since=since, _pending=[], _base={"uncovered": 0})
     monkeypatch.setattr(journal_days, "_watching", [lambda: watch])
     monkeypatch.setattr(write_journal, "counts", dict)
-    assert "has 0 of its 7 good days." in _refused(ready, turn, "journal_days")
-    _keep_days(ready.db, range(1, 7))
-    assert "has 6 of its 7 good days." in _refused(ready, turn, "journal_days")
+    assert NO_GOOD_DAY in _refused(ready, turn, "journal_days")
 
     _keep_days(ready.db)
-    _keep_days(ready.db, range(3, 4), uncovered=2)
-    assert "good days of the write journal were not covered: 2." in _refused(
+    _keep_days(ready.db, range(1, 2), uncovered=2)
+    assert "good day of the write journal were not covered: 2." in _refused(
         ready, turn, "journal_days"
     )
     mark = {"at": "2026-12-24T01:00:00Z", "why": "hole"}
-    _keep_days(ready.db, range(3, 4), broken=[mark])
+    _keep_days(ready.db, range(1, 2), broken=[mark])
     said = _refused(ready, turn, "journal_days")
-    day = datetime.now(UTC).date() - timedelta(days=3)
-    assert f"has 2 of its 7 good days. {day} does not count" in said
+    day = datetime.now(UTC).date() - timedelta(days=1)
+    assert f"{NO_GOOD_DAY} {day} does not count, so a new whole day is needed." in said
 
     _keep_days(ready.db)
     _keep_days(ready.db, range(1), uncovered=2)
@@ -482,7 +495,7 @@ def test_on_names_everything_that_is_missing_at_once(
 ) -> None:
     _switch(ready.db, "false")
     _boundary(ready.db, '"log"')
-    monkeypatch.setattr(roles_switch, "days_on_log", lambda *_: 3)
+    monkeypatch.setattr(roles_switch, "days_on_log", lambda *_: 0)
     monkeypatch.setattr(roles_open, "OPEN", (roles_open.Line("x", "on", "Something is open."),))
     _refused(ready, turn, "on_log", "boundary", "log_days", "x")
 

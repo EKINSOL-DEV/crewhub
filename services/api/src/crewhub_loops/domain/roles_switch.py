@@ -38,7 +38,7 @@ from crewhub_loops.timeutil import now_iso
 log = logging.getLogger(__name__)
 
 CHANGED = "The switch of the project roles was changed by someone else"
-DAYS = 7
+DAYS = 1
 To = Literal["log", "on"]
 
 
@@ -63,19 +63,18 @@ def days_on_log(reader: Tx | ReadTx, counts: RoleCounts | None) -> int:
 
 def _journal(reader: Tx | ReadTx) -> str | None:
     """The write journal's own judgment of its days, read once: `enough` decides and nothing else.
-    It is seven good days in a row, no uncovered write on them or today, no action that crewhub
-    does not know, and a journal that watches now and did so since midnight. The rest only says why
-    not."""
+    It is one good day, no uncovered write on it or today, no action that crewhub does not know, and
+    a journal that watches now and did so since midnight. The rest only says why not."""
     found = journal_days.judged(reader)
     if found.enough:
         return None
     if found.good < journal_days.NEEDED:
-        said = f"The write journal has {found.good} of its {journal_days.NEEDED} good days."
+        said = "The write journal has no good day yet."
         if found.stopped is None:
             return said
-        return f"{said} {found.stopped} does not count, so the days began again after it."
+        return f"{said} {found.stopped} does not count, so a new whole day is needed."
     if found.uncovered:
-        return f"Writes on the good days of the write journal were not covered: {found.uncovered}."
+        return f"Writes on the good day of the write journal were not covered: {found.uncovered}."
     if found.today:
         return f"Writes of today were not covered in the write journal: {found.today}."
     if found.gap:
@@ -132,8 +131,9 @@ def _looks(
         return lambda: None if good() else sentence
 
     def log_days() -> str | None:
-        n = days_on_log(reader, counts)
-        return None if n >= DAYS else f"Log has counted {n} of the {DAYS} whole days."
+        return (
+            None if days_on_log(reader, counts) >= DAYS else "Log has not counted a whole day yet."
+        )
 
     at = project_access.position_or_none(reader)
     yield (

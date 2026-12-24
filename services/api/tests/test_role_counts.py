@@ -270,9 +270,11 @@ def test_a_day_counts_from_150_questions_of_agents_and_a_quieter_one_is_skipped(
     world.days(149, 0, 151)
     found = world.judged()
     assert [d.state for d in found.days[1:5]] == ["counts", "quiet", "quiet", "counts"]
-    assert (found.good, found.days[3].questions) == (2, 149)
-    world.days(*[150] * 6)
-    assert world.judged().good == 7
+    assert (found.good, found.days[3].questions) == (1, 149)
+    world.days(*[149] * 20)
+    assert world.judged().good == 1  # the day of 21 days ago
+    world.days(149)
+    assert world.judged().good == 0
 
 
 def test_a_day_that_is_not_whole_breaks_the_row_and_says_why(world: World) -> None:
@@ -300,7 +302,7 @@ def test_an_ordinary_restart_keeps_the_day_and_a_hard_stop_does_not(world: World
     world.counts.put([role_counts.row_of(answer())] * 150)
     world.restart()  # over midnight
     world.days(150)
-    assert world.judged().good == 3
+    assert [d.state for d in world.judged().days[1:4]] == ["counts"] * 3
     world.counts.put([role_counts.row_of(answer())] * 150)
     world.event()
     world.restart(clean=False)
@@ -363,7 +365,7 @@ def test_a_fault_at_midnight_costs_that_day_and_the_worker_goes_on(
     counts._run()
     assert left == [0]
     assert [d.why for d in world.judged().days[1:4]] == [None, None, "not_running"]
-    assert world.judged().good == 2
+    assert world.judged().good == 1
 
 
 @pytest.mark.parametrize("event", [False, True])
@@ -462,7 +464,7 @@ def test_after_an_older_copy_is_put_back_no_day_before_it_counts(
     with world.db.exclusive("a test: a copy of the folder") as conn:
         conn.backup(copy)
     world.event()
-    assert world.judged().good == 2
+    assert world.judged().good == 1
     with world.db.exclusive("a test: the copy is put back") as conn:
         world.counts._lock.acquire()
         world.counts._queue.append(role_counts._End(world.counts._now, world.clock()))
@@ -606,7 +608,7 @@ def test_only_a_human_admin_reads_the_counts(client: TestClient) -> None:  # noq
         found.json()["needed"],
         found.json()["enough"],
         len(found.json()["days"]),
-    ) == (0, 7, 150, 22)
+    ) == (0, 1, 150, 22)
     as_(client, Principal("worker", "agent", "", "key", agent_role="lead", operator=True))
     assert client.get("/api/permissions/role-counts").status_code == 403
 
@@ -657,7 +659,7 @@ def test_the_days_are_judged_the_same_from_the_sums(world: World) -> None:
     kept = role_counts.read_from(conn, "2000-01-01", sums=True)
     since = MONDAY - timedelta(hours=1)
     sums = role_count_days.judge(kept, dict.fromkeys, since, world.clock().date())
-    assert sums == whole and (whole.good, whole.days[1].tied, whole.days[1].faults) == (3, 2, 2)
+    assert sums == whole and (whole.good, whole.days[1].tied, whole.days[1].faults) == (1, 2, 2)
     assert len(kept.counts) < len(world.rows())
 
 

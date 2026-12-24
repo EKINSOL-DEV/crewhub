@@ -58,7 +58,7 @@ it("names an action of a plugin that crewhub does not know", async () => {
 });
 
 it("keeps the count for the roles off the dashboard, and says what does ask for something", async () => {
-  const days = { good: 4, needed: 7, uncovered: 3, setup: 2, last: "2026-12-27", stopped: "2026-12-23", why: "went_on", differs: null, tooSlow: false, enough: false };
+  const days = { good: 0, needed: 1, uncovered: 3, setup: 2, last: "2026-12-27", stopped: "2026-12-23", why: "went_on", differs: null, tooSlow: false, enough: false };
   const show = (more: object) => {
     get.mockImplementation((url: string) =>
       Promise.resolve(url === "/api/health" ? { writeJournal: { state: "on", days: { ...days, ...more } } } : { mode: "observe", stopped: false, monitoring: "ok", lastError: null, open: [] }));
@@ -67,7 +67,7 @@ it("keeps the count for the roles off the dashboard, and says what does ask for 
   const quiet = show({});
   await waitFor(() => expect(get).toHaveBeenCalledWith("/api/health"));
   expect(await screen.findByText("Nothing needs attention.")).toBeTruthy();
-  expect(quiet.container.textContent).not.toMatch(/full days|record of changes/);
+  expect(quiet.container.textContent).not.toMatch(/[Ff]ull days|record of changes/);
   quiet.unmount();
   for (const [more, words] of [[{ differs: "2026-12-22" }, /something else than this crewhub wrote/], [{ tooSlow: true }, /too slow to compare the data\. Restart crewhub less often/]] as const) {
     const view = show(more);

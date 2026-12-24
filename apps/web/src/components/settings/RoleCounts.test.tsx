@@ -12,7 +12,7 @@ afterEach(() => { cleanup(); vi.resetAllMocks(); });
 const row = (more: Partial<RoleCountRow>): RoleCountRow => ({ project: "Alpha", action: "Create a ticket", account: "Helper", roles: [], allowed: false, fault: false, apart: null, tie: null, almost: null, times: 3, ...more });
 const day = (name: string, state: RoleCountsResponse["days"][number]["state"], why: string | null = null) => ({ day: name, state, why, questions: 200, refused: 3, tied: 1, faults: 0 });
 const said: RoleCountsResponse = {
-  since: "2026-03-01T10:00:00Z", counting: true, unreadable: false, good: 1, needed: 7, enough: 150,
+  since: "2026-03-01T10:00:00Z", counting: true, unreadable: false, good: 1, needed: 1, enough: 150,
   days: [day("2026-03-05", "running"), day("2026-03-04", "counts"), day("2026-03-03", "quiet"), day("2026-03-02", "broken", "switch"), day("2026-03-01", "before")],
   refused: [row({ almost: "left" })], tied: [row({ tie: "assignee", allowed: true })], apart: [row({ apart: "lead: its own", allowed: true, roles: ["planner"] })],
   rolesNotSeen: ["reviewer"], actionsNotSeen: ["Archive a ticket"],
@@ -25,7 +25,7 @@ const open = (more: Partial<RoleCountsResponse> = {}) => {
 it("says which days count, why one does not, who would lose something and what was not seen", async () => {
   open();
   const card = await screen.findByTestId("role-counts");
-  expect(card).toHaveTextContent("1 of the 7 days that are needed count.");
+  expect(card).toHaveTextContent("Days that count: 1. Needed: 1.");
   const results = within(screen.getByRole("table", { name: "Day by day" })).getAllByRole("row").slice(1).map((r) => within(r).getAllByRole("cell").at(-1)!.textContent);
   expect(results).toEqual(["Not over yet", "Counts", "Skipped: too few questions", "Does not count: crewhub could not read whether the project roles are on."]);
   expect(screen.getByRole("table", { name: "What the roles would refuse (1)", hidden: true })).toHaveTextContent("HelperAlphaCreate a ticketNo roleWhoever asked it can no longer work in this project.3");

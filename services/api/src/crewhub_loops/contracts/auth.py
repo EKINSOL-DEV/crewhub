@@ -615,12 +615,13 @@ class LaneWakesHealth(Response):
 
 
 class WriteJournalDays(Response):
-    """For the switch of the roles: `good` measured days in a row (seven are needed), what was not
-    covered on them and what was set up without a person. `stopped` and `why`: the day before them
-    that does not count. `differs`: on that day something outside crewhub wrote. Days are UTC."""
+    """For the switch of the roles: `good` measured days in a row, of the `needed` ones; what was
+    not covered on them, and what was set up without a person. `stopped` and `why`: the day before
+    them that does not count. `differs`: on that day something outside crewhub wrote. Days are
+    UTC."""
 
     good: int
-    needed: int = 7
+    needed: int = 1  # `journal_days.NEEDED`
     uncovered: int
     setup: int
     last: str | None

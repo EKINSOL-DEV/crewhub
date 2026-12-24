@@ -1441,9 +1441,10 @@ export interface LaneWakesHealth {
   hasLeads?: boolean
 }
 
-/** For the switch of the roles: `good` measured days in a row (seven are needed), what was not covered on them and what was set up without a person. `stopped` and `why`: the day before them that does not count. `differs`: on that day something outside crewhub wrote. Days are UTC. */
+/** For the switch of the roles: `good` measured days in a row, of the `needed` ones; what was not covered on them, and what was set up without a person. `stopped` and `why`: the day before them that does not count. `differs`: on that day something outside crewhub wrote. Days are UTC. */
 interface WriteJournalDays {
   good: number
+  /** `journal_days.NEEDED` */
   needed: number
   uncovered: number
   setup: number

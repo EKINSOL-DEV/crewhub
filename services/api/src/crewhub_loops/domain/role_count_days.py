@@ -25,8 +25,7 @@ from crewhub_loops.domain import audit, journal_days, project_access, role_asks
 from crewhub_loops.domain.common import Reader
 
 NEEDED, WITHIN = journal_days.NEEDED, journal_days.WITHIN
-# After the switch the rule is 500 writes in 72 hours, so about 167 a day; the days before it are
-# no weaker proof. Fixed once, before Log goes on, and not moved after that.
+# A day with fewer says too little. Fixed once, before Log goes on, and not moved after that.
 ENOUGH = 150
 PEOPLE = frozenset({"member", "admin", "intake_person"})
 
