@@ -47,10 +47,11 @@ export function ExternalLimits({ agent, agents }: { agent: AgentDetailOut; agent
           <Menu name={t("agents.limits.add")} trigger={{ label: t("agents.limits.add"), icon: <Icon name="plus" size="sm" /> }}
             items={addable.map((a) => ({ label: a.displayName, disabled: busy, onSelect: () => save(limits.perHour, [...limits.wakes, a.id]) }))} />
         ) : null}
-        <div className="limit-editor-row">
+        {isOwner && addable.length === 0 ? <p className="hint">{t("agents.limits.noneLeft")}</p> : null}
+        <div className="form-row">
           <Field label={t("agents.limits.perHour")} type="text" inputMode="numeric" autoComplete="off" value={text} disabled={busy} hint={t("agents.limits.perHourHint")}
             error={good ? undefined : t("agents.limits.invalid", { min: 1, max: isOwner ? MAX_PER_HOUR : limits.perHour })} onChange={(e) => setDraft({ revision: agent.revision, text: e.target.value })} />
-          <div className="limit-editor-actions">
+          <div className="form-row-action">
             <Button variant="primary" disabled={busy || !good || wanted === limits.perHour} onClick={() => { if (typeof wanted === "number") save(wanted, limits.wakes); }}>{t("common.save")}</Button>
           </div>
         </div>

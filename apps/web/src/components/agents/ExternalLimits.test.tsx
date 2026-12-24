@@ -31,6 +31,12 @@ it("the owner adds an agent, takes one off and changes the number", () => {
   expect(screen.getByText("Nobody yet")).toBeInTheDocument();
 });
 
+it("says so when nobody is left to add", () => {
+  render(page({ ...bot, externalLimits: { perHour: 20, wakes: ["web-lead", "api-lead"] } }));
+  expect(screen.getByText("There is no other agent to add.")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Add an agent" })).toBeNull();
+});
+
 it("another admin only takes away", () => {
   state.isOwner = false;
   render(page());

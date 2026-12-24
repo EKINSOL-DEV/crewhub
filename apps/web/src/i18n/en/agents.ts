@@ -90,6 +90,7 @@ export default {
   "agents.limits.wakesHint": "A comment or ticket that would wake another agent is not saved, and the bot gets the reason.",
   "agents.limits.nobody": "Nobody yet",
   "agents.limits.add": "Add an agent",
+  "agents.limits.noneLeft": "There is no other agent to add.",
   "agents.limits.remove": "Take {name} off the list",
   "agents.limits.perHour": "Comments and new tickets an hour",
   "agents.limits.perHourHint": "Counted together over all projects.",
