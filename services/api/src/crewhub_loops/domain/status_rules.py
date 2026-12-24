@@ -64,6 +64,17 @@ def require_move(tx: Tx, actor_id: str, before: sqlite3.Row, after: sqlite3.Row)
     _require(tx, actor_id, str(after["project_id"]), move, said, "move", stood=before)
 
 
+def require_word(tx: Tx, actor_id: str, ticket: sqlite3.Row) -> None:
+    """CL-854: a plugin's word on the status a ticket has already. Whoever may not set that status
+    may not set its word: asked is the move there from Backlog, as for a new ticket, and into
+    Backlog the move from Planned."""
+    status = str(ticket["status"])
+    came = "planned" if status == "backlog" else "backlog"
+    move = (came, status, PLAIN if status == "done" else OPEN)
+    said = f"change the status of a plugin on a ticket in {_STATUS[status]}"
+    _require(tx, actor_id, str(ticket["project_id"]), move, said, "move", stood=ticket)
+
+
 def require_create(tx: Tx, actor_id: str, ticket: sqlite3.Row) -> None:
     said = _require_new(tx, actor_id, ticket, "make a ticket directly in", "create")
     role_asks.note_made(tx, actor_id, ticket, said)

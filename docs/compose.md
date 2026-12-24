@@ -358,11 +358,39 @@ The log names the folder as the container sees it: `/data/uploads`. On your own 
 
 The log then says `crewhub ran here before, but its database is not there`, and where it looked. crewhub does not begin
 with an empty database by itself, because new work would then go into the wrong one. Nothing was changed. The path is the
-one in the container: `/state` is the folder `state` in your `CHL_STATE_HOME`. This shows the log:
+one in the container: `/state` is the folder `state` in your `CHL_STATE_HOME`.
+
+The command of step 4 does not say this itself. `up` goes on waiting (stop it with Ctrl+C), or ends with code 1 and says only:
+
+```text
+dependency failed to start: container ... is unhealthy
+```
+
+The real sentence stands in the log of the API, once, in full. This shows the log:
 
 ```sh
 docker compose --project-name crewhub-loops --env-file ~/.config/crewhub/compose.env -f compose.yaml -f compose.local.yaml logs api
 ```
+
+Is the database back in its place, then always give the command of step 4 again: the web app starts only when the API runs.
+
+**Is a folder gone, not only the file?** Then Docker says `bind source path does not exist` and names the folder. It does
+not make the folder, and crewhub does not start, so its log says nothing about this.
+
+**First: is a disk not connected, or was the folder moved?** Connect the disk or put the folder back, and give the command of
+step 4 again. Nothing else is needed.
+
+Only when it is really lost: Docker names one folder at a time, so look first with `ls YOUR_CHL_STATE_HOME` whether `state`,
+`uploads` and `run` are all there. Are all three gone, then [put the whole backup back](#putting-a-backup-back). Else:
+
+- **`run`:** make it again as in [step 3 at the top](#3-make-the-state-folders), and give the command of step 4. Nothing was
+  in it that you need. Do not touch the database: it is still there.
+- **`uploads`:** make it again as in step 3, put the files of your backup in it, and give the command of step 4. Do not touch
+  the database: it is still there.
+- **`state`:** the database was in it. Do not make an empty one: [put a backup back](#putting-a-backup-back), and only then
+  give the command of step 4.
+
+**Is only the file gone?** Then go on here:
 
 1. **Is a disk not connected?** Connect it. Does crewhub not come up by itself, then give the command of step 4 again.
 2. **Was the file moved?** Put `crewhub.db` back, with `crewhub.db-wal`, `crewhub.db-shm` and `crewhub.db-journal` when they were moved too.

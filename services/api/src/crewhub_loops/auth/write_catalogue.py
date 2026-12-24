@@ -274,12 +274,18 @@ EXEMPT: dict[str, Exempt] = {
             "plugin_version", "back_to", "reason", "published_by", "published_at",
         ),
     ),
+    "ticket_plugin_status": Exempt(
+        "CL-854: a plugin's word on top of a ticket's own status, which it never changes; no right"
+        " of anybody; only `domain/plugin_status.py` writes it, with a move or `ticket.set_fields`",
+        ("ticket_id", "plugin_id", "status_id", "since", "set_by", "set_at"),
+    ),
     "events": Exempt(
         "the event log: written only by `Tx.emit`, never a decision of a person",
         ("seq", "ts", "type", "project_id", "ticket_id", "actor_id", "payload"),
     ),
     "ticket_history": Exempt(
-        "the ticket's audit trail, written beside the change it records",
+        "the ticket's audit trail, written beside the change it records; only `comment_erase` ever"
+        " empties a text in it",
         ("id", "ticket_id", "actor_id", "field", "old", "new", "ts"),
     ),
     "deliveries": Exempt(
@@ -334,7 +340,8 @@ EXEMPT: dict[str, Exempt] = {
         "Migration 098 seeds the operation names, including two retired names", ("id",)
     ),
     "ticket_history_fields": Exempt(
-        "Migrations 106 and 128 seed the names accepted by the ticket history foreign key", ("id",)
+        "Migrations 106, 128 and 131 seed the names accepted by the ticket history foreign key",
+        ("id",),
     ),
     "delivery_reasons": Exempt(
         "Migration 106 seeds the names accepted by the delivery foreign key", ("id",)

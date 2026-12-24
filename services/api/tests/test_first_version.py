@@ -252,6 +252,45 @@ def test_the_owner_reads_who_stops_it_and_what_helps(
     assert _show(app)["hash"]
 
 
+def _boundary(app: AppState, mode: str) -> None:
+    with app.db.write() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO global_features(key,value,revision,updated_at,updated_by)"
+            " VALUES ('agent_write_boundary',json_quote(?),"
+            " 1 + coalesce((SELECT revision FROM global_features WHERE key='agent_write_boundary'),0),"
+            " 't','ada')",
+            (mode,),
+        )
+
+
+@pytest.mark.parametrize("mode", ["off", "log"])
+def test_an_agent_that_is_no_member_stops_it_only_until_the_boundary_is_on(
+    app: AppState, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """The same comparison as the first filling, so what the write boundary refuses counts here too."""
+    beta = _beta(app, monkeypatch)
+    with app.db.write() as conn:
+        conn.execute(
+            "DELETE FROM agent_projects WHERE agent_id = 'mate' AND project_id = ?", (beta,)
+        )
+    _boundary(app, mode)
+    with pytest.raises(ApiError, match="Mate is not a member of Beta"):
+        _show(app)
+    _boundary(app, "on")
+    shown = _show(app)
+    _boundary(app, mode)  # between the page and the click
+    with pytest.raises(ApiError, match="Mate is not a member of Beta"):
+        _give(app, shown)
+    assert not app.db.query("SELECT 1 FROM project_roles WHERE project_id = ?", (beta,))
+    _boundary(app, "on")
+    _give(app, _show(app))
+    held = app.db.query(
+        "SELECT principal_id, role FROM project_roles WHERE project_id = ?", (beta,)
+    )
+    assert "pat" in {r["principal_id"] for r in held}
+    assert {r["role"] for r in held if r["principal_id"] == "mate"} == {"viewer"}  # it only reads
+
+
 def test_such_a_project_stands_apart_and_a_half_history_stays_refused(
     app: AppState, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -19,7 +19,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.grill import ANSWER_MAX, MAX_QUESTIONS, QuestionIn
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import comments, left_asker, role_asks, waits
+from crewhub_loops.domain import comment_erase, comments, left_asker, role_asks, waits
 from crewhub_loops.domain.agent_validation import redact_copied
 from crewhub_loops.domain.common import (
     CheckTyped,
@@ -28,7 +28,11 @@ from crewhub_loops.domain.common import (
     judged_last,
     load_party,
 )
-from crewhub_loops.domain.projects import require_active_project
+from crewhub_loops.domain.projects import (
+    get_project_by_id,
+    project_is_archived,
+    require_active_project,
+)
 from crewhub_loops.domain.routing import Route, mark_copied_handles
 from crewhub_loops.domain.tickets import get_ticket
 from crewhub_loops.domain.tx import Tx, write_tx
@@ -61,26 +65,36 @@ def _envelope(paragraphs: list[dict[str, Any]]) -> tuple[dict[str, Any], str]:
     return clean.envelope, clean.body_text
 
 
-def read(reader: Reader, ref: str) -> dict[str, Any]:
+def read(reader: Reader, ref: str, *, eraser: bool = False) -> dict[str, Any]:
     """`GET /api/tickets/{ref}/grill`: the questions of the ticket, in order, with their state. An
     answer is a comment of the thread from the moment it is saved: what is held back is its DELIVERY
-    (the agent is told once), not its visibility."""
+    (the agent is told once), not its visibility. `eraser`: the caller may erase texts for good
+    (`comment_erase.may`), so each question says whether it can be erased now."""
     ticket = get_ticket(reader, ref)
     rows = reader.query(
         "SELECT g.*, a.body_text AS answer, a.body_json AS answer_body, a.id AS live_answer,"
+        " a.edited_at AS answer_edited_at, q.body_json AS question_body,"
         " w.display_name AS withdrawn_by_name FROM ticket_grill g"
+        " JOIN comments q ON q.id = g.question_comment_id"
         " LEFT JOIN comments a ON a.id = g.answer_comment_id AND a.deleted_at IS NULL"
         " LEFT JOIN principals w ON w.id = g.withdrawn_by"
         " WHERE g.ticket_id = ? ORDER BY g.position",
         (ticket["id"],),
     )
+    eraser = eraser and not project_is_archived(
+        get_project_by_id(reader, str(ticket["project_id"]))
+    )
+    erased = {r["position"]: _erased(reader, r["question_body"]) for r in rows}
     questions = [
         {
             "position": r["position"],
             "question_comment_id": r["question_comment_id"],
             "question": r["question"],
-            "answer": r["answer"],
-            "answer_body": json.loads(r["answer_body"]) if r["answer_body"] else None,
+            "answer": None if erased[r["position"]] else r["answer"],
+            "answer_body": json.loads(r["answer_body"])
+            if r["answer_body"] and not erased[r["position"]]
+            else None,
+            "answer_edited_at": r["answer_edited_at"],
             "answer_comment_id": r["answer_comment_id"],
             "answered_at": r["answered_at"],
             "sent": r["sent_at"] is not None,
@@ -92,6 +106,8 @@ def read(reader: Reader, ref: str) -> dict[str, Any]:
             "withdrawn_at": r["withdrawn_at"],
             "withdrawn_by": r["withdrawn_by"],
             "withdrawn_by_name": r["withdrawn_by_name"],
+            "erased": erased[r["position"]],
+            "can_erase": eraser and comment_erase.offered_of_question(r, r["question_body"]),
         }
         for r in rows
     ]
@@ -109,6 +125,14 @@ def read(reader: Reader, ref: str) -> dict[str, Any]:
         "unsent": unsent,
         "withdrawn": len(questions) - len(live),
     }
+
+
+def _erased(reader: Reader, body_json: str) -> dict[str, Any] | None:
+    found = comments.erased_of(body_json)
+    if found is None:
+        return None
+    who = reader.query_one("SELECT display_name FROM principals WHERE id = ?", (found["by"],))
+    return {"by": found["by"] if who is None else str(who["display_name"]), "at": found["at"]}
 
 
 def _require_open(ticket: sqlite3.Row) -> None:

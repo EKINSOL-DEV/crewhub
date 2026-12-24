@@ -1,6 +1,6 @@
 /* The quick-action menu of a ticket card or list row (CL-20): the Menu primitive's context variant, filled from the shared
    actions module. Rows that would change nothing are left out. */
-import { PRIORITIES, STATUSES } from "../../api/types";
+import { PRIORITIES } from "../../api/types";
 import { useProjects } from "../../api/projects";
 import { useProjectLabels } from "../../api/labels";
 import { useT } from "../../i18n";
@@ -9,6 +9,7 @@ import { Icon, type IconName } from "../Icon";
 import { kitPriority, kitStatus, Menu, type MenuItem } from "../primitives";
 import { useArchiveActions } from "../board/queries";
 import { availableActions, isReservedLabel, useTicketActions, type ActionTarget } from "./actions";
+import { statusChoices, usePluginWords } from "./pluginStatus";
 
 /* `onReject` opens the reason dialog (the caller mounts it: this menu unmounts when it closes). Only a person rejects. */
 export function TicketContextMenu({ target, at, onClose, onReject }: { target: ActionTarget; at: { x: number; y: number } | null; onClose: (refocus: boolean) => void; onReject?: (target: ActionTarget) => void }) {
@@ -23,6 +24,7 @@ export function TicketContextMenu({ target, at, onClose, onReject }: { target: A
   const applied = new Set((target.labels ?? []).map((l) => l.id));
   const offered = (labels.data?.labels ?? []).filter((l) => !isReservedLabel(l.name));
   const rejected = target.status === "done" && target.resolution === "rejected";
+  const choices = statusChoices(t, target, usePluginWords(target.slug));
 
   const people: MenuItem[] = [];
   if (can.assignToMe) people.push({ label: t("actions.assignToMe"), onSelect: () => void actions.assignToMe(target) });
@@ -37,12 +39,12 @@ export function TicketContextMenu({ target, at, onClose, onReject }: { target: A
     {
       label: t("actions.moveTo"),
       submenu: [
-        ...STATUSES.map((s) => ({
-          value: s,
-          label: t(`status.${s}`),
-          checked: target.status === s && !(s === "done" && rejected),
-          icon: <Icon name={`st-${kitStatus(s)}` as IconName} className="status-icon" />,
-          onSelect: () => (target.status !== s || (s === "done" && rejected)) && void actions.setStatus(target, s),
+        ...choices.map((c) => ({
+          value: c.value,
+          label: c.text,
+          checked: c.checked,
+          icon: <Icon name={`st-${kitStatus(c.status)}` as IconName} className="status-icon" />,
+          onSelect: () => !c.checked && void actions.setStatus(target, c.status, c.word),
         })),
         /* Done, closed as won't do: asks for the reason first (CL-89). */
         ...(onReject && principal?.kind === "user"

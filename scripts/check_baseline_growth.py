@@ -24,6 +24,10 @@ WITHOUT that file an added line cannot be judged here: the check names the lines
 check.sh says that the step did not run and that the whole check is not green. The check before a merge always sets the file, and then
 a line without a word is refused with exit 1.
 
+REQUIRED holds the lists that work the other way round (CL-916): what must STAY. A line may be added
+without a word; a line REMOVED fails, unless the worded file holds `REMOVE <the line>` as a whole line. So a
+word to remove can never be read as a word to add. A comment line needs nothing. Without the file: exit 3, as above.
+
 Fail closed: when the merge base cannot be read (no origin/develop, a shallow clone without it) the
 check fails and says what to fetch; it never guesses a base and never fetches by itself. The ONE
 exception: GITHUB_ACTIONS=true with an unreadable base prints a NOTE and passes (CI has no base in a
@@ -51,6 +55,7 @@ FILES = (
     "scripts/write-table-words.txt",
     "scripts/migrations-not-additive.txt",  # the merge tool reads FILES as string literals: the same text as MIGRATION_EXCEPTIONS
 )
+REQUIRED = ("scripts/write-reached-roads.txt",)  # the roads the test run must reach
 WORD_ENV = "CHL_BASELINE_ADDITIONS_WORDED_FILE"
 NOT_JUDGED = 3  # neither good nor refused
 BLANK = " \t\r\v\f"  # POSIX [[:space:]]: the merge tool's shell reads the same set as blank
@@ -70,6 +75,17 @@ def added_lines(diff: str) -> list[str]:
         elif in_hunk and line.startswith("+") and line[1:].strip(BLANK) != "":
             added.append(line[1:])
     return added
+
+
+def removed_lines(diff: str) -> list[str]:
+    """The lines a diff takes away, as `REMOVE <line>`. A line that only moved is not gone."""
+    swapped = [
+        {"-": "+", "+": "-"}.get(x[:1], x[:1]) + x[1:] if x[:1] in "+-" else x for x in diff.split("\n")
+    ]
+    stays = set(added_lines(diff))
+    return [
+        f"REMOVE {x}" for x in added_lines("\n".join(swapped)) if x not in stays and not x.startswith("#")
+    ]
 
 
 def refused(added: list[str], worded: set[str] | None) -> list[str]:
@@ -219,26 +235,40 @@ def main() -> int:
         print(f"FAIL: the base cannot be established: {error}")
         return 1
     try:
-        diff = _git("diff", *DIFF_FLAGS, base, "HEAD", "--", *(f":(top,literal){f}" for f in FILES))
+        diff, kept = (
+            _git("diff", *DIFF_FLAGS, base, "HEAD", "--", *(f":(top,literal){f}" for f in files))
+            for files in (FILES, REQUIRED)
+        )
     except (RuntimeError, UnicodeDecodeError) as error:  # every diff failure fails, in CI too
         print(f"FAIL: the diff of the baseline files against {base[:12]} failed: {error}")
         return 1
     bad = refused(added_lines(diff), worded)
-    if not bad:
+    gone = refused(removed_lines(kept), worded)
+    if not bad and not gone:
         print(f"baselines: no added line against {base[:12]} ({len(FILES)} files)")
+        print(f"lists that must stay: no line removed without a word ({len(REQUIRED)} file)")
         return 0
     if worded is None:
         print(
-            f"NOT JUDGED: {len(bad)} baseline line(s) added against {base[:12]}, and {WORD_ENV} is not "
-            "set: only the coordinator's word, naming each line literally, allows them."
+            f"NOT JUDGED: {len(bad)} baseline line(s) added and {len(gone)} line(s) removed from a list "
+            f"that must stay, against {base[:12]}, and {WORD_ENV} is not set: only the coordinator's "
+            "word, naming each line literally, allows them."
         )
     else:
-        print(
-            f"FAIL: {len(bad)} baseline line(s) added against {base[:12]}: the baselines only shrink. "
-            "A line may be added only with the coordinator's word naming it literally."
-        )
+        if bad:
+            print(
+                f"FAIL: {len(bad)} baseline line(s) added against {base[:12]}: the baselines only shrink. "
+                "A line may be added only with the coordinator's word naming it literally."
+            )
+        if gone:
+            print(
+                f"FAIL: {len(gone)} line(s) removed against {base[:12]} from a list that must stay. "
+                "A line may be removed only with the coordinator's word naming it literally."
+            )
     for line in bad[:20]:
         print(f"  + {line[:160]}")
+    for line in gone[:20]:
+        print(f"  - {line[:160]}")
     return NOT_JUDGED if worded is None else 1
 
 

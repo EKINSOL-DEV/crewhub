@@ -9,6 +9,7 @@ tables, named
 secrets, declared hosts) are rules the loader checks, not a wall."""
 
 import re
+import unicodedata
 from typing import Annotated, Literal, Self
 
 from pydantic import (
@@ -26,11 +27,11 @@ from pydantic import (
     model_validator,
 )
 
-from crewhub_loops.contracts.common import Request, Response, Status
+from crewhub_loops.contracts.common import LabelColor, Request, Response, Status
 from crewhub_loops.semver import MANIFEST_VERSION_PATTERN, VERSION_PATTERN, validate_range
 
 SUPPORTED_SDKS = (2,)
-HOOK_API_VERSION = "2.10.0"  # what `requires.hooks` of an SDK 2 manifest is checked against
+HOOK_API_VERSION = "2.11.0"  # what `requires.hooks` of an SDK 2 manifest is checked against
 PLUGIN_ID = re.compile(r"[a-z0-9-]{2,24}")  # fullmatch: the folder name is the id, byte for byte
 
 Id = Annotated[str, StringConstraints(pattern=r"^[a-z0-9-]{2,24}$")]
@@ -165,6 +166,49 @@ class SettingsSection(Request):
         return self
 
 
+# What the server itself calls a ticket. A word of a plugin never reads like one of these.
+_OURS = (
+    "Backlog", "Planned", "In progress", "Review", "Done", "Rejected", "Ready for deploy",
+    "Awaiting deploy", "Blocked", "Stalled", "On hold", "Prepared", "Archived", "Closed",
+    "Won't do", "Needs attention", "Waiting on you", "Rules overridden",
+)  # fmt: skip
+_ALIKE = str.maketrans(
+    "0134578|\u0131\u0142\u00f8\u0111\u00f0\u0138\u0167\u0127\u014b", "oleastbllloddkthn"
+)
+
+
+def _read(word: str) -> str:
+    """How a word reads: no accents, capitals, spaces or signs, and look-alikes as one letter."""
+    plain = unicodedata.normalize("NFKD", word).casefold().translate(_ALIKE)
+    return "".join(c for c in plain if c.isalnum()).replace("i", "l")
+
+
+_READS_LIKE_OURS = frozenset(_read(word) for word in _OURS)
+
+
+class PluginStatus(Request):
+    """CL-854: a word on top of ONE built-in status (`on`). The ticket itself keeps that status."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: ContributionId
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=30)]
+    on: Status
+    color: LabelColor
+
+    @field_validator("title")
+    @classmethod
+    def _plain_and_its_own(cls, value: str) -> str:
+        """Shown as plain text next to our own words: Latin letters, digits and a few signs."""
+        if not all((c.isalpha() and c < "\u0180") or c in "0123456789 -'&/.," for c in value):
+            raise ValueError("a status has Latin letters, digits, spaces and - ' & / . , only")
+        if not any(c.isalpha() for c in value) or "  " in value:
+            raise ValueError("a status is a word, with single spaces")
+        if _read(value) in _READS_LIKE_OURS:
+            raise ValueError("a status may not read like one of the built-in ones")
+        return value
+
+
 class PluginManifest(Request):
     """`plugin.json`. Unknown fields are refused: a plugin cannot ask for what the core does not
     know."""
@@ -201,12 +245,23 @@ class PluginManifest(Request):
     ] = Field(default_factory=list, max_length=16)
     # CL-936: read with `ctx.settings(<section>)`; for the whole installation, never a secret
     settings: list[SettingsSection] = Field(default_factory=list, max_length=8)
+    # CL-854: words a person or an agent may lay on a ticket's own status
+    statuses: list[PluginStatus] = Field(default_factory=list, max_length=8)
 
     @field_validator("settings")
     @classmethod
     def _each_section_once(cls, value: list[SettingsSection]) -> list[SettingsSection]:
         if len({s.id for s in value}) != len(value):
             raise ValueError("a settings section is declared once")
+        return value
+
+    @field_validator("statuses")
+    @classmethod
+    def _each_status_once(cls, value: list[PluginStatus]) -> list[PluginStatus]:
+        if len({s.id for s in value}) != len(value) or len({_read(s.title) for s in value}) != len(
+            value
+        ):
+            raise ValueError("a status is declared once, and no two read alike")
         return value
 
 
@@ -299,6 +354,7 @@ class PluginOut(Response):
     has_settings: bool = False  # CL-936: an admin finds them at `/api/plugin-settings/<id>`
     asks_to_listen: bool = False  # its switch says first what it hears
     listens: bool = False  # it hears this project now, only with `?project=<slug>`
+    statuses: list[PluginStatus] = Field(default_factory=list)  # CL-854: the words it brings
 
 
 class BuiltinOut(Response):

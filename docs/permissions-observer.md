@@ -110,7 +110,7 @@ its own: `role-counts.db` in the data folder (with `-wal` and `-shm`). An admin 
 - **What counts:** only what was really saved, and a refusal by the roles once they are on. The same question twice in one write counts once.
 - **When a day counts (UTC):** the roles stood on Log or on all day; the write journal watched that day whole; the counter kept everything from
   midnight to midnight; and agents asked at least 150 questions. A quieter day is skipped. A day that is not whole starts the count again, and
-  the page says why. Seven such days are needed, within 21.
+  the page says why. One such day is needed, within the last 21.
 - **After 90 days** a day is removed, also from the bytes of the file. When crewhub is off nothing is removed until it starts again.
 - The file has a fixed limit of 16 MB. A full file stops counting and says so; it never throws an old day away. A fault in the counter costs
   that day, never a write.
@@ -134,7 +134,7 @@ trigger writes and cascading changes to those rows. The edit and its history sha
 transaction. Only the history copies have this exemption. The live records keep their own
 access checks.
 
-**Fixed names used by foreign keys.** Migrations 075, 098, 106 and 128 populate `automation_when_types`,
+**Fixed names used by foreign keys.** Migrations 075, 098, 106, 128 and 131 populate `automation_when_types`,
 `owner_request_operations`, `ticket_history_fields` and `delivery_reasons`. These four tables
 hold names only. The inventory checks their exact seed statements, rows and single `id` key.
 It rejects application writers, writes through triggers and foreign key actions that could
@@ -165,16 +165,16 @@ The last word is the kind of fault, never its text. It also goes off when a tabl
 **Its memory has a limit.** What it notes of one change stays in memory, 16 MB at most (more than 100,000 rows in one change), and never goes to the
 folder of temporary files. A larger change goes on without the journal, which is `failed` from then on. A full disk stays an error of its own.
 **A plugin's table that does not fit** what crewhub expects is not watched. The log names it once, `unwatched` in the health answer counts such tables, and
-those days do not count for the seven days. The journal goes on for every other table.
+those days do not count for the roles. The journal goes on for every other table.
 **Where an admin sees it.** `GET /api/health` gives a signed-in human admin `writeJournal`: `state` (`on`, `off` by the setting, `failed`), `since` and
 `table`, `shape` (that table does not have the shape expected, so a restart does not help) and `unwatched`. The dashboard shows one line when it is
 `failed`, and one when a plugin's table is not watched. It never makes `ok` false.
 
-**The seven days.** **Settings, Features** shows an admin how many full days in a row the journal watched; the roles need seven. What asks
-somebody to do something stands on the dashboard: that something else wrote in the database, or that restarts
-were too slow to compare. A roll-out that keeps
-crewhub stopped for longer than ten minutes, or a version that watches other tables, lets the seven days begin again. So plan no roll-out in that
-week without knowing this. A short, clean restart joins the day.
+**The full day.** **Settings, Features** shows an admin whether the journal watched a full day, from midnight to midnight (UTC); the roles need
+one. What asks somebody to do something stands on the dashboard: that something else wrote in the database (until seven
+good days came after it), or that restarts were too slow to compare. A roll-out that keeps
+crewhub stopped for longer than ten minutes, or a version that watches other tables, lets the count begin again. So plan no roll-out on that
+day without knowing this. A short, clean restart joins the day.
 
 When it is on, the first write that no scope covers logs one line per table, per process: the table, the operation and a row count, never a
 value or a name.

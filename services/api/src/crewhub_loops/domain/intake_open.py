@@ -35,6 +35,9 @@ OPEN: tuple[Line, ...] = (
     # From sending a request to erasing it, on a computer and on a phone, also with a full disk and
     # with a connection that breaks halfway through a file.
     Line("trial", "This version was not tried on a real server with Intake on yet."),
+    # The 26 that the trial of `every_action` (once a line of `roles_open`) left out: each way once
+    # with a good answer, and what it wrote.
+    Line("roles", "The ways to write of Intake were not tried with the project roles on yet."),
     Line("mac", "Erasing a request was not tried on a real Mac yet."),
     # A disk that is not there never counts as a file that is gone.
     Line("disk", "Erasing was not tried yet while the disk with the files is away."),

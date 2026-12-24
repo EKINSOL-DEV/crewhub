@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from crewhub_loops.contracts.attachments import AttachmentOut
+from crewhub_loops.contracts.comments import Erased
 from crewhub_loops.contracts.common import Page, PrincipalRef, ProjectRef, Request, Response
 from crewhub_loops.contracts.richtext import BodyInput, RichBody
 
@@ -71,6 +72,8 @@ class ReportCommentOut(Response):
     edited_at: str | None = None
     deleted_at: str | None = None
     can_delete: bool = False  # CL-966: the caller may delete it now
+    erased: Erased | None = None  # CL-967: `body` is null then
+    can_erase: bool = False  # CL-967: the caller may erase its text now
 
 
 class ReportCommentsResponse(Page):

@@ -721,3 +721,16 @@ def test_sql_findings_include_the_previous_reading_even_for_ambiguous_names() ->
     assert ("", "main") in old and old <= ws.write_targets(sql)
     s = scan(a=f"def move(tx):\n    tx.executescript({sql!r})\n")
     assert {name for _, name in old} <= s.funcs["a.py::move"].writes
+
+
+def test_a_road_no_test_takes_any_more_is_red_also_when_its_writer_is_still_reached() -> None:
+    """CL-916: both roads end in the same function, so the comparison by function stays green."""
+    must = ["ticket.create | tickets | insert", "ticket.import | tickets | insert"]
+    assert cws.road_problems(doc([SITE], roads=must), must)[0] == []
+    (gone,) = cws.road_problems(doc([SITE], roads=must[:1]), must)[0]
+    assert gone.startswith("NO LONGER REACHED ticket.import | tickets | insert")
+    (new,) = cws.road_problems(doc([SITE], roads=must), must[:1])[0]
+    assert new.endswith("write-reached-roads.txt: ticket.import | tickets | insert")
+    assert cws.road_problems(doc([SITE]), must)[0]  # a run that says nothing about roads
+    for lines in (must[::-1], [*must, must[1]], ["ticket.create | tickets"]):
+        assert cws.road_problems(doc([SITE], roads=must), lines)[0], lines

@@ -15,8 +15,10 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import caller, role_counts
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.role_counts import Mark, RoleCounts
+from crewhub_loops.contracts.lanes import LaneObservations, ObservedSession
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import project_access, role_asks, role_count_days
+from crewhub_loops.domain import deliveries, lanes, project_access, role_asks, role_count_days
+from crewhub_loops.domain.tickets import create_ticket
 from crewhub_loops.domain.tx import Tx, write_tx
 from test_automations import ADMIN, app, as_, client  # noqa: F401
 from test_role_asks import ids, switch
@@ -136,6 +138,36 @@ def test_only_what_was_saved_counts_and_the_same_question_once(world: World) -> 
     assert (row["project"], row["action"], row["n"]) == (world.at, "ticket.create", 1)
 
 
+def test_a_lane_signal_and_a_note_on_a_delivery_are_no_question(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent makes thousands of these a day. They leave events; only questions are counted."""
+    made = create_ticket(world.db, None, actor_id=asked.OWNER, project="alpha", title="one")
+    ticket = str(made["id"])
+    monkeypatch.setattr(lanes, "_last_updated", {})
+    with world.db.write() as conn:
+        conn.execute("UPDATE global_features SET value = '\"observe\"' WHERE key = 'lane_wakes'")
+    with write_tx(world.db) as tx:
+        seq = tx.emit("ticket.updated", actor_id=asked.OWNER, ticket_id=ticket)
+        assert tx.add_delivery(seq, "ops-lead", ticket, "assigned")
+    world.counts._step()
+    before, start = [tuple(r) for r in world.rows()], world.counts_mark().seq
+    seen = LaneObservations(
+        host="here", sweep_at="2026-03-02T00:00:00Z", sweep_ms=5, lanes=[],  # type: ignore[arg-type]
+        sessions=[ObservedSession(session="s", ok=False, error="list_failed")],
+    )  # fmt: skip
+    lanes.ingest(world.db, None, "worker", seen, owner_user_id=asked.OWNER)
+    assert deliveries.claim(world.db, None, public_url="http://x", actor_id="worker")
+    left = world.db.query("SELECT type FROM events WHERE seq > ? AND actor_id = 'worker'", (start,))
+    assert {"lane-watch.updated", "delivery.updated"} <= {row["type"] for row in left}
+    world.counts._step()
+    assert [tuple(r) for r in world.rows()] == before
+    with write_tx(world.db) as tx:
+        ask(tx, world.at)
+    world.counts._step()
+    assert [tuple(r) for r in world.rows()] != before  # the counter was listening
+
+
 def test_on_on_a_refusal_counts_once_and_another_rollback_does_not(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -238,9 +270,11 @@ def test_a_day_counts_from_150_questions_of_agents_and_a_quieter_one_is_skipped(
     world.days(149, 0, 151)
     found = world.judged()
     assert [d.state for d in found.days[1:5]] == ["counts", "quiet", "quiet", "counts"]
-    assert (found.good, found.days[3].questions) == (2, 149)
-    world.days(*[150] * 6)
-    assert world.judged().good == 7
+    assert (found.good, found.days[3].questions) == (1, 149)
+    world.days(*[149] * 20)
+    assert world.judged().good == 1  # the day of 21 days ago
+    world.days(149)
+    assert world.judged().good == 0
 
 
 def test_a_day_that_is_not_whole_breaks_the_row_and_says_why(world: World) -> None:
@@ -268,7 +302,7 @@ def test_an_ordinary_restart_keeps_the_day_and_a_hard_stop_does_not(world: World
     world.counts.put([role_counts.row_of(answer())] * 150)
     world.restart()  # over midnight
     world.days(150)
-    assert world.judged().good == 3
+    assert [d.state for d in world.judged().days[1:4]] == ["counts"] * 3
     world.counts.put([role_counts.row_of(answer())] * 150)
     world.event()
     world.restart(clean=False)
@@ -331,7 +365,7 @@ def test_a_fault_at_midnight_costs_that_day_and_the_worker_goes_on(
     counts._run()
     assert left == [0]
     assert [d.why for d in world.judged().days[1:4]] == [None, None, "not_running"]
-    assert world.judged().good == 2
+    assert world.judged().good == 1
 
 
 @pytest.mark.parametrize("event", [False, True])
@@ -430,7 +464,7 @@ def test_after_an_older_copy_is_put_back_no_day_before_it_counts(
     with world.db.exclusive("a test: a copy of the folder") as conn:
         conn.backup(copy)
     world.event()
-    assert world.judged().good == 2
+    assert world.judged().good == 1
     with world.db.exclusive("a test: the copy is put back") as conn:
         world.counts._lock.acquire()
         world.counts._queue.append(role_counts._End(world.counts._now, world.clock()))
@@ -574,7 +608,7 @@ def test_only_a_human_admin_reads_the_counts(client: TestClient) -> None:  # noq
         found.json()["needed"],
         found.json()["enough"],
         len(found.json()["days"]),
-    ) == (0, 7, 150, 22)
+    ) == (0, 1, 150, 22)
     as_(client, Principal("worker", "agent", "", "key", agent_role="lead", operator=True))
     assert client.get("/api/permissions/role-counts").status_code == 403
 
@@ -625,7 +659,7 @@ def test_the_days_are_judged_the_same_from_the_sums(world: World) -> None:
     kept = role_counts.read_from(conn, "2000-01-01", sums=True)
     since = MONDAY - timedelta(hours=1)
     sums = role_count_days.judge(kept, dict.fromkeys, since, world.clock().date())
-    assert sums == whole and (whole.good, whole.days[1].tied, whole.days[1].faults) == (3, 2, 2)
+    assert sums == whole and (whole.good, whole.days[1].tied, whole.days[1].faults) == (1, 2, 2)
     assert len(kept.counts) < len(world.rows())
 
 

@@ -64,6 +64,15 @@ def get_comment(reader: Reader, comment_id: str) -> sqlite3.Row:
     return row
 
 
+def erased_of(body_json: str | None) -> dict[str, Any] | None:
+    """Who erased the text of this comment for good, and when: `{"by": id, "at": iso}` (CL-967).
+    Then its document is empty: ask this first. None: it was not erased."""
+    if not body_json or '"erased"' not in body_json:
+        return None
+    found: dict[str, Any] | None = json.loads(body_json).get("erased")
+    return found
+
+
 def _history_value(comment_id: str, text: str | None) -> dict[str, Any]:
     return {"commentId": comment_id, "text": snippet(text)}
 
@@ -529,6 +538,8 @@ def update_comment_in_tx(
     require_active_project(tx, _comment_project_id(tx, row))
     if row["kind"] != "normal" or row["author_id"] != actor_id or row["deleted_at"]:
         raise ApiError("forbidden", "Only the author can edit a comment")
+    if erased_of(row["body_json"]):
+        raise ApiError("conflict", "The text of this comment was erased", status=409)
     if from_editor and '"copiedHandles"' in row["body_json"]:
         # A grill answer supplies its own provenance, even if the visible text stayed the same.
         previous = json.loads(row["body_json"])

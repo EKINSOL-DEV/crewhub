@@ -67,6 +67,7 @@ from crewhub_loops.disk_room import DiskRoom
 from crewhub_loops.domain import agents as agents_service
 from crewhub_loops.domain import (
     audit,
+    comment_erase,
     delivery_kinds,
     desktop_assistant,
     desktop_sharing,
@@ -404,7 +405,7 @@ def create_app(
                 "owner-request operations a newer version added are ignored (a rollback): %s",
                 ", ".join(newer),
             )
-        state.db.checkpoint_on_start()  # after schema checks, before any worker starts
+        emptied = state.db.checkpoint_on_start()  # after schema checks, before any worker starts
         days: journal_days.Watch | None = state.services.get("journal_days")
         if days is not None:
             clock.after_last_write = days.stop
@@ -475,6 +476,8 @@ def create_app(
         uploads = setup_uploads(state)  # directory, janitor; the decode worker starts on demand
         # CL-856: an erase that an earlier run did not finish; after the plugins were verified
         intake_janitor.start(state.db, uploads.root)
+        if not emptied:
+            comment_erase.after_a_start(state.db)
         shadow = make_shadow(state, settings)  # CL-859 W3e-2: None while the switch is off
         state.services["watchdog_shadow"] = shadow
         decider = make_decider(state, settings)  # CL-861: None while core judges alone

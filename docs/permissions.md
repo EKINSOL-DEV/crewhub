@@ -1,9 +1,10 @@
 # Permission catalogue, proposed roles and owner preview
 
 The catalogue lists write actions and the upper bound on access for each kind of caller.
-The role definitions and the comparison below are advisory. Route dependencies, domain checks
-and the agent write boundary continue to decide access. The parity tests identify which
-catalogue entries match the actual guards.
+The comparison below is advisory. While the project roles are off or on Log, the roles refuse nothing:
+route dependencies, domain checks and the agent write boundary decide access. While the roles are on,
+they decide too (see "When the roles are on"). The parity tests identify which catalogue entries match
+the actual guards.
 
 ## What it adds
 
@@ -19,7 +20,7 @@ catalogue entries match the actual guards.
   write boundary's own classification.
 - **The proposed standard roles** (`auth/permission_roles.py`, ONE file): viewer, contributor, planner, reviewer, lead agent, kept
   agent work and project admin, and four explicit-only roles that only an explicit grant gives (intake, triager, sensitive reviewer, lead triage).
-  **They are proposed**; nothing enforces them. A role never widens a credential: what a role gives is cut to the caller
+  They decide only while the project roles are on. A role never widens a credential: what a role gives is cut to the caller
   kind's ceiling.
 - Human admins can read the catalogue, routes and proposed roles with `GET /api/permissions/catalogue`.
 - The installation owner can compare project permissions with `POST /api/permissions/preview`.
@@ -136,6 +137,8 @@ The rules:
   the overview says so and what to do.
 - Only a role that was given by hand is taken away here. A role that follows from what an account is
   (an ordinary person, a member, the lead) ends when that changes.
+- A role that somebody took away from a person stays away, also after that person was an admin for a
+  while. Only somebody gives it back.
 - An admin may give themselves a role. The preview and the history say so.
 - Only the owner can take a role of the owner away.
 - Every refusal carries a sentence and `detail.reason`.
@@ -145,12 +148,14 @@ The rules:
 The owner gives all projects their first roles at once, in their own browser session, under Settings,
 Features. It happens once and never by itself.
 
-**As it is now, crewhub refuses it.** The page says what people still have to do first
-(`domain/filling_open.py`, one sentence each); without that there is no button.
+What only people can say stands in `domain/filling_open.py`, one sentence each. While a sentence is
+left, the page shows it, there is no button, and crewhub refuses it.
 
 - First read the comparison to the end. Above it stands everything that is in the way, and who gets
   which role in which project. Only when nothing is in the way, the button appears.
-- Nobody may gain or lose anything. If an account would, nothing is written for any project.
+- Nobody may gain or lose anything. If an account would, nothing is written for any project. While the
+  write boundary for agents is not on, what an agent from outside may do in a project counts as a loss,
+  so turn it on first.
 - Intake must be off in every project that is not archived.
 - You give a reason. It goes into the history of every project. Every admin can read it there, and it
   cannot be changed later.
@@ -199,6 +204,15 @@ While the state is not `active`, roles allow and refuse nothing. The answers say
 and not off. Then it refuses what the roles decide, except to an admin in their own browser session;
 a lead can still take somebody out of its own project.
 
+When the lead of a project comments on a ticket that nobody works on, the ticket becomes the lead's,
+and when its agent, the lead or an operator asks a person something in a comment, it waits for that
+person: both also when the project took the rights for that out of the roles. An automation does what
+the admin of crewhub who saved it set up, and does not ask the rights of whoever sets it off.
+
+A plugin of crewhub itself writes in the name of the person who clicked, and that person's roles
+decide; what crewhub does by itself stands in the name of crewhub, and no plugin can write a comment
+in that name.
+
 ### Putting the roles on Log, and turning them on
 
 `POST /api/project-access/enforcing` takes `{"to": "log" | "on", "revision": n}`. Only the owner can
@@ -209,10 +223,14 @@ answer is `version_conflict`. It answers the position and the new revision.
 Log judges and writes down what the roles would refuse, and refuses nothing. It asks that crewhub can
 read where the switch stands, that the roles were filled in, that every project has a first version
 of its roles, and that the roles can be read. On asks all that, and that the roles stand on Log now,
-that the write boundary for agents is on by its own setting, and that seven whole days were counted
-on Log and seven good days of the write journal: in a row, with no uncovered write on them or today, no action
+that the write boundary for agents is on by its own setting, that no plugin of somebody else is on in
+any project (an archived one counts too, and so does a plugin that is on but not loaded), that one
+whole day was counted on Log, and that the write journal has one good day: with no uncovered write
+on it, since the day counted on Log or today, no action
 that crewhub does not know, and a journal that watches now and has watched today without a gap since
 midnight.
+
+While the roles are on, a plugin of somebody else cannot be switched on. Switching off always works.
 
 What only people can say (something was reviewed, tried or chosen) stands in
 `domain/roles_open.py`, one sentence each. A line that is left refuses On, and some lines refuse Log
@@ -220,7 +238,7 @@ too. While something is missing the answer is `conflict` with the reason `roles_
 everything that is missing and nothing is written. `GET /api/access/state?missing=true` shows the same
 list in `missing`, with in `holds` whether a line holds back Log (and so On too) or only On, and in
 `people` whether only people can say that it is done. Both
-refuse while an identity migration runs. Asking for what stands there already changes nothing. As it is now, neither Log nor On can be reached.
+refuse while an identity migration runs. Asking for what stands there already changes nothing.
 
 ### Turning the roles off
 
@@ -293,17 +311,17 @@ a milestone that is handed off or taken back. An answer to a question that someb
 asked on a ticket in Review brings it back to In progress. The comparison names what still happens
 despite the rule (`stillHappens`).
 
-Whoever says that a ticket in Review waits for themselves, and then answers, moves it on their own:
-there the right for Review to In progress is asked, the ordinary one or the one a rule names in its
-place. When it says no, the answer is kept and the ticket stays in Review; the page says so. It then
-waits on the agent or person that had asked them something in the meantime, and that one hears it.
-When that one is gone or no longer works in the project, or nobody had asked, it waits on the lead;
-when the lead is off, the human admins of the project hear it. A card that is still open keeps its
-question: whatever is said beside it, the ticket goes on waiting for the answer to the card. A
-question from one's own agent counts as a question of somebody else. A question that comes while the
-ticket already waits for them by their own hand does not change that wait: their answer to it asks
-the same. When the roles or the rules cannot be read, nothing of the comment is saved and the
-refusal says so (`roles_unreadable`).
+Whoever puts a ticket in Review on themselves and then answers moves it to In progress only when
+they may make that move themselves; if not, their answer is kept and the ticket stays in Review. The
+right that is asked is the one for Review to In progress: the ordinary one, or the one a rule names
+in its place. The page says so when the answer was only kept. It then waits on the agent or person
+that had asked them something in the meantime, and that one hears it. When that one is gone or no
+longer works in the project, or nobody had asked, it waits on the lead; when the lead is off, the
+human admins of the project hear it. A card that is still open keeps its question: whatever is said
+beside it, the ticket goes on waiting for the answer to the card. A question from one's own agent
+counts as a question of somebody else. A question that comes while the ticket already waits for them
+by their own hand does not change that wait: their answer to it asks the same. When the roles or the
+rules cannot be read, nothing of the comment is saved and the refusal says so (`roles_unreadable`).
 
 An action the owner confirmed keeps its own road, and roles do not decide about it. Two things can
 carry one: the installation lead's admin key (`domain/delegations.py`) and the owner's own terminal
@@ -315,8 +333,14 @@ shows upper bounds on access. The existing guards decide each actual request.
 `agentWriteBoundary` gives the effective mode (`off`, `log` or `on`) and
 `agentWriteBoundaryRevision` gives the setting's revision (zero before the first save).
 When the mode is `on`, the write boundary also checks the agent's standing in the project
-or on the specific ticket. The comparison does not simulate that check. A reported loss
-can include work the write boundary already prevents.
+or on the specific ticket. Until the roles are active the comparison counts with that for an agent
+from outside a project (no member, not its lead and no operator). What the write boundary refuses it
+already is no loss of the roles. What it lets through only where somebody let the agent in, such as
+an assigned ticket, shows as `conditional` before and after, because the roles ask the same. One
+thing stays a loss: an agent that owns a milestone in the project can choose the milestone of a
+ticket it is assigned today, and not once the roles decide. In the modes `off` and `log` nothing is
+refused yet, so everything such an agent may do by the catalogue counts as a loss. The first
+version of the roles of one project is compared in the same way.
 
 In the `unseeded` state the preview compares catalogue ceilings with the standard role
 mapping (`basis: mapping`). An account that is off and an archived project then count as if they
@@ -428,6 +452,7 @@ This is a copy at CL-850 (the `lead` kind is split in two); the live list is the
 | `plugin.hello.say_hello` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Say hello with the Hello plugin | Post a comment through Hello (people only when Hello is enabled in the project and declares comment.create) |
 | `comment.edit_own` | O | O | O | O | O | O | - | - | - | - | - | project | existing | Change your own comments | Edit a live normal comment (the author) |
 | `comment.delete` | O | Y | O | O | O | O | - | - | - | - | - | project | existing | Delete your own comments (an admin of crewhub: everybody's) | Soft-delete a comment (the author or an admin) |
+| `comment.erase_text` | - | Y | - | - | - | - | - | - | - | - | - | project | existing | Erase the text of a deleted comment for good | Erase the kept text of a comment or of a card's question for good (an admin of crewhub, signed in on the page (domain/comment_erase.py `may`)) |
 | `card.ask` | - | - | C | C | Y | Y | - | - | - | - | - | project | existing | Ask somebody a round of questions | Ask a Grill round (an agent that is the ticket's assignee, the project's lead or an operator (an assigned router too); asking a person adds the ask checks (domain/waits.py:68-80)) |
 | `ticket.progress` | - | - | C | - | Y | Y | - | - | - | - | - | project | existing | Post an update or a question card as lead agent | Post a progress update or a question card as a lead agent (an agent with the role lead only; a router never (api/routers/tickets.py:559). A plain update passes in `off` and `log`; a QUESTION card is refused to an ordinary agent that is not the assignee (domain/waits.py ask_with_card), the lead and an operator pass) |
 | `card.withdraw` | - | Y | C | C | Y | Y | - | - | - | - | - | project | existing | Take back a round of questions | Withdraw one Grill round (the agent that asked the round while still a member of the project or the ticket's assignee, the project's lead, an operator or an admin person; not the assignee for a round it did not ask, not the person asked (domain/waits.py may_withdraw_round, CL-813)) |
@@ -545,7 +570,7 @@ audit row, a `restriction.updated` event and, while project access is seeded, a 
   `tests/test_permission_enforcing.py` also pins it to false, and pins that no code in `services/api/src` reads it: connecting it is a
   step of CL-853.
   Conditional (`C`, `O`) checks may still depend on the individual request.
-- **`scripts/write-table-words.txt` gives every table that is not proven yet one word:** `proven` (it is proven before the switch), `not-by-an-agent`, or `old-check` (the guard of today keeps deciding). `scripts/write_tables.py` follows the code and refuses `not-by-an-agent` when it finds a road for an agent, a plugin or a terminal's request for the owner, or a call it cannot follow. A line with `server (no action of its own)` is a statement, not a proof.
+- **`scripts/write-table-words.txt` gives every table that is not proven yet one word:** `proven` (the write journal still has to govern it; until then `scripts/who-decides.txt` says in one sentence who decides about it with the roles on), `not-by-an-agent`, or `old-check` (the guard of today keeps deciding). `scripts/write_tables.py` follows the code and refuses `not-by-an-agent` when it finds a road for an agent, a plugin or a terminal's request for the owner, or a call it cannot follow. A line with `server (no action of its own)` is a statement, not a proof.
 - **A writer in `scripts/write-scoped-writers.txt` opens its own authorization. That does not mean that every call of it is covered.**
   `change_ticket` (`domain/ticket_write.py`) writes under `_UNCOVERED` when its caller hands it no evidence, or evidence that does not
   match the write. Such a write goes through today; it becomes a refusal before enforcement is turned on (CL-853).

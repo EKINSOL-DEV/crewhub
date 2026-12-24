@@ -4,6 +4,7 @@ off and on again keeps the data, and the hello plugin's button writes one commen
 comment function."""
 
 import json
+import re
 import shutil
 from collections.abc import Iterator
 from pathlib import Path
@@ -17,9 +18,9 @@ from comment_notices import has_mention
 from crewhub_loops.api.main import create_app
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.auth.permission_roles import ROLES
-from crewhub_loops.domain import held_roles, project_access, role_asks
+from crewhub_loops.domain import held_roles, owner_requests, project_access, role_asks
 from crewhub_loops.domain.tx import write_tx
-from crewhub_loops.plugins import migrations
+from crewhub_loops.plugins import fit, migrations
 from crewhub_loops.plugins.context import OwnTables
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.loader import discover_plugins
@@ -199,6 +200,133 @@ def test_off_and_on_again_keeps_the_data_and_the_switch_is_audited(client: TestC
         "plugins.disable",
         "plugins.enable",
     ]
+
+
+@pytest.mark.usefixtures("private_home")
+@pytest.mark.parametrize("road", ["plugins", "features"])
+def test_a_plugin_that_is_gone_can_be_switched_off_and_not_on(
+    client: TestClient, road: str
+) -> None:
+    """CL-854: its folder was taken away or it did not start. Taking access away always works."""
+    app = client.app.state.chl  # type: ignore[attr-defined]
+    switch(client, A, "demo", True)
+    del app.services["plugins"].installed["demo"]
+    url = f"/api/projects/{A}/{road}/demo"
+
+    def row() -> dict[str, Any] | None:
+        entries = client.get(f"/api/projects/{A}/feature-states").json()["entries"]
+        return next((e for e in entries if e["id"] == "demo"), None)
+
+    shown = row()
+    assert shown is not None
+    assert (shown["value"], shown["reason"], shown["canChange"]) == (True, "plugin_gone", True)
+
+    def put(enabled: bool, revision: int) -> Any:
+        return client.put(url, json={"enabled": enabled, "revision": revision})
+
+    client.app.dependency_overrides[current_principal] = lambda: MEMBER  # type: ignore[attr-defined]
+    assert put(False, 1).status_code == 403
+    client.app.dependency_overrides[current_principal] = lambda: ADMIN  # type: ignore[attr-defined]
+    assert put(True, 1).status_code == 404
+    assert put(False, 0).status_code == 409  # somebody else switched it meanwhile
+    off = put(False, 1)
+    assert off.status_code == 200, off.text
+    assert off.json()["revision"] == 2
+    project = app.db.query_one("SELECT id FROM projects WHERE slug = ?", (A,))["id"]
+    stands = app.db.query_one(
+        "SELECT enabled FROM project_plugins WHERE project_id = ? AND plugin_id = 'demo'",
+        (project,),
+    )
+    assert stands["enabled"] == 0
+    said = app.db.query("SELECT action FROM audit_entries WHERE action LIKE 'plugins.%'")
+    assert [r["action"] for r in said] == ["plugins.enable", "plugins.disable"]
+    assert row() is None  # nothing left to switch
+    assert put(False, 2).status_code == put(True, 2).status_code == 404
+    assert (
+        client.put(
+            f"/api/projects/{A}/{road}/never", json={"enabled": False, "revision": 0}
+        ).status_code
+        == 404
+    )
+
+
+NOT_NOW = "A plugin of somebody else cannot be switched on while the project roles are on."
+
+
+def roles(db: Any, value: str) -> None:
+    """Where the switch of the project roles stands, as it is stored."""
+    with db.write() as conn:
+        if not project_access.is_seeded(db):
+            conn.execute("INSERT INTO project_access_seed VALUES (1,'s1',?,'t')", (OWNER_ID,))
+        conn.execute(
+            "INSERT INTO global_features (key,value,updated_at,updated_by) VALUES"
+            " ('roles_enforced',?,'t',?) ON CONFLICT DO UPDATE SET value=excluded.value",
+            (value, OWNER_ID),
+        )
+
+
+@pytest.mark.parametrize("road", ["plugins", "features"])
+@pytest.mark.parametrize(
+    ("stands", "ours", "status", "words"),
+    [
+        ("true", False, 409, NOT_NOW),
+        ('"loog"', False, 409, NOT_NOW),  # it cannot be read
+        ('"log"', False, 200, None),  # Log changes nothing
+        ("false", False, 200, None),
+        ("true", True, 200, None),
+    ],
+)
+def test_a_plugin_of_somebody_else_goes_on_only_while_the_roles_are_not(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    road: str,
+    stands: str,
+    ours: bool,
+    status: int,
+    words: str | None,
+) -> None:
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    if ours:
+        monkeypatch.setattr(fit, "OURS", fit.OURS | {"demo"})
+
+    def put(enabled: bool, revision: int) -> Any:
+        url, body = f"/api/projects/{A}/{road}/demo", {"enabled": enabled, "revision": revision}
+        return client.put(url, json=body)
+
+    roles(db, stands)
+    said = put(True, 0)
+    assert said.status_code == status, said.text
+    if words is None:
+        assert put(False, 1).json()["enabled" if road == "plugins" else "value"] is False
+        return
+    assert words == said.json()["error"]["message"]
+    assert not db.query("SELECT 1 FROM project_plugins")
+    assert not db.query("SELECT 1 FROM audit_entries WHERE action LIKE 'plugins.%'")
+    roles(db, "false")
+    assert put(True, 0).status_code == 200
+    roles(db, stands)
+    assert put(False, 1).status_code == 200  # off always works
+
+
+def test_nothing_else_switches_a_plugin_on(client: TestClient) -> None:
+    """The two roads above end in one write. No other code writes the switch, no request that the
+    owner confirms is about a plugin, and a new project begins without one."""
+    root = ROOT / "services/api/src/crewhub_loops"
+    code = {f.relative_to(root).as_posix(): f.read_text() for f in root.rglob("*.py")}
+    assert not [n for n, t in code.items() if re.search(r"(INTO|UPDATE) project_plugins", t)]
+    assert {n for n, t in code.items() if '"project_plugins"' in t} == {
+        "auth/write_catalogue.py",  # the list of all tables
+        "domain/plugins.py",
+        "domain/settings_store.py",  # how it is stored; `set_enabled` calls it
+    }
+    assert code["domain/plugins.py"].count('"project_plugins"') == 1
+    assert not [o for o in owner_requests.ADAPTERS if "plugin" in o or "feature" in o]
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    roles(db, "true")
+    body = {"slug": "brand-new", "name": "Brand new", "leadId": "loop-lead", "key": "NEW"}
+    made = client.post("/api/projects", json=body)
+    assert made.status_code == 201, made.text
+    assert not db.query("SELECT 1 FROM project_plugins")
 
 
 def test_only_a_human_admin_switches_a_plugin(client: TestClient) -> None:

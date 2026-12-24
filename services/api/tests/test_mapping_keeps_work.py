@@ -1,7 +1,8 @@
 """CL-853: nobody loses or gains anything when the first project roles are written.
 
-One world with every kind of account the code tells apart. The one group that is not settled yet,
-an agent that is neither a member nor the lead, is named here and nowhere hidden."""
+One world with every kind of account the code tells apart. The one group that would lose something,
+an agent that is neither a member nor the lead, is named here and nowhere hidden. With the write
+boundary on it loses nothing by the roles: the boundary refuses it already (`domain/let_in.py`)."""
 
 import json
 from contextlib import closing
@@ -149,7 +150,8 @@ def test_no_kind_of_account_loses_or_gains_anything(app: AppState, boundary: str
     assert seen == {*AGENTS, *PEOPLE, "ada", "leader"}
     outside = _outside(app)
     assert {"outside", "outside-right", "outside-external"} <= {name for _, name in outside}
-    assert _different(report) == outside  # not settled yet; everybody else keeps exactly today's
+    # everybody else keeps exactly today's, in every mode
+    assert _different(report) == (set() if boundary == "on" else outside)
 
 
 def test_the_seed_goes_through_when_every_agent_that_writes_is_a_member(app: AppState) -> None:

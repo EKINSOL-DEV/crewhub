@@ -3,7 +3,6 @@
    bottom of the screen; the page keeps room for it. Only Button and the card-sheet variant. */
 import { useState, type ReactNode } from "react";
 import type { Ticket } from "../../api/types";
-import { STATUSES, type Status } from "../../api/types";
 import { useT } from "../../i18n";
 import { useSession } from "../../state/session";
 import { Icon, type IconName } from "../../components/Icon";
@@ -11,6 +10,7 @@ import { Button, kitStatus, Menu, type MenuItem } from "../../components/primiti
 import { useTicketActions, useTicketBusy } from "../../components/ticket/actions";
 import { actionTarget } from "../../components/ticket/TicketActions";
 import { useRejectDialog } from "../../components/ticket/RejectDialog";
+import { statusChoices as statusRows, usePluginWords, type StatusChoice } from "../../components/ticket/pluginStatus";
 import { useToast } from "../../components/Toast";
 import { useUnpark } from "../../api/tickets";
 import { CardSheet, ChoiceList, type Choice } from "../CardSheet";
@@ -38,23 +38,25 @@ export function TicketBar({ ticket, onReply, onProperties, onClosing, onClosed, 
   if (decide) moreRows.push(row(t("ticket.act.sendBack"), <Icon name="arrow-left" size="sm" />, () => void actions.setStatus(target, "in_progress")));
   moreRows.push(row(t("ticket.phone.copyLink"), <Icon name="copy" size="sm" />, () => void actions.copyLink(target)));
   moreRows.push(row(t("ticket.phone.properties"), <Icon name="settings" size="sm" />, onProperties));
-  const pickStatus = (s: Status) => {
+  const statuses = statusRows(t, ticket, usePluginWords(ticket.project.slug));
+  const pickStatus = ({ status: s, word }: StatusChoice) => {
     setSheet(false);
     void (async () => {
       const closing = s === "done" && ticket.status === "review";
       if (closing) await onClosing?.();
-      if ((await actions.setStatus(target, s)) && closing) onClosed?.();
+      if ((await actions.setStatus(target, s, word)) && closing) onClosed?.();
     })();
   };
   /* The statuses, then (for a person only: the server answers an agent 403 `human_only_done`) Rejected: the same row and the same reason dialog as the desktop status menu. */
-  const statusChoices: Choice[] = STATUSES.map((s) => ({ value: s, label: t(`status.${s}`), icon: `st-${kitStatus(s)}` as IconName }));
+  const statusChoices: Choice[] = statuses.map((c) => ({ value: c.value, label: c.text, icon: `st-${kitStatus(c.status)}` as IconName }));
   if (principal?.kind === "user") statusChoices.push({ value: "rejected", label: t("actions.rejectItem"), icon: "x" });
   const pickChoice = (v: string) => {
     if (v === "rejected") {
       setSheet(false);
       if (!rejected) reject.ask(target);
     } else {
-      pickStatus(v as Status);
+      const chosen = statuses.find((c) => c.value === v);
+      if (chosen) pickStatus(chosen);
     }
   };
   return (
@@ -76,7 +78,7 @@ export function TicketBar({ ticket, onReply, onProperties, onClosing, onClosed, 
               title={t("ticket.prop.status")}
               heading={t("actions.moveTo")}
               choices={statusChoices}
-              value={rejected ? "rejected" : ticket.status}
+              value={rejected ? "rejected" : (ticket.pluginStatus?.id ?? ticket.status)}
               onPick={pickChoice}
             />
           )}

@@ -31,7 +31,7 @@ from crewhub_loops.domain.plugin_permissions import (
 from crewhub_loops.domain.plugins import state_of
 from crewhub_loops.domain.tx import Tx
 from crewhub_loops.hooks.errors import Refusal
-from crewhub_loops.plugins import loader_state
+from crewhub_loops.plugins import fit, loader_state
 from crewhub_loops.plugins.hook_context import Sdk2Context
 from crewhub_loops.plugins.loader import Installed, PluginRegistry
 from crewhub_loops.plugins.reviewed import ReviewedManifest
@@ -62,7 +62,10 @@ def _manifest(channel: Channel = "stable") -> PluginManifest:
 
 
 @pytest.fixture
-def app(project_db: Database) -> AppState:
+def app(project_db: Database, monkeypatch: pytest.MonkeyPatch) -> AppState:
+    """The roles are on here, so only a plugin of our own can be switched on: `demo` and `other`
+    count as ours. These tests are about approvals, not about whose plugin it is."""
+    monkeypatch.setattr(fit, "OURS", fit.OURS | {"demo", "other"})
     with project_db.write() as conn:
         for actor in (ADMIN, MEMBER):
             conn.execute(
@@ -428,6 +431,30 @@ def test_intake_never_inherits_a_switch_without_explicit_opt_in(app: AppState, r
     with pytest.raises(ApiError, match="intake needs"):
         _switch(app, route, True, 0, plugin="intake")
     assert state_of(app.db, "pr_1", "intake") == (False, 0)
+
+
+@pytest.mark.parametrize("route", ["plugins", "features"])
+def test_an_approval_does_not_put_a_plugin_of_somebody_else_on(
+    app: AppState, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    """It asks for project access, which only counts with the roles on, and then it is refused as
+    any other one: as it is now, such a plugin cannot be switched on at all."""
+    request = _install(app)
+    monkeypatch.setattr(fit, "OURS", fit.OURS - {"demo"})
+    _switch(app, route, False, 1)
+    app.services["plugins"].get("demo").permission_policy = PluginPolicy(
+        request.plugin,
+        request.permissions,
+        {KEY: lambda _: True},
+        {"pr_1": (Approval(app, ADMIN, request), GuardConsent(app, OWNER, request))},
+    )
+    with pytest.raises(ApiError, match="A plugin of somebody else cannot be switched on"):
+        _switch(app, route, True, 2)
+    assert state_of(app.db, "pr_1", "demo") == (False, 2)
+    with app.db.write() as conn:
+        conn.execute("UPDATE global_features SET value='false' WHERE key='roles_enforced'")
+    with pytest.raises(ApiError, match="needs active project access"):
+        _switch(app, route, True, 2)
 
 
 @pytest.mark.parametrize("route", ["plugins", "features"])

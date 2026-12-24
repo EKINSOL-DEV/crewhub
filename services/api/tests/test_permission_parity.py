@@ -344,7 +344,7 @@ def _close(w: World, who: Any, state: str | None) -> Any:
     return w.move(w.in_progress(), "done", who)
 
 
-@probe("ticket.set_fields")
+@probe("ticket.set_fields", roads=(("PATCH", "/api/tickets/{ref}"),))
 def _set_fields(w: World, who: Any, state: str | None) -> Any:
     return w.patch(w.ticket(), who, priority="high")
 
@@ -575,6 +575,15 @@ def _comment_delete(w: World, who: Any, state: str | None) -> Any:
     author = setup_author(who, good)
     cid = comment_by(w, author, key)
     return w.send(who, "DELETE", f"/api/comments/{cid}")
+
+
+@probe("comment.erase_text", roads=(("POST", "/api/comments/{comment_id}/erase"),))
+def _comment_erase(w: World, who: Any, state: str | None) -> Any:
+    cid = comment_by(w, WHO["admin"], w.ticket())
+    assert w.admin("DELETE", f"/api/comments/{cid}").status_code == 204
+    return w.send(
+        who, "POST", f"/api/comments/{cid}/erase", json={"what": "text", "editedAt": None}
+    )
 
 
 @probe("ticket.progress", states=("assignee",))
@@ -2963,6 +2972,16 @@ ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
             "/api/projects/{slug}/reports/{number}/restore",
         ): "project.reports_change:delete-archive-restore-comment-roads",
     },
+    "comment.erase_text": {
+        (
+            "POST",
+            "/api/tickets/{ref}/grill/{position}/erase",
+        ): "comment.erase_text:question-and-report-roads",
+        (
+            "POST",
+            "/api/projects/{slug}/reports/{number}/comments/{comment_id}/erase",
+        ): "comment.erase_text:question-and-report-roads",
+    },
     "automation.propose": {
         (
             "POST",
@@ -3059,6 +3078,9 @@ ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
         ("DELETE", "/api/tickets/{ref}/blockers/{other}"): "ticket.link:links-and-blockers-roads",
         ("DELETE", "/api/tickets/{ref}/links/{link_id}"): "ticket.link:links-and-blockers-roads",
         ("POST", "/api/tickets/{ref}/links"): "ticket.link:links-and-blockers-roads",
+    },
+    "ticket.set_fields": {
+        ("POST", "/api/tickets/{ref}/move"): "ticket.set_fields:plugin-word-road",
     },
     "ticket.set_wait": {
         ("POST", "/api/tickets/{ref}/move"): "ticket.set_wait:move-road",
@@ -3286,6 +3308,35 @@ def _report_comment(w: World, who: Principal, state: str | None, road: Road) -> 
     wrote(got, lambda b: b["comment"]["author"]["id"] == who.id, 201)
     comments = w.admin("GET", url).json()["comments"]
     assert [c["author"]["id"] for c in comments] == ([who.id] if got.status_code == 201 else [])
+    return got
+
+
+def _erase_text(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    seen = {"editedAt": None}
+    if "/grill/" in road[1]:
+        key = w.ticket()
+        asked = w.send(
+            WHO["designated_lead"],
+            "POST",
+            f"/api/tickets/{key}/grill",
+            json={"questions": ["Why?"]},
+        )
+        assert asked.status_code == 201, asked.text
+        given = w.admin("POST", f"/api/tickets/{key}/grill/1/answer", json={"text": "So"})
+        assert given.status_code == 200, given.text
+        got = w.send(who, "POST", f"/api/tickets/{key}/grill/1/erase", json=seen)
+        [now] = w.admin("GET", f"/api/tickets/{key}/grill").json()["grill"]["questions"]
+        assert (now["question"] == "") == (got.status_code == 204)
+        return got
+    if road not in w.report_projects:
+        w.report_projects[road] = new_project(w)["slug"]
+    slug = w.report_projects[road]
+    url = f"/api/projects/{slug}/reports/{report_by(w, WHO['admin'], slug)}/comments"
+    cid = w.admin("POST", url, json={"bodyMarkdown": "Erase me"}).json()["comment"]["id"]
+    assert w.admin("DELETE", f"{url}/{cid}").status_code == 204
+    got = w.send(who, "POST", f"{url}/{cid}/erase", json=seen)
+    [now] = w.admin("GET", url).json()["comments"]
+    assert (now["erased"] is not None) == (got.status_code == 204)
     return got
 
 
@@ -3650,6 +3701,17 @@ def _wait_move(w: World, who: Principal, state: str | None, road: Road) -> Any:
         # A refused wait also leaves the move and ticket version untouched.
         assert ticket["status"] == "backlog" and ticket["waitingOn"] is None
         assert ticket["version"] == before
+    return got
+
+
+def _plugin_word(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    """CL-854: no word of a plugin, on the status the ticket has: the ticket keeps its place."""
+    key = w.ticket()
+    before = read_ticket(w, key)
+    got = w.move(key, before["status"], who, pluginStatus=None)
+    after = read_ticket(w, key)
+    assert after["status"] == before["status"]
+    assert (after["version"] > before["version"]) is (got.status_code == 200)
     return got
 
 
@@ -4463,6 +4525,7 @@ VARIANT_PROBES: dict[str, VariantProbe] = {
     "project.reports:comment-road": _report_comment,
     "project.reports_bulk:undo-road": _undo_reports,
     "project.reports_change:delete-archive-restore-comment-roads": _change_report,
+    "comment.erase_text:question-and-report-roads": _erase_text,
     "project.repos:create-road": _create_repo,
     "release.delete:published": _delete_published,
     "release.draft:create-and-withdraw-roads": _create_or_withdraw_release,
@@ -4478,6 +4541,7 @@ VARIANT_PROBES: dict[str, VariantProbe] = {
     "ticket.mark_ready:creation-label": _create_ready_ticket,
     "ticket.mark_ready:generic-patch-label": _edit_ready_labels,
     "ticket.milestone:transfer-and-clear": _transfer,
+    "ticket.set_fields:plugin-word-road": _plugin_word,
     "ticket.set_wait:move-road": _wait_move,
     "ticket.set_wait:replace-person-wait": _change_person_wait,
     "ticket.subtask:patch-assignee-road": _assign_subtask,

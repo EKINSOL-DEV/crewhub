@@ -5,7 +5,7 @@ The row stays
 when it is switched off: the plugin's data stays either way."""
 
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Container, Sequence
 from typing import Any
 
 from crewhub_loops.api.bus import Bus
@@ -14,16 +14,25 @@ from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.plugins import Channel
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit, intake_open, plugin_permissions, role_asks, settings_store
+from crewhub_loops.domain import (
+    audit,
+    intake_open,
+    plugin_permissions,
+    project_access,
+    role_asks,
+    settings_store,
+)
 from crewhub_loops.domain.agent_access import require_human_admin
 from crewhub_loops.domain.common import Reader
+from crewhub_loops.domain.feature_inventory import BUILT_IN
 from crewhub_loops.domain.projects import get_project, require_active_project
 from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.domain.write_journal import approval
-from crewhub_loops.plugins import intake_guard
+from crewhub_loops.plugins import fit, intake_guard
 from crewhub_loops.timeutil import now_iso
 
 SWITCH = approval("plugin.switch")  # for the write journal
+OTHERS_WAIT = "A plugin of somebody else cannot be switched on while the project roles are on."
 LEFT_OUT_TOLD = "plugin_left_out"  # meta key: `plugin_left_out:<id>@<version>`, value "1"
 
 
@@ -61,6 +70,19 @@ def switch_row(reader: Reader, project_id: str, plugin_id: str) -> sqlite3.Row |
     )
 
 
+def gone_but_on(reader: Reader, project_id: str, installed: Container[str]) -> list[str]:
+    """The plugins that are on in this project and not here: the folder was taken away, or the
+    plugin did not start. An admin can only switch one off. Intake is crewhub's own and has a host
+    that checks its switch."""
+    rows = reader.query(
+        "SELECT plugin_id FROM project_plugins WHERE project_id = ? AND enabled = 1"
+        " ORDER BY plugin_id",
+        (project_id,),
+    )
+    ids = [str(row["plugin_id"]) for row in rows]
+    return [i for i in ids if i not in installed and i not in BUILT_IN and i != intake_guard.ID]
+
+
 def state_of(reader: Reader, project_id: str, plugin_id: str) -> tuple[bool, int]:
     """(enabled, revision): revision 0 = never set."""
     row = switch_row(reader, project_id, plugin_id)
@@ -90,6 +112,11 @@ def _intake_channel(app: AppState, tx: Tx, project: str, enabling: bool) -> Chan
     ):
         raise ApiError("conflict", "Intake cannot verify the previous switch for this channel")
     return reviewed.channel
+
+
+def _roles_surely_not_on(tx: Tx) -> bool:
+    """Off, or on Log, which refuses nothing: the click on On asks which plugins are on."""
+    return project_access.position_or_none(tx) in ("off", "log")
 
 
 def set_enabled(
@@ -131,6 +158,8 @@ def set_enabled(
             plugin_permissions.check_switch(
                 app, tx, project_id, plugin_id, enabling=enabled, disabling=current and not enabled
             )
+            if enabled and plugin_id not in fit.OURS and not _roles_surely_not_on(tx):
+                raise ApiError("conflict", OTHERS_WAIT)
 
         new_revision = settings_store.cas_write(
             tx,

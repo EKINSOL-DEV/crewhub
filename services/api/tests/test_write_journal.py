@@ -1242,6 +1242,51 @@ def test_strict_mode_records_the_issuer_of_a_covered_write_and_a_sandbox_adds_no
     assert wj._strict_forced == before  # and nothing leaks into the tests that follow
 
 
+def test_strict_mode_records_the_road_of_a_covered_write_by_a_product_function(
+    strict_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CL-916: one road per action, table and operation; a test's own raw SQL takes none."""
+    monkeypatch.setattr(wj, "_seen_roads", set())
+    db, _ = world()
+    t = ready_ticket(db)
+    seen = wj.seen_roads()
+    assert "ticket.create | tickets | insert" in seen and not any("unknown" in r for r in seen)
+    with write_tx(db, None) as tx:
+        scope = (wj.Entry("tickets", "update", str(t["id"])),)
+        with wj.authorize(tx, ("ticket.delete",), scope):
+            tx.execute("UPDATE tickets SET title = 'raw' WHERE id = ?", (str(t["id"]),))
+    assert wj.seen_roads() == seen
+    monkeypatch.setattr(wj, "_seen_roads", set())
+    monkeypatch.setattr(wj, "_covered", lambda *_: False)
+    other, _ = world()
+    monkeypatch.setattr(wj, "_row_log", lambda tx: [])  # planted: not for the session's judge
+    create_ticket(other, None, actor_id="nick", project="demo", title="outside its scope")
+    assert wj.seen_roads() == []  # a write no scope covers takes no road
+
+
+def test_an_action_carried_for_another_row_or_table_is_no_road_of_this_one() -> None:
+    entries = (
+        wj.Entry("tickets", "update", "t", actions=("ticket.edit_text", "ticket.move_work")),
+        wj.Entry("tickets", "update", "other", actions=("ticket.close",)),
+        wj.Entry("ticket_labels", "insert", None, required_actions=("ticket.create",)),
+        wj.Entry("comments", "insert", None),
+    )
+    carried = ("ticket.edit_text", "ticket.create", "ticket.close")
+
+    def roads(scope: wj.Scope, table: str, op: str, obj: str | None) -> set[str]:
+        return wj._roads(scope, wj._covering(scope, table, op, obj, None, "*", None))
+
+    scope = wj.Scope(carried, entries)
+    assert roads(scope, "tickets", "update", "t") == {"ticket.edit_text | tickets | update"}
+    assert roads(scope, "ticket_labels", "insert", "x") == {
+        "ticket.create | ticket_labels | insert"
+    }
+    assert roads(scope, "comments", "insert", "x") == {f"{a} | comments | insert" for a in carried}
+    assert roads(scope, "tickets", "delete", "t") == set()
+    own = wj.Scope((), (wj.Entry("users", "update", "u"),), own_state=True)
+    assert roads(own, "users", "update", "u") == {"own | users | update"}
+
+
 def test_the_production_path_checks_strict_mode_once_per_transaction_not_per_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1772,6 +1817,15 @@ def on_before_the_test() -> bool:
     return wj.enabled()
 
 
+ODD_COUNT = ("odd_table", "update", "uncovered")
+
+
+@pytest.fixture(scope="class")
+def left_before_the_test() -> list[bool]:
+    """Before this file's own cleaning, as a test of another file would find it."""
+    return ["odd.word" in wj.unknown_words(), ODD_COUNT in wj.counts()]
+
+
 class TestTheNextFileIsWatched:
     def test_one_leaves_it_off(self) -> None:
         wj._off("a trial", None)
@@ -1779,3 +1833,12 @@ class TestTheNextFileIsWatched:
 
     def test_what_opens_for_the_next_is_watched(self, on_before_the_test: bool) -> None:
         assert on_before_the_test
+
+    def test_one_leaves_a_count_and_a_word_nobody_knows(self) -> None:
+        wj._note_word("odd.word")
+        wj._counts[ODD_COUNT] += 1
+        assert wj.unknown_words() == ["odd.word"]
+        assert wj.counts()[ODD_COUNT] == 1
+
+    def test_the_next_finds_neither(self, left_before_the_test: list[bool]) -> None:
+        assert left_before_the_test == [False, False]

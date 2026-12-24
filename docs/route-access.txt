@@ -255,6 +255,8 @@ DELETE	/api/comments/{comment_id}	guard	auth.deps.bound_principal, auth.deps.cur
 DELETE	/api/comments/{comment_id}	write-boundary	covered:comment+comment-road	all
 PATCH	/api/comments/{comment_id}	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 PATCH	/api/comments/{comment_id}	write-boundary	covered:comment+comment-road	all
+POST	/api/comments/{comment_id}/erase	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+POST	/api/comments/{comment_id}/erase	write-boundary	person-only	all
 GET	/api/consistency	guard	api.routers.watchdog.require_admin_or_agent, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
 GET	/api/delegations/pending	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
 POST	/api/delegations/{ident}/confirm	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
@@ -878,6 +880,8 @@ DELETE	/api/projects/{slug}/reports/{number}/comments/{comment_id}	guard	auth.de
 DELETE	/api/projects/{slug}/reports/{number}/comments/{comment_id}	write-boundary	covered:project_slug	all
 PATCH	/api/projects/{slug}/reports/{number}/comments/{comment_id}	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 PATCH	/api/projects/{slug}/reports/{number}/comments/{comment_id}	write-boundary	covered:project_slug	all
+POST	/api/projects/{slug}/reports/{number}/comments/{comment_id}/erase	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+POST	/api/projects/{slug}/reports/{number}/comments/{comment_id}/erase	write-boundary	covered:project_slug	all
 POST	/api/projects/{slug}/reports/{number}/restore	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 POST	/api/projects/{slug}/reports/{number}/restore	write-boundary	covered:project_slug	all
 GET	/api/projects/{slug}/reports/{number}/revisions	admin-scope	-	all
@@ -1073,6 +1077,8 @@ POST	/api/tickets/{ref}/grill/send	guard	auth.deps.bound_principal, auth.deps.cu
 POST	/api/tickets/{ref}/grill/send	write-boundary	covered:ticket	all
 POST	/api/tickets/{ref}/grill/{position}/answer	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 POST	/api/tickets/{ref}/grill/{position}/answer	write-boundary	covered:ticket	all
+POST	/api/tickets/{ref}/grill/{position}/erase	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+POST	/api/tickets/{ref}/grill/{position}/erase	write-boundary	covered:ticket	all
 GET	/api/tickets/{ref}/history	builder-read	ticket	all
 GET	/api/tickets/{ref}/history	guard	api.shows_outside.shows_outside, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 GET	/api/tickets/{ref}/history	reader-read	ticket	all

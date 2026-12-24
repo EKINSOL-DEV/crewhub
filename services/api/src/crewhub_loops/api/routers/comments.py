@@ -16,12 +16,13 @@ from crewhub_loops.contracts.comments import (
     CommentResponse,
     CommentsResponse,
     CreateCommentRequest,
+    EraseCommentRequest,
     PatchCommentRequest,
     ReadMarkRequest,
     ReadMarkResponse,
 )
+from crewhub_loops.domain import comment_erase, ticket_reads, typed_text
 from crewhub_loops.domain import comments as comment_service
-from crewhub_loops.domain import ticket_reads, typed_text
 from crewhub_loops.domain import tickets as ticket_service
 from crewhub_loops.domain.tx import Tx
 from crewhub_loops.uploads import RemovedFiles, attachment_hook, bind, removal
@@ -201,3 +202,22 @@ def delete_comment(
     )
     removal.drop(state.settings.uploads_dir, keys)
     return Response(status_code=204, headers={"X-Crewhub-Files-Removed": str(len(keys))})
+
+
+@router.post("/comments/{comment_id}/erase", status_code=204)
+def erase_comment(
+    comment_id: str,
+    body: EraseCommentRequest,
+    principal: Annotated[Principal, Depends(require_human)],
+    state: StateDep,
+) -> None:
+    """What is kept of a deleted comment, or what a comment said before it was edited: for good
+    (CL-967)."""
+    comment_erase.erase_comment(
+        state.db,
+        state.bus,
+        comment_id,
+        principal=principal,
+        what=body.what,
+        edited_at=body.edited_at,
+    )

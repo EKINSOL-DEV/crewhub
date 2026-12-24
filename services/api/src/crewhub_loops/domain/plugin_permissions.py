@@ -459,6 +459,9 @@ def check_switch(
             raise ApiError("forbidden", f"Plugin {plugin} needs active project access")
         policy.review(app, tx, project_id)
         return
+    registry: PluginRegistry | None = app.services.get("plugins")
+    if disabling and (registry is None or registry.get(plugin) is None):
+        return  # it is gone, so nobody is left to ask: taking it off always works
     item = _installed(app, plugin)
     if not disabling:
         return

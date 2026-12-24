@@ -38,16 +38,16 @@ def _nothing(door: Any, copies: list[NamedCopy]) -> None:
 
 
 def test_the_list_in_the_code_shuts_it_for_the_owner_too(
-    real_door: Any, copies: list[NamedCopy], filling_list: Any, monkeypatch: pytest.MonkeyPatch
+    real_door: Any, copies: list[NamedCopy], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(filling_open, "OPEN", filling_list)
+    monkeypatch.setattr(filling_open, "OPEN", (filling_open.Line("x", "This is not done."),))
     monkeypatch.setattr(filling_obstacles, "of_report", lambda _: ())  # nobody loses anything
     owner = real_door.session(OWNER_ID)
     said = owner.post(URL, json=_body(real_door, owner), headers={"origin": real_door.origin})
     error = said.json()["error"]
     assert (said.status_code, error["code"]) == (409, "conflict")
     assert error["detail"]["reason"] == "filling_not_ready"
-    assert all(line.sentence in error["message"] for line in filling_list)
+    assert "This is not done." in error["message"]
     _nothing(real_door, copies)
 
 

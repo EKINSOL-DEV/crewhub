@@ -6,6 +6,7 @@ import { deleteAttachment } from "../../api/attachments";
 import { api } from "../../api/client";
 import type { AttachmentOut } from "../../api/types";
 import { useT } from "../../i18n";
+import { useSession } from "../../state/session";
 import { Button, Card, useCardDialog } from "../primitives";
 import { useToast } from "../Toast";
 import { fmtSize } from "./format";
@@ -33,10 +34,11 @@ export function fileQuestion(t: T, f: AttachmentOut, home: Home): string {
 
 /** What the question about a comment says, and which answers it has. `go`: the files that would go along; on a ticket a file that another text shows too stays, and so does everything when one of
  *  them may not be removed by this person (the server then refuses the whole). */
-export function commentQuestion(t: T, files: AttachmentOut[], home: Home): { lines: string[]; go: AttachmentOut[]; choice: boolean } {
+export function commentQuestion(t: T, files: AttachmentOut[], home: Home, admin: boolean): { lines: string[]; go: AttachmentOut[]; choice: boolean } {
   const used = files.filter((f) => f.usedIn.length > 0);
   const free = files.filter((f) => f.usedIn.length === 0);
   const refused = files.some((f) => !f.canRemove);
+  const later = t(admin ? "ticket.erase.later.admin" : "ticket.erase.later"); // CL-967: the text can go for good after this
   const elsewhere = used.map((f) => t("ticket.removal.comment.usedElsewhere", { name: f.filename, place: placesOf(t, f.usedIn, home) }));
   const one = free.length === 1 ? ".one" : "";
   const v = { n: String(free.length), files: free.map(sized).join(", ") };
@@ -45,21 +47,21 @@ export function commentQuestion(t: T, files: AttachmentOut[], home: Home): { lin
     const all = { n: String(files.length), files: files.map(sized).join(", ") };
     return {
       lines: [
-        t("ticket.removal.report.ask"), ...(files.length > 0 ? [t(`ticket.removal.report.files${files.length === 1 ? ".one" : ""}`, all)] : []),
+        `${t("ticket.removal.report.ask")} ${later}`, ...(files.length > 0 ? [t(`ticket.removal.report.files${files.length === 1 ? ".one" : ""}`, all)] : []),
         ...used.map((f) => t("ticket.removal.report.usedElsewhere", { name: f.filename, place: placesOf(t, f.usedIn, home) })),
         ...(files.length > 0 ? [t("ticket.removal.comment.backup")] : []),
       ],
       go: files, choice: false,
     };
   }
-  if (free.length === 0) return { lines: [t("ticket.removal.comment.ask"), ...elsewhere], go: [], choice: false };
+  if (free.length === 0) return { lines: [`${t("ticket.removal.comment.ask")} ${later}`, ...elsewhere], go: [], choice: false };
   const stay = t(`ticket.removal.comment.stay${one}`);
-  const tail = [...elsewhere, t("ticket.removal.comment.history"), t("ticket.removal.comment.backup"), t("ticket.removal.final")];
+  const tail = [...elsewhere, `${t("ticket.removal.comment.history")} ${later}`, t("ticket.removal.comment.backup"), t("ticket.removal.final")];
   if (refused) return { lines: [t(`ticket.removal.comment.has${one}`, v), t(`ticket.removal.comment.stays${one}`), ...tail], go: [], choice: false };
   return { lines: [t(`ticket.removal.comment.askFiles${one}`, v), t(`ticket.removal.comment.go${one}`), stay, ...tail], go: free, choice: true };
 }
 
-function Ask({ title, lines, busy, onClose, children }: { title: string; lines: string[]; busy: boolean; onClose: () => void; children: ReactNode }) {
+export function Ask({ title, lines, busy, onClose, children }: { title: string; lines: string[]; busy: boolean; onClose: () => void; children: ReactNode }) {
   const { t } = useT();
   const id = useId();
   const dialog = useCardDialog({ onClose, dismiss: !busy, initialFocus: "dialog" });
@@ -82,7 +84,7 @@ function Ask({ title, lines, busy, onClose, children }: { title: string; lines: 
 }
 
 /* Whatever the answer is, the page reads again: a refusal can mean that somebody else was first. */
-function useWrite<V>(write: (v: V) => Promise<void>, refresh: QueryKey[]) {
+export function useWrite<V>(write: (v: V) => Promise<void>, refresh: QueryKey[]) {
   const qc = useQueryClient();
   return useMutation({ mutationFn: write, onSettled: () => { for (const queryKey of refresh) void qc.invalidateQueries({ queryKey }); } });
 }
@@ -111,7 +113,8 @@ export function DeleteComment({ files, author, path, home, refresh }: { files: A
   const { toastError } = useToast();
   const [open, setOpen] = useState(false);
   const write = useWrite((choice: "" | "?files=remove" | "?files=keep") => api.del<void>(`${path}${choice}`), refresh);
-  const { lines, go, choice } = commentQuestion(t, files, home);
+  const { principal } = useSession();
+  const { lines, go, choice } = commentQuestion(t, files, home, principal?.role === "admin");
   const send = (v: "" | "?files=remove" | "?files=keep") => write.mutate(v, { onSuccess: () => setOpen(false), onError: (e) => { setOpen(false); toastError(e); } });
   const one = go.length === 1 ? ".one" : "";
   return (

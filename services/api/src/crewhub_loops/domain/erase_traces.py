@@ -62,8 +62,10 @@ class Traces:
             return
         with self._lock:
             now = time.monotonic()
+            at = since or now_iso()
             if self.since is None:
-                self.since, self._first, self._told = since or now_iso(), now, False
+                self.since, self._first, self._told = at, now, False
+            self.since = min(self.since, at)  # a start names an older one after a newer one
             self._start(max(0.0, min(QUIET, self._first + LATEST - now)))
 
     def _start(self, seconds: float) -> None:

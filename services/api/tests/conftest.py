@@ -2143,6 +2143,7 @@ _wj_worker_errors: list[str] = []
 _wj_deselected = [0]
 _wj_deselected_by_workers = [0]
 _wj_issuers_by_workers: set[str] = set()  # CL-853 B2a: the write sites the workers reached
+_wj_roads_by_workers: set[str] = set()  # CL-916: the covered write roads the workers reached
 _wj_pending: dict[str, Any] = {}  # the controller's verdict, published after the session guards
 
 
@@ -2289,9 +2290,16 @@ def _strict_write_journal(request: pytest.FixtureRequest) -> "_Iterator[None]":
 
     _wj.revive()  # a test that switched the journal off must not hide the next test's writes
     mode = _wj_mode(request.config)
+    unknown, counts = dict(_wj._unknown), _wj._counts.copy()
     yield
     _wj.sandbox_clear()  # after EVERY test: its planted rows and its database are nobody else's
+    # Nor is what it counted, or an action it made up: one that is left holds the roles back in a
+    # test of another file. What the judge still has to read stands apart (`_strict_*`).
+    for held, before in ((_wj._unknown, unknown), (_wj._counts, counts)):
+        held.clear()
+        held.update(before)
     if not mode:
+        _wj.revive()  # the same without the strict mode, for a file that runs by itself
         return
     rows = _wj.strict_judge_take()
     off = _wj.strict_off_take()
@@ -2336,6 +2344,7 @@ def _wj_finish(session: Any) -> None:
         config.workeroutput["wj_late"] = list(_wj_late)
         config.workeroutput["wj_deselected"] = _wj_deselected[0]
         config.workeroutput["wj_issuers"] = _wj.seen_issuers()
+        config.workeroutput["wj_roads"] = _wj.seen_roads()
         return
     out = sys.stderr
     failures: list[str] = []
@@ -2380,7 +2389,7 @@ def _wj_finish(session: Any) -> None:
         session.exitstatus = 1
     _wj_pending.clear()
     if mode == "full":  # published by `_wj_publish`, after the session's other guards have spoken
-        _wj_pending.update(failures=list(failures), own=_wj.seen_issuers())
+        _wj_pending.update(failures=list(failures), own=_wj.seen_issuers(), roads=_wj.seen_roads())
 
 
 def _wj_whole_suite(config: Any) -> bool:
@@ -2445,11 +2454,13 @@ def _wj_publish(session: Any, discovery: dict[str, list[str]]) -> None:
         return
     failures = list(_wj_pending["failures"])
     own = list(_wj_pending["own"])
+    roads = list(_wj_pending["roads"])
     _wj_pending.clear()
     complete = int(session.exitstatus) == 0 and not failures
     problems = _wj_write_seen_file(
         session.config,
         own,
+        roads,
         complete=complete,
         collected=int(getattr(session, "testscollected", 0)),
         discovery=discovery,
@@ -2460,7 +2471,13 @@ def _wj_publish(session: Any, discovery: dict[str, list[str]]) -> None:
 
 
 def _wj_write_seen_file(
-    config: Any, own: list[str], *, complete: bool, collected: int, discovery: dict[str, list[str]]
+    config: Any,
+    own: list[str],
+    roads: list[str],
+    *,
+    complete: bool,
+    collected: int,
+    discovery: dict[str, list[str]],
 ) -> list[str]:
     """CL-853 B2a (no gate yet): in `full` mode the controller writes ONE file with the product
     functions the run saw issue a journalled write to a governed table (covered by a scope or
@@ -2489,6 +2506,7 @@ def _wj_write_seen_file(
         "args": [os.path.basename(str(a)) for a in getattr(config, "args", [])],
         **discovery,
         "issuers": issuers,
+        "roads": sorted(set(roads) | _wj_roads_by_workers),
     }
     try:
         import json as _json
@@ -2518,10 +2536,11 @@ def _wj_nodedown(node: Any, error: Any = None) -> None:
     out = getattr(node, "workeroutput", {})
     if error:
         _wj_worker_errors.append(f"a worker went down with an error: {str(error)[:120]}")
-    if "wj_seen" in out and "wj_issuers" in out:  # a missing key is not an empty list
+    if out.keys() >= {"wj_seen", "wj_issuers", "wj_roads"}:  # a missing key is not an empty list
         _wj_workers["reported"] += 1
     _wj_seen_by_workers.update(out.get("wj_seen", []))
     _wj_raw_by_workers.update(out.get("wj_raw", {}))
     _wj_late_by_workers.extend(out.get("wj_late", []))
     _wj_deselected_by_workers[0] += int(out.get("wj_deselected", 0))
     _wj_issuers_by_workers.update(out.get("wj_issuers", []))
+    _wj_roads_by_workers.update(out.get("wj_roads", []))

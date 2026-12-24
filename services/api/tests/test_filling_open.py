@@ -13,16 +13,16 @@ from test_filling_obstacles import OWNER, _look
 from test_filling_obstacles import app as app
 
 
-def test_the_list_as_it_stands_in_the_code_keeps_the_roles_unfilled(
+def test_a_line_in_the_list_keeps_the_roles_unfilled(
     app: AppState, filling_list: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Whoever takes a line away does it here too, on purpose, and in the guide with the last."""
-    assert [line.id for line in filling_list] == ["no_member", "tried", "owner"]
+    assert [line.id for line in filling_list] == []
     guide = (Path(__file__).parents[3] / "docs/permissions.md").read_text(encoding="utf-8")
     assert ("**As it is now, crewhub refuses it.**" in guide) == bool(filling_list)
-    monkeypatch.setattr(filling_open, "OPEN", filling_list)
+    monkeypatch.setattr(filling_open, "OPEN", (filling_open.Line("x", "This is not done."),))
     shown = _look(app)
-    said = [line.sentence for line in filling_list]
+    said = ["This is not done."]
     assert [(o.kind, o.sentences) for o in shown.filling_obstacles] == [("not_ready", said)]
     kept = Copy()
     with pytest.raises(ApiError) as refused:

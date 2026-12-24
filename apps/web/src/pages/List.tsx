@@ -46,7 +46,7 @@ function ListRow({ k, readOnly }: { k: TicketSummary; readOnly: boolean }) {
         {menu.at && !readOnly ? <TicketContextMenu target={{ ...k, slug: k.project.slug }} at={menu.at} onClose={menu.onClose} onReject={reject.ask} /> : null}
         {reject.dialog}
       </td>
-      <td><Chip.Status value={k.status} resolution={k.resolution} /></td>
+      <td><span className="chip-row"><Chip.Status value={k.status} resolution={k.resolution} />{k.pluginStatus ? <Chip.Label tone={k.pluginStatus.color}>{k.pluginStatus.title}</Chip.Label> : null}</span></td>
       <td>{k.assignee ? <Avatar kind={k.assignee.kind} name={k.assignee.displayName} /> : null}</td>
       <td><span className="chip-row">{k.labels.map((l) => <Chip.Label key={l.id} tone={l.color}>{l.name}</Chip.Label>)}</span></td>
       <td className="row-meta"><Time iso={k.updatedAt} /></td>

@@ -27,6 +27,7 @@ CatalogueReason = Literal[
     "dispatch_closed",  # the installation's dispatch gate is closed: no scheduled run, no nudge
     "watchdog_off",  # the watchdog is off: its scheduling threads do not start, so no task runs
     "watchdog_not_nudging",  # the watchdog mode is `observe` or `off`: nothing is sent
+    "plugin_gone",  # a plugin that is not installed (any more) or did not start: it can go off
     "plugin_removed",  # an admin removed its built-in plugin (CL-859): nothing is sent or written
     "incompatible",
     "package_unavailable",  # its own package is missing or did not start: no new work

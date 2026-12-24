@@ -1359,7 +1359,7 @@ def emit(args: argparse.Namespace, data: Any, human: str) -> None:
 
 def ticket_line(t: dict[str, Any]) -> str:
     assignee = (t.get("assignee") or {}).get("id") or "-"
-    status = "done (rejected)" if t.get("resolution") == "rejected" else t.get("status")
+    status = status_shown(t)
     return f"{t.get('key')}  {status}  {assignee}  {ticket_title(t)}"
 
 
@@ -1774,7 +1774,14 @@ def indent(text: str, prefix: str) -> str:
     return "\n".join(prefix + line if line else line for line in text.split("\n"))
 
 
+def erased_by(erased: dict[str, Any]) -> str:
+    return f"{erased.get('by')}, {str(erased.get('at'))[:10]}."
+
+
 def comment_text(c: dict[str, Any]) -> str:
+    if erased := c.get("erased"):
+        more = " The other answers are on the card." if erased.get("answers") else ""
+        return f"The text of this comment was erased by {erased_by(erased)}{more}"
     if c.get("deletedAt"):
         return "[deleted]"
     system = (c.get("body") or {}).get("system") if c.get("kind") == "system" else None
@@ -2326,10 +2333,18 @@ def age_in_status(since: Any, now: datetime | None = None) -> str:
     return f"{seconds // 86400}d"
 
 
+def status_shown(t: dict[str, Any]) -> str:
+    """The ticket's own status, then how it was closed or a plugin's word on it (CL-854)."""
+    if t.get("resolution") == "rejected":
+        return "done (rejected)"
+    word = (t.get("pluginStatus") or {}).get("title")
+    return f"{t.get('status')} ({word})" if word else str(t.get("status"))
+
+
 def ticket_list_line(t: dict[str, Any], now: datetime | None = None) -> str:
     """`AP-12  in_progress  press-lead  3d  Title`: key, status, assignee, age in status, title (clean text)."""
     assignee = (t.get("assignee") or {}).get("id") or "-"
-    status = "done (rejected)" if t.get("resolution") == "rejected" else t.get("status")
+    status = status_shown(t)
     return clean(f"{t.get('key')}  {status}  {assignee}  {age_in_status(t.get('statusChangedAt'), now)}  {ticket_title(t)}").translate(ONE_LINE)
 
 
@@ -2896,6 +2911,9 @@ def grill_lines(grill: dict[str, Any]) -> list[str]:
         choices = f" [choices{several}: {' | '.join(q['options'])}]" if q.get("options") else ""
         advice = f" [recommended: {q['recommended']}]" if q.get("recommended") else ""
         where = f"round {q.get('round', 1)}, " if len(rounds) > 1 else ""
+        if q.get("erased"):
+            lines.append(f"{where}{q['position']}. This question and its answer were erased by {erased_by(q['erased'])}")
+            continue
         lines.append(f"{where}{q['position']}. {q['question']}{choices}{advice} -> {answer}{note}")
     return lines
 
@@ -2979,6 +2997,8 @@ def cmd_ticket_move(api: Api, args: argparse.Namespace) -> int:
     body: dict[str, Any] = {"version": _version(api, args.ref), "status": args.status, "afterId": args.after}
     if args.reject:
         body.update({"resolution": "rejected", "reason": args.reason})
+    if args.plugin_status is not None:
+        body["pluginStatus"] = None if args.plugin_status == "none" else args.plugin_status
     try:
         data = api.request("POST", f"/api/tickets/{quote_ref(args.ref)}/move", body)
     except CliError as exc:
@@ -15228,6 +15248,7 @@ def build_parser() -> argparse.ArgumentParser:
     move.add_argument("--after", help="ticket id to sit below (default: top of the column)")
     move.add_argument("--reject", action="store_true", help="with `done`: close as rejected (won't do); a person only")
     move.add_argument("--reason", help="why it is rejected (required with --reject, at most 280 characters)")
+    move.add_argument("--plugin-status", metavar="PLUGIN:ID", help="a plugin's word on that status, such as demo:parts, or `none` to take it off (`ticket show` prints it); on the status the ticket has, it keeps its place")
     move.set_defaults(run=cmd_ticket_move)
     assign = ticket.add_parser("assign", parents=[common], help="assign (or `none`)")
     assign.add_argument("ref")

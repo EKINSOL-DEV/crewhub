@@ -735,6 +735,7 @@ def summary(
     comments = reader.query(
         "SELECT c.id, c.body_text, c.created_at, t.key FROM comments c JOIN tickets t ON t.id "
         "= c.ticket_id WHERE c.author_id = ? AND c.kind = 'normal' AND c.deleted_at IS NULL "
+        "AND json_extract(c.body_json, '$.erased') IS NULL "
         "ORDER BY c.rowid DESC LIMIT 5",
         (agent_id,),
     )

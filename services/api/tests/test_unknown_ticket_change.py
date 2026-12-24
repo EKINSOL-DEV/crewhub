@@ -15,7 +15,6 @@ from crewhub_loops.domain import (
     milestones,
     project_access,
     role_asks,
-    roles_open,
     tickets,
 )
 from crewhub_loops.domain import write_journal as wj
@@ -191,7 +190,35 @@ def test_each_field_asks_the_right_that_it_names(
             assert asked == [action], column
 
 
-def test_who_decides_stays_while_a_table_waits_for_its_proof() -> None:
-    words = [line.split(" | ")[1] for line in WORDS.read_text(encoding="utf-8").splitlines()]
-    left = [(line.id, line.holds) for line in roles_open.OPEN]
-    assert "proven" not in words or ("who_decides", "on") in left
+def _who_decides_problems(words: list[str], sentences: list[str]) -> list[str]:
+    proven = [line.split(" | ")[0] for line in words if line.split(" | ")[1:2] == ["proven"]]
+    told, found = [], []
+    for line in (s for s in sentences if s and not s.startswith("#")):
+        table, by, sentence = [*line.split(" | ", 2), "", ""][:3]
+        told.append(table)
+        if by not in ("roles", "check") or len(sentence.split()) < 2 or not sentence.endswith("."):
+            found.append(f"{table}: no word or no sentence")
+    found += [f"{t}: no sentence" for t in proven if t not in told]
+    found += [f"{t}: not a table marked proven" for t in told if t not in proven]
+    return found + [f"{t}: twice" for t in sorted(set(told)) if told.count(t) > 1]
+
+
+def test_every_table_that_waits_for_its_proof_says_who_decides() -> None:
+    """Also after the line of `roles_open` has left: a new table needs its sentence."""
+    words = WORDS.read_text(encoding="utf-8").splitlines()
+    sentences = WORDS.with_name("who-decides.txt").read_text(encoding="utf-8").splitlines()
+    assert _who_decides_problems(words, sentences) == []
+
+
+def test_a_table_without_a_sentence_and_a_sentence_without_a_table_are_seen() -> None:
+    words = ["a | proven | x", "b | old-check | x"]
+    good = ["# why", "a | roles | An admin decides."]
+    assert _who_decides_problems(words, good) == []
+    assert _who_decides_problems([*words, "new | proven | x"], good) == ["new: no sentence"]
+    gone = [*good, "gone | check | The owner decides."]
+    assert _who_decides_problems(words, gone) == ["gone: not a table marked proven"]
+    other = [*good, "b | check | The owner decides."]
+    assert _who_decides_problems(words, other) == ["b: not a table marked proven"]
+    assert _who_decides_problems(words, [*good, good[1]]) == ["a: twice"]
+    for line in ("a", "a | roles", "a | roles | ", "a | nobody | An admin decides."):
+        assert _who_decides_problems(words, [line]) == ["a: no word or no sentence"], line

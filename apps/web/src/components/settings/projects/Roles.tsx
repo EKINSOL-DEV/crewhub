@@ -101,6 +101,7 @@ function AccountRow({ account, inForce, firstVersion, closed, onChange }: { acco
   const pick = (change: "give" | "take", role: string) => () => onChange({ principalId: account.id, role, change });
   /* Giving is closed in an archived project and in one without a first version; taking away always stays possible. */
   const give = closed ? [] : account.mayBeGiven;
+  const keptAway = account.keptAway.filter((role) => give.includes(role)); /* the sentence says that it can be given again */
   const items: MenuItem[] = [
     ...(give.length > 0 ? [{ group: t("projectRoles.give") }, ...give.map((role): MenuItem => ({ label: label(role), hint: t(`accessRole.about.${role}`), onSelect: pick("give", role) }))] : []),
     ...(byHand.length > 0 ? [{ group: t("projectRoles.take") }, ...byHand.map((r): MenuItem => ({ label: label(r.role), hint: r.whyNot ?? undefined, disabled: !r.canBeTaken, danger: r.canBeTaken, onSelect: pick("take", r.role) }))] : []),
@@ -121,6 +122,7 @@ function AccountRow({ account, inForce, firstVersion, closed, onChange }: { acco
           {standing.length > 0 ? <span className="subtle">{t(account.kind === "agent" ? "projectRoles.from.agent" : "projectRoles.from.user", { roles: names(standing) })}</span> : null}
           {lead.length > 0 ? <span className="subtle">{t("projectRoles.from.lead", { roles: names(lead) })}</span> : null}
           {account.roles.length === 0 ? <><span>{t("projectRoles.none")}</span>{without ? <span className="subtle">{t(`projectRoles.none.${without}`)}</span> : null}</> : null}
+          {keptAway.length > 0 ? <span className="subtle">{t("projectRoles.keptAway", { roles: keptAway.map(label).join(", ") })}</span> : null}
         </span>
       </td>
       <td>{items.length > 0 ? <Menu name={t("projectRoles.change", { name: account.displayName })} trigger={{ label: t("projectRoles.changeShort"), ariaLabel: t("projectRoles.change", { name: account.displayName }) }} items={items} /> : null}</td>

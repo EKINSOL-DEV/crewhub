@@ -17,6 +17,7 @@ domain/project_access_preview.py::_decisions | decide_by_roles | the owner's com
 domain/project_access_seed.py::_first_revision | project_roles | writes the first roles of a project
 domain/project_access_standing.py::_projects | project_roles | collects the facts of the owner's comparison, allows nothing
 domain/restriction.py::_follow_standing | _live_rows | compares the stored roles with the mapping and writes the difference, allows nothing
+domain/restriction.py::_kept_away | project_roles | finds the roles that a person took away, so that they do not come back by themselves, only gives less, allows nothing
 domain/restriction.py::_live_rows | project_roles | finds the live roles of one account, to end or compare them
 domain/restriction.py::_revise | project_roles | ends and gives roles in a new revision
 domain/role_changes.py::_stored | project_roles | shows an admin the roles of a project and their history and binds a change to it, allows nothing

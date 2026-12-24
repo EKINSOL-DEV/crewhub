@@ -143,8 +143,8 @@ def test_a_switch_that_the_database_does_not_give_is_unreadable() -> None:
 # Every table that the comparison or the filling touches, also through a trigger. `test_the_list_is_whole` asks the database itself.
 TABLES = (
     "agent_actions agent_projects agent_rights agents audit_entries bundled_removals delegations"
-    " events global_features meta principals project_access_revisions project_access_seed"
-    " project_feature_state project_own_role_actions project_own_roles project_plugins"
+    " events global_features meta milestones principals project_access_revisions"
+    " project_access_seed project_feature_state project_own_role_actions project_own_roles project_plugins"
     " project_roles project_status_rules projects restriction_events sessions tickets users"
 ).split()
 

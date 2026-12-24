@@ -169,3 +169,6 @@ li.system-line[data-highlight] { background: var(--accent-soft); border-radius: 
    (the next card). They touched. */
 .ticket-body-read { display: grid; gap: var(--space-3); margin-block: var(--space-4); }
 .ticket-body-read > p { margin: 0; }
+/* CL-854: a chip menu whose value may go on over a second line: it grows instead of keeping one control's height. */
+.chip-menu.chip-wrap { height: auto; min-height: var(--control-h); padding-block: var(--space-1); align-items: center; }
+.chip-menu.chip-wrap .icon { margin-top: 0; }

@@ -66,7 +66,11 @@ class Snapshot:
 
     def report(self, *, retain_agent_work: bool) -> Report:
         comparisons = model.preview(
-            self.state, self.projects, owner_id=self.owner, retain_agent_work=retain_agent_work
+            self.state,
+            self.projects,
+            owner_id=self.owner,
+            retain_agent_work=retain_agent_work,
+            boundary_on=self.boundary_mode == "on",
         )
         return self.describe(comparisons)
 
@@ -147,16 +151,20 @@ class _Roster:
     retired: set[str]
     members: set[tuple[str, str]]
     rights: set[tuple[str | None, str]]
+    owners: set[tuple[str, str]]  # of a milestone, whatever its state
 
     def standings(self, pid: str) -> tuple[model.Standing, ...]:
         """Most people have neither a membership nor a right here: `subjects` says so already."""
         rights = {who for project, who in self.rights if project in (None, pid)}
         ours = {who for project, who in self.members if project == pid} | rights
+        owners = {who for project, who in self.owners if project == pid}
+        ours |= owners
         return tuple(
             replace(
                 actor,
                 member=(pid, actor.principal.id) in self.members,
                 admin_right=actor.principal.id in rights,
+                owns_milestone=actor.principal.id in owners,
             )
             if actor.principal.id in ours
             else actor
@@ -178,8 +186,15 @@ def _roster(reader: Reader, projects: list[sqlite3.Row], *, strict: bool = True)
             " AND revoked_at IS NULL"
         )
     }
+    owners = {
+        (r["project_id"], r["owner_id"])
+        for r in reader.query(
+            "SELECT DISTINCT project_id, owner_id FROM milestones WHERE owner_id IS NOT NULL"
+        )
+    }
     # Agent removal keeps the principal of an archived project's lead, also after a restore.
-    return _Roster(subjects, {p["lead_id"] for p in projects} - present, members, rights)
+    retired = {p["lead_id"] for p in projects} - present
+    return _Roster(subjects, retired, members, rights, owners)
 
 
 def new_project_grants(reader: Reader, project_id: str) -> tuple[model.Grant, ...]:
@@ -339,5 +354,6 @@ def compare_initial_work(app: AppState, caller: Principal) -> ComparisonReports:
         snapshot.projects,
         owner_id=snapshot.owner,
         revisions={pid: details[1] for pid, details in snapshot.details.items()},
+        boundary_on=snapshot.boundary_mode == "on",
     )
     return ComparisonReports(snapshot.report(retain_agent_work=False), snapshot.describe(retained))

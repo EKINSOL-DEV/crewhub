@@ -10,6 +10,9 @@ and the stored union thereafter. An explicitly empty proposal removes all projec
 
 What a role contains and the status rules are the project's own (`role_contents`), today's and
 the proposed ones apart. The rules of today count only once the roles are active.
+
+While the write boundary is on, an agent from outside a project is measured by what that leaves it
+(`let_in`). Without it, all that such an agent may do by the catalogue counts as a loss.
 """
 
 from __future__ import annotations
@@ -23,8 +26,8 @@ from crewhub_loops.auth import permission_catalogue as catalogue
 from crewhub_loops.auth import permission_check as check
 from crewhub_loops.auth import permission_roles as roles
 from crewhub_loops.auth import permission_transitions as transitions
+from crewhub_loops.domain import let_in, role_contents
 from crewhub_loops.domain import project_access as access
-from crewhub_loops.domain import role_contents
 from crewhub_loops.domain.project_access_triage import is_triage_lead
 
 if TYPE_CHECKING:
@@ -39,6 +42,7 @@ class Standing:
     admin_right: bool
     external: bool = False
     installation_lead: bool = False
+    owns_milestone: bool = False  # in this project, in any state
 
 
 @dataclass(frozen=True, order=True)
@@ -301,6 +305,8 @@ class _Inputs:
     blocked: frozenset[str]
     live_rules: tuple[tuple[str, str], ...]
     candidate_rules: tuple[tuple[str, str], ...]
+    outside: bool  # the write boundary decides what this agent may do here
+    owns_milestone: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -330,6 +336,7 @@ def _decisions(inputs: _Inputs) -> _Decisions:
         retained_roles = (*candidate, roles.Role("agent_work", "Retain existing work", _WORK))
     retained = []
     rows: dict[str, Comparison] = {}
+    left = let_in.left(owns_milestone=inputs.owns_milestone) if inputs.outside else {}
     for action in catalogue.ACTIONS:
         current: check.Outcome = "deny"
         proposed: check.Outcome = "deny"
@@ -353,6 +360,12 @@ def _decisions(inputs: _Inputs) -> _Decisions:
                 if alternative != proposed:
                     retained.append(action.id)
                     proposed = alternative
+            if (limit := left.get(action.id)) is not None:
+                current = min(
+                    current, "conditional" if limit.now else "deny", key=_RANK.__getitem__
+                )
+                if limit.after:  # never more than it may do today
+                    proposed = max(proposed, current, key=_RANK.__getitem__)
         rows[action.id] = Comparison(
             action.id,
             (action.id,),
@@ -378,6 +391,7 @@ def _principal(
     stored: tuple[Grant, ...],
     proposal: tuple[Grant, ...] | None,
     retain_agent_work: bool,
+    boundary_on: bool,
     evaluate: Callable[[_Inputs], _Decisions],
 ) -> PrincipalPreview:
     p = actor.principal
@@ -389,6 +403,7 @@ def _principal(
             actor.admin_right,
             actor.external,
             actor.installation_lead,
+            actor.owns_milestone,
         )
     ):
         raise ValueError("Incomplete standing")
@@ -426,6 +441,10 @@ def _principal(
             frozenset(a.id for a in catalogue.ACTIONS if _blocked(awake, a, open_, owner=owner)),
             project.contents.rules,
             after.rules,
+            # no member, not the lead and no operator: the three that `write_boundary.judge` lets
+            # pass. With the roles active they decide on both sides, and no ties are compared.
+            boundary_on and state != "active" and kinds == ("agent",) and not actor.member,
+            actor.owns_milestone,
         )
     )
     return PrincipalPreview(
@@ -460,13 +479,14 @@ def preview(
     *,
     owner_id: str | None,
     retain_agent_work: bool = False,
+    boundary_on: bool = False,
 ) -> tuple[ProjectPreview, ...]:
     """Reject incomplete snapshots rather than interpreting missing data as an empty policy."""
     if retain_agent_work and state != "unseeded":
         raise ValueError("Retention requires an unseeded mapping")
     if retain_agent_work and any(p.proposal is not None for p in projects):
         raise ValueError("Retention cannot replace an explicit proposal")
-    return _compare(state, projects, owner_id, retain_agent_work)
+    return _compare(state, projects, owner_id, retain_agent_work, boundary_on)
 
 
 def initial_work_preview(
@@ -475,6 +495,7 @@ def initial_work_preview(
     *,
     owner_id: str,
     revisions: dict[str, int | None],
+    boundary_on: bool = False,
 ) -> tuple[ProjectPreview, ...]:
     """Offline alternative for complete first revisions that still match today's mapping."""
     if state != "seeded" or not projects or revisions.keys() != {p.project_id for p in projects}:
@@ -506,7 +527,7 @@ def initial_work_preview(
             type(r.from_rev) is not int or r.from_rev != 1 for r in project.live_roles
         ):
             raise ValueError("Stored rows differ from the original project mapping")
-    return _compare(state, projects, owner_id, True)
+    return _compare(state, projects, owner_id, True, boundary_on)
 
 
 def _compare(
@@ -514,6 +535,7 @@ def _compare(
     projects: tuple[Project, ...],
     owner_id: str | None,
     retain_agent_work: bool,
+    boundary_on: bool,
 ) -> tuple[ProjectPreview, ...]:
     if state not in access.STATES:
         raise ValueError("Unknown project access state")
@@ -563,6 +585,7 @@ def _compare(
                         live.get(a.principal.id, ()),
                         None if policy is None else policy.get(a.principal.id, ()),
                         retain_agent_work,
+                        boundary_on,
                         evaluate,
                     )
                     for a in actors

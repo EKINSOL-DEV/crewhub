@@ -162,6 +162,7 @@ whether the code writes it (`never` means the type is accepted as a filter but n
 | A person edits or clears a ticket's rule overrides (CL-115) | `{changed: ["rule_overrides"], keys}`; `keys` are the rules now overridden (empty when cleared); no delivery, no version bump and no `updatedAt` move, so a catch-up by `updatedSince` does not see it: re-read `GET /api/tickets/{ref}/rules` and compare `rulesHash`; the history is the audit row `rules.override` (a creation is announced by `ticket.created`) |
 | Hand-off withdrawn | `{changed: ["assignee"?, "held"?], code: "milestone_handoff_withdrawn"}` |
 | A file is removed from the ticket (CL-966) | `{changed: ["attachments"]}`; no delivery, no version bump. When its comment goes too there is only `comment.deleted` |
+| An admin erased the text of a comment or of a question for good (CL-967) | `{changed: ["comments"]}`; no delivery, no version bump. For a comment of a report it is `report.comment_updated` |
 
 ### Releases
 

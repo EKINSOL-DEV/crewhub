@@ -16,6 +16,7 @@ import pytest
 
 import crewhub_loops
 from crewhub_loops.api import main
+from crewhub_loops.contracts.auth import WriteJournalDays
 from crewhub_loops.db.connection import Database
 from crewhub_loops.db.migrate import current_version, discover
 from crewhub_loops.domain import journal_days as jd
@@ -105,7 +106,7 @@ def test_a_day_with_a_clean_restart_in_it_is_watched_whole(db: Database) -> None
     assert stretch["from"] == "2026-12-27T00:00:00Z" and stretch["to"] == "2026-12-28T00:00:00Z"
     assert stretch["covered"] > 0
     found = judged(db, date(2026, 12, 28))
-    assert (found.good, found.last, found.why) == (1, "2026-12-27", "no_proof")
+    assert (found.good, found.last, found.why) == (1, "2026-12-27", None)
 
 
 def test_a_hard_stop_leaves_no_proof(db: Database) -> None:
@@ -456,25 +457,34 @@ def judge(*days: Any, commands: dict[int, str] | None = None) -> jd.Judged:
 GOOD, EMPTY, LEAK = day_row(), day_row(covered=0), day_row(uncovered=3)
 
 
-def test_seven_measured_days_without_an_uncovered_write_are_enough() -> None:
-    assert judge(*[GOOD] * 7).enough and judge(*[GOOD] * 7).setup == 7
-    assert judge(GOOD, EMPTY, EMPTY, *[GOOD] * 6).enough  # a quiet day is skipped
-    leak = judge(GOOD, LEAK, GOOD, GOOD)
-    assert (leak.good, leak.uncovered, leak.enough) == (4, 3, False)
-    assert not judge(*[GOOD] * 6, LEAK).enough
-    assert judge(*[GOOD] * 7, LEAK).enough  # only the last seven
-    far = judge(*[GOOD, EMPTY, EMPTY, EMPTY] * 7)
-    assert (far.good, far.enough) == (6, False)  # within 21 days
+def test_one_measured_day_without_an_uncovered_write_is_enough() -> None:
+    assert judge(GOOD).enough and judge(*[GOOD] * 7).setup == 1  # only the last one
+    assert not judge().enough and not judge(EMPTY).enough
+    leak = judge(LEAK, GOOD)
+    assert (leak.good, leak.uncovered, leak.enough) == (1, 3, False)
+    assert judge(GOOD, LEAK).enough
+    assert judge(*[EMPTY] * 20, GOOD).enough  # a quiet day is skipped
+    assert not judge(*[EMPTY] * 21, GOOD).enough  # within 21 days
+
+
+def test_a_strange_hand_stays_on_the_dashboard_until_seven_good_days() -> None:
+    strange = day_row(broken="differs")
+    for n in range(7):
+        found = judge(*[GOOD, EMPTY] * n, strange)
+        assert (found.enough, found.differs is not None) == (n > 0, True)
+        assert found.stopped == (None if n else "2026-12-26")
+    assert judge(*[GOOD, EMPTY] * 7, strange).differs is None
 
 
 def test_the_page_says_the_rule_that_the_code_follows() -> None:
+    assert WriteJournalDays.model_fields["needed"].default == jd.NEEDED
     page = (ROOT / "apps/web/src/i18n/en/watchdog.ts").read_text(encoding="utf-8")
     said = "A day without any change is skipped. A day that does not count starts the count again."
     assert f'"watchdog.days.rule": "{said}"' in page
-    skipped = judge(GOOD, GOOD, EMPTY, GOOD, GOOD, GOOD)
-    assert (skipped.good, skipped.stopped) == (5, None)
-    again = judge(GOOD, GOOD, day_row(broken="hole"), GOOD, GOOD, GOOD)
-    assert (again.good, again.stopped, again.why) == (2, "2026-12-24", "hole")
+    skipped = judge(EMPTY, EMPTY, GOOD)
+    assert (skipped.good, skipped.stopped) == (1, None)
+    again = judge(EMPTY, day_row(broken="hole"), GOOD, GOOD)
+    assert (again.good, again.stopped, again.why) == (0, "2026-12-25", "hole")
 
 
 @pytest.mark.parametrize(
@@ -489,8 +499,8 @@ def test_the_page_says_the_rule_that_the_code_follows() -> None:
     ],
 )
 def test_a_day_that_does_not_count_ends_the_row(bad: Any, why: str) -> None:
-    found = judge(GOOD, GOOD, bad, *[GOOD] * 7)
-    assert (found.good, found.stopped, found.why) == (2, "2026-12-24", why)
+    found = judge(bad, *[GOOD] * 7)
+    assert (found.good, found.stopped, found.why) == (0, "2026-12-26", why)
 
 
 def test_a_word_nobody_knows_must_be_gone_first() -> None:
@@ -499,7 +509,7 @@ def test_a_word_nobody_knows_must_be_gone_first() -> None:
     }
     assert jd.judge(days, {}, DAY, "L").enough
     held = jd.judge(days, {}, DAY, "L", unknown=1)
-    assert (held.good, held.enough) == (7, False)
+    assert (held.good, held.enough) == (1, False)
 
 
 def _seven() -> dict[str, str]:
@@ -521,11 +531,11 @@ def test_an_uncovered_write_of_today_is_not_enough_kept_or_still_in_memory() -> 
         ({today: LEAK(DAY)}, {today: json.dumps({**ran, "uncovered": 2})}, 1, 6),
     ):
         held = jd.judge({**_seven(), **days}, commands, DAY, "L", memory=memory)
-        assert (held.good, held.uncovered, held.enough, held.today) == (7, 0, False, n)
+        assert (held.good, held.uncovered, held.enough, held.today) == (1, 0, False, n)
     unread = jd.judge(_seven(), {today: "?"}, DAY, "L")  # it cannot say there was none
-    assert (unread.good, unread.gap, unread.enough) == (7, True, False)
+    assert (unread.good, unread.gap, unread.enough) == (1, True, False)
     held = jd.judge(_seven(), {}, DAY, "L", gap=True)
-    assert (held.good, held.gap, held.enough) == (7, True, False)
+    assert (held.good, held.gap, held.enough) == (1, True, False)
     assert not jd.judge({**_seven(), today: "?"}, {}, DAY, "L").enough
 
 
@@ -566,7 +576,7 @@ def test_an_unknown_action_of_today_holds_it_up_after_a_clean_restart_too(db: Da
     watch = begin(db, clock)
     assert not write_journal.unknown_words() and not whys(db)
     found = judged(db, DAY)
-    assert (found.good, found.today, found.gap, found.enough) == (7, n, False, False)
+    assert (found.good, found.today, found.gap, found.enough) == (1, n, False, False)
 
 
 def test_a_clean_restart_leaves_no_gap_and_a_hard_stop_does(db: Database) -> None:
@@ -580,7 +590,7 @@ def test_a_clean_restart_leaves_no_gap_and_a_hard_stop_does(db: Database) -> Non
     clock.on(seconds=20)
     watch = begin(db, clock)
     found = judged(db, DAY)
-    assert (found.good, found.today, found.gap, found.enough) == (7, 0, True, False)
+    assert (found.good, found.today, found.gap, found.enough) == (1, 0, True, False)
     watch.stop(lambda: 5.0)
     clock.on(seconds=20)
     watch = begin(db, clock)
@@ -598,7 +608,7 @@ def test_a_jump_of_the_clock_that_is_not_kept_yet_holds_it_up(
     with monkeypatch.context() as mp:
         mp.setattr(jd, "write_tx", Mock(side_effect=RuntimeError("locked")))
         watch.look()
-    assert not whys(db) and judged(db, DAY).good == 7
+    assert not whys(db) and judged(db, DAY).good == 1
     assert (judged(db, DAY).gap, judged(db, DAY).enough) == (True, False)
 
 

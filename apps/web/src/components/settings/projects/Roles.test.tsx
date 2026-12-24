@@ -13,7 +13,7 @@ import type { ProjectRolesResponse } from "../../../api/types";
 import { Roles } from "./Roles";
 
 afterEach(() => { cleanup(); post.mockReset(); });
-const mira = { id: "mira", displayName: "Mira", kind: "person" as const, restricted: false, disabled: false, yourself: true, owner: false, roles: [{ role: "contributor", source: "standard", byHand: false, counts: true, canBeTaken: false, whyNot: "It follows from the account" }], mayBeGiven: ["triager"] };
+const mira = { id: "mira", displayName: "Mira", kind: "person" as const, restricted: false, disabled: false, yourself: true, owner: false, roles: [{ role: "contributor", source: "standard", byHand: false, counts: true, canBeTaken: false, whyNot: "It follows from the account" }], keptAway: [] as string[], mayBeGiven: ["triager"] };
 const contents = {
   inForce: false, closed: null, unknown: [], ruleActions: [], actions: [{ id: "ticket.edit", name: "Edit a ticket" }, { id: "ticket.comment", name: "Write a comment" }],
   roles: [{ id: "reviewer", canChange: true, own: true, actions: ["ticket.edit"], locked: [], standard: ["ticket.comment"], mayContain: [] }],
@@ -139,4 +139,14 @@ it("without the contents of the roles it shows no internal name", async () => {
   expect(await screen.findByText("Mira changed what Reviewer may do. Added: a right whose name could not be loaded.")).toBeInTheDocument();
   expect(screen.getByText("Mira changed what a move needs: Planned to Review needs a right whose name could not be loaded")).toBeInTheDocument();
   expect(screen.queryByText(/ticket\.|move:/)).toBeNull();
+});
+
+it("names the roles that somebody took away, only there and only where they can be given again", async () => {
+  const accounts = [{ ...mira, notGiven: [] }, { ...mira, id: "bob", displayName: "Bob", yourself: false, roles: [], keptAway: ["contributor", "planner"], mayBeGiven: ["contributor", "planner"] }] as ProjectRolesResponse["accounts"];
+  const view = show({ accounts });
+  expect(await screen.findByTestId("role-row-bob")).toHaveTextContent("Does not come back by itself: Contributor, Planner. Somebody took this away here. You can give it again.");
+  expect(screen.getByTestId("role-row-mira")).not.toHaveTextContent(/come back/);
+  view.unmount();
+  show({ accounts, closed: "This project is archived" }, true);
+  expect(await screen.findByTestId("role-row-bob")).not.toHaveTextContent(/come back|again/);
 });

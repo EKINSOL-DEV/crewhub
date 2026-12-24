@@ -247,9 +247,15 @@ def test_a_full_run_writes_one_seen_file_with_every_workers_sites_and_a_targeted
 
     monkeypatch.setattr(wj, "_seen_issuers", {"domain/x.py::f"})
     monkeypatch.setattr(finishing, "_wj_issuers_by_workers", set())
+    monkeypatch.setattr(wj, "_seen_roads", {"a | tickets | insert"})
+    monkeypatch.setattr(finishing, "_wj_roads_by_workers", set())
     finishing.pytest_testnodedown(  # the registered hook: a worker's hand-over
         SimpleNamespace(
-            workeroutput={"wj_seen": sorted(finishing._wj_seen), "wj_issuers": ["domain/y.py::g"]}
+            workeroutput={
+                "wj_seen": sorted(finishing._wj_seen),
+                "wj_issuers": ["domain/y.py::g"],
+                "wj_roads": ["b | tickets | update"],
+            }
         ),
         None,
     )
@@ -262,6 +268,7 @@ def test_a_full_run_writes_one_seen_file_with_every_workers_sites_and_a_targeted
     assert _finish(finishing, _session(seen=str(target))) == 0
     document = json.loads(target.read_text())
     assert document["issuers"] == ["domain/x.py::f", "domain/y.py::g"]
+    assert document["roads"] == ["a | tickets | insert", "b | tickets | update"]
     assert document["complete"] is True and document["workers_started"] == 1
     assert document["python_files"] == ["test_*.py", "*_test.py"]  # what the run collected by
     other = tmp_path / "targeted.json"
@@ -433,6 +440,15 @@ def test_a_worker_with_no_journal_report_fails_a_full_run_and_a_report_passes(
     finishing.pytest_testnodedown(
         SimpleNamespace(workeroutput={"wj_seen": sorted(finishing._wj_seen), "wj_issuers": []}),
         None,
+    )  # no wj_roads
+    assert _finish(finishing, _session()) == 1
+    finishing._wj_workers.update(started=0, reported=0)
+    finishing.pytest_configure_node(SimpleNamespace())
+    finishing.pytest_testnodedown(
+        SimpleNamespace(
+            workeroutput={"wj_seen": sorted(finishing._wj_seen), "wj_issuers": [], "wj_roads": []}
+        ),
+        None,
     )  # a legitimate empty list
     assert _finish(finishing, _session()) == 0
 
@@ -584,6 +600,8 @@ class FakeGit:
                 raise _growth().GitError(1, "")  # no shared history
             return self.merge_base
         if args[0] == "diff":
+            if "write-reached-roads" in args[-1]:  # the list that must stay: nothing changed
+                return ""
             if self.diff is None:
                 raise _growth().GitError(128, "fatal: bad diff algorithm")
             return self.diff
@@ -600,6 +618,40 @@ def test_an_added_baseline_line_is_refused_unless_the_word_names_it_literally() 
     cr = "@@ -1,0 +1,1 @@\n+# allowed\rnew_pending_table\n"  # records split on LF only
     assert growth.added_lines(cr) == ["# allowed\rnew_pending_table"]
     assert growth.added_lines("@@ -1,0 +1,1 @@\n+\r\n+\x0b\n") == []  # POSIX blank: no word needed
+
+
+MUST = (
+    "diff --git a/scripts/write-reached-roads.txt b/scripts/write-reached-roads.txt\n"
+    "--- a/scripts/write-reached-roads.txt\n+++ b/scripts/write-reached-roads.txt\n"
+    "@@ -1,1 +1,1 @@\n-# old\n+# new\n@@ -3,1 +3,0 @@\n-a | tickets | update\n"
+    "@@ -5,1 +5,1 @@\n-moved\n+b | tickets | insert\n@@ -9,0 +9,1 @@\n+moved\n"
+)
+
+
+def test_a_list_that_must_stay_grows_freely_and_loses_a_line_only_with_the_word(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """CL-916: the other way round than a baseline; a word to add is never a word to remove."""
+    growth = _growth()
+    must = growth.ROOT + "/" + growth.REQUIRED[0]
+    assert Path(must).is_file() and not set(growth.REQUIRED) & set(growth.FILES)
+    assert growth.removed_lines(MUST) == ["REMOVE a | tickets | update"]
+    git = FakeGit()
+
+    def answer(*args: str) -> str:
+        if args[0] == "diff":
+            return MUST if growth.REQUIRED[0] in args[-1] else ""
+        return git(*args)
+
+    monkeypatch.setattr(growth, "_git", answer)
+    monkeypatch.delenv(growth.WORD_ENV, raising=False)
+    assert growth.main() == growth.NOT_JUDGED  # without the word file nobody can say yes or no
+    assert "- REMOVE a | tickets | update" in capsys.readouterr().out
+    word = tmp_path / "word.txt"
+    monkeypatch.setenv(growth.WORD_ENV, str(word))
+    for text, result in (("a | tickets | update\n", 1), ("REMOVE a | tickets | update\n", 0)):
+        word.write_text(text)
+        assert growth.main() == result, text
 
 
 def test_the_growth_check_fails_on_a_bad_word_file(
@@ -622,7 +674,8 @@ def test_the_git_calls_are_independent_of_the_callers_directory_and_of_git_confi
     monkeypatch.setattr(growth, "_git", fake)
     monkeypatch.delenv(growth.WORD_ENV, raising=False)
     assert growth.main() == growth.NOT_JUDGED == 3
-    (diff,) = [call for call in fake.calls if call[0] == "diff"]
+    diff, kept = [call for call in fake.calls if call[0] == "diff"]
+    assert kept[kept.index("--") + 1 :] == tuple(f":(top,literal){n}" for n in growth.REQUIRED)
     for flag in ("--no-color", "--text", "--no-ext-diff", "--no-textconv", "--no-renames"):
         assert flag in diff, flag  # without these a git setting can hide every added line
     assert "--unified=0" in diff and any(a.startswith("--diff-algorithm=") for a in diff)

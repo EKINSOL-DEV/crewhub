@@ -38,7 +38,8 @@ START_S = 2.0  # what the sum may take at a start; at a stop: what is left
 RESERVE_S = 0.3  # what a stop keeps for writing the result and closing the database
 JUMP_S = 60.0  # how far the clock may drift from the running time between two looks
 TICK_S = 60.0
-NEEDED, WITHIN = 7, 21  # so many measured days, within so many days
+NEEDED, WITHIN = 1, 21  # so many measured days, within so many days
+STANDS = 7  # so many good days in a row, and `differs` leaves the dashboard
 # `scripts/write-scoped-writers.txt` in one sum: another writer starts the count again. A test says
 # what to put here when that list changes.
 HOW = 2  # one more when `_add_up` makes another sum of the same rows
@@ -612,7 +613,7 @@ class Judged:
     last: str | None
     stopped: str | None
     why: str | None
-    differs: str | None  # something outside crewhub wrote on this day, and no seven good since
+    differs: str | None  # something outside crewhub wrote on this day, and no `STANDS` good since
     too_slow: bool  # three restarts in a row, and no good day since
     # what the switch asks: the days, nothing uncovered on them or today, no word nobody knows any
     # more, and a journal that watches now and did so since midnight
@@ -642,7 +643,7 @@ def judge(
     marks = sorted(
         ((b["at"], b["why"], name) for name, d in read.items() if d for b in d.broken), reverse=True
     )
-    good = uncovered = setup = 0
+    good = uncovered = setup = in_a_row = 0
     last = stopped = why = None
     current = days.get(today.isoformat())
     broken_now = current is not None and (
@@ -652,17 +653,21 @@ def judge(
     oldest = min(days, default=None)
     for back in range(WITHIN):
         name = (begin - timedelta(days=back)).isoformat()
-        if oldest is None or name < oldest or good == NEEDED:
-            break  # the count began here, or is full
+        if oldest is None or name < oldest or in_a_row == STANDS:
+            break  # the count began here, or nothing asks for more
         day = read.get(name)
         ran = _ran(commands, name)
-        why = _why_not(name, name in days, day, ran, now)
-        if why is not None or day is None or ran is None:
-            stopped = name
+        reason = _why_not(name, name in days, day, ran, now)
+        if reason is not None or day is None or ran is None:
+            if good < NEEDED:
+                stopped, why = name, reason
             break
         total = {k: ran[k] + sum(s[k] for s in day.stretches) for k in KINDS}
         if not sum(total.values()):
             continue
+        in_a_row += 1
+        if good == NEEDED:
+            continue  # only `differs` asks for older ones
         good, last = good + 1, last or name
         uncovered, setup = uncovered + total["uncovered"], setup + total["setup"]
     differs = next((name for _, w, name in marks if w == "differs"), None)
@@ -680,7 +685,7 @@ def judge(
         last,
         stopped,
         why,
-        differs if good < NEEDED else None,
+        differs if in_a_row < STANDS else None,
         _too_slow(marks, read, commands),
         good >= NEEDED and not (uncovered or leaked or unknown or gap) and on,
         leaked,
@@ -721,6 +726,21 @@ def why_not(reader: Reader, names: list[str]) -> dict[str, str | None]:
         )
         for name in names
     }
+
+
+def uncovered_since(reader: Reader, first: str) -> int:
+    """The kept uncovered writes of the day `first` and of every day after it. A day that cannot be
+    read is a fault: nobody can say that it had none."""
+    days, commands = _rows(reader, DAY), _rows(reader, COMMAND)
+    total = 0
+    for name in days.keys() | commands.keys():
+        if not _is_day(name) or name < first:
+            continue
+        day, ran = Day.read(days[name]) if name in days else Day(""), _ran(commands, name)
+        if day is None or ran is None:
+            raise ValueError("a kept day of the write journal cannot be read")
+        total += ran["uncovered"] + sum(s["uncovered"] for s in day.stretches)
+    return total
 
 
 def _is_day(name: str) -> bool:

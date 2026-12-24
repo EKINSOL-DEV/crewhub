@@ -1,8 +1,7 @@
 /* The ticket's actions (CL-113, CL-523): the status menu, Mark ready, and the buttons of the ticket's state. On the desktop page they sit at the right of the second row under
    the project bar (`.menu-tabs-actions`, kit); on the phone the status menu is the first row of the Details card (PropertyPanel `compact`). */
 import type { ReactNode } from "react";
-import type { Status, Ticket } from "../../api/types";
-import { STATUSES } from "../../api/types";
+import type { Ticket } from "../../api/types";
 import { useT } from "../../i18n";
 import { useSession } from "../../state/session";
 import { Icon, type IconName } from "../Icon";
@@ -13,9 +12,10 @@ import { useRejectDialog } from "./RejectDialog";
 import { PropMenu } from "./PropMenu";
 import { useTicketEdits } from "./ticketEdits";
 import { isParkStatus } from "./parkLogic";
+import { statusChoices, usePluginWords } from "./pluginStatus";
 
 export function actionTarget(ticket: Ticket): ActionTarget {
-  return { id: ticket.id, key: ticket.key, slug: ticket.project.slug, version: ticket.version, status: ticket.status, resolution: ticket.resolution, priority: ticket.priority, assignee: ticket.assignee, waitingOn: ticket.waitingOn };
+  return { id: ticket.id, key: ticket.key, slug: ticket.project.slug, version: ticket.version, status: ticket.status, resolution: ticket.resolution, pluginStatus: ticket.pluginStatus, priority: ticket.priority, assignee: ticket.assignee, waitingOn: ticket.waitingOn };
 }
 
 interface Closing {
@@ -37,32 +37,38 @@ export function StatusMenu({ ticketRef, ticket, onClosing, onClosed }: { ticketR
   const archived = !!ticket.archivedAt;
   const target = actionTarget(ticket);
   const rejected = ticket.status === "done" && ticket.resolution === "rejected";
+  const choices = statusChoices(t, ticket, usePluginWords(ticket.project.slug));
+  const word = ticket.pluginStatus ?? null;
+  const now = rejected ? t("resolution.rejected") : word ? t("ticket.status.withWord", { status: t(`status.${ticket.status}`), word: word.title }) : t(`status.${ticket.status}`);
   return (
     <>
       <PropMenu
         label={t("ticket.prop.setStatus")}
-        current={rejected ? t("resolution.rejected") : t(`status.${ticket.status}`)}
+        current={now}
         tone={rejected ? "status-rejected" : "status"}
         triggerData={{ status: kitStatus(ticket.status), testid: "prop-status", ...(rejected ? { resolution: "rejected" } : {}) }}
+        wrap={!!word}
         disabled={busy || archived}
         onSelect={(v) => {
+          const chosen = choices.find((c) => c.value === v);
           if (v === "rejected") reject.ask(target);
-          else if (v === "done" && rejected) void actions.setStatus(target, "done"); /* says "plain Done" out loud */
-          else if (v === "done" && ticket.status === "review") void (onClosing?.() ?? Promise.resolve()).then(() => edits.setStatus("done", onClosed));
-          else edits.setStatus(v as Status);
+          else if (!chosen) return;
+          else if (chosen.status === "done" && rejected) void actions.setStatus(target, "done", chosen.word); /* says "plain Done" out loud */
+          else if (chosen.status === "done" && ticket.status === "review") void (onClosing?.() ?? Promise.resolve()).then(() => edits.setStatus("done", onClosed, chosen.word));
+          else edits.setStatus(chosen.status, undefined, chosen.word);
         }}
         trigger={
           <>
             <Icon name={rejected ? "x" : (`st-${kitStatus(ticket.status)}` as IconName)} />
-            <span>{rejected ? t("resolution.rejected") : t(`status.${ticket.status}`)}</span>
+            <span>{now}</span>
           </>
         }
         items={[
-          ...STATUSES.map((s) => ({
-            value: s,
-            text: t(`status.${s}`),
-            checked: ticket.status === s && !(s === "done" && rejected),
-            icon: <Icon name={`st-${kitStatus(s)}` as IconName} className="status-icon" />,
+          ...choices.map((c) => ({
+            value: c.value,
+            text: c.text,
+            checked: c.checked,
+            icon: <Icon name={`st-${kitStatus(c.status)}` as IconName} className="status-icon" />,
           })),
           /* Only a person rejects (the server answers an agent 403 `human_only_done`). */
           ...(principal?.kind === "user"

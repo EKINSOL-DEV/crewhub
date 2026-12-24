@@ -1,13 +1,15 @@
 """CL-245 Grill: the questions of a `grill` ticket and the answers to them."""
 
 from collections.abc import Sequence
+from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
 from crewhub_loops.api.bodies import sanitize_input
 from crewhub_loops.api.state import StateDep
-from crewhub_loops.auth.deps import PrincipalDep, require_user
+from crewhub_loops.auth.deps import Principal, PrincipalDep, require_human, require_user
 from crewhub_loops.auth.write_boundary import write_boundary
+from crewhub_loops.contracts.comments import EraseRequest
 from crewhub_loops.contracts.grill import (
     AnswerGrillRequest,
     GrillOut,
@@ -15,8 +17,8 @@ from crewhub_loops.contracts.grill import (
     PostGrillRequest,
     QuestionIn,
 )
+from crewhub_loops.domain import comment_erase, typed_text
 from crewhub_loops.domain import grill as grill_service
-from crewhub_loops.domain import typed_text
 from crewhub_loops.richtext.profiles import BODY_KINDS
 from crewhub_loops.richtext.sanitize import refuse_attachments
 
@@ -29,8 +31,8 @@ def _out(state: dict) -> GrillResponse:  # type: ignore[type-arg]
 
 
 @router.get("/tickets/{ref}/grill")
-def get_grill(state: StateDep, ref: str) -> GrillResponse:
-    return _out(grill_service.read(state.db, ref))
+def get_grill(state: StateDep, ref: str, principal: PrincipalDep) -> GrillResponse:
+    return _out(grill_service.read(state.db, ref, eraser=comment_erase.may(principal)))
 
 
 def _typed_questions(questions: Sequence[str | QuestionIn]) -> list[typed_text.Typed]:
@@ -108,4 +110,23 @@ def answer_grill(
                 else typed_text.rich("answer", sanitized.doc, sanitized.body_text)
             ),
         )
+    )
+
+
+@router.post("/tickets/{ref}/grill/{position}/erase", status_code=204)
+def erase_question(
+    state: StateDep,
+    ref: str,
+    position: int,
+    body: EraseRequest,
+    principal: Annotated[Principal, Depends(require_human)],
+) -> None:
+    """One question with its answer, for good (CL-967)."""
+    comment_erase.erase_question(
+        state.db,
+        state.bus,
+        ref,
+        position,
+        principal=principal,
+        answer_edited_at=body.edited_at,
     )

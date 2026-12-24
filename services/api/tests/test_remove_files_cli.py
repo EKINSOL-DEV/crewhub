@@ -109,3 +109,17 @@ def test_as_json_there_is_no_sentence(
     run(FakeApi(removed), "ticket", "comment-delete", "cm_1", "--files", "keep", json=True)
     count = "null" if removed is None else removed
     assert capsys.readouterr().out == f'{{"deleted": "cm_1", "filesRemoved": {count}}}\n'
+
+
+def test_an_erased_text_says_who_erased_it() -> None:
+    """CL-967: a deleted comment, the comment with the answers of a card, and a question."""
+    mark = {"by": "Ann", "at": "2026-12-23T10:00:00.000Z", "answers": False}
+    gone = {"deletedAt": "2026-12-22T10:00:00.000Z", "body": None, "erased": mark}
+    said = "The text of this comment was erased by Ann, 2026-12-23."
+    assert cli().comment_text(gone) == said
+    together = {"body": None, "erased": {**mark, "answers": True}}
+    assert cli().comment_text(together) == f"{said} The other answers are on the card."
+    question = {"position": 1, "question": "", "answer": None, "sent": True, "erased": mark}
+    assert cli().grill_lines({"questions": [question]}) == [
+        "1. This question and its answer were erased by Ann, 2026-12-23."
+    ]

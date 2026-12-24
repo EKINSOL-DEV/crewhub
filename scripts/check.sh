@@ -61,7 +61,7 @@ missing_setting() {
   [ "$rc" -ne 3 ] || printf '\033[33mMISSING SETTING\033[0m: %s is not set. %s That step will stand as NOT RUN, and this check cannot end green.\n' "$setting" "$meaning"
 }
 missing_setting PLUGIN_API_BASE "The plugin API cannot be compared with its last release: develop does not give that release here (name the commit that holds it)." python3 -I scripts/check_plugin_api_compat.py
-missing_setting CHL_BASELINE_ADDITIONS_WORDED_FILE "This branch adds lines to the lists that may only shrink, and only the word of the coordinator allows them." python3 scripts/check_baseline_growth.py
+missing_setting CHL_BASELINE_ADDITIONS_WORDED_FILE "This branch adds lines to a list that may only shrink, or removes lines from one that must stay, and only the word of the coordinator allows that." python3 scripts/check_baseline_growth.py
 
 # -- web --------------------------------------------------------------------------------------
 # npm ci only when the installed tree is not the lockfile's (it takes the longest of the web steps)
@@ -479,8 +479,8 @@ esac
 run "write road: GOVERNED_TABLES, WRITE_INVENTORY and their bites (scripts/check_write_inventory.py)" bash -c "cd $API && $UV run python ../../scripts/check_write_inventory.py"
 run "role readers: only the listed places read the project roles (scripts/check_role_readers.py)" python3 scripts/check_role_readers.py
 run "standing writers: every place that changes a lead, a member or an account's standing is listed (scripts/check_standing_writers.py)" python3 scripts/check_standing_writers.py
-run "write sites: every governed write site is reached by the API test run (scripts/check_write_sites.py, CL-853 B2b)" bash -c "cd $API && $UV run python ../../scripts/check_write_sites.py \"\$TMPDIR/write-sites-seen.json\""
-run_compared "write baselines only shrink: no added line against the merge base of origin/develop (scripts/check_baseline_growth.py, CL-853 B1)" python3 scripts/check_baseline_growth.py
+run "write sites: every governed write site, and every road on the list, is reached by the API test run (scripts/check_write_sites.py, CL-853 B2b, CL-916)" bash -c "cd $API && $UV run python ../../scripts/check_write_sites.py \"\$TMPDIR/write-sites-seen.json\""
+run_compared "write baselines only shrink, and the roads that must be reached only grow, against the merge base of origin/develop (scripts/check_baseline_growth.py, CL-853 B1, CL-916)" python3 scripts/check_baseline_growth.py
 run "how many API test workers, and the limit of their time" python3 -m unittest discover -s scripts -p test_check_workers.py
 run "migration review: inventory and classifier cases" python3 -m unittest discover -s scripts -p test_check_migrations.py
 run "migration review: new core and plugin SQL against origin/develop (CL-893)" python3 scripts/check_migrations.py

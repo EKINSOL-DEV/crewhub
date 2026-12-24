@@ -332,7 +332,7 @@ def details(reader: Reader, rows: Sequence[sqlite3.Row]) -> dict[int, Detail]:
 def ticket_context(
     reader: Reader, ticket_ids: Sequence[str]
 ) -> tuple[dict[str, sqlite3.Row], dict[str, sqlite3.Row], dict[str, sqlite3.Row]]:
-    """(last normal comment, latest `waiting_on` change, ticket) by ticket id.
+    """(last normal comment that has its text, latest `waiting_on` change, ticket) by ticket id.
 
     Each is one query that reads a single row per ticket in SQL (`idx_comments_ticket`,
     `idx_history_ticket`), so the cost follows the number of tickets, not their history.
@@ -349,6 +349,7 @@ def ticket_context(
         f" WHERE c.ticket_id IN ({marks}) AND c.rowid = ("
         " SELECT c2.rowid FROM comments c2 WHERE c2.ticket_id = c.ticket_id"
         " AND c2.kind = 'normal' AND c2.deleted_at IS NULL"
+        " AND json_extract(c2.body_json, '$.erased') IS NULL"
         " ORDER BY c2.created_at DESC, c2.rowid DESC LIMIT 1)",
         tuple(ids),
     ):

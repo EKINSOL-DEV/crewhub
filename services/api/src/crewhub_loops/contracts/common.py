@@ -53,6 +53,7 @@ HistoryField = Literal[
     "project",
     "comment.edited",
     "comment.deleted",
+    "comment.erased",
     "link.added",
     "link.removed",
     "attachment.added",
@@ -66,6 +67,7 @@ HistoryField = Literal[
     "subtask",
     "parked",
     "park_kept",
+    "plugin_status",
 ]
 HISTORY_FIELDS: tuple[str, ...] = get_args(HistoryField)
 CommentKind = Literal["normal", "system"]

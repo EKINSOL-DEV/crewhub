@@ -115,7 +115,7 @@ export function useMoveTicket(ref: string) {
       await qc.cancelQueries({ queryKey: tk.ticket(ref), exact: true }); // the detail only: not the tabs' and latest-activity queries under it
       /* Optimistic: the move answer has no waitingOn, and the invalidation below fetches the real ticket. */
       qc.setQueryData<TicketResponse>(tk.ticket(ref), (cur) =>
-        cur ? { ticket: { ...cur.ticket, status: ticket.status, position: ticket.position, version: ticket.version, waitingOn: ticket.status === "done" ? null : cur.ticket.waitingOn } } : cur,
+        cur ? { ticket: { ...cur.ticket, status: ticket.status, pluginStatus: ticket.pluginStatus, position: ticket.position, version: ticket.version, waitingOn: ticket.status === "done" ? null : cur.ticket.waitingOn } } : cur,
       );
       void qc.invalidateQueries({ queryKey: tk.ticket(ref) });
       void qc.invalidateQueries({ queryKey: waitingKeys.all });

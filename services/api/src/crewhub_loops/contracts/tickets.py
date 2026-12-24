@@ -13,6 +13,7 @@ from crewhub_loops.contracts.common import (
     RESOLUTION_REASON_MAX,
     HistoryRef,
     Kind,
+    LabelColor,
     Page,
     PrincipalId,
     PrincipalRef,
@@ -115,12 +116,21 @@ class SubtaskCounts(Response):
     done: int  # Done, rejected ones (won't do) included: they are closed too
 
 
+class PluginStatusOut(Response):
+    """CL-854: a plugin's word on top of the ticket's own `status`."""
+
+    id: str  # `<plugin>:<id>`
+    title: str
+    color: LabelColor
+
+
 class _CardFields(Response):
     id: str
     key: str
     title: str
     kind: Kind
     status: Status
+    plugin_status: PluginStatusOut | None = None
     resolution: Resolution | None = None  # CL-89: a Done ticket a person rejected (won't do)
     resolution_reason: str | None = None  # why; set exactly when `resolution` is
     priority: Priority
@@ -313,6 +323,9 @@ class MoveTicketRequest(Request):
     # CL-139: change the wait in the same step (`crewhub ticket done`): an id, or an explicit null
     # for nobody; left out it stays. Refused as a whole when the wait is refused; not with `done`.
     waiting_on_id: str | None = None
+    # CL-854: a plugin's word (`<plugin>:<id>`) on this `status`, or an explicit null for none.
+    # Left out, a change of the order keeps the word, and a change of status ends it.
+    plugin_status: Annotated[str, Field(max_length=49)] | None = None
 
 
 class ReadyForDeployRequest(Request):
@@ -326,6 +339,7 @@ class ReadyForDeployRequest(Request):
 class MovedTicket(Response):
     id: str
     status: Status
+    plugin_status: PluginStatusOut | None = None
     resolution: Resolution | None = None
     resolution_reason: str | None = None
     position: float

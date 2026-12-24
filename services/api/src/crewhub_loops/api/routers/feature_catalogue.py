@@ -32,6 +32,7 @@ from crewhub_loops.contracts.feature_catalogue import (
 )
 from crewhub_loops.domain import automation_decider, feature_switch
 from crewhub_loops.domain import feature_catalogue as catalogue
+from crewhub_loops.domain import plugins as plugin_service
 from crewhub_loops.domain.feature_inventory import AUTOMATIONS_ID, SCHEDULED_TASKS_ID
 from crewhub_loops.domain.projects import get_project
 
@@ -73,6 +74,13 @@ def get_project_catalogue(
 MAX_SWITCH_BODY_BYTES = 8 * 1024
 
 
+def _gone(state: StateDep, slug: str, feature_id: str) -> bool:
+    """A plugin that is on in this project and not here: all that is left is to switch it off."""
+    installed = {i.manifest.id for i in _registry(state).list()}
+    project_id = str(get_project(state.db, slug)["id"])
+    return feature_id in plugin_service.gone_but_on(state.db, project_id, installed)
+
+
 def _switch_and_read(
     state: StateDep, slug: str, feature_id: str, body: PutFeatureStateRequest, principal: Principal
 ) -> CatalogueEntryOut:
@@ -85,6 +93,7 @@ def _switch_and_read(
     registry = _registry(state)
     installed = {i.manifest.id for i in registry.list()}
     project_id = str(get_project(state.db, slug)["id"])
+    gone = not body.enabled and _gone(state, slug, feature_id)
     try:
         feature_switch.switch(
             state,
@@ -93,7 +102,7 @@ def _switch_and_read(
             enabled=body.enabled,
             revision=body.revision,
             principal=principal,
-            installed=installed,
+            installed={*installed, feature_id} if gone else installed,
             listens=body.listens,
         )
     except ApiError as exc:
@@ -105,6 +114,11 @@ def _switch_and_read(
     view = _view(state, principal)
     rows = catalogue.project_catalogue(state.db, registry, project_id, view, state.feature_states)
     entry = next((e for e in rows if e.kind == "switch" and e.id == feature_id), None)
+    if entry is None and gone:  # off now, so it is in no list any more
+        enabled, revision = plugin_service.state_of(state.db, project_id, feature_id)
+        return CatalogueEntryOut.model_validate(
+            catalogue.gone_entry(feature_id, None, enabled, revision, True)
+        )
     if entry is None:
         raise ApiError("not_found", "No such feature")
     return entry
@@ -126,7 +140,9 @@ async def put_feature_state(
     admin inside the write). The checks inside the write stay the service's."""
     installed = {i.manifest.id for i in _registry(state).list()}
     system = feature_switch.system_of(feature_id, installed)
-    if system is None:
+    if system is None and not await state.db.workers.run_in_threadpool(
+        _gone, state, slug, feature_id
+    ):
         raise ApiError("not_found", "No such feature")
     if system in feature_switch.ADMIN_AT_THE_DOOR and not principal.is_admin:
         raise ApiError("forbidden", "Admin only")
