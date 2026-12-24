@@ -4,7 +4,7 @@ import pytest
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
-from crewhub_loops.domain import deliveries, dm
+from crewhub_loops.domain import deliveries, dm, intake_lead
 from crewhub_loops.domain.intake_access import Host
 from crewhub_loops.domain.intake_service import Intake
 from crewhub_loops.domain.tx import write_tx
@@ -99,6 +99,8 @@ def test_a_line_that_waits_goes_out_only_while_it_is_true(
     claimed = claim(app) if when == "before it is typed" else None
     if what == "Intake off":
         _switch(app, "plugins", False, 1, ADMIN, plugin="intake")
+        with write_tx(app.db) as tx:  # the role ended with it: the switch alone is enough too
+            change_roles(tx, "leader", "lead_triage")
     elif what == "another lead":  # the old one still is a lead, so a message may go to it
         with app.db.write() as conn:
             conn.execute(
@@ -109,6 +111,9 @@ def test_a_line_that_waits_goes_out_only_while_it_is_true(
                 "INSERT INTO agents (principal_id,herdr_session,role) VALUES ('other','s','lead')"
             )
             conn.execute("UPDATE projects SET lead_id = 'other' WHERE id = 'pr_1'")
+        with write_tx(app.db) as tx:  # the new one takes part, so only the recipient is wrong
+            change_roles(tx, "other", "lead_triage")
+            assert intake_lead._lead(tx, PROJECT) == "other"
     elif what == "no triage role":
         with write_tx(app.db) as tx:
             change_roles(tx, "leader")
