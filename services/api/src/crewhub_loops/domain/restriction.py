@@ -504,7 +504,7 @@ def _kept_away(reader: Reader, principal_id: str, project_id: str) -> Callable[[
         if row["began"] in ("save", "conversion") and (
             lifted is None
             or row["operation_id"] == lifted["operation_id"]
-            or row["saved_at"] >= lifted["recorded_at"]
+            or row["saved_at"] > lifted["recorded_at"]
         ):
             last[role] = max(last.get(role, before), (int(row["from_rev"]), False))
         if row["ended"] in ("save", "marking"):

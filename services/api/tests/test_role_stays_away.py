@@ -1,6 +1,9 @@
 """CL-853 F3: a role that somebody took away from a person stays away when that person was an admin
 for a while. Only somebody gives it back."""
 
+import itertools
+import sys
+
 import pytest
 
 from crewhub_loops.api.bus import Bus
@@ -14,7 +17,20 @@ from crewhub_loops.domain.write_journal import approval
 ORDINARY = {"contributor", "planner", "reviewer"}
 STANDARD = {(role, "standard") for role in ORDINARY}
 ADA = Principal("ada", "user", "", "session", role="admin")
-FILLED = "2026-12-01T00:00:00Z"
+FILLED = "2026-12-01T00:00:00.000Z"
+_clock = itertools.count()
+_now = [""]
+
+
+def _later() -> None:
+    """The next thing somebody does. All that one click writes has one time, the worst case."""
+    _now[0] = f"2026-12-02T00:00:00.{next(_clock):03d}Z"
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys.modules[__name__], "_clock", itertools.count())
+    monkeypatch.setattr(restriction, "now_iso", lambda: _now[0])
 
 
 @pytest.fixture
@@ -55,6 +71,7 @@ def _roles(db: Database, project: str) -> set[tuple[str, str]]:
 
 
 def _restrict(db: Database) -> None:
+    _later()
     shown = restriction.preview_marking(db, "pat", "ada", "ada")
     restriction.mark(
         db, Bus(), "pat", actor_id="ada", owner_user_id="ada", expected_hash=shown["hash"]
@@ -62,6 +79,7 @@ def _restrict(db: Database) -> None:
 
 
 def _lift(db: Database, *roles: str) -> None:
+    _later()
     grants = [restriction.Grant("beta", role) for role in roles]
     shown = restriction.preview_conversion(db, "pat", "ada", "ada", grants)
     restriction.convert(
@@ -77,6 +95,7 @@ def _lift(db: Database, *roles: str) -> None:
 
 def _by_hand(db: Database, role: str, *, give: bool) -> None:
     """What the page saves (`role_changes.apply`)."""
+    _later()
     with write_tx(db, Bus()) as tx:
         ending = [(have, source) for have, source in _roles_in(tx, "pr_2") if have == role]
         restriction._revise(
@@ -98,6 +117,7 @@ def _roles_in(tx: object, project: str) -> list[tuple[str, str]]:
 
 
 def _admin_and_back(db: Database) -> None:
+    _later()
     for role, follow in (
         ("admin", restriction.standing_given),
         ("member", restriction.standing_taken),
