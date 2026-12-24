@@ -23,7 +23,6 @@ class Line:
 
 
 OPEN: tuple[Line, ...] = (
-    Line("forms", "on", "The forms for tickets and labels were not tried with the roles on yet."),
     Line(
         "links",
         "on",
