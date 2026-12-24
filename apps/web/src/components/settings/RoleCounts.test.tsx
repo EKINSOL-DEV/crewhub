@@ -25,7 +25,7 @@ const open = (more: Partial<RoleCountsResponse> = {}) => {
 it("says which days count, why one does not, who would lose something and what was not seen", async () => {
   open();
   const card = await screen.findByTestId("role-counts");
-  expect(card).toHaveTextContent("Days that count: 1. Needed: 1.");
+  expect(card).toHaveTextContent("The roles need one day that counts. It is there.");
   const results = within(screen.getByRole("table", { name: "Day by day" })).getAllByRole("row").slice(1).map((r) => within(r).getAllByRole("cell").at(-1)!.textContent);
   expect(results).toEqual(["Not over yet", "Counts", "Skipped: too few questions", "Does not count: crewhub could not read whether the project roles are on."]);
   expect(screen.getByRole("table", { name: "What the roles would refuse (1)", hidden: true })).toHaveTextContent("HelperAlphaCreate a ticketNo roleWhoever asked it can no longer work in this project.3");

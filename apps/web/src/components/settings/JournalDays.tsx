@@ -10,12 +10,12 @@ export function JournalDays() {
   const journal = useWriteJournal(true).data;
   const days = journal?.days;
   if (!days) return null;
+  const done = days.good >= days.needed;
   const lines = [
     [t("watchdog.days.what")],
     [
-      t("watchdog.days.count", { good: days.good, needed: days.needed }),
-      days.good < days.needed ? t("watchdog.days.needed", { n: days.needed - days.good }) : "",
-      t("watchdog.days.uncovered", { n: days.uncovered }),
+      done ? t("watchdog.days.count.done") : t("watchdog.days.count.open"),
+      done ? t("watchdog.days.uncovered", { n: days.uncovered }) : "",
     ],
     [t("watchdog.days.rule")],
     [
@@ -27,7 +27,7 @@ export function JournalDays() {
   ];
   return (
     <Card variant="accordion" data-testid="journal-days">
-      <Card.Summary>{t("watchdog.days.title", { good: days.good, needed: days.needed })}</Card.Summary>
+      <Card.Summary>{done ? t("watchdog.days.title.done") : t("watchdog.days.title.open")}</Card.Summary>
       <Card.Body className="stack">{lines.map((line, n) => <p key={n}>{line.filter(Boolean).join(" ")}</p>)}</Card.Body>
     </Card>
   );

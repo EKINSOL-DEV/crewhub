@@ -11,17 +11,18 @@ import { JournalDays } from "./JournalDays";
 
 afterEach(cleanup);
 
-it("an admin sees which days count for the roles, with the set-up number apart", async () => {
-  const days = { good: 0, needed: 1, uncovered: 3, setup: 2, last: "2026-12-27", stopped: "2026-12-23", why: "went_on", differs: null, tooSlow: true, enough: false };
+it.each([
+  [0, "Project roles: no full day was watched yet", "There is none yet."],
+  [1, "Project roles: a full day was watched", "It is there. Changes without a known action on that day: 3. The roles need 0."],
+])("an admin sees whether the day for the roles is there (%i), with the set-up number apart", async (good, title, count) => {
+  const days = { good, needed: 1, uncovered: 3, setup: 2, last: "2026-12-27", stopped: "2026-12-23", why: "went_on", differs: null, tooSlow: true, enough: false };
   get.mockResolvedValue({ writeJournal: { state: "on", unknown: ["gone.word"], days } });
   render(<QueryClientProvider client={new QueryClient()}><JournalDays /></QueryClientProvider>);
   const says = (await screen.findByTestId("journal-days")).textContent;
   for (const words of [
-    "Project roles: full days watched 0, needed 1",
+    title,
+    count,
     "Until then, nothing is asked from you.",
-    "has watched: 0. The roles need 1.",
-    "Still needed: 1 more.",
-    "on the days that count: 3. The roles need 0.",
     "A day without any change is skipped. A day that does not count starts the count again.",
     "First the unknown actions on the dashboard must be gone",
     "counted as set-up, without a person: 2.",

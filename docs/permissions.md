@@ -212,7 +212,7 @@ Log judges and writes down what the roles would refuse, and refuses nothing. It 
 read where the switch stands, that the roles were filled in, that every project has a first version
 of its roles, and that the roles can be read. On asks all that, and that the roles stand on Log now,
 that the write boundary for agents is on by its own setting, that one whole day was counted
-on Log, and that the write journal has one good day: with no uncovered write on it or today, no action
+on Log, and that the write journal has one good day: with no uncovered write on it, since the day counted on Log or today, no action
 that crewhub does not know, and a journal that watches now and has watched today without a gap since
 midnight.
 

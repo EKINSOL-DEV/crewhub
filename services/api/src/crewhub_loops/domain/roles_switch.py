@@ -50,15 +50,28 @@ class Missing:
     people: bool = False  # only people can say that it is done (`roles_open`)
 
 
-def days_on_log(reader: Tx | ReadTx, counts: RoleCounts | None) -> int:
-    """Whole days counted on Log: the number of the page that shows them. They count from the click
-    that the audit log holds, so a value that somebody wrote by hand counts for nothing. Without a
-    counter that counts now there is no day."""
+def _counted(reader: Tx | ReadTx, counts: RoleCounts | None) -> list[str]:
+    """The whole days counted on Log, as the page shows them. They count from the click that the
+    audit log holds, so a value that somebody wrote by hand counts for nothing. Without a counter
+    that counts now there is no day."""
     if counts is None:
-        return 0
+        return []
     today = datetime.now(UTC).date()
     _, found = role_count_days.look(reader, counts.path, today, counts.live(), sums=True)
-    return found.good
+    return found.counted
+
+
+def days_on_log(reader: Tx | ReadTx, counts: RoleCounts | None) -> int:
+    return len(_counted(reader, counts))
+
+
+def _covered(reader: Tx | ReadTx, counts: RoleCounts | None) -> str | None:
+    """Log passes over a day with few questions and the write journal does not, so their good days
+    can be two. From the one that Log counts until now no write may be uncovered."""
+    days = _counted(reader, counts)
+    if not days or not (n := journal_days.uncovered_since(reader, min(days))):
+        return None  # no day at all: `log_days` says that
+    return f"Writes since {min(days)}, the day that Log counts, were not covered: {n}."
 
 
 def _journal(reader: Tx | ReadTx) -> str | None:
@@ -184,6 +197,7 @@ def _looks(
     )
     yield "log_days", "on", log_days
     yield "journal_days", "on", lambda: _journal(reader)
+    yield "covered", "on", lambda: _covered(reader, counts)
 
 
 def missing(

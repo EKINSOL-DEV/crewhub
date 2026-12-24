@@ -410,6 +410,29 @@ def test_days_without_proof_are_none(
     _same_on_the_page(ready, 0)
 
 
+@pytest.mark.parametrize("ago", [1, 2, 3, 4])
+def test_no_write_since_the_day_that_log_counts_may_be_uncovered(
+    ready: Any, turn: Turn, counted: Counted, ago: int
+) -> None:
+    """Log counts the day of three days ago; the two after it were quiet, so it passes over them."""
+    counted.click()
+    counted.keep(3)
+    day = datetime.now(UTC).date() - timedelta(days=3)
+    counted.file.execute("UPDATE role_counts SET n = 1 WHERE day > ?", (str(day),))
+    _same_on_the_page(ready, 1)
+    _keep_days(ready.db, range(ago, ago + 1), uncovered=2)
+    if ago == 4:  # before it
+        assert turn().status_code == 200
+    else:
+        words = f"Writes since {day}, the day that Log counts, were not covered: 2."
+        assert words in _refused(ready, turn, "covered")
+        _keep_days(ready.db, range(ago, ago + 1))
+        with ready.db.write() as conn:  # a sum of commands that nobody can read
+            key = f"{journal_days.COMMAND}{day}"
+            conn.execute("INSERT INTO meta (key, value, updated_at) VALUES (?, '?', 't')", (key,))
+        assert NO_LOG_DAY in _refused(ready, turn, "log_days")  # then that day counts no more
+
+
 @pytest.mark.parametrize("file", ["missing", "damaged"])
 def test_a_file_of_the_counts_that_cannot_be_read_holds_no_day(
     ready: Any,
@@ -441,7 +464,7 @@ def test_a_fault_while_the_days_are_judged_holds_on_back(
         raise RuntimeError("secret-cause")
 
     monkeypatch.setattr(roles_switch.role_count_days, "judge", broken)
-    said = _refused(ready, turn, "log_days")
+    said = _refused(ready, turn, "log_days", "covered")
     assert "could not look at everything" in said and "secret-cause" not in said
 
 

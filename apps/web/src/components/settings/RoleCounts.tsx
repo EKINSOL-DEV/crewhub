@@ -63,7 +63,7 @@ export function RoleCounts() {
       <Card.Body className="stack">
         {data.unreadable ? <p role="alert">{t("roleCounts.unreadable")}</p> : null}
         {!data.counting ? <p role="alert">{t("roleCounts.stopped")}</p> : null}
-        <p>{t("roleCounts.good", { good: data.good, needed: data.needed })}</p>
+        <p>{data.good >= data.needed ? t("roleCounts.good.done") : t("roleCounts.good.open")}</p>
         <p>{t("roleCounts.rule", { enough: data.enough })}</p>
         <Table label={t("roleCounts.days")} columns={["day", "questions", "refused", "tied", "faults", "result"].map((name) => t(`roleCounts.${name}`))} rows={days.map((day) => ({
           key: day.day,

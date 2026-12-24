@@ -728,6 +728,21 @@ def why_not(reader: Reader, names: list[str]) -> dict[str, str | None]:
     }
 
 
+def uncovered_since(reader: Reader, first: str) -> int:
+    """The kept uncovered writes of the day `first` and of every day after it. A day that cannot be
+    read is a fault: nobody can say that it had none."""
+    days, commands = _rows(reader, DAY), _rows(reader, COMMAND)
+    total = 0
+    for name in days.keys() | commands.keys():
+        if not _is_day(name) or name < first:
+            continue
+        day, ran = Day.read(days[name]) if name in days else Day(""), _ran(commands, name)
+        if day is None or ran is None:
+            raise ValueError("a kept day of the write journal cannot be read")
+        total += ran["uncovered"] + sum(s["uncovered"] for s in day.stretches)
+    return total
+
+
 def _is_day(name: str) -> bool:
     """A key that names no day is nobody's day."""
     try:
