@@ -1,3 +1,4 @@
+import { useCallback } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { agentSummaryPath, useDockAgents } from "../../api/agents";
 import { deleteAttachment } from "../../api/attachments";
@@ -30,19 +31,22 @@ export function prefillDraft(qc: QueryClient, person: string, agent: string, lin
   });
 }
 /* CL-686: "ask this agent in the Chat" (the assistant in the automation builder, a project's lead in Scheduled). The button exists only where the Chat can open that agent (`chatCanOpen`: an admin,
-   the feature on, the agent an enabled lead of the dock's list); pressing it puts `line` in the agent's message box (not twice) and opens the chat. Nothing is sent. The caller keeps its own sentence and its own choice of agent. */
+   the feature on, the agent an enabled lead of the dock's list); pressing it puts `line` in the agent's message box (not twice) and opens the chat. Nothing is sent. The caller keeps its own sentence and its own choice of agent.
+   The function stays the same while person, agent and line do: a phone page puts it in its bar, and a new one at every draw would set the bar without end. */
 export function useAskInChat(agentId: string | undefined, line: string): (() => void) | null {
   const qc = useQueryClient();
   const { isAdmin, principal } = useSession();
   const feature = useBubblesFeature(isAdmin);
   const agents = useDockAgents(isAdmin);
-  if (!chatCanOpen(isAdmin, feature.data, liveLeadOf(agents.data?.agents, agentId)) || !principal || agentId === undefined) return null;
-  return () => {
-    const key = dmKeys.draft(principal.id, agentId);
+  const person = principal?.id;
+  const ask = useCallback(() => {
+    if (person === undefined || agentId === undefined) return;
+    const key = dmKeys.draft(person, agentId);
     const held = qc.getQueryData<{ text: string }>(key)?.text ?? "";
-    if (!held.includes(line.trim())) prefillDraft(qc, principal.id, agentId, line);
+    if (!held.includes(line.trim())) prefillDraft(qc, person, agentId, line);
     openChat(agentId);
-  };
+  }, [qc, person, agentId, line]);
+  return chatCanOpen(isAdmin, feature.data, liveLeadOf(agents.data?.agents, agentId)) && person !== undefined ? ask : null;
 }
 /** The text now in the message box of that chat (the same cache entry; it follows what is typed there). */
 export function useDraftText(person: string, agent: string): string {
