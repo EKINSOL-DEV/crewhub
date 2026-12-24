@@ -927,6 +927,17 @@ def _record_in_memory(request: pytest.FixtureRequest, monkeypatch: pytest.Monkey
         monkeypatch.setattr(_observer.Observer, "_open", _memory_observer_open)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def intake_list() -> "_Iterator[Any]":
+    """CL-856: the tests of Intake switch it on, so for them nothing is open. Gives the list as it stands in the code (test_intake_open.py judges that one)."""
+    from crewhub_loops.domain import intake_open
+
+    with pytest.MonkeyPatch.context() as mp:
+        real = intake_open.OPEN
+        mp.setattr(intake_open, "OPEN", ())
+        yield real
+
+
 @_contextlib.contextmanager
 def record_in_memory_for_module_app() -> "_Iterator[None]":
     """CL-683: the same in-memory write-boundary record and permission observer for an app a test MODULE builds once (a module-scoped fixture starts before the

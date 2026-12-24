@@ -14,7 +14,7 @@ from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.plugins import Channel
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit, plugin_permissions, role_asks, settings_store
+from crewhub_loops.domain import audit, intake_open, plugin_permissions, role_asks, settings_store
 from crewhub_loops.domain.agent_access import require_human_admin
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.projects import get_project, require_active_project
@@ -126,6 +126,8 @@ def set_enabled(
             if plugin_id == intake_guard.ID:
                 channel = _intake_channel(app, tx, project_id, enabled)
             current, _ = state_of(tx, project_id, plugin_id)
+            if channel is not None and enabled and not current:
+                intake_open.require_none()
             plugin_permissions.check_switch(
                 app, tx, project_id, plugin_id, enabling=enabled, disabling=current and not enabled
             )
