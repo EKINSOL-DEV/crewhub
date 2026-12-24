@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.permission_roles import ORDINARY_ROLES
 from crewhub_loops.contracts.permission_preview import ObstacleKind
-from crewhub_loops.domain import project_access
+from crewhub_loops.domain import filling_open, project_access
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.tx import not_frozen
 
@@ -50,6 +50,7 @@ class Obstacle:
     changed: int = 0
     disabled: int = 0
     archived: int = 0
+    sentences: tuple[str, ...] = ()  # `not_ready`: what people still have to do
 
 
 def of_installation(reader: Reader, caller_id: str) -> tuple[Obstacle, ...]:
@@ -58,8 +59,13 @@ def of_installation(reader: Reader, caller_id: str) -> tuple[Obstacle, ...]:
     if project_access.is_seeded(reader):
         found.append(Obstacle("filled"))  # done: where Intake and the switch stand is no matter now
     else:
-        found += [_switch(reader), *_intake(reader), _record(reader)]
+        found += [_not_ready(), _switch(reader), *_intake(reader), _record(reader)]
     return tuple(o for o in found if o is not None)
+
+
+def _not_ready() -> Obstacle | None:
+    left = tuple(line.sentence for line in filling_open.OPEN)
+    return Obstacle("not_ready", sentences=left) if left else None
 
 
 def _frozen(reader: Reader, caller_id: str) -> Obstacle | None:
@@ -174,6 +180,12 @@ def _refusal(first: Obstacle) -> ApiError:
         return ApiError("identity_frozen", "This identity is being migrated", status=409)
     if first.kind == "filled":
         return ApiError("conflict", "Project access is already initialized")
+    if first.kind == "not_ready":
+        return ApiError(
+            "conflict",
+            " ".join(("The project roles cannot be filled in yet.", *first.sentences)),
+            {"reason": "filling_not_ready", "missing": list(first.sentences)},
+        )
     if first.kind == "switch":
         if first.unreadable:
             return ApiError("conflict", "It cannot be read whether role enforcement is off")

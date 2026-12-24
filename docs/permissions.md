@@ -140,6 +140,37 @@ The rules:
 - Only the owner can take a role of the owner away.
 - Every refusal carries a sentence and `detail.reason`.
 
+### The first roles of every project
+
+The owner gives all projects their first roles at once, in their own browser session, under Settings,
+Features. It happens once and never by itself.
+
+**As it is now, crewhub refuses it.** The page says what people still have to do first
+(`domain/filling_open.py`, one sentence each); without that there is no button.
+
+- First read the comparison to the end. Above it stands everything that is in the way, and who gets
+  which role in which project. Only when nothing is in the way, the button appears.
+- Nobody may gain or lose anything. If an account would, nothing is written for any project.
+- Intake must be off in every project that is not archived.
+- You give a reason. It goes into the history of every project. Every admin can read it there, and it
+  cannot be changed later.
+- crewhub first makes a copy of its database and checks it. Without a good copy nothing is written. It
+  is called `before-roles-<time>.db` (UTC) and lies in the folder `backup`, beside the database.
+  crewhub never removes it. It does not answer while it copies.
+- The roles are not on afterwards. What anybody may do stays the same until the roles are switched on.
+  From then on every new project, member and lead gets its roles by itself.
+- It cannot be undone as a whole. An admin can give roles by hand and take those away again.
+
+**Before you do it: afterwards there is no simple way back to an older version.** An older version may
+refuse the database. When it does start, it does not know the roles: a project that is made there has
+none, and changes of a lead or a member do not reach them. With the copy from before this step the
+roles are gone, and so is everything that was done since. So first use the new version for a while. The
+files that people uploaded are not in the copy: copy that folder yourself right before this step.
+
+The API: `POST /api/access/first-filling` with a `reason` (at most 200 characters) and the `version` of
+the comparison. It answers with the `operationId` and the `copyName`. `stale` when something changed:
+read the comparison again. Nothing is written then, and no copy stays.
+
 ### A project without a first version of its roles
 
 A version of before the project roles makes a project without any role. That happens only when an

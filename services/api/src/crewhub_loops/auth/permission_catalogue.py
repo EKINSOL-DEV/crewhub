@@ -1256,6 +1256,7 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/projects/{slug}/access/{principal_id}/roles"): ("project.manage_access",),
     ("POST", "/api/projects/{slug}/access/contents"): ("project.manage_access",),
     ("POST", "/api/projects/{slug}/access/first-version"): ("project.first_roles",),
+    ("POST", "/api/access/first-filling"): ("project.first_roles",),
     ("PUT", "/api/assistant"): ("settings.assistant",),
     ("PUT", "/api/projects/order"): ("settings.project_order",),
     ("PUT", "/api/instance/brand"): ("settings.instance_brand",),

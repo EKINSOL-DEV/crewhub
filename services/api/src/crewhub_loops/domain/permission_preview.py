@@ -100,6 +100,7 @@ def _item(
         archived=project.comparison.archived,
         principal_id=person.principal_id if person else None,
         enabled=person.enabled if person else None,
+        roles=sorted({grant.role for grant in person.proposed}) if person else [],
         changes=[],
         planned_changes=[],
         new_changes=[],
@@ -237,6 +238,9 @@ def _page(
         ],
         without_first_version=list(ordinary.missing),
         filling_obstacles=[
-            FillingObstacle(**{**asdict(o), "projects": list(o.projects)}) for o in in_the_way
+            FillingObstacle(
+                **{**asdict(o), "projects": list(o.projects), "sentences": list(o.sentences)}
+            )
+            for o in in_the_way
         ],
     )

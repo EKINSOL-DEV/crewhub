@@ -300,6 +300,16 @@ class FirstVersionRequest(Request):
     hash: PreviewHash
 
 
+class FirstFillingRequest(Request):
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    version: PreviewHash  # of the comparison that the owner read
+
+
+class FirstFillingResponse(Response):
+    operation_id: str
+    copy_name: str  # of the database from just before, in the folder `backup`
+
+
 class RolesSwitchRequest(Request):
     to: Literal["log", "on"]
     revision: Annotated[int, Field(ge=0, strict=True)]

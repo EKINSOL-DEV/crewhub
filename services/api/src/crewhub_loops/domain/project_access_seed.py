@@ -1,15 +1,16 @@
 """Initialize dormant project access history atomically.
 
-No route or startup hook calls seed. After a seed, each project creation records its own
-initial mapping. Neither operation certifies individual tickets or authorizes a switch.
+Only the owner's click calls seed (`POST /api/access/first-filling`), never a start or a background
+task, and it is shut while `filling_open` holds a line. After a seed, each project creation records
+its own initial mapping. Neither operation certifies individual tickets or authorizes a switch.
 """
 
 from __future__ import annotations
 
 import logging
 import sqlite3
-from collections.abc import Iterable
-from typing import TYPE_CHECKING, Literal
+from collections.abc import Callable, Iterable
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.cli_logins import session_alive
@@ -201,21 +202,61 @@ def _require_session(tx: Tx, session: str, caller: Principal) -> None:
         )
 
 
+class Copy(Protocol):
+    """`filling_copy.CopyBefore`."""
+
+    def make(self) -> str: ...
+    def take_back(self) -> None: ...
+
+
 def seed(
-    app: AppState, caller: Principal, *, session: str, reason: str, expected_version: str
+    app: AppState,
+    caller: Principal,
+    *,
+    session: str,
+    reason: str,
+    expected_version: str,
+    copy: Copy,
 ) -> str:
     """Write the marker even for an empty installation. Return the shared operation id. `session` is
-    the stored hash of the owner's browser session. The history and the audit line keep `reason`."""
-    said = _own_reason(reason)
+    the stored hash of the owner's browser session. The history and the audit line keep `reason`.
+    `copy` is made when everything is right and before the first row: without it nothing is
+    written, and a refusal after it takes it back."""
     committed = False
 
     def acknowledge() -> None:
         nonlocal committed
         committed = True
 
+    try:
+        operation = _seed(app, caller, session, reason, expected_version, copy, acknowledge)
+        # A commit guard may drop the entire transaction without raising to this caller.
+        if not committed:
+            raise ApiError("conflict", "Project access initialization was not committed")
+    except ApiError:
+        # Once it is saved this is its only copy. After any other fault it is not sure that nothing
+        # was saved: the copy stays then too.
+        if not committed:
+            copy.take_back()
+        raise
+    return operation
+
+
+def _seed(
+    app: AppState,
+    caller: Principal,
+    session: str,
+    reason: str,
+    expected_version: str,
+    copy: Copy,
+    acknowledge: Callable[[], None],
+) -> str:
+    said = _own_reason(reason)
     with write_tx(app.db, app.bus, after_commit=acknowledge) as tx:
         _require_session(tx, session, caller)
         report = _confirmed_mapping(tx, caller, app.settings.owner_user_id, expected_version)
+        kept = copy.make()
+        _require_session(tx, session, caller)  # it can have run out while the copy was made
         operation = new_id("op_")
         saved = now_iso()
         marker = tx.execute(
@@ -244,7 +285,12 @@ def seed(
             action=SEED_AUDIT,
             target_id=operation,
             outcome="seeded",
-            evidence={"projects": len(report.projects), "granted": granted, "reason": said},
+            evidence={
+                "projects": len(report.projects),
+                "granted": granted,
+                "reason": said,
+                "copy": kept,
+            },
         )
         _require_insert(
             tx.query_one(
@@ -254,7 +300,4 @@ def seed(
             is not None
         )
         _require_session(tx, session, caller)  # it can have run out during the comparison
-    # A commit guard may drop the entire transaction without raising to this caller.
-    if not committed:
-        raise ApiError("conflict", "Project access initialization was not committed")
     return operation

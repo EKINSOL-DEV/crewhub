@@ -20,7 +20,7 @@ from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import filling_obstacles, lead_triage, project_access_seed, write_journal
 from crewhub_loops.domain.permission_preview import preview_page
 from crewhub_loops.settings import Settings
-from first_filling import REASON, SESSION, seed, sign_in
+from first_filling import REASON, SESSION, Copy, seed, sign_in
 
 OWNER = Principal("ada", "user", "", "session", role="admin")
 FREEZE = "INSERT INTO meta(key,value,updated_at) VALUES ('identity_freeze',?,'t')"
@@ -174,7 +174,7 @@ def test_a_table_that_is_gone_is_never_nothing_in_the_way(app: AppState, table: 
         assert [o.kind for o in found if o.unreadable]
     with pytest.raises(ApiError) as stopped:
         project_access_seed.seed(
-            app, OWNER, session=SESSION, reason=REASON, expected_version=version
+            app, OWNER, session=SESSION, reason=REASON, expected_version=version, copy=Copy()
         )
     assert stopped.value.status == 409
     with app.db.exclusive("a test: nothing is written") as conn:

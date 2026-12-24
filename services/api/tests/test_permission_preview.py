@@ -121,6 +121,7 @@ def test_preview_pages_show_changes_and_remaining_conditions_without_standings(
         "archived",
         "principalId",
         "enabled",
+        "roles",
         "changes",
         "plannedChanges",
         "newChanges",

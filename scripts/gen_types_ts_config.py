@@ -146,6 +146,8 @@ MIRRORED: tuple[str, ...] = (
     "FileTemplate",
     "FileType",
     "FillingObstacle",
+    "FirstFillingRequest",
+    "FirstFillingResponse",
     "FirstVersionAccount",
     "FirstVersionCannot",
     "FirstVersionGetting",

@@ -13,7 +13,7 @@ const planned: PermissionChange = {
   ...loss, id: "intake.admit", retained: "deny", remainingDelta: "loss",
 };
 const item: PermissionPreviewItem = {
-  project: "alpha", archived: false, principalId: "member", enabled: true,
+  project: "alpha", archived: false, principalId: "member", enabled: true, roles: ["contributor"],
   changes: [loss, move], plannedChanges: [planned], newChanges: [],
 };
 const first: PermissionPreviewResponse = {
@@ -21,7 +21,7 @@ const first: PermissionPreviewResponse = {
   agentWriteBoundary: "on", agentWriteBoundaryRevision: 4, version: "a".repeat(64),
   total: 2, nextOffset: 1, items: [item], newActions: [{ id: "intake.submit", name: "Ask for something", summary: "Ask for something", more: false }], withoutFirstVersion: [], fillingObstacles: [],
 };
-const filled: FillingObstacle = { kind: "filled", unreadable: false, projects: [], changed: 0, disabled: 0, archived: 0 };
+const filled: FillingObstacle = { kind: "filled", unreadable: false, projects: [], changed: 0, disabled: 0, archived: 0, sentences: [] };
 const last: PermissionPreviewResponse = {
   ...first, nextOffset: null,
   items: [{ ...item, project: "beta", archived: true, principalId: "paused", enabled: false, changes: [], plannedChanges: [], newChanges: [] }],
@@ -116,7 +116,7 @@ describe("owner permission comparison", () => {
   });
 
   it("keeps a placeholder for a project with no subjects and allows an empty installation", async () => {
-    const placeholder = { ...item, principalId: null, enabled: null, changes: [], plannedChanges: [], newChanges: [] };
+    const placeholder = { ...item, principalId: null, enabled: null, roles: [], changes: [], plannedChanges: [], newChanges: [] };
     pages({ ...first, total: 1, nextOffset: null, items: [placeholder] }, { ...first, total: 0, nextOffset: null, items: [] });
     expect((await readPermissionPreview(true, new AbortController().signal)).items).toEqual([placeholder]);
     expect((await readPermissionPreview(true, new AbortController().signal)).items).toEqual([]);
@@ -201,7 +201,7 @@ it("keeps what stands in the way of the first filling, and starts over when that
   const intake: FillingObstacle = { ...filled, kind: "intake", projects: ["alpha"] };
   pages({ ...first, fillingObstacles: [intake] }, { ...last, fillingObstacles: [intake] });
   expect((await readPermissionPreview(true, new AbortController().signal)).fillingObstacles).toEqual([intake]);
-  for (const other of [[], [{ ...intake, unreadable: true }], undefined, [{ ...intake, kind: "other" }], [filled]]) {
+  for (const other of [[], [{ ...intake, unreadable: true }], undefined, [{ ...intake, kind: "other" }], [filled], [{ ...filled, kind: "not_ready" }], [{ ...intake, sentences: ["x"] }]]) {
     pages({ ...first, fillingObstacles: [intake] }, { ...last, fillingObstacles: other });
     await expect(readPermissionPreview(true, new AbortController().signal)).rejects.toThrow(InconsistentPreviewError);
   }

@@ -354,7 +354,7 @@ type LaneStatus = 'working' | 'idle' | 'done' | 'blocked' | 'unknown'
 
 type LeftOutReason = 'reserved_id' | 'prefix_overlap' | 'hook_version' | 'sdk_version' | 'requires_left_out'
 
-type ObstacleKind = 'frozen' | 'filled' | 'switch' | 'intake' | 'record' | 'mapping' | 'rights'
+type ObstacleKind = 'frozen' | 'filled' | 'not_ready' | 'switch' | 'intake' | 'record' | 'mapping' | 'rights'
 
 type Outcome = 'allow' | 'conditional' | 'deny'
 
@@ -1133,6 +1133,18 @@ export interface FirstVersionPreviewResponse {
 export interface FirstVersionRequest {
   reason: string
   hash: string
+}
+
+export interface FirstFillingRequest {
+  reason: string
+  /** of the comparison that the owner read */
+  version: string
+}
+
+export interface FirstFillingResponse {
+  operationId: string
+  /** of the database from just before, in the folder `backup` */
+  copyName: string
 }
 
 export interface FirstVersionResponse {
@@ -3650,6 +3662,8 @@ export interface PermissionPreviewItem {
   archived: boolean
   principalId: string | null
   enabled: boolean | null
+  /** The roles that this account gets by the first filling, or has now when that was done */
+  roles: string[]
   changes: PermissionChange[]
   plannedChanges: PermissionChange[]
   /** Of the actions in `newActions` only, never counted among `changes` */
@@ -3666,6 +3680,8 @@ export interface FillingObstacle {
   changed: number
   disabled: number
   archived: number
+  /** For `not_ready`: what people still have to do first */
+  sentences: string[]
 }
 
 export interface PermissionPreviewResponse {

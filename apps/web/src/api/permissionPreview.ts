@@ -55,9 +55,10 @@ function direction(before: PermissionChange["current"], after: PermissionChange[
 
 function checkedItem(item: PermissionPreviewItem, compare: boolean): PermissionPreviewItem {
   check(item !== null && typeof item === "object");
-  const { project, archived, principalId, enabled } = item;
+  const { project, archived, principalId, enabled, roles } = item;
   check(typeof project === "string" && project.length > 0 && typeof archived === "boolean");
   check(principalId === null ? enabled === null : typeof principalId === "string" && principalId.length > 0 && typeof enabled === "boolean");
+  check(Array.isArray(roles) && roles.every((role) => typeof role === "string" && role.length > 0) && (principalId !== null || roles.length === 0));
   const seen = new Set<string>();
   function changes(rows: PermissionChange[]): PermissionChange[] {
     check(Array.isArray(rows) && (enabled === true || rows.length === 0));
@@ -80,14 +81,15 @@ function checkedItem(item: PermissionPreviewItem, compare: boolean): PermissionP
       return { id, kind, name, summary, more, rule, current, proposed, delta, conditional, retained, remainingDelta };
     });
   }
-  return { project, archived, principalId, enabled, changes: changes(item.changes), plannedChanges: changes(item.plannedChanges), newChanges: changes(item.newChanges) };
+  return { project, archived, principalId, enabled, roles, changes: changes(item.changes), plannedChanges: changes(item.plannedChanges), newChanges: changes(item.newChanges) };
 }
 
-const obstacleKinds = ["frozen", "filled", "switch", "intake", "record", "mapping", "rights"];
+const obstacleKinds = ["frozen", "filled", "not_ready", "switch", "intake", "record", "mapping", "rights"];
 
 function isObstacle(value: FillingObstacle): boolean {
   return value !== null && typeof value === "object" && obstacleKinds.includes(value.kind) && typeof value.unreadable === "boolean"
     && Array.isArray(value.projects) && value.projects.every((slug) => typeof slug === "string" && slug.length > 0)
+    && Array.isArray(value.sentences) && value.sentences.every((line) => typeof line === "string" && line.length > 0) && (value.kind === "not_ready") === value.sentences.length > 0
     && [value.changed, value.disabled, value.archived].every((n) => Number.isSafeInteger(n) && n >= 0);
 }
 

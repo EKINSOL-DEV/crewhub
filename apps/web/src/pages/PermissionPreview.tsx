@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, isSessionLost, sessionLost } from "../api/client";
 import { InconsistentPreviewError, readPermissionPreview, type PermissionReport } from "../api/permissionPreview";
-import type { PermissionChange } from "../api/types";
+import type { FirstFillingResponse, PermissionChange } from "../api/types";
 import { Button, Card, Field } from "../components/primitives";
+import { FirstFilling } from "../components/settings/FirstFilling";
 import { FirstVersionDialog } from "../components/settings/FirstVersionDialog";
 import { detailOf, useRoleWords } from "../components/settings/projects/roleWords";
 import { useT } from "../i18n";
@@ -156,6 +157,9 @@ export default function PermissionPreview() {
   const [progress, setProgress] = useState<{ loaded: number; total: number } | null>(null);
   const [result, setResult] = useState<PermissionReport | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  const [reason, setReason] = useState(""); // of the first filling: it stays when the comparison is read again
+  const [filled, setFilled] = useState<FirstFillingResponse | null>(null);
+  const [changed, setChanged] = useState(false);
   useEffect(() => () => active.current?.abort(), []);
 
   function clear() {
@@ -167,8 +171,9 @@ export default function PermissionPreview() {
     setFailure(null);
   }
 
-  async function run(compare: boolean) {
+  async function run(compare: boolean, since = false) {
     clear();
+    setChanged(since);
     const controller = new AbortController();
     active.current = controller;
     setPending(true);
@@ -208,6 +213,10 @@ export default function PermissionPreview() {
           </>}
         </div>
         {failure && <p role="alert">{t(failure)}</p>}
+        {filled && <p role="status">{t("firstFilling.done")} {t("firstFilling.copy", { name: filled.copyName })}</p>}
+        {changed && result && <p role="alert">{t("firstFilling.changedSince")}</p>}
+        {result?.state === "unseeded" && !result.retainAgentWork && <FirstFilling key={`filling:${result.version}`} report={result} reason={reason} onReason={setReason}
+          onDone={(done) => { setFilled(done); void run(false); }} onChanged={() => void run(false, true)} />}
         {result && result.withoutFirstVersion.length > 0 && <WithoutFirstVersion slugs={result.withoutFirstVersion} onGiven={() => void run(false)} />}
         {result && <Comparison key={result.version} report={result} />}
       </Card.Body>
