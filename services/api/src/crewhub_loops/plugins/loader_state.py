@@ -29,6 +29,10 @@ class State:
     router: APIRouter
     secret: Callable[[str], str | None]
     control: WindowControl
+    # is this plugin on in that project, now (CL-854)
+    may_use: Callable[[str], bool] = lambda _: False
+    # what its timer may ask this computer without a click: `bundled.timer_tasks`, else nothing
+    timer_tasks: frozenset[str] = frozenset()
 
 
 _TABLE: "WeakKeyDictionary[object, State]" = WeakKeyDictionary()

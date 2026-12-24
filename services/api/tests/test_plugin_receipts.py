@@ -26,10 +26,12 @@ from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.hooks import Registration
 from crewhub_loops.hooks.errors import Refusal
 from crewhub_loops.plugins import hook_load, loader
+from crewhub_loops.plugins.click import Click
 from crewhub_loops.plugins.errors import CoreRefusal, PluginError
 from crewhub_loops.plugins.hook_context import Sdk2Context
 from crewhub_loops.plugins.loader import Installed, PluginRegistry
 from crewhub_loops.settings import Settings
+from sdk2_context import clicked
 from test_hook_commands import dispatcher, unit
 from test_plugin_permissions import ADMIN, MEMBER, OWNER, _install, _switch
 from test_plugin_permissions import app as app
@@ -125,9 +127,11 @@ def _blocked_route(
     request = SimpleNamespace(
         path_params={"slug": "alpha"}, app=SimpleNamespace(state=SimpleNamespace(chl=app))
     )
+    now = Click()
     with pytest.raises(ApiError) as denied:
-        guard(request, ADMIN)
+        guard(request, ADMIN, now)
     assert (denied.value.status, denied.value.code) == (409, "plugin_off")
+    assert (now.who, now.plugin) == (None, None)  # refused: no click was made of it
     assert denied.value.message == message
     assert denied.value.detail is None
     assert state_of(app.db, "pr_1", "demo") == (True, 1)
@@ -227,7 +231,14 @@ def _check_dropped_access_timer(app: AppState) -> None:
     registry = PluginRegistry(
         {"demo": Installed(manifest, Path())}, enablement_graph=Graph({"demo": manifest})
     )
-    ctx = Sdk2Context(manifest, app.db, app.bus, APIRouter(), lambda _: None)
+    ctx = Sdk2Context(
+        manifest,
+        app.db,
+        app.bus,
+        APIRouter(),
+        lambda _: None,
+        may_use=lambda project: loader._switched_on(app, project, "demo"),
+    )
     module = ModuleType("demo")
     with app.db.write() as conn:
         for i in (1, 2):
@@ -247,7 +258,8 @@ def _check_dropped_access_timer(app: AppState) -> None:
         for project in invalid:
             assert ctx.enabled_by(project) is None
         with pytest.raises(CoreRefusal, match="project access") as comment:
-            ctx.comment("AL-1", actor_id="ada", text="blocked")
+            with clicked("demo", "ada"):
+                ctx.comment("AL-1", actor_id="ada", text="blocked")
         with patch("crewhub_loops.domain.host_tasks.sweep") as sweep:
             with pytest.raises(PluginError, match="project access") as task:
                 ctx.host_task("git.gh.prs", {}, asked_by=ADMIN)
@@ -263,7 +275,8 @@ def _check_dropped_access_timer(app: AppState) -> None:
                 else "A plugin with prior project access cannot request unscoped host tasks"
                 " or read their results."
             )
-        ctx.comment("BE-1", actor_id="ada", text="allowed")
+        with clicked("demo", "ada"):
+            ctx.comment("BE-1", actor_id="ada", text="allowed")
 
     module.__dict__["register"] = lambda context: context.every(120, tick)
     hook_load.collect(manifest, module, ctx, 0)

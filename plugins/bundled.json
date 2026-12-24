@@ -49,6 +49,21 @@
       ]
     },
     {
+      "id": "git",
+      "version": "0.1.0",
+      "sdk": 2,
+      "package_sha256": "1e742e05443e1408d0b7b4c959c31c1902ed89af9e21571a0750f691330a25ee",
+      "files": [
+        "README.md",
+        "i18n/en.json",
+        "migrations/001_git.sql",
+        "migrations/002_git_search.sql",
+        "plugin.json",
+        "plugin.py",
+        "web/index.tsx"
+      ]
+    },
+    {
       "id": "milestones",
       "version": "0.1.0",
       "sdk": 2,

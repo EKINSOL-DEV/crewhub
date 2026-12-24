@@ -28,7 +28,7 @@ from crewhub_loops.richtext.profiles import TICKET
 from crewhub_loops.richtext.sanitize import _json_bytes
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
-from sdk2_context import opened_sdk2_context
+from sdk2_context import clicked, opened_sdk2_context
 from test_report_system import _world
 
 HEX = "0123456789abcdef"
@@ -341,9 +341,10 @@ def test_a_plugin_comment_that_copies_a_key_shaped_greeting_is_written_redacted(
     key, _ = _open_ticket(db, 5)
     folder = Path(__file__).resolve().parents[3] / "plugins" / "hello"
     ctx = opened_sdk2_context(read_manifest(folder), db, Bus())
-    row = ctx.comment(
-        key, actor_id="lead", text=f"Hello from the hello plugin: {VENDOR[4]} {SHA40}"
-    )
+    with clicked("hello", "lead"):
+        row = ctx.comment(
+            key, actor_id="lead", text=f"Hello from the hello plugin: {VENDOR[4]} {SHA40}"
+        )
     text = str(row["body_text"])
     assert "[******]" in text and VENDOR[4] not in text and SHA40 in text
 
@@ -360,7 +361,8 @@ def test_a_plugin_comment_that_copies_a_key_shaped_greeting_is_written_redacted(
     accents = TICKET.max_bytes - doc_bytes(head) - (TICKET.max_text - len(head))
     at_limit = head + "é" * accents + "a" * (TICKET.max_text - len(head) - accents)
     assert len(at_limit) == TICKET.max_text and doc_bytes(at_limit) == TICKET.max_bytes
-    row = ctx.comment(key, actor_id="lead", text=at_limit)
+    with clicked("hello", "lead"):
+        row = ctx.comment(key, actor_id="lead", text=at_limit)
     stored = str(row["body_text"])
     assert (
         stored.startswith(" ".join(_marker(x) for x in SHORT * 50) + " é")

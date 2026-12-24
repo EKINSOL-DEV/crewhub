@@ -5,6 +5,7 @@ CL-768 slice 4: the plugin asks THIS computer (the install's working host), neve
 
 import importlib.util
 import json
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -20,10 +21,11 @@ from crewhub_loops.domain.hosts import FOLDERS_ONLY_LABEL
 from crewhub_loops.domain.projects import create_project
 from crewhub_loops.domain.tickets import create_ticket
 from crewhub_loops.plugins import migrations as plugin_migrations
+from crewhub_loops.plugins.click import run_timer
 from crewhub_loops.plugins.hook_context import Sdk2Context
 from crewhub_loops.plugins.loader import read_manifest
 from crewhub_loops.timeutil import now_iso
-from sdk2_context import opened_sdk2_context
+from sdk2_context import clicked, opened_sdk2_context, our_git
 from world_db import migrated
 
 FOLDER = Path(__file__).resolve().parents[3] / "plugins" / "git"
@@ -80,8 +82,18 @@ def _world(
     spec.loader.exec_module(module)
     ctx = opened_sdk2_context(read_manifest(FOLDER), db, Bus())  # the class git now runs on
     module.register(ctx)
-    routes = {(m, r.path): r.endpoint for r in ctx.router.routes for m in r.methods}  # type: ignore[attr-defined]
+    routes = {(m, r.path): in_a_click(r.endpoint) for r in ctx.router.routes for m in r.methods}  # type: ignore[attr-defined]
     return db, ctx, routes, host, key
+
+
+def in_a_click(endpoint: Any) -> Any:
+    """The route without its guard: the click that the guard keeps is made here."""
+
+    def call(*args: Any) -> Any:
+        with clicked("git", next(a.id for a in args if isinstance(a, Principal))):
+            return endpoint(*args)
+
+    return call
 
 
 SEARCH = ("POST", "/projects/{slug}/tickets/{ref}/git/search")
@@ -152,7 +164,9 @@ def test_git_never_takes_the_folders_only_key_as_this_computer_and_asks_the_hand
     `deploy-folders` key. The Git plugin's cycle and "Search older" ask nothing there (`no_machine`, 409) and no task row names that
     host. Once the hand-enrolled computer is the local host, the same flow asks IT, and the allowance is kept under its id alone."""
     db, ctx, routes, folders, key = _world(FOLDERS_ONLY_LABEL)
-    (_, tick), *_ = ctx.timers
+    our_git(ctx)
+    (_, fn), *_ = ctx.timers
+    tick = partial(run_timer, "git", fn)  # as the loader runs it
     overview = routes[("GET", "/projects/{slug}/overview")]
     assert ctx.this_machine() is None
     tick()

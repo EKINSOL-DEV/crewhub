@@ -24,7 +24,7 @@ from crewhub_loops.domain import (
 from crewhub_loops.plugins.errors import CoreRefusal
 from crewhub_loops.plugins.loader import read_manifest
 from permission_parity_world import ADMIN2
-from sdk2_context import opened_sdk2_context
+from sdk2_context import clicked, opened_sdk2_context
 from test_copied_text_redact import _open_ticket, _person
 from test_permission_parity import PROJECT, PROJECT_LEAD, VARIANT_PROBES, WHO, World
 from test_permission_parity import world as world
@@ -260,7 +260,7 @@ def test_a_comment_of_another_plugin_asks_the_ordinary_right(
     ctx = opened_sdk2_context(manifest, db, Bus())
     monkeypatch.setattr(held_roles, "kinds", lambda *_: ())
     monkeypatch.setattr(project_access, "position", lambda _: "on")
-    with pytest.raises(ApiError) as refused:
+    with pytest.raises(ApiError) as refused, clicked("another", "lead"):
         ctx.comment(key, actor_id="lead", text="hello")
     assert refused.value.detail == {"reason": "no_role", "action": "comment.create"}
     for position in ("off", "log", "on"):  # no question is asked about crewhub itself
@@ -272,7 +272,8 @@ def test_a_comment_of_another_plugin_asks_the_ordinary_right(
     monkeypatch.setattr(held_roles, "kinds", lambda *_: ("agent",))
     monkeypatch.setattr(held_roles, "roles_or_fault", lambda *_: ())
     monkeypatch.setattr(ties, "held", lambda *asked: "mention" if asked[-1] == on else None)
-    assert ctx.comment(key, actor_id="lead", text="hello")["ticket_id"] == on[1]
+    with clicked("another", "lead"):
+        assert ctx.comment(key, actor_id="lead", text="hello")["ticket_id"] == on[1]
 
 
 def test_what_changes_nothing_asks_nothing(

@@ -12,7 +12,7 @@ one a clean checkout, the image and the desktop bundle give. Commit the package 
     uv run python ../../scripts/bundled_inventory.py          # check: exit 1 when stale, 2 when a folder is not clean
     uv run python ../../scripts/bundled_inventory.py --write  # rewrite the file
 
-Only the ids in `bundled.SHIPPED_BUNDLED` are written; a built-in whose package is not shipped yet has no entry."""
+Only the ids in `bundled.SHIPPED_BUNDLED` and `bundled.TIMER_TASKS` are written; a built-in whose package is not shipped yet has no entry."""
 
 import json
 import os
@@ -106,7 +106,7 @@ def dirty(plugin_id: str) -> str:
 
 def entries() -> list[dict[str, object]]:
     out: list[dict[str, object]] = []
-    for plugin_id in sorted(bundled.SHIPPED_BUNDLED):
+    for plugin_id in sorted(bundled.SHIPPED_BUNDLED | bundled.TIMER_TASKS.keys()):
         folder = ROOT / "plugins" / plugin_id
         tracked = read_tracked(plugin_id)
         left = problems(tracked, folder, dirty(plugin_id)) if tracked else ["nothing is tracked"]

@@ -13,7 +13,7 @@ entry's transition. The result is never in an audit row, an event or a log line.
 
 import json
 import sqlite3
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from datetime import timedelta
 from typing import Any
 
@@ -253,16 +253,19 @@ def ask(
     values: dict[str, Any],
     host_id: str,
     asked_by: str,
+    may: Callable[[Tx], None] = lambda _: None,
 ) -> dict[str, Any]:
     """The task for `host_id`, or the one already open for this plugin and host (returned WITH its
     values, even if they differ from these). The caller checked the plugin
-    declares the task; the values are checked here by the core's own rule for it."""
+    declares the task; the values are checked here by the core's own rule for it.
+    `may` is asked first inside the write, and refuses by raising."""
     definition = CORE_TASKS.get(task)
     if definition is None:
         raise ApiError("validation_error", "The core knows no such task")
     definition.check_values(values)  # refused before anything is written
     expire(db, bus, plugin=plugin)
     with write_tx(db, bus) as tx:
+        may(tx)
         return ask_tx(
             tx, plugin=plugin, task=task, values=values, host_id=host_id, asked_by=asked_by
         )

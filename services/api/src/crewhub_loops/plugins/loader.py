@@ -59,6 +59,7 @@ from crewhub_loops.domain.tickets import get_ticket
 from crewhub_loops.domain.tx import mark_storage
 from crewhub_loops.plugins import (
     bundled,
+    click,
     fit,
     hook_load,
     intake_guard,
@@ -552,7 +553,11 @@ def _enforced(plugin_id: str, title: str) -> params.Depends:
     builder key are refused), and when the path names a project (`{slug}`) or a ticket (`{ref}`)
     the plugin must be ON there."""
 
-    def dependency(request: Request, _: Annotated[Principal, Depends(require_human)]) -> None:
+    def dependency(
+        request: Request,
+        person: Annotated[Principal, Depends(require_human)],
+        now: Annotated[click.Click, Depends(click.keep, scope="function")],
+    ) -> None:
         path = request.path_params
         state: AppState = request.app.state.chl
         projects: list[str] = []
@@ -591,6 +596,9 @@ def _enforced(plugin_id: str, title: str) -> params.Depends:
                     " an admin switches it on in Settings > Plugins"
                 )
             raise ApiError("plugin_off", message, status=409)
+        now.who, now.plugin, now.projects = person.id, plugin_id, tuple(projects)
+        now.method = request.method
+        now.path = str(request.scope["route"].path).removeprefix(f"/api/plugins/{plugin_id}")
 
     depends: params.Depends = Depends(dependency)
     return depends
@@ -891,13 +899,14 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
             log.error("plugin %s: left out (%s)", left.id, left.reason)
         _tell_not_ours(found, directory, state.settings, registry.deciding_lifecycles)
         guards: dict[str, params.Depends] = {}  # the loader's own record of each router's guard
+        folders = {m.id: f for f, m in found}
         prepared = hook_load.prepare(
             # Intake is ours and stands in core: it has a rank like every plugin
             manifests=[*(m for _, m in found), intake_package.MANIFEST],
             sdk2=found,
             load_module=_load_module,
             make_context=lambda manifest: _sdk2_context(
-                state, secrets, transport, manifest, guards
+                state, secrets, transport, manifest, guards, folders.get(manifest.id)
             ),
             refuse_routes=lambda reviewed, ctx: _refuse_sdk2_routes(reviewed, ctx, guards),
             isolated=found.genuine,  # CL-859 R1a: the one verdict of discovery
@@ -1154,6 +1163,7 @@ def _sdk2_context(  # type: ignore[no-untyped-def]
     transport,
     manifest: PluginManifest,
     guards: dict[str, params.Depends],
+    folder: Path | None = None,
 ) -> Sdk2Context:
     router = _plugin_router(manifest)
     guards[manifest.id] = router.dependencies[0]  # the loader's own record of its guard
@@ -1166,6 +1176,7 @@ def _sdk2_context(  # type: ignore[no-untyped-def]
         transport,
         state.feature_states,
         lambda project: _switched_on(state, project, manifest.id),
+        bundled.timer_tasks(folder, manifest) if folder is not None else frozenset(),
     )
 
 
@@ -1412,7 +1423,8 @@ def start_plugin_timers(registry: PluginRegistry) -> None:
         if installed.context is None:
             continue
         for seconds, fn in installed.context.timers:
-            timer = _Timer(installed.manifest.id, seconds, fn)
+            plugin = installed.manifest.id
+            timer = _Timer(plugin, seconds, partial(click.run_timer, plugin, fn))
             timer.task = asyncio.get_running_loop().create_task(_timer_loop(timer))
             registry.timers.append(timer)
     for hearer in registry.after_events:  # stopped with the timers, inside the same budget

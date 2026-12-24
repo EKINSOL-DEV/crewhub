@@ -1294,11 +1294,15 @@ class RealDoor:
     def plugin_timers(self) -> list[tuple[str, int, Any]]:
         """The timers the loaded plugins REGISTERED with `ctx.every`, as (plugin id, seconds, callback). The world schedules none of them: a test that wants
         one to run calls the callback itself, on its own thread."""
+        from functools import partial
+
+        from crewhub_loops.plugins.click import run_timer  # as the loader runs one
+
         registry = self.services.get("plugins")
         if registry is None:
             return []
         return [
-            (installed.manifest.id, seconds, fn)
+            (installed.manifest.id, seconds, partial(run_timer, installed.manifest.id, fn))
             for installed in registry.list()
             if installed.context is not None
             for seconds, fn in installed.context.timers
