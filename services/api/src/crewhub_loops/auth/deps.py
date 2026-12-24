@@ -204,7 +204,7 @@ def _principal_from_key(request: Request, service: AuthService, header: str) -> 
         limiter.record_failure()
         raise ApiError("invalid_api_key", "Invalid API key")
     if identity.disabled:
-        raise ApiError("agent_disabled", "This agent is disabled")
+        raise ApiError("agent_disabled", "This agent is switched off")
     if identity.reader or identity.viewer:
         pace_reader(request, service, identity)
     service.keys.touch(identity)

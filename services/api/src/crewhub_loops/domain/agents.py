@@ -1426,7 +1426,7 @@ def upsert_lane(
 
 _HISTORY_SENTENCE = (
     "this agent has history (tickets, messages, actions or rights point at it):"
-    " disable it instead; nothing was removed"
+    " switch it off instead; nothing was removed"
 )
 
 
@@ -1742,7 +1742,7 @@ def remove_agent(db: Database, bus: Bus | None, *, actor: Any, name: str) -> dic
     REFUSES, in words, an agent that is flagged or protected, leads or belongs to a live project,
     has a live key, or whose lane the probe saw running just now. An agent that was ever used (a
     ticket, a comment, a delivery, a message, an action, a right: anything with a foreign key to it)
-    cannot be deleted: nothing is changed and the answer says to disable it instead."""
+    cannot be deleted: nothing is changed and the answer says to switch it off instead."""
     refuse_pairing(actor)
     with write_tx(db, bus) as tx:
         return remove_agent_in_tx(tx, actor=actor, name=name)

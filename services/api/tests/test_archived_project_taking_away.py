@@ -157,7 +157,7 @@ def test_an_agent_with_a_right_keeps_everything_until_it_is_taken(archived: Worl
         conn.execute("INSERT INTO agent_projects VALUES ('trusted', 'pr_1', 'ada', 't')")
     before = _belongs(archived, "trusted")
     assert before[:2] == (True, True)
-    with pytest.raises(ApiError, match="disable it instead; nothing was removed"):
+    with pytest.raises(ApiError, match="switch it off instead; nothing was removed"):
         remove_agent(archived.db, None, actor=OWNER, name="trusted")
     assert _belongs(archived, "trusted") == before
     archived.no_right("trusted")

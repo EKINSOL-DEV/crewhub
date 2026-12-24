@@ -54,10 +54,10 @@ person wrote and the agent's answers to them (`reply_to`), the threads they wrot
 those messages on the stream. Another admin's messages in the same thread, and what the agent answered them, are 404 and absent from the list and the stream.
 A key with no maker, or whose maker is no longer an enabled admin, reads no chat at all. It never speaks: a send, a reply, a mark-read,
 the pinned chat heads (`/api/me/bubbles`) and an agent's summary are 403, and the chat's deliveries stay the agent's. Mind what that means before
-you hand the key out: it reads the words of the people who chat with the agents of this installation. The owner switches it off by disabling the
-agent or revoking the key; the chat feature switch (`bubbles`) off makes the three routes 409 `feature_off` for everyone, the viewer too. It is paced and logged exactly like the read-only
+you hand the key out: it reads the words of the people who chat with the agents of this installation. The owner switches the
+agent off or revokes the key; the chat feature switch (`bubbles`) off makes the three routes 409 `feature_off` for everyone, the viewer too. It is paced and logged exactly like the read-only
 bot, with its own setting: `CHL_VIEWER_REQUESTS_PER_MIN` per key (default 600: a page's snapshot is a handful of reads plus a few per project), every request a row of `reader_reads` (route template and status, never a query or a body), shown on
-the agent's page. The owner switches it off by disabling the agent or revoking the key.
+the agent's page. The owner switches the agent off or revokes the key.
 
 **Two reads that save the world a detour.** `GET /api/events?ticket=<ref>` (and the stream) lists one ticket's events only (404 for a ref that names no ticket),
 so "did anything happen on this ticket after seq N" is one read with `limit=1`; and `GET /api/projects?includeArchived=true` answers 200 for a viewer key (a plain
@@ -83,7 +83,7 @@ code field with its Copy button as every other key dialog, with where to paste i
 That address is a setting of the web build, `VITE_CREWHUB_WORLD_URL` (an https address, or an http one on this computer only), and by default
 `http://127.0.0.1:5180/`, the world's host on this computer; it is never derived from the network or the page's own address. When a bot of that
 name exists and is a viewer, the card offers **New access key** for it instead (the road of the agent's page) and never makes a second bot; when that bot is not
-a viewer (made before the viewer existed), the card hands out **no key**: it says what the bot is and links to the bot's page. A disabled bot gets
+a viewer (made before the viewer existed), the card hands out **no key**: it says what the bot is and links to the bot's page. A bot that is switched off gets
 no key either: the card sends the owner to its page.
 
 ## What membership does and does not do

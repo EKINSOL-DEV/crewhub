@@ -34,7 +34,7 @@ a route added tomorrow is closed until listed, and the boot refuses a table that
 redaction of other projects' tickets); the comments of a ticket leave out a person's grill questions and answers and the comment that carries them. Every VALID key is paced
 (`CHL_READER_REQUESTS_PER_MIN`, default 60 a minute per key, in the API process; every request counts, a refused one too; above it 429 with `Retry-After`) and every request is
 logged (`reader_reads`: method, route template, member project slug, status, key fingerprint; never a query, a ticket key or a body; 30 days) for the owner at
-`GET /api/agents/{name}/reads` and on the agent's page. The owner switches it off by disabling the agent or revoking the key. The public health route refuses it like the builder key.
+`GET /api/agents/{name}/reads` and on the agent's page. The owner switches the agent off or revokes the key. The public health route refuses it like the builder key.
 
 **The viewer key (L1, CrewHub World).** An external bot the owner makes a **viewer** in the web (the "Viewer" box when making an external bot, or `"viewer": true` in
 `POST /api/agents`; set at creation, never changed, never together with "Read only", only on an external agent that holds no role: database triggers) has a key that

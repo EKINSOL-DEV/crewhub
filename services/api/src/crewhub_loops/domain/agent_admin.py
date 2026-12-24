@@ -252,7 +252,7 @@ def patch_agent(
             )
         if changes.get("disabled") is False and row["successor_id"] is not None:
             raise ApiError(
-                "agent_renamed", f"{name} was renamed and cannot be enabled again", status=409
+                "agent_renamed", f"{name} was renamed and cannot be switched on again", status=409
             )
         if changes.get("disabled") is False and any(
             is_planned(lane)

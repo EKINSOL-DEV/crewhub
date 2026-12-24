@@ -604,7 +604,9 @@ class AgentKeys:
                 from crewhub_loops.api.errors import ApiError
 
                 raise ApiError(
-                    "agent_renamed", f"{agent} was renamed and cannot be enabled again", status=409
+                    "agent_renamed",
+                    f"{agent} was renamed and cannot be switched on again",
+                    status=409,
                 )
             if disabled is not None:
                 if disabled:

@@ -15697,7 +15697,7 @@ ANSWER_TODO = {
     "no_lead": "no agent is the crewhub lead yet: the owner marks one in Settings > Agents, then run this again:\n    crewhub setup",
     "no_postman": "no agent named postman is registered: the owner adds it first (a router, which the CLI cannot make), then run this again:\n    crewhub setup",
     "no_skill": "the crewhub-lead skill could not be installed for the assistant (the sentence says why: a folder that is not yours or is a link, a changed skill file): nothing was started; fix it and run this again:\n    crewhub setup",
-    "in_use": "the server refused, and its sentence is the detail: revoke the live key (the owner), stop the lane, hand over or leave the project, or, for an agent with history, disable it instead.",
+    "in_use": "the server refused, and its sentence is the detail: revoke the live key (the owner), stop the lane, hand over or leave the project, or, for an agent with history, switch it off instead.",
     "restarted": "setup only: this agent had a lane row and no running pane, and setup started it again with its saved settings (the start was proved like any other); a first start says `ok`.",
     "already_running": "setup only: herdr already lists this agent and it is not asking a question, so setup did not start it and did not prove it now (`ok` means a start that was proved). When every agent was like this, setup's last word is this one (exit code 0).",
     "lane_exists": "setup writes an agent's lane only the FIRST time: this agent has a lane row but its pane is gone. A gone LEAD is restarted with `crewhub lead start` (or the owner's start request, which `crewhub host watch` answers); a gone POSTMAN with `crewhub agent start postman --kind K --model M --session S --pane <an empty pane>` (its lane row keeps the old pane); setup made no pane.",
@@ -15765,7 +15765,7 @@ COMMAND_HELP = {
         "name is free again. One transaction, one audit entry. It does NOT touch herdr, the key FILE (remove it yourself) or the exported files: it prints the one command for those.",
         "The crewhub lead, with its admin key (this command always uses it, like agent start); only for a plain lead that is not itself. The server lets an owner's web login do the same removal.",
         ("ok", "no_key", "no_api", "not_your_team", "in_use"),
-        notes=("the admin commands use the admin key admin-<name>.key, never an agent key: <name> is CREWHUB_AGENT when it is set (an agent's pane), else CREWHUB_ADMIN (the owner's shell, set by mac.env)", "refused (in_use) for: a live key, a lane that runs, the lead or a member of a live project, a role (crewhub lead, coordinator, operator, launcher, a protected name) and an agent with history (a ticket, comment, delivery, message, action or right): disable it instead",
+        notes=("the admin commands use the admin key admin-<name>.key, never an agent key: <name> is CREWHUB_AGENT when it is set (an agent's pane), else CREWHUB_ADMIN (the owner's shell, set by mac.env)", "refused (in_use) for: a live key, a lane that runs, the lead or a member of a live project, a role (crewhub lead, coordinator, operator, launcher, a protected name) and an agent with history (a ticket, comment, delivery, message, action or right): switch it off instead",
                "an agent that is not there is ok: nothing to remove"),
     ),
     "agent stop": _command_help(
