@@ -255,6 +255,11 @@ class RoleCounts:
             why = self._now.why
         return {"counting": alive and not self._closed, "why": self._work.fault or why or None}
 
+    def live(self) -> dict[str, object] | None:
+        """The same for whoever judges the days; None until the worker looked for an older copy of
+        the database, because until then the file may tell of another one."""
+        return None if self._work.first is not None else self.state()
+
     # -- the worker ------------------------------------------------------------------------------
 
     def _open(self) -> sqlite3.Connection:
@@ -512,9 +517,10 @@ class Kept:
     counts: list[sqlite3.Row]
 
 
-def read_counts(path: Path, since: str) -> Kept | None:
+def read_counts(path: Path, since: str, *, sums: bool = False) -> Kept | None:
     """Everything from this day on, from one moment, through a read-only connection; None when the
-    file cannot be read. One stretch before it comes along: the first day joins up with it."""
+    file cannot be read. One stretch before it comes along: the first day joins up with it.
+    `sums`: only what the days are judged by, added up."""
     try:
         if not path.is_file():
             return Kept([], [])
@@ -523,13 +529,20 @@ def read_counts(path: Path, since: str) -> Kept | None:
                 f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=1.0, isolation_level=None
             )
         ) as conn:
-            return read_from(conn, since)
+            return read_from(conn, since, sums=sums)
     except (OSError, sqlite3.Error) as exc:
         log.warning("the counts of the roles cannot be read (%s)", type(exc).__name__)
         return None
 
 
-def read_from(conn: sqlite3.Connection, since: str) -> Kept:
+_ALL = "SELECT * FROM role_counts WHERE day >= ? ORDER BY day, project, action"
+_SUMS = (
+    "SELECT day, kind, answer, why, apart, sum(n) AS n FROM role_counts WHERE day >= ?"
+    " GROUP BY day, kind, answer, why, apart"
+)
+
+
+def read_from(conn: sqlite3.Connection, since: str, *, sums: bool = False) -> Kept:
     cursor = conn.cursor()
     cursor.row_factory = sqlite3.Row
     cursor.execute("BEGIN")
@@ -541,9 +554,7 @@ def read_from(conn: sqlite3.Connection, since: str) -> Kept:
                 " 0) ORDER BY id",
                 (since,),
             ).fetchall(),
-            cursor.execute(
-                "SELECT * FROM role_counts WHERE day >= ? ORDER BY day, project, action", (since,)
-            ).fetchall(),
+            cursor.execute(_SUMS if sums else _ALL, (since,)).fetchall(),
         )
     finally:
         conn.execute("ROLLBACK")

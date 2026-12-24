@@ -197,22 +197,37 @@ def _action(action_id: str) -> str:
         return action_id
 
 
-def shown(
-    reader: Reader, path: Path, today: date, live: dict[str, object] | None
-) -> dict[str, object]:
-    """For the page of an admin."""
+def look(
+    reader: Reader,
+    path: Path,
+    today: date,
+    live: dict[str, object] | None,
+    *,
+    sums: bool = False,
+) -> tuple[role_counts.Kept | None, Judged]:
+    """What the page shows and what the switch asks, both from here: what the file kept (None: it
+    cannot be read) and the judgment. A counter that does not count now breaks today."""
     first = (today - timedelta(days=WITHIN)).isoformat()
-    kept = role_counts.read_counts(path, first)
-    unread = kept is None
-    kept = kept or role_counts.Kept([], [])
-    broken_now = None if live is None else live["why"]
-    found = judge(
-        kept,
+    kept = role_counts.read_counts(path, first, sums=sums)
+    broken_now = "not_running" if live is None else live["why"]
+    if live is not None and not live["counting"]:
+        broken_now = broken_now or "not_running"
+    return kept, judge(
+        kept or role_counts.Kept([], []),
         lambda names: journal_days.why_not(reader, names),
         on_log_since(reader),
         today,
         broken_now=None if broken_now is None else str(broken_now),
     )
+
+
+def shown(
+    reader: Reader, path: Path, today: date, live: dict[str, object] | None
+) -> dict[str, object]:
+    """For the page of an admin."""
+    read, found = look(reader, path, today, live)
+    unread = read is None
+    kept = read or role_counts.Kept([], [])
     projects, people = (
         _named(reader, "projects", "name"),
         _named(reader, "principals", "display_name"),

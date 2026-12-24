@@ -12,11 +12,13 @@ import logging
 import sqlite3
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Literal
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.agents import FREEZE_KEY
+from crewhub_loops.auth.role_counts import RoleCounts
 from crewhub_loops.db.connection import Database
 from crewhub_loops.db.reading import ReadTx
 from crewhub_loops.domain import (
@@ -25,6 +27,7 @@ from crewhub_loops.domain import (
     held_roles,
     journal_days,
     project_access,
+    role_count_days,
     roles_open,
     settings_store,
 )
@@ -47,11 +50,15 @@ class Missing:
     people: bool = False  # only people can say that it is done (`roles_open`)
 
 
-def days_on_log(_: Tx | ReadTx) -> int:
-    """Whole days counted on Log. Nothing keeps these counts yet, so it is none. Whoever fills this
-    in counts from the click that the audit log holds: a value that somebody wrote by hand counts
-    for nothing."""
-    return 0
+def days_on_log(reader: Tx | ReadTx, counts: RoleCounts | None) -> int:
+    """Whole days counted on Log: the number of the page that shows them. They count from the click
+    that the audit log holds, so a value that somebody wrote by hand counts for nothing. Without a
+    counter that counts now there is no day."""
+    if counts is None:
+        return 0
+    today = datetime.now(UTC).date()
+    _, found = role_count_days.look(reader, counts.path, today, counts.live(), sums=True)
+    return found.good
 
 
 def _journal(reader: Tx | ReadTx) -> str | None:
@@ -79,7 +86,7 @@ def _journal(reader: Tx | ReadTx) -> str | None:
     return "The write journal does not watch now, or it met an action that crewhub does not know."
 
 
-def shown(reader: ReadTx) -> dict[str, object]:
+def shown(reader: ReadTx, counts: RoleCounts | None = None) -> dict[str, object]:
     """For the page of On: the revision that its click sends back (None: it cannot be read) and all
     that is missing. The page of Off does not ask this, so Off waits for nothing."""
     try:
@@ -88,7 +95,7 @@ def shown(reader: ReadTx) -> dict[str, object]:
         now = None
     found = [
         {"id": m.id, "sentence": m.sentence, "holds": m.holds, "people": m.people}
-        for m in missing(reader)
+        for m in missing(reader, counts=counts)
     ]
     return {"revision": now, "missing": found}
 
@@ -115,15 +122,18 @@ def _boundary_on(reader: Tx | ReadTx) -> bool:
     return features.get_global_feature(reader, features.AGENT_WRITE_BOUNDARY).value == "on"
 
 
-def _looks(reader: Tx | ReadTx) -> Iterator[tuple[str, To, Callable[[], str | None]]]:
+def _looks(
+    reader: Tx | ReadTx, counts: RoleCounts | None
+) -> Iterator[tuple[str, To, Callable[[], str | None]]]:
     """What the server can see itself, and what it holds back. Each look answers the sentence, or
     None when it is right."""
 
     def unless(good: Callable[[], bool], sentence: str) -> Callable[[], str | None]:
         return lambda: None if good() else sentence
 
-    def days(count: Callable[[Tx | ReadTx], int], sentence: str) -> Callable[[], str | None]:
-        return lambda: None if (n := count(reader)) >= DAYS else sentence.format(n=n, all=DAYS)
+    def log_days() -> str | None:
+        n = days_on_log(reader, counts)
+        return None if n >= DAYS else f"Log has counted {n} of the {DAYS} whole days."
 
     at = project_access.position_or_none(reader)
     yield (
@@ -172,15 +182,19 @@ def _looks(reader: Tx | ReadTx) -> Iterator[tuple[str, To, Callable[[], str | No
             "The agent write boundary is not On. Turn it on first.",
         ),
     )
-    yield "log_days", "on", days(days_on_log, "Log has counted {n} of the {all} whole days.")
+    yield "log_days", "on", log_days
     yield "journal_days", "on", lambda: _journal(reader)
 
 
-def missing(reader: Tx | ReadTx) -> list[Missing]:
-    """Everything that is not right yet; what holds back Log holds back On too. What cannot be
-    looked at is not right either."""
+def missing(
+    reader: Tx | ReadTx, to: To = "on", *, counts: RoleCounts | None = None
+) -> list[Missing]:
+    """Everything that is not right yet; what holds back Log holds back On too, and Log does not
+    ask what holds back On only. What cannot be looked at is not right either."""
     found = []
-    for name, holds, look in _looks(reader):
+    for name, holds, look in _looks(reader, counts):
+        if to == "log" and holds == "on":
+            continue
         try:
             sentence = look()
         except Exception as exc:
@@ -190,7 +204,11 @@ def missing(reader: Tx | ReadTx) -> list[Missing]:
             sentence = "crewhub could not look at everything that this needs."
         if sentence is not None:
             found.append(Missing(name, sentence, holds))
-    return found + [Missing(x.id, x.sentence, x.holds, people=True) for x in roles_open.OPEN]
+    return found + [
+        Missing(x.id, x.sentence, x.holds, people=True)
+        for x in roles_open.OPEN
+        if to == "on" or x.holds == "log"
+    ]
 
 
 def _refusal(to: To, found: list[Missing]) -> ApiError:
@@ -211,9 +229,17 @@ def _refusal(to: To, found: list[Missing]) -> ApiError:
 
 
 def turn(
-    db: Database, bus: Bus | None, to: To, *, expected: int, actor_id: str, owner_user_id: str
+    db: Database,
+    bus: Bus | None,
+    to: To,
+    *,
+    expected: int,
+    actor_id: str,
+    owner_user_id: str,
+    counts: RoleCounts | None = None,
 ) -> int:
-    """To Log or On. `expected` is the revision that the page showed. Returns the new one."""
+    """To Log or On. `expected` is the revision that the page showed. Returns the new one.
+    `counts`: the counter of the days on Log; without it there is no day."""
     key = project_access.ENFORCED_KEY
     with write_tx(db, bus) as tx:
         require_owner(tx, actor_id, owner_user_id)
@@ -223,7 +249,7 @@ def turn(
         before = project_access.position_or_none(tx)
         if before == to:
             return current  # it stands there already: nothing is asked and nothing is written
-        if found := [m for m in missing(tx) if to == "on" or m.holds == "log"]:
+        if found := missing(tx, to, counts=counts):
             raise _refusal(to, found)
         after = settings_store.cas_write(
             tx,

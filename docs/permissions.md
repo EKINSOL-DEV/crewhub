@@ -181,7 +181,7 @@ of its roles, and that the roles can be read. On asks all that, and that the rol
 that the write boundary for agents is on by its own setting, and that seven whole days were counted
 on Log and seven good days of the write journal: in a row, with no uncovered write on them or today, no action
 that crewhub does not know, and a journal that watches now and has watched today without a gap since
-midnight. Nothing keeps the days on Log yet, so they count as none.
+midnight.
 
 What only people can say (something was reviewed, tried or chosen) stands in
 `domain/roles_open.py`, one sentence each. A line that is left refuses On, and some lines refuse Log
