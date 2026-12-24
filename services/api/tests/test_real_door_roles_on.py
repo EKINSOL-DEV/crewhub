@@ -537,7 +537,6 @@ def test_as_it_is_now_neither_log_nor_on_can_be_reached(
     """The list as it stands in the code. Whoever takes a line away does it here too, on purpose."""
     monkeypatch.undo()
     assert {line.id: line.holds for line in roles_open.OPEN} == {
-        "no_member": "log",
         "parts": "log",
         "checks": "log",
         "who_decides": "on",

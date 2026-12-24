@@ -23,12 +23,6 @@ class Line:
 
 
 OPEN: tuple[Line, ...] = (
-    # The owner has answered every part of that question, not only the first.
-    Line(
-        "no_member",
-        "log",
-        "The owner has not chosen yet what agents may do in a project where they are no member.",
-    ),
     # The settings say what the write boundary does while the roles are on, and every sentence that
     # was agreed is in.
     Line("parts", "log", "Not every part of the project roles is in this version yet."),

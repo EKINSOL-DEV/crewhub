@@ -18,11 +18,6 @@ class Line:
 
 
 OPEN: tuple[Line, ...] = (
-    # The answer is built too, and with it nobody loses anything on a fresh copy.
-    Line(
-        "no_member",
-        "The owner has not chosen yet what agents may do in a project where they are no member.",
-    ),
     # Both, on a closed copy of the real database, by whoever runs it.
     Line(
         "tried",
