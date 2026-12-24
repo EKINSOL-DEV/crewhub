@@ -43,9 +43,6 @@ OPEN: tuple[Line, ...] = (
     Line("parts", "log", "Not every part of the project roles is in this version yet."),
     # Every check that was agreed is in, each with its test.
     Line("checks", "log", "The checks that every action asks the roles are not finished yet."),
-    # In place of the ordinary right, never beside it. Before Log: it changes who may move a ticket,
-    # so the days on Log have to count with it.
-    Line("project_rule", "log", "A rule of a project cannot allow a change of status yet."),
     Line(
         "requests",
         "on",
