@@ -60,6 +60,7 @@ class ScheduledTasksResponse(Response):
     settings: ScheduledTasksSettingsOut
     zone: str  # the install's one zone: every time of day is in it
     paused: bool  # the emergency brake is on: nothing runs
+    scheduler_unavailable: bool = False  # its plugin is not there: no new run starts
 
 
 class ScheduledTasksSettingsResponse(Response):

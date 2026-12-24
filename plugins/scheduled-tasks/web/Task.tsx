@@ -1,25 +1,12 @@
 /* /p/:slug/scheduled/:id (CL-497 S6): one scheduled task with what it asks, its counter (runs AND skips) and the history of its runs, newest first: the slot, what became of it, why it was skipped,
    the agent's one line, and links to what the run made. Read by any signed-in person. */
-import { Link, useParams } from "react-router-dom";
-import type { ProjectOut, ScheduledRunOut } from "../api/types";
-import { ProjectTabs } from "../components/board/ProjectHeader";
-import { Crumbs } from "../components/Crumbs";
-import { useProjectPageCrumbs } from "../components/projectCrumbs";
-import { ArchivedBanner, ProjectLookupError, useProjectState } from "../components/board/ArchivedProject";
-import { Button, Card, Chip } from "../components/primitives";
-import { useAgentNames } from "../api/automations";
-import { useScheduledRuns, useScheduledTasks } from "../api/scheduled";
-import { PRODUCE_LABEL, useWhen } from "../components/scheduled/shared";
-import { ProjectNotFound } from "../components/ProjectNotFound";
-import { LoadError } from "../components/LoadError";
-import { useT } from "../i18n";
-import { usePageLayout } from "../mobile/layout";
-import { Notice } from "../components/Notice";
-import ScheduledTaskPhone from "../mobile/pages/ScheduledTask";
-import { useSession } from "../state/session";
-import "../components/board/board.css";
-import "../components/scheduled/scheduled.css";
-import { Time } from "../components/Time";
+import {
+  ArchivedBanner, Button, Card, Chip, Crumbs, Link, LoadError, Notice, ProjectLookupError, ProjectNotFound, type ProjectOut, ProjectTabs, type ScheduledRunOut, Time,
+  useAgentNames, usePageLayout, useParams, useProjectPageCrumbs, useProjectState, useSession, useT,
+} from "@crewhub/plugin-sdk/pages";
+import { useScheduledRuns, useScheduledTasks } from "./api";
+import { PRODUCE_LABEL, scheduledTiming, useWhen } from "./shared";
+import ScheduledTaskPhone from "./TaskPhone";
 
 /* Literal keys (no template), so the i18n key check sees each one. */
 export const RUN_STATE: Record<ScheduledRunOut["state"], string> = {
@@ -106,6 +93,7 @@ function DesktopTask() {
   const nameOf = useAgentNames(isAdmin);
   const task = list.data?.tasks.find((x) => x.id === id);
   const zone = list.data?.zone ?? "UTC";
+  const timing = scheduledTiming(t, list.data);
   const when = useWhen(zone);
   const c = task?.counts;
   const crumbs = useProjectPageCrumbs(slug, { label: t("scheduled.page"), path: `/p/${slug}/scheduled` }, task?.name);
@@ -132,15 +120,16 @@ function DesktopTask() {
               {task ? (
                 <Card as="section" aria-label={task.name}>
                   <Card.Body>
+                    {timing.notice ? <p className="scheduled-notice" role="status" data-testid={timing.noticeId}>{timing.notice}</p> : null}
                     <p className="scheduled-name">{task.name}</p>
                     <p className="scheduled-words">{task.scheduleText}</p>
-                    <p className="scheduled-meta" data-testid="scheduled-zone">{t("scheduled.zone", { zone })}</p>
+                    <p className="scheduled-meta" data-testid="scheduled-zone">{timing.zone}</p>
                     <p className="scheduled-chips">
                       <Chip>{t("scheduled.card.agent", { agent: task.agent === "@lead" ? t("scheduled.form.agent.lead") : task.agent.startsWith("builder:") ? t("scheduled.agent.builder", { lane: task.agent.slice(8) }) : nameOf(task.agent) })}</Chip>
                       <Chip>{t(task.state === "on" ? "scheduled.state.on" : task.state === "off" ? "scheduled.state.off" : "scheduled.state.draft")}</Chip>
                       {task.mayProduce.length === 0 ? <Chip>{t("scheduled.produce.none")}</Chip> : task.mayProduce.map((p) => <Chip key={p}>{t(PRODUCE_LABEL[p])}</Chip>)}
                     </p>
-                    <p className="scheduled-meta">{task.nextRunAt ? t("scheduled.card.next", { when: when(task.nextRunAt) }) : t("scheduled.card.next.none")}</p>
+                    <p className="scheduled-meta">{timing.next(when(task.nextRunAt))}</p>
                     {c ? <p className="scheduled-meta" data-testid="scheduled-counter">{t("scheduled.card.counter", { runs: c.hourRuns, skips: c.hourSkips, dayRuns: c.dayRuns, daySkips: c.daySkips })}</p> : null}
                     <p className="scheduled-group-title">{t("scheduled.task.request")}</p>
                     <p className="scheduled-instruction" data-testid="scheduled-instruction-text">{task.instruction}</p>
@@ -149,7 +138,7 @@ function DesktopTask() {
               ) : null}
               <section className="scheduled-group" aria-label={t("scheduled.runs.title")}>
                 <p className="scheduled-group-title">{t("scheduled.runs.title")}</p>
-                {runs.data && runs.data.runs.length === 0 ? <p className="scheduled-hint">{t("scheduled.runs.empty")}</p> : null}
+                {runs.data && runs.data.runs.length === 0 ? <p className="scheduled-hint">{timing.empty}</p> : null}
                 {runs.data?.runs.map((r) => <RunCard key={r.id} run={r} slug={slug} when={when} zone={zone} />)}
               </section>
             </section>

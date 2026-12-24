@@ -305,11 +305,15 @@ class Found(list[tuple[Path, PluginManifest]]):
     `without_migrations`: the genuine ones whose package brings no migration, the only plugins an
     overlap of table prefixes can spare (`_refuse_overlap`).
 
-    `misfits`: what reading found of a manifest's SDK and hook API (CL-915)."""
+    `misfits`: what reading found of a manifest's SDK and hook API (CL-915).
+
+    `foreign`: folders with a name of `fit.NOT_OURS_IS_LEFT_OUT` that are not the genuine package.
+    They are left out (`leave_out`) and never run."""
 
     genuine: frozenset[str] = frozenset()
     without_migrations: frozenset[str] = frozenset()
     misfits: Mapping[str, fit.Misfit] = MappingProxyType({})
+    foreign: frozenset[str] = frozenset()
 
     def take_out(self, ids: Collection[str]) -> None:
         self[:] = [(f, m) for f, m in self if m.id not in ids]
@@ -350,9 +354,14 @@ def discover_plugins(directory: Path, removed: Collection[str] = ()) -> Found:
         m.id for f, m in found if m.id in found.genuine and not _brings_migrations(f)
     )
     _refuse_overlap([m.id for _, m in found], found.without_migrations)
-    # a changed built-in stops the start here, before anything is served from its folder
+    found.foreign = frozenset(
+        m.id for _, m in found if m.id in fit.NOT_OURS_IS_LEFT_OUT - found.genuine
+    )
+    # any other changed built-in stops the start here, before anything is served from its folder
     fit.refuse_reserved(
-        m.id for _, m in found if m.id in fit.SHIPPED_PLUGINS and m.id not in found.genuine
+        m.id
+        for _, m in found
+        if m.id in fit.SHIPPED_PLUGINS and m.id not in found.genuine | found.foreign
     )
     return found
 
@@ -369,9 +378,40 @@ def leave_out(found: Found, recorded: Collection[str]) -> tuple[fit.LeftOut, ...
         genuine=found.genuine,
         recorded=recorded,
         without_migrations=found.without_migrations,
+        foreign=found.foreign,
     )
     found.take_out({p.id for p in out})
     return out
+
+
+# What does not run when our own package of this name is left out: the setting that lets it decide,
+# the value for that, and the words for the log. With every other value the server does the work.
+_NEEDED_BY = {
+    "automations": ("automations_plugin", "on", "the server does not start"),
+    "scheduled-tasks": ("scheduled_decider", "plugin", "no scheduled task starts a new run"),
+}
+# A server with a plugins folder of its own goes on with its own rules for these (`make_decider`).
+_OPTIONAL_ELSEWHERE = frozenset({"scheduled-tasks"})
+
+
+def _tell_not_ours(found: Found, directory: Path, settings: Settings) -> None:
+    """One line more for a folder in our name that is not our package: which folder, and what does
+    not run now."""
+    elsewhere = not bundled.same_folder(directory, bundled.program_plugins_dir())
+    for plugin_id in sorted(found.foreign):
+        setting, value, stops = _NEEDED_BY[plugin_id]
+        needed = getattr(settings, setting) == value
+        if elsewhere and plugin_id in _OPTIONAL_ELSEWHERE:
+            needed = False
+        log.error(
+            "plugin %s: the folder %s is not crewhub's own, unchanged package of this version, so"
+            " nothing in it runs. %s",
+            plugin_id,
+            directory / plugin_id,
+            f"CHL_{setting.upper()} is {value} and needs it: {stops}"
+            if needed
+            else "crewhub does this work without it, so nothing else stops",
+        )
 
 
 def judge(
@@ -736,6 +776,7 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
         _serve_bundled_from_source(found)  # before any plugin is imported
         for left in registry.left_out:  # one fixed line for each: it is counted
             log.error("plugin %s: left out (%s)", left.id, left.reason)
+        _tell_not_ours(found, directory, state.settings)
         guards: dict[str, params.Depends] = {}  # the loader's own record of each router's guard
         prepared = hook_load.prepare(
             manifests=[m for _, m in found],

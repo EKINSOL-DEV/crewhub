@@ -1,36 +1,22 @@
 /* /p/:slug/scheduled (CL-497 S6): the project's scheduled tasks, its OWN switch (default off), the leads' proposals, the templates and "New task" (a talk with the project's lead). Owners and admins
    switch, edit and delete; members read. A 409 `version_conflict` reloads the list and says so. The times are the SERVER's zone (one per install), said once on the page. */
-import { useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
-import type { ScheduledTaskOut } from "../api/types";
-import { ProjectTabs } from "../components/board/ProjectHeader";
-import { ArchivedBanner, ProjectLookupError, useProjectState } from "../components/board/ArchivedProject";
-import { useProjectsAuthed } from "../components/board/queries";
-import { Button, Card, Chip, Field, Menu } from "../components/primitives";
-import { useAgentNames } from "../api/automations";
-import { DeleteConfirm, ProposalButtons } from "../components/automations/RuleButtons";
-import { useConflictFail, useRuleList } from "../components/automations/useRuleList";
-import { ConflictNotice } from "../components/automations/ConflictNotice";
-import { useAskLead } from "../components/scheduled/askLead";
+import {
+  ArchivedBanner, Button, Card, Chip, ConflictNotice, DeleteConfirm, Field, LoadError, Menu, ProjectLookupError, ProjectNotFound, ProjectTabs, ProposalButtons,
+  type ScheduledTaskOut, useAgentNames, useConflictFail, useNavigate, usePageLayout, useParams, useProjectsAuthed, useProjectState, useRuleList, useSession, useState, useT,
+} from "@crewhub/plugin-sdk/pages";
+import { useAskLead } from "./askLead";
 import {
   bodyOf, useDeclineScheduledProposal, useDeleteScheduledTask, useOpenScheduledProposal, usePutScheduledSettings, usePutScheduledTask, useScheduledTasks,
-} from "../api/scheduled";
-import { PRODUCE_LABEL, useWhen } from "../components/scheduled/shared";
-import { TEMPLATES } from "../components/scheduled/words";
-import { ProjectNotFound } from "../components/ProjectNotFound";
-import { LoadError } from "../components/LoadError";
-import { useT } from "../i18n";
-import { usePageLayout } from "../mobile/layout";
-import ScheduledPhone from "../mobile/pages/Scheduled";
-import { useSession } from "../state/session";
-import "../components/board/board.css";
-import "../components/scheduled/scheduled.css";
+} from "./api";
+import { PRODUCE_LABEL, scheduledTiming, useWhen } from "./shared";
+import { TEMPLATES } from "./words";
+import ScheduledPhone from "./ListPhone";
 
 /* Literal keys (no template), so the i18n key check sees each one. */
 const STATE_LABEL = { draft: "scheduled.state.draft", on: "scheduled.state.on", off: "scheduled.state.off" } as const;
 const TEMPLATE_NAME = { daily: "scheduled.template.daily.name", weekly: "scheduled.template.weekly.name", stalled: "scheduled.template.stalled.name", release: "scheduled.template.release.name" } as const;
 
-function TaskCard({ task, slug, zone, canWrite, agentName, onConflict }: { task: ScheduledTaskOut; slug: string; zone: string; canWrite: boolean; agentName: string; onConflict: () => void }) {
+function TaskCard({ task, slug, zone, timing, canWrite, agentName, onConflict }: { task: ScheduledTaskOut; slug: string; zone: string; timing: ReturnType<typeof scheduledTiming>; canWrite: boolean; agentName: string; onConflict: () => void }) {
   const { t } = useT();
   const put = usePutScheduledTask(slug);
   const del = useDeleteScheduledTask(slug);
@@ -52,7 +38,7 @@ function TaskCard({ task, slug, zone, canWrite, agentName, onConflict }: { task:
               {canWrite ? null : <Chip>{state}</Chip>}
               {task.mayProduce.length === 0 ? <Chip>{t("scheduled.produce.none")}</Chip> : task.mayProduce.map((p) => <Chip key={p}>{t(PRODUCE_LABEL[p])}</Chip>)}
             </p>
-            <p className="scheduled-meta">{task.nextRunAt ? t("scheduled.card.next", { when: when(task.nextRunAt) }) : t("scheduled.card.next.none")}</p>
+            <p className="scheduled-meta">{timing.next(when(task.nextRunAt))}</p>
             <p className="scheduled-meta">{task.lastRunAt ? t("scheduled.card.last", { when: when(task.lastRunAt) }) : t("scheduled.card.last.none")}</p>
             {c ? <p className="scheduled-meta" data-testid="scheduled-counter">{t("scheduled.card.counter", { runs: c.hourRuns, skips: c.hourSkips, dayRuns: c.dayRuns, daySkips: c.daySkips })}</p> : null}
           </div>
@@ -134,6 +120,7 @@ function DesktopScheduled() {
   const settings = list.data?.settings;
   const { conflict, setConflict, setEnabled } = useRuleList({ putSettings, settings });
   const zone = list.data?.zone ?? "UTC";
+  const timing = scheduledTiming(t, list.data);
   const enabled = settings?.enabled === true;
   const agentName = (id: string) => (id === "@lead" ? t("scheduled.form.agent.lead") : id.startsWith("builder:") ? t("scheduled.agent.builder", { lane: id.slice(8) }) : nameOf(id));
 
@@ -170,7 +157,7 @@ function DesktopScheduled() {
               <LoadError query={list} what={t("scheduled.loadError")} />
               {list.isPending ? <p role="status">{t("common.loading")}</p> : null}
               {conflict ? <ConflictNotice testId="scheduled-conflict" onDismiss={() => setConflict(false)} /> : null}
-              {list.data?.paused ? <p className="scheduled-notice" role="status" data-testid="scheduled-paused">{t("scheduled.paused")}</p> : null}
+              {timing.notice ? <p className="scheduled-notice" role="status" data-testid={timing.noticeId}>{timing.notice}</p> : null}
               {settings ? (
                 <div className="scheduled-head">
                   <div className="scheduled-switch">
@@ -181,7 +168,7 @@ function DesktopScheduled() {
                       <p data-testid="scheduled-switch-readonly">{t("scheduled.switch", { state: enabled ? t("scheduled.switch.on") : t("scheduled.switch.off") })}</p>
                     )}
                     <p className="scheduled-hint">{t("scheduled.switch.hint")}</p>
-                    <p className="scheduled-hint" data-testid="scheduled-zone">{t("scheduled.zone", { zone })}</p>
+                    <p className="scheduled-hint" data-testid="scheduled-zone">{timing.zone}</p>
                     {writable || project.archived ? null : <p className="scheduled-hint">{t("scheduled.readOnly")}</p>}
                   </div>
                   {writable ? (
@@ -209,7 +196,7 @@ function DesktopScheduled() {
               ) : null}
               {tasks.length > 0 ? (
                 <div className="scheduled-list" aria-label={t("scheduled.page")}>
-                  {tasks.map((task) => <TaskCard key={task.id} task={task} slug={slug} zone={zone} canWrite={writable} agentName={agentName(task.agent)} onConflict={() => setConflict(true)} />)}
+                  {tasks.map((task) => <TaskCard key={task.id} task={task} slug={slug} zone={zone} timing={timing} canWrite={writable} agentName={agentName(task.agent)} onConflict={() => setConflict(true)} />)}
                 </div>
               ) : null}
               {list.data ? templates : null}

@@ -14,6 +14,7 @@ it("calls the addresses of its list and refuses every other address or method be
   expect(put).toHaveBeenCalledTimes(1);
   for (const path of ["/api/projects/acme/tickets", "/api/projects/acme/automations/au_1", "/api/projects/../automations", "/api/projects/acme/automations/../tickets", "/api/agents"]) await expect(core.get(path)).rejects.toThrow("not on this plugin's road");
   await expect(core.put("/api/projects/acme/automations", {})).rejects.toThrow("not on this plugin's road");
+  await expect(coreRoad("scheduled-tasks").get("/api/projects/acme/automations")).rejects.toThrow("not on this plugin's road");
   expect(get).toHaveBeenCalledTimes(1);
   expect(put).toHaveBeenCalledTimes(1);
 });

@@ -138,6 +138,9 @@ def list_tasks(slug: str, _: UserDep, state: StateDep) -> ScheduledTasksResponse
         settings=_settings(service.settings(state.db, str(project["id"]))),
         zone=str(service.zone()),
         paused=features.scheduled_tasks_paused(state.db),
+        scheduler_unavailable=getattr(
+            state.services.get("scheduled_decider"), "unavailable", False
+        ),
     )
 
 
@@ -154,6 +157,7 @@ async def post_task(
         slug=slug,
         raw=raw,
         skills_dir=skills_dir(),
+        decider=state.services.get("scheduled_decider"),
     )
     return ScheduledTaskResponse(task=_out(row))
 
@@ -199,6 +203,7 @@ async def post_proposal(
         reason=body.get("reason"),
         change_of=body.get("changeOf"),
         skills_dir=skills_dir(),
+        decider=state.services.get("scheduled_decider"),
     )
     return ScheduledTaskResponse(task=_out(row))
 
@@ -261,6 +266,7 @@ async def put_task(
         version=version,
         raw=raw,
         skills_dir=skills_dir(),
+        decider=state.services.get("scheduled_decider"),
     )
     return ScheduledTaskResponse(task=_out(row))
 

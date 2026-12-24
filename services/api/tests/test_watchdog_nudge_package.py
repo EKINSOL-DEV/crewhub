@@ -47,7 +47,8 @@ ROOT = Path(__file__).resolve().parents[3]
 PACKAGE = ROOT / "plugins" / "watchdog-nudge"
 REPORT_PACKAGE = ROOT / "plugins" / "release-report"
 AUTOMATION_PACKAGE = ROOT / "plugins" / "automations"
-SHIPPED = ("automations", "release-report", "watchdog-nudge")
+SCHEDULED_PACKAGE = ROOT / "plugins" / "scheduled-tasks"
+SHIPPED = ("automations", "release-report", "scheduled-tasks", "watchdog-nudge")
 WATCHDOG_HOOKS = frozenset({"on_observation", "on_planned_scan", "delivery_check", "compose_nudge"})
 NOW = datetime(2026, 12, 19, 12, 0, tzinfo=UTC)
 LOGGER = "crewhub_loops.plugins.bundled"
@@ -129,6 +130,12 @@ def test_the_inventory_entries_are_the_hashes_of_the_complete_packages():
             "version": "0.1.0",
             "sdk": 2,
             "package_sha256": bundled.package_sha256(REPORT_PACKAGE),
+        },
+        "scheduled-tasks": {
+            "id": "scheduled-tasks",
+            "version": "0.1.0",
+            "sdk": 2,
+            "package_sha256": bundled.package_sha256(SCHEDULED_PACKAGE),
         },
         "watchdog-nudge": {
             "id": "watchdog-nudge",
@@ -319,11 +326,18 @@ def test_the_shipped_package_is_genuine_loads_says_ok_once_and_registers_nothing
     assert lines == [
         (LOGGER, "INFO", "built-in plugin automations: ok (genuine)"),
         (LOGGER, "INFO", "built-in plugin release-report: ok (genuine)"),
+        (LOGGER, "INFO", "built-in plugin scheduled-tasks: ok (genuine)"),
         (LOGGER, "INFO", "built-in plugin watchdog-nudge: ok (genuine)"),
     ]
     registry = state.services["plugins"]
     assert [(b.id, b.state) for b in registry.builtins] == [(name, "ok") for name in SHIPPED]
     table = state.services[hook_load.HOOKS_SERVICE_KEY].registry.table
+    (scheduled,) = table.impls["plan_scheduled_slot"]
+    assert scheduled.feature_id == "scheduled-tasks" and scheduled.params == {"facts"}
+    assert "scheduled-tasks" not in table.capabilities
+    assert all(item.feature_id != "scheduled-tasks" for item in table.jobs)
+    assert not [r for feature, r in table.routes if feature == "scheduled-tasks"]
+    assert registry.installed["scheduled-tasks"].version_applied == 0
     (automation,) = table.impls["plan_automations"]
     assert automation.feature_id == "automations" and automation.params == {"facts"}
     assert "automations" not in table.capabilities
@@ -416,11 +430,15 @@ def test_absent_report_does_not_change_the_watchdog_start_line(
 ):
     with caplog.at_level(logging.INFO, logger=LOGGER):
         bundled.report_shipped(
-            bundled.program_plugins_dir(), {"automations", "watchdog-nudge"}, removed, ()
+            bundled.program_plugins_dir(),
+            {"automations", "scheduled-tasks", "watchdog-nudge"},
+            removed,
+            (),
         )
     assert [(r.name, r.levelname, r.getMessage()) for r in caplog.records] == [
         (LOGGER, "INFO", "built-in plugin automations: ok (genuine)"),
         (LOGGER, level, f"built-in plugin release-report: {message}"),
+        (LOGGER, "INFO", "built-in plugin scheduled-tasks: ok (genuine)"),
         (LOGGER, "INFO", "built-in plugin watchdog-nudge: ok (genuine)"),
     ]
 
@@ -460,6 +478,7 @@ def _program(tmp_path: Path, layout: str) -> tuple[Path, Path]:
         site = base / "services" / "api" / ".venv" / "lib" / "python3.13" / "site-packages"
     plugins = base / "plugins"
     shutil.copytree(AUTOMATION_PACKAGE, plugins / "automations")
+    shutil.copytree(SCHEDULED_PACKAGE, plugins / "scheduled-tasks")
     shutil.copytree(PACKAGE, plugins / "watchdog-nudge")
     shutil.copytree(REPORT_PACKAGE, plugins / "release-report")
     shutil.copy(ROOT / "plugins" / "bundled.json", plugins / "bundled.json")
@@ -495,6 +514,7 @@ def test_the_start_line_is_said_for_the_same_folder_however_it_is_spelled(
         assert [r.getMessage() for r in caplog.records] == [
             "built-in plugin automations: ok (genuine)",
             "built-in plugin release-report: ok (genuine)",
+            "built-in plugin scheduled-tasks: ok (genuine)",
             "built-in plugin watchdog-nudge: ok (genuine)",
         ], spelled
     caplog.clear()
@@ -1138,6 +1158,8 @@ def test_only_the_shadow_setup_calls_run_targeted():
                 used.append(path.relative_to(src).as_posix())
     assert sorted(used) == [
         "plugins/automation_host.py",
+        "watchdog/scheduled_setup.py",
+        "watchdog/scheduled_setup.py",
         "watchdog/shadow_setup.py",
     ]
 

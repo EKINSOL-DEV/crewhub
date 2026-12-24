@@ -1,0 +1,216 @@
+"""CL-861: the built-in plugin judges the due slots of scheduled tasks. Core keeps the slot, the pauses, the limits and every write."""
+
+import importlib.util
+import itertools
+from datetime import timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from crewhub_loops.api.routers.scheduled_tasks import list_tasks
+from crewhub_loops.auth.deps import Principal
+from crewhub_loops.domain import scheduled_tasks as tasks
+from crewhub_loops.domain.feature_states import FeatureStateStore
+from crewhub_loops.domain.tx import write_tx
+from crewhub_loops.hooks import Dispatcher
+from crewhub_loops.plugins import bundled, hook_load, loader
+from crewhub_loops.settings import Settings
+from crewhub_loops.timeutil import parse_iso, to_iso
+from crewhub_loops.watchdog import scheduled_setup
+from test_hooks_loading import bare
+
+ROOT = Path(__file__).resolve().parents[3]
+PACKAGE = ROOT / "plugins" / "scheduled-tasks"
+ADMIN = Principal(id="ada", kind="user", display_name="Ada", via="session", role="admin")
+RAW = {
+    "name": "Check the queue",
+    "agent": "@lead",
+    "instruction": "Review the queue",
+    "schedule": {"kind": "every_hours", "n": 1},
+    "state": "on",
+    "mayProduce": ["ticket"],
+}
+
+
+def package_module():
+    """As the loader reads it: no `__pycache__` in the package, which would make it another one."""
+    source = loader._SourceOnly("_checked_scheduled", str(PACKAGE / "plugin.py"))
+    entry = importlib.util.module_from_spec(
+        importlib.util.spec_from_loader("_checked_scheduled", source)
+    )
+    source.exec_module(entry)
+    return entry
+
+
+@pytest.fixture(scope="module")
+def dispatcher():
+    """The shipped package, through the real loader's own steps."""
+    found = loader.discover_plugins(PACKAGE.parent)
+    manifest = loader.read_manifest(PACKAGE)
+    entry = package_module()
+    prepared = hook_load.prepare(
+        manifests=[manifest],
+        sdk2=[(PACKAGE, manifest)],
+        make_context=bare,
+        load_module=lambda *_: entry,
+        isolated=found.genuine,
+        decisions_open=True,
+    )
+    made = Dispatcher(prepared.registry)
+    made.enablement_graph = prepared.graph
+    return made
+
+
+@pytest.fixture
+def world(project_db, dispatcher, monkeypatch):
+    """One task every hour in a project whose switch is on, and the server's state around it."""
+    monkeypatch.delenv("CHL_SCHEDULED_TASKS_FORCE_OFF", raising=False)
+    monkeypatch.setattr(tasks, "_tick_no", [0])
+    monkeypatch.setattr(tasks, "_failing", {})
+    tasks.put_settings(project_db, None, principal=ADMIN, slug="alpha", enabled=True, version=0)
+    task = tasks.create_task(
+        project_db, None, principal=ADMIN, slug="alpha", raw=RAW, skills_dir=Path()
+    )
+    state = SimpleNamespace(
+        db=project_db,
+        feature_states=FeatureStateStore(),
+        services={"hooks": dispatcher, "plugins": SimpleNamespace(builtins=[])},
+    )
+    project = tasks.get_project(project_db, "alpha")
+    return SimpleNamespace(
+        db=project_db,
+        state=state,
+        due=parse_iso(task["nextRunAt"]),
+        runs=lambda: tasks.runs_of(project_db, project, task["id"]),
+        next=lambda: tasks.list_tasks(project_db, project)[0]["nextRunAt"],
+    )
+
+
+def decider(world, mode="plugin", **more):
+    return scheduled_setup.make_decider(world.state, Settings(scheduled_decider=mode, **more))
+
+
+def test_the_plugin_gives_core_s_answer_for_every_kind_of_slot(world):
+    judge = decider(world)
+    with write_tx(world.db) as tx:
+        for interval, problem, target, is_open, hour, day in itertools.product(
+            (60, 1799, 1800), (None, "agent_disabled"), ("free", "busy", "not_running"),
+            (False, True), (59, 60), (1999, 2000),
+        ):  # fmt: skip
+            facts = tasks.SlotFacts(interval, problem, target, is_open, hour, day)
+            own = next(iter(tasks.slot_reasons(facts)), None)
+            assert judge.judge(tx, {"project_id": "pr_1"}, facts) == own, facts
+
+
+def test_the_plugin_finds_the_same_rules_broken_in_a_task_and_a_proposal(world):
+    judge = decider(world, "compare")
+    kinds = [
+        tasks.TaskFacts(name, plain, text, text_plain, builder, produce, others, hour, day)
+        for name, plain, text, text_plain, builder, produce, others, hour, day in itertools.product(
+            (0, 60, 61), (True, False), (0, 2000, 2001), (True, False), (True, False), (0, 1),
+            (19, 20), (0, 60, 61), (2000, 2001),
+        )
+    ]  # fmt: skip
+    kinds += [tasks.ProposalFacts(*n) for n in itertools.product((4, 5), (9, 10), (19, 20))]
+    ask = judge._check
+    assert ask(world.db, kinds[0]) == tasks.task_rules(kinds[0])
+    rules = package_module()
+    for facts in kinds:  # the rules themselves: through the dispatcher only once of each kind
+        if isinstance(facts, tasks.TaskFacts):
+            assert tuple(rules.broken_rules(facts)) == tasks.task_rules(facts), facts
+        else:
+            assert tuple(rules.full(facts)) == tasks.proposal_rules(facts), facts
+    assert ask(world.db, tasks.ProposalFacts(5, 0, 20)) == ("open", "project")
+
+
+def test_a_task_can_be_switched_off_while_the_plugin_differs_or_fails(world, caplog):
+    def fails(reader, facts):
+        raise RuntimeError("no answer")
+
+    row = tasks.list_tasks(world.db, tasks.get_project(world.db, "alpha"))[0]
+    for check in (fails, lambda reader, facts: ("name_invalid",)):
+        judge = tasks.Decider(None, decides=True, check=check)
+        row = tasks.update_task(
+            world.db,
+            None,
+            principal=ADMIN,
+            slug="alpha",
+            task_id=row["id"],
+            version=row["version"],
+            raw=RAW | {"state": "off"},
+            skills_dir=Path(),
+            decider=judge,
+        )
+        assert row["state"] == "off" and (judge.asked, judge.differed) == (1, 1)
+    assert "differs from core on the rules" in caplog.text
+
+
+def test_a_due_slot_runs_once_through_the_plugin(world):
+    judge = decider(world)
+    assert tasks.tick(world.db, None, now=world.due, decider=judge) == 1
+    assert tasks.tick(world.db, None, now=world.due, decider=judge) == 0
+    assert [r["state"] for r in world.runs()] == ["pending"]
+    # an hour later the first run is still open: the plugin's reason is the one in the history
+    with world.db.write() as conn:
+        conn.execute("UPDATE scheduled_task_runs SET state = 'running'")
+    later = world.due + timedelta(hours=1)
+    assert tasks.tick(world.db, None, now=later, decider=judge) == 1
+    assert world.runs()[0]["reason"] == "previous_run_open"
+
+
+@pytest.mark.parametrize("answer", [None, "hourly_cap"])
+def test_an_answer_the_facts_do_not_support_starts_and_skips_nothing(world, answer):
+    """ "Run" while a run is open, and a skip for a reason that is not true: the slot stays due."""
+    with world.db.write() as conn:
+        conn.execute(
+            "INSERT INTO scheduled_task_runs (id, task_id, project_id, due_at, state, started_at)"
+            " SELECT 'sr_open', id, project_id, ?, 'running', ? FROM scheduled_tasks",
+            (to_iso(world.due - timedelta(minutes=1)), to_iso(world.due)),
+        )
+    before = world.next()
+    wrong = tasks.Decider(lambda *_: answer, decides=True)
+    assert tasks.tick(world.db, None, now=world.due, decider=wrong) == 0
+    assert [r["id"] for r in world.runs()] == ["sr_open"] and world.next() == before
+
+
+def test_without_the_plugin_nothing_new_starts_and_the_newest_slot_runs_when_it_is_back(world):
+    world.state.services["hooks"] = Dispatcher(hook_load.Registry(hook_load.SPECS))
+    world.state.services["plugins"].builtins = [bundled.BuiltinState("scheduled-tasks", "removed")]
+    gone = decider(world)
+    assert gone.unavailable
+    shown = SimpleNamespace(db=world.db, services={"scheduled_decider": gone})
+    page = list_tasks("alpha", ADMIN, shown)
+    assert page.scheduler_unavailable and len(page.tasks) == 1
+    late, before = world.due + timedelta(hours=4), world.next()
+    assert tasks.tick(world.db, None, now=late, decider=gone) == 0
+    assert world.runs() == [] and world.next() == before
+    assert tasks.tick(world.db, None, now=late) == 1
+    newest, missed = world.runs()
+    assert (newest["dueAt"], newest["state"]) == (to_iso(late), "pending")
+    assert (missed["dueAt"], missed["reason"]) == (to_iso(world.due), "missed")
+
+
+def test_the_brake_is_core_s_and_the_plugin_is_not_asked(world, monkeypatch):
+    monkeypatch.setenv("CHL_SCHEDULED_TASKS_FORCE_OFF", "1")
+    for judge in (tasks.Decider(None, decides=True), tasks.Decider(lambda *_: 1 / 0, decides=True)):
+        assert tasks.tick(world.db, None, now=parse_iso(world.next()), decider=judge) == 1
+        assert world.runs()[0]["reason"] == "paused"
+
+
+def test_who_decides_by_default_in_a_comparison_and_in_a_folder_without_the_package(
+    world, tmp_path
+):
+    assert scheduled_setup.make_decider(world.state, Settings()) is None  # nothing is switched on
+    both = decider(world, "compare")
+    assert tasks.tick(world.db, None, now=world.due, decider=both) == 1
+    assert (both.asked, both.differed) == (1, 0)
+    wrong = tasks.Decider(lambda *_: "daily_cap", decides=False)
+    assert tasks.tick(world.db, None, now=world.due + timedelta(hours=2), decider=wrong) == 1
+    assert (wrong.asked, wrong.differed) == (1, 1)
+    world.state.services["hooks"] = None
+    assert decider(world, plugins_dir=tmp_path) is None  # somebody's own folder: core goes on
+    world.state.services["plugins"].builtins = [
+        bundled.BuiltinState("scheduled-tasks", "unavailable", "register_failed")
+    ]
+    assert decider(world, plugins_dir=tmp_path).unavailable  # it was there and it broke

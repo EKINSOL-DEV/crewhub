@@ -245,6 +245,21 @@ def test_a_plugin_of_ours_that_does_not_fit_stops_the_start(tmp_path: Path, db: 
     assert db.query("SELECT 1 FROM events WHERE type = 'plugin.left_out'") == []
 
 
+@pytest.mark.parametrize("name", ["automations", "scheduled-tasks"])
+def test_a_folder_with_one_of_our_names_that_is_not_ours_is_left_out(
+    tmp_path: Path, db: Database, name: str
+) -> None:
+    """The server starts and runs nothing of it. Our genuine package that does not fit still stops."""
+    add(tmp_path, name)  # its code fails loudly when anything imports it
+    registry = load(tmp_path, db)
+    assert [(p.id, p.reason) for p in registry.left_out] == [(name, "reserved_id")]
+    assert not registry.installed and not registry.builtins
+    assert db.query("SELECT 1 FROM plugin_schema") == []
+    too_new = fit.Misfit("hook_version", PluginError("too new", reason="hook_version", plugin=name))
+    with pytest.raises(PluginError, match="too new"):
+        fit.left_out([manifest_of(name)], {name: too_new}, genuine={name})
+
+
 def test_our_own_plugins_are_the_folders_this_repository_ships() -> None:
     plugins = Path(__file__).resolve().parents[3] / "plugins"
     folders = {
@@ -356,3 +371,33 @@ def test_no_hook_open_to_other_plugins_can_refuse() -> None:
     opened = {s.name: s.kind for s in SPECS if s.name not in DECISION_HOOKS}
     assert opened.pop("on_unload") is Kind.COLLECT  # at shutdown; what it returns is ignored
     assert set(opened.values()) <= {Kind.ISOLATE, Kind.DEFERRED}
+
+
+@pytest.mark.parametrize("name", sorted(fit.NOT_OURS_IS_LEFT_OUT))
+@pytest.mark.parametrize(("needed", "ours"), [(False, True), (True, True), (True, False)])
+def test_a_folder_in_our_name_is_told_with_what_does_not_run(
+    tmp_path: Path,
+    db: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    name: str,
+    needed: bool,
+    ours: bool,
+) -> None:
+    if ours:  # else a server with a plugins folder of its own
+        monkeypatch.setattr(loader.bundled, "program_plugins_dir", lambda: tmp_path)
+    add(tmp_path, name)
+    state = state_for(tmp_path, db)
+    setting, value, stops = loader._NEEDED_BY[name]
+    if needed:
+        setattr(state.settings, setting, value)
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    if stops == "the server does not start" and needed:
+        with pytest.raises(PluginError, match="not in this program"):
+            setup_plugins(app, state)
+    else:
+        setup_plugins(app, state)
+    (said,) = [r.getMessage() for r in caplog.records if str(tmp_path / name) in r.getMessage()]
+    if not ours and name in loader._OPTIONAL_ELSEWHERE:
+        needed = False
+    assert said.endswith(f"needs it: {stops}" if needed else "so nothing else stops")

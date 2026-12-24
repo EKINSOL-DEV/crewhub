@@ -2,6 +2,7 @@
    (left out, missing, broken, removed or switched off). The addresses are core's (`routes.tsx`). The styles of the pages stay here for now. */
 import type { ComponentType } from "react";
 import automations from "@plugins/automations/web/pages";
+import scheduledTasks from "@plugins/scheduled-tasks/web/pages";
 import { BuiltinContext } from "./builtinPage";
 import type { BuiltinId } from "./coreRoads";
 import "../components/board/board.css";
@@ -10,8 +11,10 @@ import "../components/automations/builder/builder.css";
 import "../mobile/phone.css";
 import "../mobile/pages/projectphone.css";
 import "../mobile/pages/automations-phone.css";
+import "../components/scheduled/scheduled.css";
+import "../mobile/pages/scheduled-phone.css";
 
-const PAGES = { automations } satisfies Record<BuiltinId, Record<string, ComponentType>>;
+const PAGES = { automations, "scheduled-tasks": scheduledTasks } satisfies Record<BuiltinId, Record<string, ComponentType>>;
 type Pages = typeof PAGES;
 
 export function BuiltinPage<I extends BuiltinId>({ id, page }: Readonly<{ id: I; page: keyof Pages[I] & string }>) {

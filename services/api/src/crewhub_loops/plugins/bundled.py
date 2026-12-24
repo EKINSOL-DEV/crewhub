@@ -1,6 +1,6 @@
 """CL-859 R1a: the bundled built-ins, and the one exemption the loader makes for them.
 
-Automations, release reports and watchdog nudges already have catalogued built-in
+Automations, release reports, scheduled tasks and watchdog nudges already have catalogued built-in
 features (`domain/feature_inventory.py`), so the loader refuses any plugin carrying one
 (`reserved_id`). The packages shipped under those ids are the ONE exception, and it is a
 closed list, not a pattern:
@@ -42,14 +42,18 @@ from crewhub_loops.plugins.errors import PluginError
 
 log = logging.getLogger(__name__)
 
-BUNDLED_BUILT_INS: frozenset[str] = frozenset({"automations", "release-report", "watchdog-nudge"})
+BUNDLED_BUILT_INS: frozenset[str] = frozenset(
+    {"automations", "release-report", "scheduled-tasks", "watchdog-nudge"}
+)
 # The built-ins whose package the loader REQUIRES (§1.3, L5: absent without a removal record is a
 # broken release and stops the start). No bundled decision is enforced during observation.
 ENFORCED_BUNDLED: frozenset[str] = frozenset()
 # The built-ins this program SHIPS (CL-859 W3d): each one says at every start, in one line, whether
 # it is there and genuine (`report_shipped`). The operator's smoke reads these lines, so their texts
 # are pinned by a test. A closed list: it grows with the package that ships.
-SHIPPED_BUNDLED: frozenset[str] = frozenset({"automations", "release-report", "watchdog-nudge"})
+SHIPPED_BUNDLED: frozenset[str] = frozenset(
+    {"automations", "release-report", "scheduled-tasks", "watchdog-nudge"}
+)
 INVENTORY_FILE = "bundled.json"
 MAX_INVENTORY_BYTES = 64 * 1024
 MAX_PACKAGE_FILES = 200
@@ -379,7 +383,8 @@ def report_shipped(
     `built-in plugin <id>: removed (kind=removed)` when an admin removed it. The id and a fixed kind
     word only, no plugin text. Said only when the plugins folder IS the program's own: a test app or
     an operator's override folder is not the shipped release and stays quiet. (A package that is
-    present but not genuine never gets here: it stopped the start with its own loader line.)"""
+    present but not genuine stopped the start, or was left out with its own loader line: then it is
+    `missing` here.)"""
     if not same_folder(directory, program_plugins_dir()):
         return
     for plugin_id in sorted(SHIPPED_BUNDLED):

@@ -42,6 +42,8 @@ from crewhub_loops.hooks.nudge_views import (
     Eligibility,
     ObservationAnswer,
     ReleaseReportComposition,
+    ScheduledDecision,
+    ScheduledTaskCheck,
 )
 from crewhub_loops.hooks.spec import HookSpec, Kind
 from crewhub_loops.hooks.specs import SPECS
@@ -60,9 +62,13 @@ OWNERS = {
     "compose_nudge": OWNER,
     REPORT_HOOK: REPORT,
     "plan_automations": "automations",
+    "plan_scheduled_slot": "scheduled-tasks",
+    "check_scheduled_task": "scheduled-tasks",
 }
 ANSWERS: dict[str, Callable[[], object]] = {
     "plan_automations": lambda: AutomationDecision(rules=()),
+    "plan_scheduled_slot": lambda: ScheduledDecision(skip=None),
+    "check_scheduled_task": lambda: ScheduledTaskCheck(broken=()),
     "on_observation": lambda: Decline(reason="x"),
     "on_planned_scan": lambda: Eligibility(items=()),
     "delivery_check": lambda: Allow(),
@@ -77,7 +83,7 @@ SCOPE_ARGS = {s.name: s.args for s in SPECS}
 def test_each_decision_has_exactly_one_bundled_owner():
     assert (
         DECISION_OWNERS
-        == {"automations", "watchdog-nudge", "release-report"}
+        == {"automations", "watchdog-nudge", "release-report", "scheduled-tasks"}
         == bundled.BUNDLED_BUILT_INS
     )
     assert DECISION_HOOKS == frozenset(ANSWERS) == frozenset(OWNERS)
@@ -237,7 +243,14 @@ def kwargs_of(hook: str) -> dict[str, Any]:
 def run(session: Any, hook: str, feature: str = OWNER, **more: Any) -> Targeted:
     project = (
         {"project_id": "p1"}
-        if hook in ("on_observation", "delivery_check", REPORT_HOOK, "plan_automations")
+        if hook
+        in (
+            "on_observation",
+            "delivery_check",
+            REPORT_HOOK,
+            "plan_automations",
+            "plan_scheduled_slot",
+        )
         else {}
     )
     return session.run_targeted(hook, feature, **{**project, **more, **kwargs_of(hook)})

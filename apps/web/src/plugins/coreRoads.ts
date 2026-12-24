@@ -7,6 +7,7 @@ type Method = "GET" | "POST" | "PUT" | "DELETE";
 type Road = readonly (readonly [Method, string])[];
 
 const AUTOMATIONS = "/api/projects/:slug/automations";
+const SCHEDULED = "/api/projects/:slug/scheduled-tasks";
 
 export const CORE_ROADS = {
   automations: [
@@ -26,6 +27,16 @@ export const CORE_ROADS = {
     ["POST", `${AUTOMATIONS}/proposals/:id/decline`],
     ["GET", `${AUTOMATIONS}/recovery`],
     ["POST", `${AUTOMATIONS}/recovery/:sequence/dismiss`],
+  ],
+  "scheduled-tasks": [
+    ["GET", SCHEDULED],
+    ["POST", SCHEDULED],
+    ["PUT", `${SCHEDULED}/:id`],
+    ["DELETE", `${SCHEDULED}/:id`],
+    ["GET", `${SCHEDULED}/:id/runs`],
+    ["POST", `${SCHEDULED}/proposals/:id/open`],
+    ["POST", `${SCHEDULED}/proposals/:id/decline`],
+    ["PUT", `${SCHEDULED}-settings`],
   ],
 } as const satisfies Record<string, Road>;
 

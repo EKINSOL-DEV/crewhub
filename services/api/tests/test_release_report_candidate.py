@@ -200,7 +200,7 @@ def test_a_removed_report_is_not_read_and_a_missing_package_does_not_enforce(
 
     monkeypatch.setattr(loader, "_read_checked", guarded)
     found = loader.discover_plugins(PACKAGE.parent, {FEATURE})
-    assert found.genuine == {"automations", "watchdog-nudge"}
+    assert found.genuine == {"automations", "scheduled-tasks", "watchdog-nudge"}
     assert FEATURE not in {m.id for _, m in found}
     bundled.require_present(found.genuine, ())
     removed = bundled.Removal(FEATURE, "admin", STAMP, "removed", 1)
@@ -208,6 +208,7 @@ def test_a_removed_report_is_not_read_and_a_missing_package_does_not_enforce(
     assert [(b.id, b.state) for b in states] == [
         ("automations", "ok"),
         (FEATURE, "removed"),
+        ("scheduled-tasks", "ok"),
         ("watchdog-nudge", "ok"),
     ]
 

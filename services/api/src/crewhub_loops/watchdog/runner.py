@@ -41,13 +41,19 @@ log = logging.getLogger(__name__)
 
 class Watchdog:
     def __init__(
-        self, db: Database, bus: Bus, settings: Settings, shadow: Shadow | None = None
+        self,
+        db: Database,
+        bus: Bus,
+        settings: Settings,
+        shadow: Shadow | None = None,
+        decider: scheduled_tasks.Decider | None = None,
     ) -> None:
         self._db = db
         self._shadow = (
             shadow  # CL-859 W3e-2: None (the default and the switch off) = nothing is collected
         )
         self._bus = bus
+        self._decider = decider  # CL-861: None = core judges the scheduled tasks alone
         self.cfg = domain.WatchdogConfig.from_settings(settings)
         self._settings = settings  # the owner id is read per call, never copied (CL-327)
         self.started_at: datetime = utcnow()
@@ -155,7 +161,7 @@ class Watchdog:
         the question whether the fast loop is needed (it is woken, never polled), and hourly the
         prune of old runs. A failure here never fails the tick."""
         try:
-            scheduled_tasks.tick(self._db, self._bus, now=moment)
+            scheduled_tasks.tick(self._db, self._bus, now=moment, decider=self._decider)
             if scheduled_tasks.fast_needed(self._db):
                 scheduled_tasks.FAST_WANTED.set()
             now = time.monotonic()
@@ -180,7 +186,7 @@ class Watchdog:
                 if not scheduled_tasks.fast_needed(self._db):
                     continue
                 scheduled_tasks.FAST_WANTED.set()
-                scheduled_tasks.tick(self._db, self._bus, now=utcnow())
+                scheduled_tasks.tick(self._db, self._bus, now=utcnow(), decider=self._decider)
             except sqlite3.ProgrammingError:
                 self._stop.set()
                 break

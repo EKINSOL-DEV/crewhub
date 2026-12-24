@@ -1,0 +1,47 @@
+import { expect, test } from "vitest";
+import { translate, type Vars } from "../../i18n";
+import { scheduledTiming } from "@plugins/scheduled-tasks/web/shared";
+
+const t = (key: string, vars?: Vars) => translate("en", `plugin.scheduled-tasks.${key}`, vars);
+const zone = "Europe/Brussels";
+const slot = "Tue 22 Dec, 09:00";
+
+test("the saved slot is not a promised launch when the scheduler fails", () => {
+  const view = scheduledTiming(t, { zone, schedulerUnavailable: true, paused: false });
+  expect(view.notice).toContain("No new runs");
+  expect(view.notice).toContain("latest due time");
+  expect(view.notice).toContain("history");
+  expect(view.zone).toContain(zone);
+  expect(view.zone).not.toContain("two minutes");
+  expect(view.next(slot)).toContain(slot);
+  expect(view.next(slot)).not.toContain("Next run");
+  expect(view.next("")).toContain("none");
+  expect(view.proposal("Studio")).toContain("Studio");
+  expect(view.proposal("Studio")).not.toContain("from the next slot");
+  expect(view.empty).not.toContain("when its time comes");
+});
+
+test("the emergency brake explains skipped runs without offering catch-up", () => {
+  const brake = scheduledTiming(t, { zone, schedulerUnavailable: false, paused: true });
+  const both = scheduledTiming(t, { zone, schedulerUnavailable: true, paused: true });
+  expect(brake.notice).toContain("Skipped runs");
+  expect(both.notice).toContain("unavailable");
+  for (const view of [brake, both]) {
+    expect(view.notice).toContain("emergency brake");
+    expect(view.notice).not.toContain("latest due time");
+    expect(view.zone).not.toContain("two minutes");
+    expect(view.next(slot)).not.toContain("Next run");
+  }
+});
+
+test("a refreshed healthy scheduler restores the normal timing and preserves off tasks", () => {
+  const pending = scheduledTiming(t, undefined);
+  expect(pending.notice).toBeNull();
+  expect(pending.zone).not.toContain("two minutes");
+  const live = scheduledTiming(t, { zone, schedulerUnavailable: false, paused: false });
+  expect(live.notice).toBeNull();
+  expect(live.zone).toContain("two minutes");
+  expect(live.next(slot)).toContain("Next run");
+  expect(live.next("")).toContain("none");
+  expect(live.proposal("Studio")).toContain("from the next slot");
+});

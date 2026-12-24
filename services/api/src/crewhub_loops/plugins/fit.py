@@ -5,8 +5,8 @@ is left out, and the server starts, for four reasons only: its id is one the ser
 uses itself, its table prefix overlaps tables kept here, its hook API range excludes this server, or
 its SDK is not one this server speaks. A plugin that needs a left-out plugin is left out with it,
 with the chain in the reason. Everything else stops the start as before: a plugin this program ships
-(`SHIPPED_PLUGINS`) that does not fit, a changed built-in, an invalid `plugin.json`, two installed
-plugins that overlap, a failing import, `register` or migration.
+(`SHIPPED_PLUGINS`) that does not fit, a changed built-in outside `NOT_OURS_IS_LEFT_OUT`, an invalid
+`plugin.json`, two installed plugins that overlap, a failing import, `register` or migration.
 
 Decided before any plugin migrates or is imported: a left-out plugin runs no code and no migration,
 and has no route, timer or hook. Its tables, secrets and project switches stay as they are. Pure:
@@ -21,10 +21,18 @@ from crewhub_loops.plugins import migrations
 from crewhub_loops.plugins.errors import PluginError
 
 # The plugins this program ships (the folders of `plugins/`; a test holds the two equal). One of
-# these that does not fit is our own mistake, so it stops the start. Decided by the id alone: a
-# folder with one of these names counts as ours, whoever wrote it, which only makes it stop.
+# these that does not fit is our own mistake, so it stops the start. Decided by the id alone, with
+# one exception: `NOT_OURS_IS_LEFT_OUT`.
 SHIPPED_PLUGINS = frozenset(
-    {"automations", "bitbucket", "git", "hello", "release-report", "watchdog-nudge"}
+    {
+        "automations",
+        "bitbucket",
+        "git",
+        "hello",
+        "release-report",
+        "scheduled-tasks",
+        "watchdog-nudge",
+    }
 )
 
 ISSUES = "https://github.com/EKINSOL-DEV/crewhub/issues"
@@ -66,6 +74,11 @@ class LeftOut:
     reason: LeftOutReason
     message: str
     chain: tuple[str, ...] = ()
+
+
+# A folder with one of these names that is not our genuine package (`plugins/bundled.py`) is left
+# out and the server starts, in any plugins folder. Our genuine package that does not fit stops it.
+NOT_OURS_IS_LEFT_OUT = frozenset({"automations", "scheduled-tasks"})
 
 
 def refuse_reserved(ids: Iterable[str]) -> None:
@@ -121,11 +134,12 @@ def left_out(
     genuine: Collection[str] = (),
     recorded: Collection[str] = (),
     without_migrations: Collection[str] = (),
+    foreign: Collection[str] = (),
 ) -> tuple[LeftOut, ...]:
     """The plugins to leave out, in ID order; a `PluginError` when one of OURS does not fit.
     `misfits`: what reading the manifests found (the hook API and SDK versions); `genuine`: the
     bundled built-ins the start approved (their id is the feature's); `recorded`: the ids with a
-    `plugin_schema` row."""
+    `plugin_schema` row; `foreign`: those of `NOT_OURS_IS_LEFT_OUT` that are not genuine."""
     names: dict[str, Misfit] = {}
     for m in manifests:
         try:
@@ -137,7 +151,7 @@ def left_out(
             names[m.id] = Misfit("reserved_id" if reserved else "prefix_overlap", exc)
     found = {**misfits, **names}  # a name to change is said first: no newer version solves that
     for plugin_id in sorted(found):
-        if plugin_id in SHIPPED_PLUGINS:
+        if plugin_id in SHIPPED_PLUGINS and plugin_id not in foreign:
             raise found[plugin_id].error
     out = {
         m.id: LeftOut(m.id, m.title, m.version, found[m.id].reason, str(found[m.id].error))

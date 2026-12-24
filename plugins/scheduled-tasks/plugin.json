@@ -1,0 +1,9 @@
+{
+  "id": "scheduled-tasks",
+  "version": "0.1.0",
+  "title": "Scheduled tasks",
+  "sdk": 2,
+  "requires": {"hooks": ">=2.9.0 <3.0.0"},
+  "commands": [],
+  "contributes": {}
+}

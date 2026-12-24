@@ -1,23 +1,11 @@
 /* One scheduled task on a phone (CL-497 S7): what it asks, its counter (runs AND skips) and the history of its runs as rows, newest first. Read by any signed-in person. The app bar is the project's. */
-import { Link, useParams } from "react-router-dom";
-import type { ScheduledRunOut } from "../../api/types";
-import { LoadError } from "../../components/LoadError";
-import { ArchivedBanner, ProjectLookupError, useProjectState } from "../../components/board/ArchivedProject";
-import { Chip } from "../../components/primitives";
-import { useAgentNames } from "../../api/automations";
-import { useScheduledRuns, useScheduledTasks } from "../../api/scheduled";
-import { PRODUCE_LABEL, useWhen } from "../../components/scheduled/shared";
-import { REASON, RUN_STATE } from "../../pages/ScheduledTask";
-import { useT } from "../../i18n";
-import { useSession } from "../../state/session";
-import { Notice, Unless } from "../../components/Notice";
-import { useProjectBar } from "../projectBar";
-import "../phone.css";
-import "../../components/board/board.css";
-import "../../components/scheduled/scheduled.css";
-import "./projectphone.css";
-import "./scheduled-phone.css";
-import { NO_ACTION } from "../appbar";
+import {
+  ArchivedBanner, Chip, Link, LoadError, NO_ACTION, Notice, ProjectLookupError, type ScheduledRunOut, Unless, useAgentNames, useParams, useProjectBar, useProjectState,
+  useSession, useT,
+} from "@crewhub/plugin-sdk/pages";
+import { useScheduledRuns, useScheduledTasks } from "./api";
+import { PRODUCE_LABEL, scheduledTiming, useWhen } from "./shared";
+import { REASON, RUN_STATE } from "./Task";
 
 /* CL-610.10: the list is loaded and this task is not in it. Then the page is the notice alone, without the Runs head and "No run yet". */
 function isGone(loaded: unknown, task: unknown): boolean {
@@ -55,6 +43,7 @@ export default function ScheduledTaskPhone() {
   const nameOf = useAgentNames(isAdmin);
   const task = list.data?.tasks.find((x) => x.id === id);
   const zone = list.data?.zone ?? "UTC";
+  const timing = scheduledTiming(t, list.data);
   const when = useWhen(zone);
   const c = task?.counts;
   const gone = isGone(list.data, task);
@@ -70,14 +59,16 @@ export default function ScheduledTaskPhone() {
         <Unless when={!gone}><Notice title={t("scheduled.gone.title")} text={t("scheduled.form.gone")} way={{ label: t("scheduled.gone.back"), to: `/p/${slug}/scheduled` }} testId="scheduled-gone" /></Unless>
         {task ? (
           <div className="phone-block">
+            {timing.notice ? <p className="scheduled-notice" role="status" data-testid={timing.noticeId}>{timing.notice}</p> : null}
             <p className="scheduled-name">{task.name}</p>
             <p>{task.scheduleText}</p>
-            <p className="scheduled-meta" data-testid="scheduled-zone">{t("scheduled.zone", { zone })}</p>
+            <p className="scheduled-meta" data-testid="scheduled-zone">{timing.zone}</p>
             <p className="scheduled-chips">
               <Chip>{t("scheduled.card.agent", { agent: task.agent === "@lead" ? t("scheduled.form.agent.lead") : task.agent.startsWith("builder:") ? t("scheduled.agent.builder", { lane: task.agent.slice(8) }) : nameOf(task.agent) })}</Chip>
               <Chip>{t(task.state === "on" ? "scheduled.state.on" : task.state === "off" ? "scheduled.state.off" : "scheduled.state.draft")}</Chip>
               {task.mayProduce.length === 0 ? <Chip>{t("scheduled.produce.none")}</Chip> : task.mayProduce.map((p) => <Chip key={p}>{t(PRODUCE_LABEL[p])}</Chip>)}
             </p>
+            <p className="scheduled-meta">{timing.next(when(task.nextRunAt))}</p>
             {c ? <p className="scheduled-meta" data-testid="scheduled-counter">{t("scheduled.card.counter", { runs: c.hourRuns, skips: c.hourSkips, dayRuns: c.dayRuns, daySkips: c.daySkips })}</p> : null}
             <p className="scheduled-group-title">{t("scheduled.task.request")}</p>
             <p className="scheduled-instruction" data-testid="scheduled-instruction-text">{task.instruction}</p>
@@ -85,7 +76,7 @@ export default function ScheduledTaskPhone() {
         ) : null}
         <Unless when={gone}>
         <div className="phone-group-head"><h2>{t("scheduled.runs.title")}</h2></div>
-        {runs.data && runs.data.runs.length === 0 ? <p className="phone-hint">{t("scheduled.runs.empty")}</p> : null}
+        {runs.data && runs.data.runs.length === 0 ? <p className="phone-hint">{timing.empty}</p> : null}
         {runs.data && runs.data.runs.length > 0 ? <ul className="phone-list" aria-label={t("scheduled.runs.title")}>{runs.data.runs.map((r) => <RunRow key={r.id} run={r} slug={slug} when={when} />)}</ul> : null}
         </Unless>
       </div>

@@ -1,32 +1,15 @@
 /* A project's Scheduled tab on a phone (CL-497 S7, the pattern of CL-474 slice 9c): the project's own switch on top, the leads' proposals and the tasks as the kit's rows (name, the schedule and the next run) with
    the on/off switch on the right and a more button that opens the row's actions in a sheet (Run history, Edit, Delete and its question), the templates as rows, and a + in the app bar for a new task. The same
    hooks, permissions and 409 handling as the desktop page (owners and admins switch, edit and delete; members read). */
-import { useCallback, useMemo } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
-import type { ScheduledTaskOut } from "../../api/types";
-import { LoadError } from "../../components/LoadError";
-import { ArchivedBanner, ProjectLookupError, useProjectState } from "../../components/board/ArchivedProject";
-import { useProjectsAuthed } from "../../components/board/queries";
-import { Icon } from "../../components/Icon";
-import { ProjectNotFound } from "../../components/ProjectNotFound";
-import { Button, Chip, Field } from "../../components/primitives";
-import { useAgentNames } from "../../api/automations";
-import { useConflictFail, useRuleList } from "../../components/automations/useRuleList";
-import { ConflictNotice } from "../../components/automations/ConflictNotice";
-import { useAskLead } from "../../components/scheduled/askLead";
-import { bodyOf, useDeclineScheduledProposal, useDeleteScheduledTask, useOpenScheduledProposal, usePutScheduledSettings, usePutScheduledTask, useScheduledTasks } from "../../api/scheduled";
-import { TEMPLATES } from "../../components/scheduled/words";
-import { useWhen } from "../../components/scheduled/shared";
-import { useT } from "../../i18n";
-import { useSession } from "../../state/session";
-import { ProposalSheet, RowSheet, useRowSheets } from "../RowSheets";
-import { useProjectBar } from "../projectBar";
-import "../phone.css";
-import "../../components/board/board.css";
-import "../../components/scheduled/scheduled.css";
-import "./projectphone.css";
-import "./scheduled-phone.css";
-import { NO_ACTION } from "../appbar";
+import {
+  ArchivedBanner, Button, Chip, ConflictNotice, Field, Icon, Link, LoadError, NO_ACTION, ProjectLookupError, ProjectNotFound, ProposalSheet, RowSheet,
+  type ScheduledTaskOut, useAgentNames, useCallback, useConflictFail, useMemo, useNavigate, useParams, useProjectBar, useProjectsAuthed, useProjectState, useRowSheets,
+  useRuleList, useSession, useT,
+} from "@crewhub/plugin-sdk/pages";
+import { useAskLead } from "./askLead";
+import { bodyOf, useDeclineScheduledProposal, useDeleteScheduledTask, useOpenScheduledProposal, usePutScheduledSettings, usePutScheduledTask, useScheduledTasks } from "./api";
+import { TEMPLATES } from "./words";
+import { scheduledTiming, useWhen } from "./shared";
 
 const STATE_LABEL = { draft: "scheduled.state.draft", on: "scheduled.state.on", off: "scheduled.state.off" } as const;
 const TEMPLATE_NAME = { daily: "scheduled.template.daily.name", weekly: "scheduled.template.weekly.name", stalled: "scheduled.template.stalled.name", release: "scheduled.template.release.name" } as const;
@@ -76,6 +59,7 @@ export default function ScheduledPhone() {
   const proposals = useMemo(() => list.data?.proposals ?? [], [list.data]);
   const settings = list.data?.settings;
   const zone = list.data?.zone ?? "UTC";
+  const timing = scheduledTiming(t, list.data);
   const when = useWhen(zone);
   const enabled = settings?.enabled === true;
   const { conflict, setConflict, fail, setEnabled } = useRuleList({ putSettings, settings });
@@ -95,7 +79,7 @@ export default function ScheduledPhone() {
   if (project.state === "error") return <main data-testid="page-scheduled"><ProjectLookupError onRetry={project.retry} /></main>;
   if (missing) return <main data-testid="page-scheduled"><ProjectNotFound text={t("scheduled.notFound")} /></main>;
   closeStale(!!list.data);
-  const metaOf = (x: ScheduledTaskOut) => [x.scheduleText, x.nextRunAt ? t("scheduled.card.next", { when: when(x.nextRunAt) }) : ""].filter(Boolean).join(" · ");
+  const metaOf = (x: ScheduledTaskOut) => [x.scheduleText, x.nextRunAt ? timing.next(when(x.nextRunAt)) : ""].filter(Boolean).join(" · ");
   return (
     <main data-testid="page-scheduled">
       <div className="phone-page phone-project phone-scheduled" aria-label={t("scheduled.page")}>
@@ -103,7 +87,7 @@ export default function ScheduledPhone() {
         <LoadError query={list} what={t("scheduled.loadError")} />
         {list.isPending ? <p className="phone-empty" role="status">{t("common.loading")}</p> : null}
         {conflict ? <ConflictNotice testId="scheduled-conflict" onDismiss={() => setConflict(false)} /> : null}
-        {list.data?.paused ? <p className="scheduled-notice" role="status" data-testid="scheduled-paused">{t("scheduled.paused")}</p> : null}
+        {timing.notice ? <p className="scheduled-notice" role="status" data-testid={timing.noticeId}>{timing.notice}</p> : null}
         {settings ? (
           <div className="phone-switch">
             {writable ? (
@@ -112,7 +96,7 @@ export default function ScheduledPhone() {
               <p data-testid="scheduled-switch-readonly">{t("scheduled.switch", { state: enabled ? t("scheduled.switch.on") : t("scheduled.switch.off") })}</p>
             )}
             <p>{t("scheduled.switch.hint")}</p>
-            <p data-testid="scheduled-zone">{t("scheduled.zone", { zone })}</p>
+            <p data-testid="scheduled-zone">{timing.zone}</p>
             {writable || project.archived ? null : <p>{t("scheduled.readOnly")}</p>}
           </div>
         ) : null}

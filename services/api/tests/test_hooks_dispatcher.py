@@ -668,6 +668,7 @@ SHADOW_SETUP = "services/api/src/crewhub_loops/watchdog/shadow_setup.py"
 BUNDLED_BUILT_IN_FILES = {
     "plugins/automations/plugin.py",
     "plugins/release-report/plugin.py",
+    "plugins/scheduled-tasks/plugin.py",
     "plugins/watchdog-nudge/plugin.py",
     "plugins/watchdog-nudge/decide.py",
 }
@@ -834,11 +835,15 @@ def test_only_the_plugin_loaders_helpers_import_the_hooks_package() -> None:
         SHADOW_SETUP,
         projector,
         f"{SERVER_PLUGINS}/automation_host.py",
+        "services/api/src/crewhub_loops/watchdog/scheduled_setup.py",
     }
     # `hook_load.py` is imported by `loader.py` alone
     assert helper_importers == {f"{SERVER_PLUGINS}/loader.py"}
     # the dispatcher sits in `state.services`: only the helpers name the key, by any object
-    assert keyed <= LOADER_HELPERS | {SHADOW_SETUP}
+    assert keyed <= LOADER_HELPERS | {
+        SHADOW_SETUP,
+        "services/api/src/crewhub_loops/watchdog/scheduled_setup.py",
+    }
     # and nothing in the three files opens a session or calls a hook: no request path dispatches
     for file in ("hook_load.py", "contributions.py", "loader.py"):
         assert _dispatches((SRC / "plugins" / file).read_bytes()) == [], file

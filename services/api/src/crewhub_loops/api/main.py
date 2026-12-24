@@ -79,6 +79,7 @@ from crewhub_loops.shutdown import LAST_WRITE_S, ShutdownClock, run_daemon
 from crewhub_loops.uploads import install_upload_gate
 from crewhub_loops.uploads import setup as setup_uploads
 from crewhub_loops.watchdog import Watchdog
+from crewhub_loops.watchdog.scheduled_setup import make_decider
 from crewhub_loops.watchdog.shadow_setup import end_shadow, make_shadow
 
 logger = logging.getLogger(__name__)
@@ -378,7 +379,10 @@ def create_app(
         uploads = setup_uploads(state)  # directory, janitor; the decode worker starts on demand
         shadow = make_shadow(state, settings)  # CL-859 W3e-2: None while the switch is off
         state.services["watchdog_shadow"] = shadow
-        watchdog = Watchdog(state.db, state.bus, settings, shadow)  # the stall watchdog (CL-27)
+        decider = make_decider(state, settings)  # CL-861: None while core judges alone
+        state.services["scheduled_decider"] = decider
+        # the stall watchdog (CL-27)
+        watchdog = Watchdog(state.db, state.bus, settings, shadow, decider)
         state.services["watchdog"] = watchdog
         watchdog.start()
         # CL-315: the would-refuse record's own worker and file, owned by the lifespan

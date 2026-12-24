@@ -120,9 +120,10 @@ def test_only_the_reviewed_builtin_receives_conditions_and_indices(monkeypatch, 
         "from crewhub_loops.hooks.nudge_views import AutomationAction, AutomationDecision, AutomationFacts, AutomationRule",
     }
     monkeypatch.setattr(bundled, "program_plugins_dir", lambda: PACKAGE.parent / "other")
-    with pytest.raises(PluginError) as refused:
-        loader.discover_plugins(PACKAGE.parent)
-    assert (refused.value.reason, refused.value.plugin) == ("reserved_id", FEATURE)
+    found = loader.discover_plugins(PACKAGE.parent, {"release-report", "watchdog-nudge"})
+    left = loader.leave_out(found, ())  # not our own folder, so not the genuine package
+    assert (FEATURE, "reserved_id") in [(p.id, p.reason) for p in left]
+    assert FEATURE not in {m.id for _, m in found}
 
     def verify(facts):
         assert not any(
@@ -414,9 +415,8 @@ def test_changed_package_fails_before_decisions(monkeypatch):
         return read(path) + (b" " if path == PACKAGE / "plugin.py" else b"")
 
     monkeypatch.setattr(Path, "read_bytes", changed)
-    with pytest.raises(PluginError) as first:
-        loader.discover_plugins(PACKAGE.parent)
-    assert (first.value.reason, first.value.plugin) == ("reserved_id", FEATURE)
+    found = loader.discover_plugins(PACKAGE.parent)
+    assert [(p.id, p.reason) for p in loader.leave_out(found, ())] == [(FEATURE, "reserved_id")]
     with pytest.raises(PluginError) as late:
         loader._load_module(manifest, PACKAGE)
     assert (late.value.reason, late.value.plugin) == ("bundled_changed", FEATURE)

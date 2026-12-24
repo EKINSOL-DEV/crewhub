@@ -1,5 +1,5 @@
 /* Small helpers of the Scheduled tab (CL-497 S6): the quarter-hour times of the form, the next run in words, the templates. No state, no fetch. */
-import type { ScheduleSpec, ScheduledProduce } from "../../api/types";
+import { type ScheduledProduce, type ScheduleSpec } from "@crewhub/plugin-sdk/pages";
 
 export const TIMES: string[] = Array.from({ length: 96 }, (_, i) => `${String(Math.floor(i / 4)).padStart(2, "0")}:${String((i % 4) * 15).padStart(2, "0")}`);
 export const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;

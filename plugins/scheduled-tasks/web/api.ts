@@ -1,27 +1,28 @@
 /* The scheduled-tasks router's api module (the project's Scheduled tab, CL-497 S6): its paths, its keys and what its writes refresh. Keys: ["scheduled", slug] (the list with its settings, proposals, zone and brake: one request) and
    ["scheduled", slug, "runs", id]. Read: any signed-in person. Write: owner and admins (the server enforces it). Every write sends the version that was read; a 409
    `version_conflict` reloads the list. */
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, retryOnce } from "./client";
-import { featureStateKeys, scheduledKeys } from "./keys";
-import { useAuthed } from "./session";
-import type { AutomationSettings, ScheduledRunsResponse, ScheduledTaskBody, ScheduledTaskOut, ScheduledTaskResponse, ScheduledTasksResponse } from "./types";
+import {
+  type AutomationSettings, featureStateKeys, retryOnce, scheduledKeys, type ScheduledRunsResponse, type ScheduledTaskBody, type ScheduledTaskOut,
+  type ScheduledTaskResponse, type ScheduledTasksResponse, useAuthed, useCore, useMutation, useQuery, useQueryClient,
+} from "@crewhub/plugin-sdk/pages";
 
 const enc = encodeURIComponent;
 
 export function useScheduledTasks(slug: string) {
+  const core = useCore();
   return useQuery({
     queryKey: scheduledKeys.project(slug),
-    queryFn: () => api.get<ScheduledTasksResponse>(`/api/projects/${enc(slug)}/scheduled-tasks`),
+    queryFn: () => core.get<ScheduledTasksResponse>(`/api/projects/${enc(slug)}/scheduled-tasks`),
     enabled: useAuthed() && slug !== "",
     retry: retryOnce,
   });
 }
 
 export function useScheduledRuns(slug: string, id: string) {
+  const core = useCore();
   return useQuery({
     queryKey: scheduledKeys.runs(slug, id),
-    queryFn: () => api.get<ScheduledRunsResponse>(`/api/projects/${enc(slug)}/scheduled-tasks/${enc(id)}/runs`),
+    queryFn: () => core.get<ScheduledRunsResponse>(`/api/projects/${enc(slug)}/scheduled-tasks/${enc(id)}/runs`),
     enabled: useAuthed() && slug !== "" && id !== "",
     retry: retryOnce,
     refetchInterval: 30_000,
@@ -45,44 +46,49 @@ function useReloadWithFeatureStates(slug: string) {
 
 /** The project's own On/Off switch for scheduled tasks (compare-and-swap on the settings version; 0 = no row yet). */
 export function usePutScheduledSettings(slug: string) {
+  const core = useCore();
   const reload = useReloadWithFeatureStates(slug);
   return useMutation({
-    mutationFn: (body: { enabled: boolean; version: number }) => api.put<{ settings: AutomationSettings }>(`/api/projects/${enc(slug)}/scheduled-tasks-settings`, body),
+    mutationFn: (body: { enabled: boolean; version: number }) => core.put<{ settings: AutomationSettings }>(`/api/projects/${enc(slug)}/scheduled-tasks-settings`, body),
     onSettled: reload,
   });
 }
 
 export function useCreateScheduledTask(slug: string) {
+  const core = useCore();
   const reload = useReload(slug);
   return useMutation({
-    mutationFn: (body: ScheduledTaskBody) => api.post<ScheduledTaskResponse>(`/api/projects/${enc(slug)}/scheduled-tasks`, body),
+    mutationFn: (body: ScheduledTaskBody) => core.post<ScheduledTaskResponse>(`/api/projects/${enc(slug)}/scheduled-tasks`, body),
     onSettled: reload,
   });
 }
 
 /** A PUT is a full replace carrying the version that was read. */
 export function usePutScheduledTask(slug: string) {
+  const core = useCore();
   const reload = useReload(slug);
   return useMutation({
     mutationFn: ({ id, body, version }: { id: string; body: ScheduledTaskBody; version: number }) =>
-      api.put<ScheduledTaskResponse>(`/api/projects/${enc(slug)}/scheduled-tasks/${enc(id)}`, { ...body, version }),
+      core.put<ScheduledTaskResponse>(`/api/projects/${enc(slug)}/scheduled-tasks/${enc(id)}`, { ...body, version }),
     onSettled: reload,
   });
 }
 
 export function useDeleteScheduledTask(slug: string) {
+  const core = useCore();
   const reload = useReload(slug);
   return useMutation({
-    mutationFn: ({ id, version }: { id: string; version: number }) => api.del<ScheduledTaskResponse>(`/api/projects/${enc(slug)}/scheduled-tasks/${enc(id)}?version=${version}`),
+    mutationFn: ({ id, version }: { id: string; version: number }) => core.del<ScheduledTaskResponse>(`/api/projects/${enc(slug)}/scheduled-tasks/${enc(id)}?version=${version}`),
     onSettled: reload,
   });
 }
 
 /* A lead's proposal is opened into a task or declined; a person's session only, with the version that was read (the same one-function form as `api/automations.ts`). */
 function useScheduledProposalDecision(slug: string, action: "open" | "decline") {
+  const core = useCore();
   const reload = useReload(slug);
   return useMutation({
-    mutationFn: ({ id, version }: { id: string; version: number }) => api.post<ScheduledTaskResponse>(`/api/projects/${enc(slug)}/scheduled-tasks/proposals/${enc(id)}/${action}`, { version }),
+    mutationFn: ({ id, version }: { id: string; version: number }) => core.post<ScheduledTaskResponse>(`/api/projects/${enc(slug)}/scheduled-tasks/proposals/${enc(id)}/${action}`, { version }),
     onSettled: reload,
   });
 }

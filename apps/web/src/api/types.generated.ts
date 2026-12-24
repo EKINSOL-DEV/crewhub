@@ -3584,6 +3584,8 @@ export interface ScheduledTasksResponse {
   zone: string
   /** the emergency brake is on: nothing runs */
   paused: boolean
+  /** its plugin is not there: no new run starts */
+  schedulerUnavailable: boolean
 }
 
 export interface SidebarItem {

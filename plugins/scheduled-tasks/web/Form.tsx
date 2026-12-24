@@ -1,20 +1,10 @@
 /* /p/:slug/scheduled/new and /p/:slug/scheduled/:id/edit (CL-497 S6): the form of a scheduled task: name, agent (a lead, or a builder lane), the schedule (the server's closed forms: a kind plus a number, a
    quarter-hour time, a day), the request, what a run may make, the state. A template fills it (`?template=daily`); a lead's proposal opens here as a draft. ONLY the admin's Save writes (POST, or PUT with
    the version read); a member reads. State and fields are `components/scheduled/useForm` and `FormFields` (the phone page shares them, CL-474). */
-import { ProjectTabs } from "../components/board/ProjectHeader";
-import { Crumbs } from "../components/Crumbs";
-import { useProjectPageCrumbs } from "../components/projectCrumbs";
-import { ArchivedBanner, ProjectLookupError } from "../components/board/ArchivedProject";
-import { Button } from "../components/primitives";
-import { ScheduledMissing } from "../components/MissingHint";
-import { FormFields } from "../components/scheduled/FormFields";
-import { useScheduledForm } from "../components/scheduled/useForm";
-import { ProjectNotFound } from "../components/ProjectNotFound";
-import { useT } from "../i18n";
-import { usePageLayout } from "../mobile/layout";
-import ScheduledFormPhone from "../mobile/pages/ScheduledForm";
-import "../components/board/board.css";
-import "../components/scheduled/scheduled.css";
+import { ArchivedBanner, Button, Crumbs, ProjectLookupError, ProjectNotFound, ProjectTabs, ScheduledMissing, usePageLayout, useProjectPageCrumbs, useT } from "@crewhub/plugin-sdk/pages";
+import { FormFields } from "./FormFields";
+import { useScheduledForm } from "./useForm";
+import ScheduledFormPhone from "./FormPhone";
 
 /* CL-474: under 40rem the phone view (src/mobile) shows the same form in one column; the desktop page below is unchanged. */
 export default function ScheduledFormPage() {
@@ -37,7 +27,7 @@ function ScheduledFoot({ f }: Readonly<{ f: ReturnType<typeof useScheduledForm> 
 function DesktopForm() {
   const { t } = useT();
   const f = useScheduledForm();
-  const { slug, project, list, editing, stored, conflict, problems, gone, heading } = f;
+  const { slug, project, list, editing, stored, timing, conflict, problems, gone, heading } = f;
   const crumbs = useProjectPageCrumbs(slug, { label: t("scheduled.page"), path: `/p/${slug}/scheduled` }, heading);
   return (
     <main data-testid="page-scheduled-form">
@@ -55,7 +45,8 @@ function DesktopForm() {
               <h1 className="scheduled-name">{heading}</h1>
               {list.isPending && editing ? <p role="status">{t("scheduled.form.loading")}</p> : null}
               {gone ? <p role="alert">{t("scheduled.form.gone")}</p> : null}
-              {stored?.proposedBy && stored.state === "draft" ? <p className="scheduled-hint" data-testid="scheduled-form-proposal">{t("scheduled.form.proposal", { name: stored.proposedBy })}</p> : null}
+              {!gone && timing.notice ? <p className="scheduled-notice" role="status" data-testid={timing.noticeId}>{timing.notice}</p> : null}
+              {stored?.proposedBy && stored.state === "draft" ? <p className="scheduled-hint" data-testid="scheduled-form-proposal">{timing.proposal(stored.proposedBy)}</p> : null}
               {conflict ? <p className="scheduled-notice" role="alert" data-testid="scheduled-form-conflict">{t("scheduled.conflict")}</p> : null}
               {problems.length > 0 ? <ul role="alert" data-testid="scheduled-form-problems">{problems.map((m) => <li key={m} className="err-line">{m}</li>)}</ul> : null}
               {!gone ? (

@@ -25,9 +25,6 @@ import SettingsAgentsPage, { SettingsAgentsLimitsPage, SettingsAgentsRolesPage }
 import SettingsFeaturesPage from "./pages/SettingsFeatures";
 import SettingsGeneralPage from "./pages/SettingsGeneral";
 import { BuiltinPage } from "./plugins/builtinPages";
-import ScheduledFormPage from "./pages/ScheduledForm";
-import ScheduledPage from "./pages/Scheduled";
-import ScheduledTaskPage from "./pages/ScheduledTask";
 import SettingsSide from "./components/settings/SettingsSide";
 import SettingsIndexPage from "./pages/SettingsIndex";
 import { AGENTS_SIDE, NOTIFICATIONS_SIDE, PROFILE_SIDE, PROJECTS_SIDE } from "./components/settings/sideMenus";
@@ -75,10 +72,10 @@ export const routes: RouteObject[] = [
       { path: "/p/:slug/automations", element: <BuiltinPage id="automations" page="list" /> },
       { path: "/p/:slug/automations/new", element: <BuiltinPage id="automations" page="builder" /> },
       { path: "/p/:slug/automations/:id/edit", element: <BuiltinPage id="automations" page="builder" /> },
-      { path: "/p/:slug/scheduled", element: <ScheduledPage /> },
-      { path: "/p/:slug/scheduled/new", element: <ScheduledFormPage /> },
-      { path: "/p/:slug/scheduled/:id", element: <ScheduledTaskPage /> },
-      { path: "/p/:slug/scheduled/:id/edit", element: <ScheduledFormPage /> },
+      { path: "/p/:slug/scheduled", element: <BuiltinPage id="scheduled-tasks" page="list" /> },
+      { path: "/p/:slug/scheduled/new", element: <BuiltinPage id="scheduled-tasks" page="form" /> },
+      { path: "/p/:slug/scheduled/:id", element: <BuiltinPage id="scheduled-tasks" page="task" /> },
+      { path: "/p/:slug/scheduled/:id/edit", element: <BuiltinPage id="scheduled-tasks" page="form" /> },
       { path: "/p/:slug/releases", element: <ReleasesPage /> },
       { path: "/p/:slug/releases/:id", element: <ReleasePage /> },
       { path: "/p/:slug/x/:plugin/:tab", element: <PluginTabPage /> },

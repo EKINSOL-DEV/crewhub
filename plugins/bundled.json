@@ -14,6 +14,12 @@
       "package_sha256": "68cbe32a4590f24f083fc1474834594ecbbf15ae8bb61b789498395906950229"
     },
     {
+      "id": "scheduled-tasks",
+      "version": "0.1.0",
+      "sdk": 2,
+      "package_sha256": "27c8a4e2142835d1d6d0264a64e2b6356807e365121f51ec5e8b240fc18919af"
+    },
+    {
       "id": "watchdog-nudge",
       "version": "0.1.0",
       "sdk": 2,

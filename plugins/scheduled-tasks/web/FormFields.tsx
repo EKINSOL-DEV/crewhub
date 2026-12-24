@@ -1,11 +1,7 @@
 /* The fields of the scheduled-task form (CL-497 S6/S7), the same for the desktop page and the phone page; the page brings the chrome and the Save button. */
-import type { ScheduleSpec } from "../../api/types";
-import { Chip, Field } from "../primitives";
-import { useT } from "../../i18n";
+import { Chip, Field, type ScheduledProduce, type ScheduleSpec, useT } from "@crewhub/plugin-sdk/pages";
 import { BUILDER, BUILDER_OPTION, type ScheduledForm } from "./useForm";
 import { DAYS, KINDS, scheduleOf, TIMES } from "./words";
-import type { ScheduledProduce } from "../../api/types";
-import "./scheduled.css";
 
 /* Literal keys (no template), so the i18n key check sees each one. */
 const KIND_LABEL = {
@@ -18,7 +14,7 @@ const PRODUCE: { id: ScheduledProduce; label: string }[] = [
 
 export function FormFields({ f }: { f: ScheduledForm }) {
   const { t } = useT();
-  const { draft, set, readOnly, isBuilder, known, agentChoices, pickAgent, zone } = f;
+  const { draft, set, readOnly, isBuilder, known, agentChoices, pickAgent, timing } = f;
   const sched = draft.schedule;
   return (
     <>
@@ -53,7 +49,7 @@ export function FormFields({ f }: { f: ScheduledForm }) {
             </Field>
           ) : null}
         </div>
-        <p className="scheduled-hint">{t("scheduled.zone", { zone })}</p>
+        <p className="scheduled-hint">{timing.zone}</p>
       </fieldset>
       <Field control="textarea" label={t("scheduled.form.instruction")} hint={t("scheduled.form.instruction.hint")} rows={7} maxLength={2000} value={draft.instruction} disabled={readOnly}
         onChange={(e) => set("instruction", e.target.value)} data-testid="scheduled-instruction" />

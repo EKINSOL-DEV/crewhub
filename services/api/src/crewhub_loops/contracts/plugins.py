@@ -24,7 +24,7 @@ from crewhub_loops.contracts.common import Request, Response, Status
 from crewhub_loops.semver import MANIFEST_VERSION_PATTERN, VERSION_PATTERN, validate_range
 
 SUPPORTED_SDKS = (2,)
-HOOK_API_VERSION = "2.6.0"  # what `requires.hooks` of an SDK 2 manifest is checked against
+HOOK_API_VERSION = "2.9.0"  # what `requires.hooks` of an SDK 2 manifest is checked against
 PLUGIN_ID = re.compile(r"[a-z0-9-]{2,24}")  # fullmatch: the folder name is the id, byte for byte
 
 Id = Annotated[str, StringConstraints(pattern=r"^[a-z0-9-]{2,24}$")]

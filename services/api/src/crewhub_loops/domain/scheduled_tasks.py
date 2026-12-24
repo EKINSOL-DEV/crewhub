@@ -26,6 +26,7 @@ import re
 import sqlite3
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import cache
@@ -273,10 +274,91 @@ def _check_produce(raw: Any, problems: list[Problem]) -> list[str]:
     return [kind for kind in PRODUCE if kind in raw]
 
 
-def _caps_problems(
+@dataclass(frozen=True)
+class TaskFacts:
+    """The lengths and numbers a task is judged by. No name, no instruction, no agent."""
+
+    name_length: int  # without the spaces around it; 0: there is no name
+    name_plain: bool
+    instruction_length: int  # 0: there is none
+    instruction_plain: bool
+    on_builder: bool
+    may_produce: int
+    other_tasks: int
+    runs_per_hour: int  # in its busiest hour; 0: the schedule itself is refused
+    runs_per_day: int  # with every other task that is on; 0: this one is not on
+    name_max: int = NAME_MAX
+    instruction_max: int = INSTRUCTION_MAX
+    tasks_max: int = PER_PROJECT
+    hour_max: int = RUNS_PER_HOUR_MAX
+    day_max: int = RUNS_PER_PROJECT_DAY_MAX
+
+
+@dataclass(frozen=True)
+class ProposalFacts:
+    open_of_lead: int
+    today_of_lead: int
+    open_in_project: int
+    open_of_lead_max: int = PROPOSALS_OPEN_PER_LEAD
+    today_of_lead_max: int = PROPOSALS_PER_DAY
+    open_in_project_max: int = PROPOSALS_OPEN_PER_PROJECT
+
+
+def task_rules(f: TaskFacts) -> tuple[str, ...]:
+    """Every rule of lengths and numbers that a task breaks, by its code. The built-in plugin holds
+    the same rules (`plugins/scheduled-tasks`), and is asked at every save (`Decider.ask_rules`)."""
+    broken = {
+        "name_invalid": not (1 <= f.name_length <= f.name_max and f.name_plain),
+        "instruction_missing": f.instruction_length == 0,
+        "instruction_too_long": f.instruction_length > f.instruction_max,
+        "instruction_not_plain": 0 < f.instruction_length <= f.instruction_max
+        and not f.instruction_plain,
+        "builder_produces_nothing": f.on_builder and f.may_produce > 0,
+        "too_many_tasks": f.runs_per_hour > 0 and f.other_tasks >= f.tasks_max,
+        "task_hourly_cap": f.runs_per_hour > f.hour_max,
+        "project_daily_cap": f.runs_per_hour > 0 and f.runs_per_day > f.day_max,
+    }
+    return tuple(code for code, is_broken in broken.items() if is_broken)
+
+
+def proposal_rules(f: ProposalFacts) -> tuple[str, ...]:
+    broken = {
+        "open": f.open_of_lead >= f.open_of_lead_max,
+        "day": f.today_of_lead >= f.today_of_lead_max,
+        "project": f.open_in_project >= f.open_in_project_max,
+    }
+    return tuple(code for code, is_broken in broken.items() if is_broken)
+
+
+def _rule_problem(code: str, f: TaskFacts) -> Problem:
+    path, text = {
+        "name_invalid": ("name", f"A name is 1 to {NAME_MAX} plain characters"),
+        "instruction_missing": ("instruction", "Write what the agent must do"),
+        "instruction_too_long": (
+            "instruction",
+            f"The instruction is at most {INSTRUCTION_MAX} characters",
+        ),
+        "instruction_not_plain": ("instruction", "Write plain text: no control characters"),
+        "builder_produces_nothing": (
+            "mayProduce",
+            "A builder run makes nothing: it reads, then finishes with a summary",
+        ),
+        "too_many_tasks": ("", f"A project has at most {PER_PROJECT} scheduled tasks"),
+        "task_hourly_cap": ("schedule", f"A task runs at most {RUNS_PER_HOUR_MAX} times an hour"),
+        "project_daily_cap": (
+            "state",
+            f"The tasks that are on could run {f.runs_per_day} times a day; a project allows"
+            f" {RUNS_PER_PROJECT_DAY_MAX}",
+        ),
+    }[code]
+    return Problem(path, code, text)
+
+
+def _load(
     reader: Reader, project_id: str, spec: dict[str, Any], state: str, editing: str | None
-) -> list[Problem]:
-    problems: list[Problem] = []
+) -> tuple[int, int, int]:
+    """The other tasks of the project, this one's runs in its busiest hour, and the runs a day of
+    everything that is on (0 when this one is not)."""
     others = [
         r
         for r in reader.query(
@@ -286,35 +368,17 @@ def _caps_problems(
         )
         if r["id"] != editing
     ]
-    if len(others) >= PER_PROJECT:
-        problems.append(
-            Problem("", "too_many_tasks", f"A project has at most {PER_PROJECT} scheduled tasks")
-        )
-    per_hour = -(-3600 // schedule.interval_seconds(spec))  # runs in the busiest hour, rounded up
-    if per_hour > RUNS_PER_HOUR_MAX:
-        problems.append(
-            Problem(
-                "schedule",
-                "task_hourly_cap",
-                f"A task runs at most {RUNS_PER_HOUR_MAX} times an hour",
-            )
-        )
+    if not spec:
+        return len(others), 0, 0
+    per_day = 0
     if state == "on":
-        load = schedule.runs_per_day(spec) + sum(
+        per_day = schedule.runs_per_day(spec) + sum(
             schedule.runs_per_day(json.loads(r["schedule_json"]))
             for r in others
             if r["state"] == "on"
         )
-        if load > RUNS_PER_PROJECT_DAY_MAX:
-            problems.append(
-                Problem(
-                    "state",
-                    "project_daily_cap",
-                    f"The tasks that are on could run {load} times a day; a project allows"
-                    f" {RUNS_PER_PROJECT_DAY_MAX}",
-                )
-            )
-    return problems
+    per_hour = -(-3600 // schedule.interval_seconds(spec))  # rounded up
+    return len(others), per_hour, per_day
 
 
 def validate(
@@ -324,83 +388,85 @@ def validate(
     skills_dir: Path,
     *,
     editing: str | None = None,
+    decider: "Decider | None" = None,
 ) -> Checked:
     """The ONE validator for a task body, with its caps. Every problem has a path, a stable code
-    and a sentence."""
+    and a sentence. Core reads the shape, the agent, the skill and the schedule; the rules of
+    lengths and numbers are `task_rules`, which the built-in plugin is asked too."""
     if not isinstance(raw, dict):
         return Checked({}, [Problem("", "body_invalid", "Send the task as an object")])
-    problems = [
+    unknown = [
         Problem(str(key), "unknown_field", f"'{key}' is not a field of a scheduled task")
         for key in sorted(set(raw) - _BODY_KEYS, key=str)
     ]
     project_id = str(project["id"])
-    name = raw.get("name")
-    if (
-        not isinstance(name, str)
-        or not 1 <= len(name.strip()) <= NAME_MAX
-        or not name.isprintable()
-    ):
-        problems.append(
-            Problem("name", "name_invalid", f"A name is 1 to {NAME_MAX} plain characters")
-        )
-        name = ""
-    state = raw.get("state", "draft")
+    given = raw.get("name")
+    name = given if isinstance(given, str) else ""
+    state, of_state = raw.get("state", "draft"), []
     if state not in STATES:
-        problems.append(Problem("state", "state_invalid", f"state is one of {', '.join(STATES)}"))
+        of_state = [Problem("state", "state_invalid", f"state is one of {', '.join(STATES)}")]
         state = "draft"
-    agent = _check_agent(reader, project_id, raw.get("agent"), problems)
+    of_agent: list[Problem] = []
+    agent = _check_agent(reader, project_id, raw.get("agent"), of_agent)
     instruction = raw.get("instruction")
     if not isinstance(instruction, str) or not instruction.strip():
-        problems.append(
-            Problem("instruction", "instruction_missing", "Write what the agent must do")
-        )
         instruction = ""
-    elif len(instruction) > INSTRUCTION_MAX:
-        problems.append(
-            Problem(
-                "instruction",
-                "instruction_too_long",
-                f"The instruction is at most {INSTRUCTION_MAX} characters",
-            )
-        )
-    elif not _is_text(instruction):
-        problems.append(
-            Problem(
-                "instruction", "instruction_not_plain", "Write plain text: no control characters"
-            )
-        )
-    skill = raw.get("skill")
+    skill, of_skill = raw.get("skill"), []
     if skill is not None and (
         not isinstance(skill, str)
         or _SKILL.fullmatch(skill) is None
         or not (skills_dir / skill / "skill.json").is_file()
     ):
-        problems.append(Problem("skill", "skill_unknown", f"There is no reviewed skill '{skill}'"))
+        of_skill = [Problem("skill", "skill_unknown", f"There is no reviewed skill '{skill}'")]
         skill = None
     spec, spec_problems = schedule.check(raw.get("schedule"))
-    problems += [Problem(*p) for p in spec_problems]
-    produce = _check_produce(raw.get("mayProduce"), problems)
-    if agent.startswith(BUILDER_PREFIX) and produce:
-        problems.append(
-            Problem(
-                "mayProduce",
-                "builder_produces_nothing",
-                "A builder run makes nothing: it reads, then finishes with a summary",
-            )
-        )
+    of_produce: list[Problem] = []
+    produce = _check_produce(raw.get("mayProduce"), of_produce)
+    of_mcp = []
     if raw.get("mcpNames") not in (None, []):
-        problems.append(
+        of_mcp = [
             Problem(
                 "mcpNames", "mcp_later", "MCP server names are not supported yet (a later slice)"
             )
-        )
-    if spec:
-        problems += _caps_problems(reader, project_id, spec, state, editing)
+        ]
+    others, per_hour, per_day = _load(reader, project_id, spec, state, editing)
+    facts = TaskFacts(
+        name_length=len(name.strip()),
+        name_plain=name.isprintable(),
+        instruction_length=len(instruction),
+        instruction_plain=_is_text(instruction),
+        on_builder=agent.startswith(BUILDER_PREFIX),
+        may_produce=len(produce),
+        other_tasks=others,
+        runs_per_hour=per_hour,
+        runs_per_day=per_day,
+    )
+    broken = task_rules(facts)
+    if decider is not None:
+        decider.ask_rules(reader, facts, broken)
+    rules = {code: _rule_problem(code, facts) for code in broken}
+
+    def of(*codes: str) -> list[Problem]:
+        return [rules[code] for code in codes if code in rules]
+
+    problems = [  # in the order of the form: the first three are the sentence a person reads
+        *unknown,
+        *of("name_invalid"),
+        *of_state,
+        *of_agent,
+        *of("instruction_missing", "instruction_too_long", "instruction_not_plain"),
+        *of_skill,
+        *(Problem(*p) for p in spec_problems),
+        *of_produce,
+        *of("builder_produces_nothing"),
+        *of_mcp,
+        *of("too_many_tasks", "task_hourly_cap", "project_daily_cap"),
+    ]
     body: dict[str, Any] = {
-        "name": name.strip() if isinstance(name, str) else "",
+        "name": "" if "name_invalid" in rules else name.strip(),
         "state": state,
         "agent": agent,
-        "instruction": instruction.strip() if isinstance(instruction, str) else "",
+        "instruction": instruction.strip(),
         "skill": skill,
         "schedule": spec,
         "mayProduce": produce,
@@ -584,13 +650,20 @@ def _next_run_at(body: dict[str, Any]) -> str | None:
 
 
 def _create_task(
-    db: Database, bus: Bus | None, *, principal: Principal, slug: str, raw: Any, skills_dir: Path
+    db: Database,
+    bus: Bus | None,
+    *,
+    principal: Principal,
+    slug: str,
+    raw: Any,
+    skills_dir: Path,
+    decider: "Decider | None" = None,
 ) -> dict[str, Any]:
     _require_admin(principal)
     with write_tx(db, bus) as tx:
         project = get_project(tx, slug)
         require_active_project(tx, str(project["id"]))
-        checked = validate(tx, project, raw, skills_dir)
+        checked = validate(tx, project, raw, skills_dir, decider=decider)
         if checked.problems:
             raise refusal(checked.problems)
         body = checked.body
@@ -650,6 +723,7 @@ def _update_task(
     version: int,
     raw: Any,
     skills_dir: Path,
+    decider: "Decider | None" = None,
 ) -> dict[str, Any]:
     _require_admin(principal)
     with write_tx(db, bus) as tx:
@@ -658,7 +732,7 @@ def _update_task(
         old = _live(tx, str(project["id"]), task_id)
         if old["version"] != version:
             raise _stale(old)
-        checked = validate(tx, project, raw, skills_dir, editing=task_id)
+        checked = validate(tx, project, raw, skills_dir, editing=task_id, decider=decider)
         if checked.problems:
             raise refusal(checked.problems)
         body = checked.body
@@ -874,6 +948,7 @@ def propose(
     reason: Any,
     change_of: Any,
     skills_dir: Path,
+    decider: "Decider | None" = None,
 ) -> dict[str, Any]:
     """Store a proposal: state `proposed`, never active, no `saved_by`, no `next_run_at`. Order:
     standing (403), archived (409), the ONE validator (400 with paths), a retry of an open
@@ -893,7 +968,11 @@ def propose(
             problems.append(Problem("task", "body_invalid", "task is an object"))
         else:
             checked = validate(
-                tx, project, {k: v for k, v in raw.items() if k != "state"}, skills_dir
+                tx,
+                project,
+                {k: v for k, v in raw.items() if k != "state"},
+                skills_dir,
+                decider=decider,
             )
             body = checked.body
             for p in checked.problems:
@@ -954,34 +1033,34 @@ def propose(
             " AND state = 'proposed' AND deleted_at IS NULL",
             (project_id, principal.id),
         )
-        if opened is not None and opened["n"] >= PROPOSALS_OPEN_PER_LEAD:
-            raise ApiError(
-                "too_many_requests",
-                f"At most {PROPOSALS_OPEN_PER_LEAD} proposals of one lead are open at a time",
-                {"cap": "open", "limit": PROPOSALS_OPEN_PER_LEAD},
-            )
         since = to_iso(utcnow() - timedelta(hours=24))
         today = tx.query_one(
             "SELECT COUNT(*) AS n FROM scheduled_tasks WHERE proposed_by = ? AND created_at >= ?",
             (principal.id, since),
         )
-        if today is not None and today["n"] >= PROPOSALS_PER_DAY:
-            raise ApiError(
-                "too_many_requests",
-                f"At most {PROPOSALS_PER_DAY} proposals per lead in 24 hours",
-                {"cap": "day", "limit": PROPOSALS_PER_DAY},
-            )
         in_project = tx.query_one(
             "SELECT COUNT(*) AS n FROM scheduled_tasks WHERE project_id = ? AND state = 'proposed'"
             " AND deleted_at IS NULL",
             (project_id,),
         )
-        if in_project is not None and in_project["n"] >= PROPOSALS_OPEN_PER_PROJECT:
-            raise ApiError(
-                "too_many_requests",
-                f"At most {PROPOSALS_OPEN_PER_PROJECT} proposals are open in a project at a time",
-                {"cap": "project", "limit": PROPOSALS_OPEN_PER_PROJECT},
-            )
+        assert opened is not None and today is not None and in_project is not None
+        facts = ProposalFacts(opened["n"], today["n"], in_project["n"])
+        full = proposal_rules(facts)
+        if decider is not None:
+            decider.ask_rules(tx, facts, full)
+        for cap in full[:1]:
+            limit, text = {
+                "open": (
+                    PROPOSALS_OPEN_PER_LEAD,
+                    "At most {} proposals of one lead are open at a time",
+                ),
+                "day": (PROPOSALS_PER_DAY, "At most {} proposals per lead in 24 hours"),
+                "project": (
+                    PROPOSALS_OPEN_PER_PROJECT,
+                    "At most {} proposals are open in a project at a time",
+                ),
+            }[cap]
+            raise ApiError("too_many_requests", text.format(limit), {"cap": cap, "limit": limit})
         task_id = new_id(PREFIXES["scheduled_task"])
         now = now_iso()
         tx.execute(
@@ -1188,40 +1267,131 @@ def fast_needed(reader: Reader) -> bool:
     )
 
 
-def tick(db: Database, bus: Bus | None, *, now: datetime) -> int:
+@dataclass(frozen=True)
+class SlotFacts:
+    """What decides whether a due slot runs, read by core once. No name, no instruction."""
+
+    interval_s: int
+    problem: str | None  # why the agent or lane cannot be the target
+    target_state: str  # `free`, `busy` or `not_running`
+    open_run: bool
+    hour_count: int
+    day_count: int
+    hour_limit: int = RUNS_PER_HOUR_MAX
+    day_limit: int = RUNS_PER_PROJECT_DAY_MAX
+    grace_s: int = GRACE_S
+
+
+class SlotRefusedError(Exception):
+    """The plugin gave no answer, or one that the facts do not support."""
+
+
+class Decider:
+    """The built-in plugin as judge (CL-861, `watchdog/scheduled_setup.py`). `ask` None: it is not
+    available, and no new run starts. `decides` False: core decides and a difference is logged."""
+
+    def __init__(
+        self,
+        ask: Callable[[Reader, str, SlotFacts], str | None] | None,
+        *,
+        decides: bool,
+        check: Callable[[Reader, TaskFacts | ProposalFacts], tuple[str, ...]] | None = None,
+    ) -> None:
+        self._ask = ask
+        self._check = check
+        self.decides = decides
+        self.asked = self.differed = 0
+
+    @property
+    def unavailable(self) -> bool:
+        return self._ask is None
+
+    def judge(self, tx: Tx, task: sqlite3.Row, facts: SlotFacts) -> str | None:
+        """The plugin's answer, checked: it may name any reason that is true, and may say "run" only
+        when there is none. So it can never start what a limit forbids."""
+        if self._ask is None:
+            raise SlotRefusedError("unavailable")
+        skip = self._ask(tx, str(task["project_id"]), facts)
+        reasons = slot_reasons(facts)
+        if skip not in reasons if skip is not None else reasons:
+            raise SlotRefusedError("not_supported")
+        return skip
+
+    def ask_rules(
+        self, reader: Reader, facts: TaskFacts | ProposalFacts, own: tuple[str, ...]
+    ) -> None:
+        """Whether the plugin finds the same rules broken for a task that is saved or proposed.
+        Core's own answer always counts: a save starts no run, so a plugin that fails or differs is
+        logged and never stands between a person and a task (to switch it off, for one)."""
+        if self._check is None:
+            return
+        self.asked += 1
+        try:
+            same = set(self._check(reader, facts)) == set(own)
+        except Exception:  # noqa: BLE001 - no answer is a difference, never an agreement
+            same = False
+        if not same:
+            self.differed += 1
+            log.warning(
+                "scheduled tasks: the plugin differs from core on the rules of a task (%d of %d)",
+                self.differed,
+                self.asked,
+            )
+
+    def compare(self, tx: Tx, task: sqlite3.Row, facts: SlotFacts, own: str | None) -> None:
+        """Never raises: core has already decided."""
+        self.asked += 1
+        try:
+            same = self.judge(tx, task, facts) == own
+        except Exception:  # noqa: BLE001 - no answer is a difference, never an agreement
+            same = False
+        if not same:
+            self.differed += 1
+            log.warning(
+                "scheduled tasks: the plugin differs from core (%d of %d), task %s",
+                self.differed,
+                self.asked,
+                task["id"],
+            )
+
+
+def tick(db: Database, bus: Bus | None, *, now: datetime, decider: Decider | None = None) -> int:
     """One pass; returns how many slots it wrote. Never raises."""
     try:
         until = time.monotonic() + TICK_SECONDS
         with write_tx(db, bus) as tx:
             _tick_no[0] += 1
-            return _pass(tx, now, until)
+            return _pass(tx, now, until, decider)
     except Exception:
         log.exception("scheduled tasks: the pass failed; it tries again next tick")
         return 0
 
 
-def _pass(tx: Tx, now: datetime, until: float) -> int:
+def _pass(tx: Tx, now: datetime, until: float, decider: Decider | None) -> int:
     paused = features.scheduled_tasks_paused(tx)
     dispatch = tx.dispatch_open()
     _settle_open(tx, now, paused)
+    if decider is not None and decider.unavailable and not paused and dispatch:
+        return 0  # `next_run_at` stays: the newest slot is judged when the plugin is back
+    waiting = [i for i, (_, until_tick) in _failing.items() if _tick_no[0] < until_tick]
     due = tx.query(
         "SELECT t.*, p.slug, p.lead_id, p.name AS project_name FROM scheduled_tasks t"
         " JOIN scheduled_tasks_settings s ON s.project_id = t.project_id AND s.enabled = 1"
         " JOIN projects p ON p.id = t.project_id AND p.archived_at IS NULL"
         " WHERE t.state = 'on' AND t.deleted_at IS NULL AND t.next_run_at <= ?"
+        # a task that waits after a failure takes no place from the others
+        " AND t.id NOT IN (SELECT value FROM json_each(?))"
         " ORDER BY t.next_run_at, t.id LIMIT ?",
-        (to_iso(now), MAX_SCAN),
+        (to_iso(now), json.dumps(waiting), MAX_SCAN),
     )
     written = 0
     for task in due:
         if written >= MAX_SLOTS_PER_TICK or time.monotonic() > until:
             break  # what is left waits for the next tick
         backoff = _failing.get(str(task["id"]))
-        if backoff is not None and _tick_no[0] < backoff[1]:
-            continue
         tx.execute("SAVEPOINT scheduled_slot")
         try:
-            _slot(tx, task, now, paused, dispatch)
+            _slot(tx, task, now, paused, dispatch, decider)
             tx.execute("RELEASE SAVEPOINT scheduled_slot")
             _failing.pop(str(task["id"]), None)
             written += 1
@@ -1331,60 +1501,81 @@ def delivery_target_state(reader: Reader, row: sqlite3.Row, now: datetime) -> st
     return agent_state(reader, str(row["recipient_id"]), now)
 
 
+def slot_reasons(facts: SlotFacts) -> tuple[str, ...]:
+    """Every reason that holds against a run, the first rule first: the order is the order of what
+    is cheapest and most absolute. Core's own answer is the first; the plugin's must be one."""
+    found = [] if facts.problem is None else [facts.problem]
+    if facts.open_run:
+        found.append("previous_run_open")
+    if facts.hour_count >= facts.hour_limit:
+        found.append("hourly_cap")
+    if facts.day_count >= facts.day_limit:
+        found.append("daily_cap")
+    if facts.target_state != "free" and facts.interval_s < facts.grace_s:
+        # a short interval cannot wait: the next slot is near. A longer one gets the delivery
+        # grace (note 4.2): the run waits for the lead, and the sweep closes it if it never comes
+        found.append("agent_not_running" if facts.target_state == "not_running" else "agent_busy")
+    return tuple(found)
+
+
+def _slot_facts(tx: Tx, task: sqlite3.Row, now: datetime) -> tuple[SlotFacts, str]:
+    """(what is true of this task now, the agent a run would go to)."""
+    project_id = str(task["project_id"])
+    lane = lane_of_task(task)
+    if lane is not None:  # a builder run: the delivery goes to the shared builder key
+        agent = builder_principal(tx) or ""
+        session, problem = builder_lane_target(tx, project_id, lane, strict=False)
+        if problem is None and not agent:
+            problem = ("agent_unknown", "no builder key")
+        state = lane_state(tx, lane, session or "", now)
+    else:
+        agent = _agent_of(task)
+        problem = lead_problem(tx, project_id, agent)
+        state = agent_state(tx, agent, now)
+    counts = tx.query_one(
+        "SELECT EXISTS(SELECT 1 FROM scheduled_task_runs WHERE task_id = ?1"
+        " AND state IN ('pending', 'running')) AS open_run,"
+        " (SELECT COUNT(*) FROM scheduled_task_runs WHERE task_id = ?1 AND due_at > ?2"
+        " AND state != 'skipped') AS hour_count,"
+        " (SELECT COUNT(*) FROM scheduled_task_runs WHERE project_id = ?3 AND due_at > ?4"
+        " AND state != 'skipped') AS day_count",
+        (task["id"], to_iso(now - timedelta(hours=1)), project_id, to_iso(now - timedelta(days=1))),
+    )
+    assert counts is not None
+    return (
+        SlotFacts(
+            interval_s=schedule.interval_seconds(json.loads(task["schedule_json"])),
+            problem=None if problem is None else problem[0],
+            target_state=state,
+            open_run=bool(counts["open_run"]),
+            hour_count=counts["hour_count"],
+            day_count=counts["day_count"],
+        ),
+        agent,
+    )
+
+
 def _skip_reason(
-    tx: Tx, task: sqlite3.Row, now: datetime, paused: bool, dispatch: bool
+    tx: Tx,
+    task: sqlite3.Row,
+    now: datetime,
+    paused: bool,
+    dispatch: bool,
+    decider: Decider | None = None,
 ) -> tuple[str | None, str | None]:
-    """(reason, agent id) when the slot must be skipped, else (None, agent id). The first rule that
-    applies wins: the order is the order of what is cheapest and most absolute."""
+    """(reason, agent id) when the slot must be skipped, else (None, agent id). The two pauses are
+    core's and nobody is asked."""
     if paused:
         return "paused", None
     if not dispatch:
         return "dispatch_paused", None
-    lane = lane_of_task(task)
-    lane_sess: str | None = None
-    if lane is not None:  # a builder run: the delivery goes to the shared builder key
-        agent = builder_principal(tx) or ""
-        lane_sess, problem = builder_lane_target(tx, str(task["project_id"]), lane, strict=False)
-        if problem is None and not agent:
-            problem = ("agent_unknown", "no builder key")
-    else:
-        agent = _agent_of(task)
-        problem = lead_problem(tx, str(task["project_id"]), agent)
-    if problem is not None:
-        return problem[0], agent or None
-    open_run = tx.query_one(
-        "SELECT 1 FROM scheduled_task_runs WHERE task_id = ? AND state IN ('pending', 'running')"
-        " LIMIT 1",
-        (task["id"],),
-    )
-    if open_run is not None:
-        return "previous_run_open", agent
-    hour = to_iso(now - timedelta(hours=1))
-    runs_hour = tx.query_one(
-        "SELECT COUNT(*) AS n FROM scheduled_task_runs WHERE task_id = ? AND due_at > ?"
-        " AND state != 'skipped'",
-        (task["id"], hour),
-    )
-    if runs_hour is not None and runs_hour["n"] >= RUNS_PER_HOUR_MAX:
-        return "hourly_cap", agent
-    day = to_iso(now - timedelta(hours=24))
-    runs_day = tx.query_one(
-        "SELECT COUNT(*) AS n FROM scheduled_task_runs WHERE project_id = ? AND due_at > ?"
-        " AND state != 'skipped'",
-        (task["project_id"], day),
-    )
-    if runs_day is not None and runs_day["n"] >= RUNS_PER_PROJECT_DAY_MAX:
-        return "daily_cap", agent
-    state = (
-        lane_state(tx, lane, lane_sess or "", now)
-        if lane is not None
-        else agent_state(tx, agent, now)
-    )
-    if state != "free" and schedule.interval_seconds(json.loads(task["schedule_json"])) < GRACE_S:
-        # a short interval cannot wait: the next slot is near. A longer one gets the delivery
-        # grace (note 4.2): the run waits for the lead, and the sweep closes it if it never comes
-        return ("agent_not_running" if state == "not_running" else "agent_busy"), agent
-    return None, agent
+    facts, agent = _slot_facts(tx, task, now)
+    if decider is not None and decider.decides:
+        return decider.judge(tx, task, facts), agent or None
+    own = next(iter(slot_reasons(facts)), None)
+    if decider is not None:
+        decider.compare(tx, task, facts, own)
+    return own, agent or None
 
 
 def _write_slot(
@@ -1429,7 +1620,14 @@ def _write_slot(
     return False
 
 
-def _slot(tx: Tx, task: sqlite3.Row, now: datetime, paused: bool, dispatch: bool) -> None:
+def _slot(
+    tx: Tx,
+    task: sqlite3.Row,
+    now: datetime,
+    paused: bool,
+    dispatch: bool,
+    decider: Decider | None = None,
+) -> None:
     """Judge the due slot of one task and move its clock. Only the NEWEST slot can run: when the
     due slot is older than one interval (less the jitter) it is recorded `missed` with a note and
     the newest slot is judged in the SAME tick (a recovered task does not wait a tick, and a
@@ -1450,7 +1648,7 @@ def _slot(tx: Tx, task: sqlite3.Row, now: datetime, paused: bool, dispatch: bool
             now,
         )
         slot = _latest_slot(spec, slot, now, anchor)
-    reason, agent = _skip_reason(tx, task, now, paused, dispatch)
+    reason, agent = _skip_reason(tx, task, now, paused, dispatch, decider)
     started = _write_slot(tx, task, slot, reason, None, agent, now)
     following = schedule.next_run(spec, after=now, anchor=anchor, zone=zone())
     tx.execute(

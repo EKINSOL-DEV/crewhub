@@ -35,10 +35,12 @@ DECISION_HOOKS = frozenset(
         "compose_nudge",
         "compose_release_report",
         "plan_automations",
+        "plan_scheduled_slot",
+        "check_scheduled_task",
     }
 )
 # Each genuine built-in may implement only its own decisions. Tests pin both lists.
-DECISION_OWNERS = frozenset({"watchdog-nudge", "release-report", "automations"})
+DECISION_OWNERS = frozenset({"watchdog-nudge", "release-report", "automations", "scheduled-tasks"})
 # Being eligible for one decision never authorises another. Keep the names above reserved even
 # if a pair is omitted, so neither the generic caller nor a plugin can take an unowned decision.
 DECISION_OWNER_BY_HOOK = types.MappingProxyType(
@@ -49,6 +51,8 @@ DECISION_OWNER_BY_HOOK = types.MappingProxyType(
         "compose_nudge": "watchdog-nudge",
         "compose_release_report": "release-report",
         "plan_automations": "automations",
+        "plan_scheduled_slot": "scheduled-tasks",
+        "check_scheduled_task": "scheduled-tasks",
     }
 )
 
@@ -425,6 +429,77 @@ class AutomationDecision:
             seen.add(index)
 
 
+@dataclass(frozen=True, kw_only=True)
+class ScheduledFacts:
+    """One due slot of a scheduled task, without its name, instruction, agent or time."""
+
+    interval_seconds: int
+    grace_seconds: int  # an interval this long or longer can wait for a busy agent
+    target_problem: str | None  # why the agent or lane cannot be the target
+    target_state: str  # `free`, `busy` or `not_running`
+    open_run: bool
+    hour_count: int
+    hour_limit: int
+    day_count: int
+    day_limit: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class ScheduledDecision:
+    """`None` runs the slot; a reason skips it. Core refuses a reason that is not true."""
+
+    skip: str | None
+
+    def __post_init__(self) -> None:
+        if self.skip is not None and (type(self.skip) is not str or not 1 <= len(self.skip) <= 40):
+            raise ValueError("Invalid slot skip reason")
+
+
+@dataclass(frozen=True, kw_only=True)
+class ScheduledTaskFacts:
+    """The lengths and numbers of a task that is saved. No name, instruction or agent."""
+
+    name_length: int  # 0: there is no name
+    name_plain: bool
+    instruction_length: int  # 0: there is none
+    instruction_plain: bool
+    on_builder: bool
+    may_produce: int
+    other_tasks: int
+    runs_per_hour: int  # in its busiest hour; 0: the schedule itself is refused
+    runs_per_day: int  # with every other task that is on; 0: this one is not on
+    name_max: int
+    instruction_max: int
+    tasks_max: int
+    hour_max: int
+    day_max: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class ScheduledProposalFacts:
+    """How many proposals there are when a lead makes one more."""
+
+    open_of_lead: int
+    today_of_lead: int
+    open_in_project: int
+    open_of_lead_max: int
+    today_of_lead_max: int
+    open_in_project_max: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class ScheduledTaskCheck:
+    """The codes of the rules that are broken; none is a good task."""
+
+    broken: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if type(self.broken) is not tuple or len(self.broken) > 20:
+            raise ValueError("Invalid list of broken rules")
+        if any(type(code) is not str or not 1 <= len(code) <= 40 for code in self.broken):
+            raise ValueError("Invalid code of a broken rule")
+
+
 # The EXACT classes a decision hook may answer (CL-859 W3b): a bare answer base or any other
 # subclass
 # of it is refused by `run_targeted`, because a caller reads "not a Deny" as "send".
@@ -435,6 +510,8 @@ ANSWER_TYPES: dict[str, tuple[type, ...]] = {
     "compose_nudge": (Composition,),
     "compose_release_report": (ReleaseReportComposition,),
     "plan_automations": (AutomationDecision,),
+    "plan_scheduled_slot": (ScheduledDecision,),
+    "check_scheduled_task": (ScheduledTaskCheck,),
 }
 
 
@@ -463,6 +540,11 @@ VIEW_CLASSES: tuple[type, ...] = (
     AutomationRule,
     AutomationFacts,
     AutomationDecision,
+    ScheduledFacts,
+    ScheduledDecision,
+    ScheduledTaskFacts,
+    ScheduledProposalFacts,
+    ScheduledTaskCheck,
 )
 # The classes a PLUGIN builds (its answers): a new REQUIRED field there would break a plugin that
 # builds one; a new field of a class core builds (a fact the plugin only reads) is an addition.
@@ -478,6 +560,8 @@ PLUGIN_BUILT: frozenset[str] = frozenset(
         "Composition",
         "ReleaseReportComposition",
         "AutomationDecision",
+        "ScheduledDecision",
+        "ScheduledTaskCheck",
     }
 )
 

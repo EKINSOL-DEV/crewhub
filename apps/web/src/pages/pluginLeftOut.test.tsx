@@ -34,7 +34,7 @@ it("each left-out plugin has a card that says it is not running, why and what he
     expect(card.getByText(renamed ? /stays under the old name/ : /runs again once it fits/)).toBeInTheDocument();
     expect(card.queryByText(/plugins\.leftOut|\{\w+\}/)).toBeNull(); // no missing word, no unfilled place
   }
-  expect(screen.getByText(/to a name that no plugin had here before: its folder, its id, and every p_p0_ name in its migrations and code/)).toBeInTheDocument();
+  expect(screen.getByText(/^Did this folder come with crewhub\? Then put back the folder of this version\. .* to a name that no plugin had here before: its folder, its id, and every p_p0_ name in its migrations and code/)).toBeInTheDocument();
   expect(screen.queryByText(/for example|my-/)).toBeNull(); // a name we make up may have kept switches or secrets of a plugin that is gone
   expect(screen.queryByText(/ask one/)).toBeNull();
   expect(screen.getByText("Solve Plugin 0 first.")).toBeInTheDocument(); // the end of the chain, by the title of its card

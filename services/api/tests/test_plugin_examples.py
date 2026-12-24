@@ -75,7 +75,7 @@ SHIPPED = {p.parent.name: json.loads(p.read_text()) for p in ROOT.glob("plugins/
 
 
 def test_our_own_plugins_and_the_examples_fit_the_published_schema() -> None:
-    assert len(SHIPPED) == 6
+    assert len(SHIPPED) == 7
     shown = [(name, manifest) for name, manifest in SHIPPED.items()]
     for page in ("docs/plugins.md", "skills/crewhub-plugin/SKILL.md"):
         found = examples(page)

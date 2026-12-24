@@ -193,6 +193,9 @@ class Settings(BaseSettings):
     # records the comparison; it never acts. Read ONCE at start. Off until the coordinator's deploy
     # word; nothing reads it yet.
     watchdog_shadow: Literal["off", "on"] = "off"
+    # CL-861: who judges a due slot of a scheduled task (`watchdog/scheduled_setup.py`), read ONCE
+    # at start. `core` until the coordinator says so; `compare` logs where the plugin differs.
+    scheduled_decider: Literal["core", "compare", "plugin"] = "core"
     # CL-860: who decides what the automation rules do. `off`: core. `compare`: core, and the
     # bundled plugin is asked after the commit. `on`: the bundled plugin, checked by core. Read ONCE
     # at start.

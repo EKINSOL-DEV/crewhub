@@ -1,16 +1,11 @@
 /* The state of the scheduled-task form (CL-497 S6/S7), one hook for the desktop page and the phone page: the draft, the template or the saved task it is filled from, the leads it may name, the
    server's own refusals, a 409, and Save (POST, or PUT with the version read). Chrome (the project header, the app bar) and the fields' layout are the callers'. */
-import { useProjectLeads } from "../../api/agents";
-import { useEffect, useState } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { ApiError } from "../../api/client";
-import { type ScheduleSpec, type ScheduledProduce, type ScheduledTaskBody } from "../../api/types";
-import { useProjectState } from "../board/ArchivedProject";
-import { useToast } from "../Toast";
-import { isConflict } from "../../api/errors";
-import { useT } from "../../i18n";
-import { useSession } from "../../state/session";
-import { useCreateScheduledTask, usePutScheduledTask, useScheduledTasks } from "../../api/scheduled";
+import {
+  ApiError, isConflict, type ScheduledProduce, type ScheduledTaskBody, type ScheduleSpec, useEffect, useNavigate, useParams, useProjectLeads, useProjectState,
+  useSearchParams, useSession, useState, useT, useToast,
+} from "@crewhub/plugin-sdk/pages";
+import { scheduledTiming } from "./shared";
+import { useCreateScheduledTask, usePutScheduledTask, useScheduledTasks } from "./api";
 import { scheduleOf, TEMPLATES } from "./words";
 
 const TEMPLATE_NAME = { daily: "scheduled.template.daily.name", weekly: "scheduled.template.weekly.name", stalled: "scheduled.template.stalled.name", release: "scheduled.template.release.name" } as const;
@@ -41,7 +36,7 @@ export function useScheduledForm() {
   const create = useCreateScheduledTask(slug);
   const put = usePutScheduledTask(slug);
   const stored = editing ? list.data?.tasks.find((x) => x.id === id) : undefined;
-  const zone = list.data?.zone ?? "UTC";
+  const timing = scheduledTiming(t, list.data);
   const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [filled, setFilled] = useState<string | null>(null);
   const [problems, setProblems] = useState<string[]>([]);
@@ -86,6 +81,6 @@ export function useScheduledForm() {
   const heading = readOnly && editing ? t("scheduled.form.view") : editing ? t("scheduled.form.edit") : t("scheduled.form.new");
   const gone = editing && !!list.data && !stored;
   const canSave = !readOnly && !saving && draft.name.trim() !== "" && draft.instruction.trim() !== "";
-  return { slug, editing, project, list, stored, zone, draft, set, setDraft, problems, conflict, readOnly, saving, save, canSave, agentChoices, isBuilder, known, pickAgent, heading, gone };
+  return { slug, editing, project, list, stored, timing, draft, set, setDraft, problems, conflict, readOnly, saving, save, canSave, agentChoices, isBuilder, known, pickAgent, heading, gone };
 }
 export type ScheduledForm = ReturnType<typeof useScheduledForm>;
