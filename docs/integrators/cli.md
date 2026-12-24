@@ -79,7 +79,7 @@ crewhub dm list press-lead --json    # exit 1 (feature off: the global flag bubb
 | `crewhub deliveries list` | `GET /api/deliveries` | Router lane or operator only; 403 for a plain key. |
 
 Commands that **write** (not for a viewer): `ticket new|comment|comment-delete|progress|move|assign|wait|done|have-read|label|block|unblock`
-(`ticket move REF done --reject --reason TEXT` closes as rejected: a person's key only, agents get `human_only_done`),
+(`ticket move REF done --reject --reason TEXT` closes as rejected: a person's key only, agents get `human_only_done`; `ticket move REF STATUS --plugin-status PLUGIN:ID` lays a plugin's word on that status),
 `attachment remove`, `link add`, `dm reply`, `release notes|tagged|app-note|publish`, `deploy claim|report` (the operator agent only), `milestone ... new|attach|detach|handoff`,
 `deliver next`, `deliveries requeue`, `deliveries settle` (operators; without `--confirm` and `--code` it only counts), `worker close`, `agents ...`, `skill install`, `admin request`. Commands that
 only touch this host: `lane show-input`, `agents captures`, `agents verify-export`.
