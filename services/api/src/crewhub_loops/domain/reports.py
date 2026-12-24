@@ -387,11 +387,13 @@ def update_report(
     body: dict[str, Any] | None,
     body_text: str = "",
     body_given: bool = False,
+    before: Hook | None = None,
     extra: Hook | None = None,
 ) -> sqlite3.Row:
     """The author or an admin changes the title, the summary and/or the body (`body_given`: the
     request carried one, an empty one clears it). Nothing that really changes is a true no-op: no
-    revision, event or `edited_at`. Every real change keeps the previous values first."""
+    revision, event or `edited_at`. Every real change keeps the previous values first. `before`
+    sees the report with the body that is about to be replaced (CL-966)."""
     with write_tx(db, bus) as tx:
         report = get_report(tx, slug, number)
         require_active_project(tx, str(report["project_id"]))
@@ -415,8 +417,10 @@ def update_report(
             )
             if differs
         ]
-        before = write_journal.net_changes(tx.conn)
+        written = write_journal.net_changes(tx.conn)
         row = report
+        if before is not None and "body" in changed:
+            before(tx, report)
         if changed:
             keep(tx, report, actor_id)
             tx.execute(
@@ -446,9 +450,8 @@ def update_report(
             row = get_report(tx, slug, number)
         if extra is not None:
             extra(tx, row)  # the binding of a file that is already in the text is a no-op
-        if (
-            write_journal.net_changes(tx.conn) != before
-        ):  # only now is it known whether a file was new
+        # only now is it known whether a file was new
+        if write_journal.net_changes(tx.conn) != written:
             role_asks.ask(
                 tx,
                 actor_id,
@@ -594,6 +597,7 @@ def update_comment(
     actor_id: str,
     body: dict[str, Any],
     body_text: str,
+    before: Hook | None = None,
     extra: Hook | None = None,
 ) -> sqlite3.Row:
     """Author-only edit. An unchanged body changes nothing at all."""
@@ -604,8 +608,10 @@ def update_comment(
         if row["author_id"] != actor_id or row["deleted_at"]:
             raise ApiError("forbidden", "Only the author can edit a comment")
         refuse_key_like(dumps(body), "comment")
-        before = write_journal.net_changes(tx.conn)
+        written = write_journal.net_changes(tx.conn)
         if dumps(body) != row["body_json"] or body_text != row["body_text"]:
+            if before is not None:
+                before(tx, row)
             tx.execute(
                 "UPDATE report_comments SET body_json = ?, body_text = ?, edited_at = ?"
                 " WHERE id = ?",
@@ -620,9 +626,8 @@ def update_comment(
         updated = get_comment(tx, str(report["id"]), comment_id)
         if extra is not None:
             extra(tx, updated)
-        if (
-            write_journal.net_changes(tx.conn) != before
-        ):  # only now is it known whether a file was new
+        # only now is it known whether a file was new
+        if write_journal.net_changes(tx.conn) != written:
             role_asks.ask(
                 tx,
                 actor_id,
@@ -631,6 +636,11 @@ def update_comment(
                 on=("report_comment", comment_id),
             )
         return updated
+
+
+def may_delete_comment(row: sqlite3.Row, actor_id: str, is_admin: bool) -> bool:
+    """The author or an admin. The deletion asks this, and the list asks it for the button."""
+    return bool(row["author_id"] == actor_id or is_admin)
 
 
 def delete_comment(
@@ -642,13 +652,15 @@ def delete_comment(
     *,
     actor_id: str,
     is_admin: bool,
+    files: Hook | None = None,
 ) -> None:
-    """Soft delete by the author or an admin; a repeat is a no-op."""
+    """Soft delete by the author or an admin; a repeat is a no-op. `files` takes the comment's
+    files along, while it is still there and in this transaction."""
     with write_tx(db, bus) as tx:
         report = get_report(tx, slug, number)
         require_active_project(tx, str(report["project_id"]))
         row = get_comment(tx, str(report["id"]), comment_id)
-        if row["author_id"] != actor_id and not is_admin:
+        if not may_delete_comment(row, actor_id, is_admin):
             raise ApiError("forbidden", "Only the author or an admin can delete a comment")
         if row["deleted_at"] is not None:
             return
@@ -659,6 +671,8 @@ def delete_comment(
             str(report["project_id"]),
             on=("report_comment", comment_id),
         )
+        if files is not None:
+            files(tx, row)
         tx.execute(
             "UPDATE report_comments SET deleted_at = ? WHERE id = ?", (now_iso(), comment_id)
         )

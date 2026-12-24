@@ -483,10 +483,12 @@ def update_comment(
     actor_id: str,
     body: dict[str, Any],
     body_text: str,
+    before: CommentHook | None = None,
     extra: CommentHook | None = None,
     check_typed: CheckTyped | None = None,
 ) -> sqlite3.Row:
-    """Author-only edit; history `comment.edited` (old/new text excerpts). `extra` runs inside
+    """Author-only edit; history `comment.edited` (old/new text excerpts). `before` sees the
+    comment with the text that is about to be replaced (CL-966). `extra` runs inside
     the transaction with the updated row (attachment binding). Saving an identical body changes
     nothing at all (it must not refresh `edited_at`: that would count as activity); the SENT body
     is judged all the same.
@@ -501,6 +503,7 @@ def update_comment(
             actor_id=actor_id,
             body=body,
             body_text=body_text,
+            before=before,
             extra=extra,
             from_editor=True,
         )
@@ -513,6 +516,7 @@ def update_comment_in_tx(
     actor_id: str,
     body: dict[str, Any],
     body_text: str,
+    before: CommentHook | None = None,
     extra: CommentHook | None = None,
     from_editor: bool = False,
     announce: bool = False,
@@ -542,10 +546,12 @@ def update_comment_in_tx(
             _comment_project_id(tx, row),
             on=("comment", comment_id),
         )
+    if before is not None:
+        before(tx, row)
     new_mentions: list[str] = []
     if announce:
-        before = comment_mention_handles(row["body_text"], json.loads(row["body_json"]))
-        new_mentions = [h for h in comment_mention_handles(body_text, body) if h not in before]
+        named = comment_mention_handles(row["body_text"], json.loads(row["body_json"]))
+        new_mentions = [h for h in comment_mention_handles(body_text, body) if h not in named]
     now = now_iso()
     tx.execute(
         "UPDATE comments SET body_json = ?, body_text = ?, edited_at = ? WHERE id = ?",
@@ -574,20 +580,36 @@ def update_comment_in_tx(
     return updated
 
 
+def may_delete(row: sqlite3.Row, actor_id: str, is_admin: bool) -> bool:
+    """The author or an admin, and never a line of crewhub's own. The deletion asks this, and the
+    lists ask it for the button (CL-966). An archived project is refused apart from it."""
+    return row["kind"] == "normal" and (row["author_id"] == actor_id or is_admin)
+
+
 def delete_comment(
-    db: Database, bus: Bus | None, comment_id: str, *, actor_id: str, is_admin: bool = False
+    db: Database,
+    bus: Bus | None,
+    comment_id: str,
+    *,
+    actor_id: str,
+    is_admin: bool = False,
+    files: CommentHook | None = None,
 ) -> None:
-    """Soft delete by the author or an admin; a repeat is a no-op. History `comment.deleted`."""
+    """Soft delete by the author or an admin; a repeat is a no-op. History `comment.deleted`.
+    `files` does what was chosen for the files of the comment, while it is still there and in this
+    transaction: a refusal of one file takes the whole back."""
     with write_tx(db, bus) as tx:
         row = get_comment(tx, comment_id)
         require_active_project(tx, _comment_project_id(tx, row))
-        if row["kind"] != "normal" or (row["author_id"] != actor_id and not is_admin):
+        if not may_delete(row, actor_id, is_admin):
             raise ApiError("forbidden", "Only the author or an admin can delete a comment")
         if row["deleted_at"] is not None:
             return
         role_asks.ask(
             tx, actor_id, "comment.delete", _comment_project_id(tx, row), on=("comment", comment_id)
         )
+        if files is not None:
+            files(tx, row)
         tx.execute("UPDATE comments SET deleted_at = ? WHERE id = ?", (now_iso(), comment_id))
         tx.add_history(
             str(row["ticket_id"]),

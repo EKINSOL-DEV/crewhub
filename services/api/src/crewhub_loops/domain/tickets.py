@@ -898,6 +898,7 @@ def update_ticket(
     version: int,
     changes: Mapping[str, Any],
     deploy_unavailable: lifecycle.Blocked = False,
+    before: TicketHook | None = None,
     extra: TicketHook | None = None,
     check_typed: CheckTyped | None = None,
 ) -> sqlite3.Row:
@@ -909,6 +910,8 @@ def update_ticket(
     A stale `version` is 409; nothing changed = no write. Every changed field gets a history row;
     an assignee that becomes an agent gets an `assigned` delivery, unless the ticket is held: a
     held ticket wakes nobody.
+
+    `before` sees the ticket with the description that is about to be replaced (CL-966).
 
     `check_typed` (CL-624 step 3): only a route that takes TYPED text passes it, an automatic
     writer never. It runs LAST in this transaction (`judged_last`): every answer of today comes
@@ -989,6 +992,8 @@ def update_ticket(
             new_text = str(changes.get("body_text", ""))
             new_json = None if changes["body"] is None else dumps(changes["body"])
             if new_json != ticket["body_json"]:
+                if before is not None:
+                    before(tx, ticket)
                 body_revision = True  # the previous text is kept below, in this transaction
                 sets["body_json"] = new_json
                 sets["body_text"] = new_text

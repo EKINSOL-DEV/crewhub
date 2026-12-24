@@ -8,5 +8,13 @@ export const attachmentRawPath = (id: string) => `/api/attachments/${id}/raw`;
 /** One file up: the form carries it as `file`; the answer is the server's `{ attachment }`. */
 export const postAttachment = <T>(form: FormData) => request<T>("POST", "/api/attachments", form);
 
-/** Deletes an attachment that no ticket or message holds (a draft that was cancelled). Callers decide what a failure means. */
+/** Removes one file: a draft that was cancelled, or a file of a ticket or a report (`canRemove` says whether this person may). Callers decide what a failure means. */
 export const deleteAttachment = (id: string) => request<void>("DELETE", `/api/attachments/${id}`);
+
+/** Is this file gone? Only "not found" says yes: anything else (offline, a busy server) is no answer. The bytes are not read. */
+export async function attachmentGone(id: string): Promise<boolean> {
+  const stop = new AbortController();
+  const res = await fetch(attachmentRawPath(id), { credentials: "same-origin", cache: "no-store", signal: stop.signal });
+  stop.abort();
+  return res.status === 404;
+}

@@ -219,6 +219,11 @@ REFERENCE_SEEDS = {
     ),
 }
 
+# A name added later: exactly this line from exactly this file, after the first seed.
+LATER_SEEDS = {
+    "ticket_history_fields": (("128_history_attachment_removed.sql", "attachment.removed"),)
+}
+
 
 def reference_migrations() -> Iterable[tuple[str, str]]:
     """Qualify plugin paths so only the named core migrations can supply seed statements."""
@@ -228,10 +233,15 @@ def reference_migrations() -> Iterable[tuple[str, str]]:
         yield str(path.relative_to(ROOT)), path.read_text(encoding="utf-8")
 
 
+def seed_of(table: str, names: str) -> str:
+    values = ", ".join(f"('{name}')" for name in names.split())
+    return f"INSERT INTO {table} (id) VALUES {values};"  # noqa: S608
+
+
 def check_reference_tables(
     conn: sqlite3.Connection, scanner: ws.Scanner, migrations: Iterable[tuple[str, str]]
 ) -> list[str]:
-    """Require one literal seed per table and no other path to write it.
+    """Require the literal seeds of each table and no other path to write it.
 
     WRITE_INVENTORY separately rejects unreadable SQL and unpinned generic executors.
     Check every inbound trigger here even if its own table has no known caller.
@@ -255,11 +265,12 @@ def check_reference_tables(
     for table, (path, names) in REFERENCE_SEEDS.items():
         if table not in cat.EXEMPT or cat.EXEMPT[table].columns != ("id",):
             problems.append(f"{table}: missing id-only reference exemption")
-        ids = names.split()
-        values = ", ".join(f"('{name}')" for name in ids)
-        seed = f"INSERT INTO {table} (id) VALUES {values};"  # noqa: S608
-        if writes[table] != [(path, seed)]:
-            problems.append(f"{table}: expected only the original seed in {path}")
+        seeds = ((path, names), *LATER_SEEDS.get(table, ()))
+        expected = [(source, seed_of(table, words)) for source, words in seeds]
+        ids = [name for _, words in seeds for name in words.split()]
+        if writes[table] != expected:
+            wanted = " and ".join(source for source, _ in seeds)
+            problems.append(f"{table}: expected only the original seed in {wanted}")
         # A foreign-key action writes the CHILD table when its parent changes.
         for fk in conn.execute("SELECT * FROM pragma_foreign_key_list(?, 'main')", (table,)):
             if any(action not in ("NO ACTION", "RESTRICT") for action in (fk[5], fk[6])):

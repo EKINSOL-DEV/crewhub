@@ -83,4 +83,4 @@ def quick_ask(
         # the person's text is the title AND the body: one check (images carry no typed text here)
         check_typed=typed_text.check_typed(typed_text.plain("question", text)),
     )
-    return TicketResponse(ticket=ticket_detail(state.db, row))
+    return TicketResponse(ticket=ticket_detail(state.db, row, principal))

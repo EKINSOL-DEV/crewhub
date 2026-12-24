@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Query, Response
 
 from crewhub_loops.api.bodies import require_sanitized
+from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.serializers import comments_out
 from crewhub_loops.api.shows_outside import ShowsOutside, refuse_unmarked
 from crewhub_loops.api.state import StateDep
@@ -23,7 +24,7 @@ from crewhub_loops.domain import comments as comment_service
 from crewhub_loops.domain import ticket_reads, typed_text
 from crewhub_loops.domain import tickets as ticket_service
 from crewhub_loops.domain.tx import Tx
-from crewhub_loops.uploads import attachment_hook, bind
+from crewhub_loops.uploads import RemovedFiles, attachment_hook, bind, removal
 
 MOUNT_ORDER = 410  # CL-592.1: where create_app mounts this router (today's order)
 ACCESS = {  # CL-592.1: routes this router opens to a key class (api/declare.py ACCESS_KINDS)
@@ -65,7 +66,7 @@ def list_comments(
         if principal.is_human
         else None
     )
-    shown = comments_out(state.db, rows)
+    shown = comments_out(state.db, rows, principal)
     refuse_unmarked(
         shows, any(c.from_outside or any(a.from_outside for a in c.attachments) for c in shown)
     )
@@ -124,7 +125,7 @@ def create_comment(
         when_it_stays=stays.append,
     )
     return CommentResponse(
-        comment=comments_out(state.db, [row])[0],
+        comment=comments_out(state.db, [row], principal)[0],
         stays_in_review=bool(stays),
         asker_goes_on=any(stays),
     )
@@ -138,11 +139,14 @@ def patch_comment(
     principal: PrincipalDep,
 ) -> CommentResponse:
     ticket_id = str(comment_service.get_comment(state.db, comment_id)["ticket_id"])
-    sanitized = require_sanitized(body, hook=attachment_hook(state.db, principal.id, ticket_id))
+    removed = RemovedFiles()
+    hook = attachment_hook(state.db, principal.id, ticket_id, removed)
+    sanitized = require_sanitized(body, hook=hook)
     assert sanitized.envelope is not None
 
     def bind_attachments(tx: Tx, comment: sqlite3.Row) -> None:
-        bind(tx, str(comment["ticket_id"]), comment_id, sanitized.attachment_ids, principal)
+        ids = removed.without(sanitized.attachment_ids)
+        bind(tx, str(comment["ticket_id"]), comment_id, ids, principal)
 
     row = comment_service.update_comment(
         state.db,
@@ -151,17 +155,49 @@ def patch_comment(
         actor_id=principal.id,
         body=sanitized.envelope,
         body_text=sanitized.body_text,
+        before=removed.check,
         extra=bind_attachments,
         check_typed=typed_text.check_typed(
             typed_text.rich("comment", sanitized.doc, sanitized.body_text)
         ),
     )
-    return CommentResponse(comment=comments_out(state.db, [row])[0])
+    return CommentResponse(comment=comments_out(state.db, [row], principal)[0])
 
 
 @router.delete("/comments/{comment_id}", status_code=204)
-def delete_comment(comment_id: str, principal: PrincipalDep, state: StateDep) -> Response:
+def delete_comment(
+    comment_id: str,
+    principal: PrincipalDep,
+    state: StateDep,
+    files: Literal["keep", "remove", "ask"] = "keep",
+) -> Response:
+    """`files`: what happens to the files of the comment. `keep`: they stay on the ticket. `remove`:
+    they go too, except one that another text of the ticket also shows. `ask` (the command line,
+    when nobody said what should happen): with files nothing is deleted, and the answer names them.
+    The header says how many files went; a server that does not know this choice sends none."""
+    keys: list[str] = []
+
+    def choose(tx: Tx, comment: sqlite3.Row) -> None:
+        if files == "keep":
+            return
+        rows = removal.files_of(tx, comment_id=str(comment["id"]))
+        if files == "ask" and rows:
+            names = [str(r["filename"]) for r in rows]
+            raise ApiError(
+                "validation_error",
+                "This comment has files. Nothing was deleted. Say what happens to them.",
+                {"field": "files", "files": names},
+            )
+        who = removal.Who(principal.id, principal.is_admin)
+        keys.extend(removal.remove_with_comment(tx, rows, who))
+
     comment_service.delete_comment(
-        state.db, state.bus, comment_id, actor_id=principal.id, is_admin=principal.is_admin
+        state.db,
+        state.bus,
+        comment_id,
+        actor_id=principal.id,
+        is_admin=principal.is_admin,
+        files=choose,
     )
-    return Response(status_code=204)
+    removal.drop(state.settings.uploads_dir, keys)
+    return Response(status_code=204, headers={"X-Crewhub-Files-Removed": str(len(keys))})

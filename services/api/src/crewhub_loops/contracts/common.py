@@ -56,6 +56,7 @@ HistoryField = Literal[
     "link.added",
     "link.removed",
     "attachment.added",
+    "attachment.removed",
     "archived",
     "release",
     "milestone",

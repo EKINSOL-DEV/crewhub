@@ -9,7 +9,8 @@ import { useProjectPageCrumbs } from "../projectCrumbs";
 import { Button, Chip } from "../primitives";
 import { useToast } from "../Toast";
 import { AttachmentList } from "../ticket/AttachmentList";
-import { RichView } from "../ticket/Rich";
+import { reportKeys } from "../../api/keys";
+import { FilesOf, RichView } from "../ticket/Rich";
 import { useArchiveReport } from "../../api/reports";
 import { ReportComments } from "./ReportComments";
 import { ReportHistory } from "./ReportHistory";
@@ -32,8 +33,8 @@ export function ReportView({ report, draft }: { report: ReportOut; draft?: { doc
         <ReportMeta report={report} />
         <p className="report-lede">{report.summary}</p>
       </header>
-      {report.body ? <RichView body={report.body} className="report-body prose" /> : null}
-      <AttachmentList attachments={report.attachments} />
+      {report.body ? <FilesOf attachments={report.attachments}><RichView body={report.body} className="report-body prose" /></FilesOf> : null}
+      <AttachmentList attachments={report.attachments} home="report" refresh={[reportKeys.one(report.project.slug, report.number), reportKeys.comments(report.project.slug, report.number)]} />
       <ReportHistory slug={report.project.slug} number={report.number} />
       <ReportComments slug={report.project.slug} number={report.number} draft={draft} />
       <div className="report-foot">

@@ -14,15 +14,15 @@ from pathlib import Path
 
 import anyio
 
+from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import role_asks
-from crewhub_loops.domain.tx import write_tx
+from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.timeutil import now_iso, utcnow
-from crewhub_loops.uploads import limits, store
+from crewhub_loops.uploads import limits, removal, store
 from crewhub_loops.uploads.decode_worker import DecodeRefusedError, DecodeWorker
 from crewhub_loops.uploads.intake import Received, receive_upload
 from crewhub_loops.uploads.janitor import Janitor
@@ -388,52 +388,39 @@ class UploadService:
             raise ApiError("not_found", "Attachment not found")
         return row
 
-    def delete(self, attachment_id: str, principal: Principal) -> None:
-        row = self.get_visible(attachment_id, principal)
-        if row.uploader_id != principal.id and not principal.is_admin:
-            raise ApiError("forbidden", "Only the uploader or an admin can delete this")
-        with write_tx(self.db) as tx:
-            conn = tx.conn
-            if row.ticket_id is not None:  # a bound attachment is ticket content
-                archived = conn.execute(
-                    "SELECT 1 FROM tickets t JOIN projects p ON p.id = t.project_id"
-                    " WHERE t.id = ? AND p.archived_at IS NOT NULL",
-                    (row.ticket_id,),
-                ).fetchone()
-                if archived is not None:  # checked in the write transaction, like every guard
-                    raise ApiError("project_archived", "This project is archived")
-            if row.report_id is not None:  # CL-498: a report's (or its comment's) file, same lock
-                archived = conn.execute(
-                    "SELECT 1 FROM reports r JOIN projects p ON p.id = r.project_id"
-                    " WHERE r.id = ? AND p.archived_at IS NOT NULL",
-                    (row.report_id,),
-                ).fetchone()
-                if archived is not None:
-                    raise ApiError("project_archived", "This project is archived")
-            home = tx.query_one(  # none: a draft of the caller, or a file of a chat
-                "SELECT COALESCE(t.project_id, r.project_id) AS project_id, a.dm_message_id,"
-                " COALESCE(a.ticket_id, a.report_id) AS hangs_on FROM attachments a"
-                " LEFT JOIN tickets t ON t.id = a.ticket_id LEFT JOIN reports r"
-                " ON r.id = a.report_id WHERE a.id = ? AND a.deleted_at IS NULL",
-                (attachment_id,),
-            )
-            if home is not None and home["project_id"] is not None:
-                role_asks.ask(
-                    tx,
-                    principal.id,
-                    "attachment.delete",
-                    str(home["project_id"]),
-                    on=("attachment", attachment_id),
-                )
-            elif home is not None and home["hangs_on"] is None:
-                role_asks.asks_nothing(
-                    tx, "loose file" if home["dm_message_id"] is None else "chat file"
-                )
-            conn.execute(
-                "UPDATE attachments SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL",
-                (now_iso(), attachment_id),
-            )
-        store.remove(self.root, row.storage_key)
+    def delete(self, attachment_id: str, principal: Principal, bus: Bus | None = None) -> None:
+        """Remove one file. A ticket's or a report's file: the open pages load again, and nobody
+        is told (`changed` holds nothing that tells anybody)."""
+        self.get_visible(attachment_id, principal)
+        with write_tx(self.db, bus) as tx:
+            rows = tx.query("SELECT * FROM attachments WHERE id = ?", (attachment_id,))
+            keys = removal.remove_in_tx(tx, rows, removal.Who(principal.id, principal.is_admin))
+            for row in rows:
+                if row["ticket_id"] is not None:
+                    tx.emit(
+                        "ticket.updated",
+                        actor_id=principal.id,
+                        ticket_id=str(row["ticket_id"]),
+                        payload={"changed": ["attachments"]},
+                    )
+                elif row["report_id"] is not None:
+                    self._report_changed(tx, str(row["report_id"]), principal.id)
+        removal.drop(self.root, keys)
+
+    @staticmethod
+    def _report_changed(tx: Tx, report_id: str, actor_id: str) -> None:
+        report = tx.query_one("SELECT project_id, number FROM reports WHERE id = ?", (report_id,))
+        assert report is not None  # a foreign key
+        tx.emit(
+            "report.updated",
+            actor_id=actor_id,
+            project_id=str(report["project_id"]),
+            payload={
+                "reportId": report_id,
+                "number": report["number"],
+                "changed": ["attachments"],
+            },
+        )
 
     def ensure_readable(self, row: AttachmentRow) -> None:
         """404 before any header goes out when the file is gone from disk."""

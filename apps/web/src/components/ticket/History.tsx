@@ -7,6 +7,7 @@ import { Button } from "../primitives";
 import { useHistory } from "../../api/tickets";
 import { Time } from "../Time";
 import { formatFuture } from "../../lib/time";
+import { fmtSize } from "./format";
 
 const ENUM_FIELDS = new Set(["status", "priority", "kind"]);
 /* Events without a before/after: the field name is the whole sentence. */
@@ -97,6 +98,9 @@ export function HistoryLine({ item, testId = "history-item", short = false }: { 
   else if (item.field === "parked") {
     const p = (item.new ?? {}) as { until?: string; reason?: string };
     what = hasNew ? t("ticket.history.parked", { until: p.until ? formatFuture(t, p.until, { lang, sentence: true }) : "", reason: p.reason ?? "" }) : t("ticket.history.unparked");
+  } else if (item.field === "attachment.removed") {
+    const file = (item.old ?? {}) as { filename?: string; size?: number };
+    what = t("ticket.history.fileRemoved", { name: file.filename ?? "", size: fmtSize(file.size ?? 0) });
   } else if (item.field === "park_kept") what = t("ticket.history.parkKept", { old: String(item.old ?? ""), new: String(item.new ?? "") });
   else if (item.field === "held") what = t(item.new === true ? "ticket.history.prepared" : "ticket.history.released");
   else if (item.field === "milestone") {

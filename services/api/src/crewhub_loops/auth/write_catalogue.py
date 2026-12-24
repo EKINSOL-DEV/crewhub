@@ -315,7 +315,7 @@ EXEMPT: dict[str, Exempt] = {
         "Migration 098 seeds the operation names, including two retired names", ("id",)
     ),
     "ticket_history_fields": Exempt(
-        "Migration 106 seeds the names accepted by the ticket history foreign key", ("id",)
+        "Migrations 106 and 128 seed the names accepted by the ticket history foreign key", ("id",)
     ),
     "delivery_reasons": Exempt(
         "Migration 106 seeds the names accepted by the delivery foreign key", ("id",)

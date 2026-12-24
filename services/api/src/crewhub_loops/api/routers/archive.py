@@ -114,7 +114,7 @@ def archive_ticket(
     row = archive_service.archive_one(
         state.db, state.bus, ref, actor_id=principal.id, version=body.version
     )
-    return TicketResponse(ticket=ticket_detail(state.db, row))
+    return TicketResponse(ticket=ticket_detail(state.db, row, principal))
 
 
 def require_human_or_lead(principal: PrincipalDep) -> Principal:

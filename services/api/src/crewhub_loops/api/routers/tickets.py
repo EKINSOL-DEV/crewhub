@@ -63,7 +63,7 @@ from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.domain.watchdog_read import StateFilter
 from crewhub_loops.ids import MILESTONE_ID_RE
 from crewhub_loops.links.service import get_service
-from crewhub_loops.uploads import attachment_hook, bind
+from crewhub_loops.uploads import RemovedFiles, attachment_hook, bind
 
 MOUNT_ORDER = 300  # CL-592.1: where create_app mounts this router (today's order)
 AUDIT = {  # CL-592.1: audit actions of this router's writes, with their evidence keys
@@ -253,7 +253,7 @@ def create_ticket(
     )
     for link_id in link_ids:  # after the commit; never raises
         background.add_task(svc.fetch_in_background, link_id)
-    return TicketResponse(ticket=ticket_detail(state.db, row))
+    return TicketResponse(ticket=ticket_detail(state.db, row, principal))
 
 
 @router.get("/tickets/lookup")
@@ -291,7 +291,7 @@ def get_ticket(
     shows: ShowsOutside,
 ) -> Any:
     row = ticket_service.get_ticket(state.db, ref)
-    response = TicketResponse(ticket=ticket_detail(state.db, row))
+    response = TicketResponse(ticket=ticket_detail(state.db, row, principal))
     refuse_unmarked(shows, response.ticket.from_outside)
     if principal.builder_reader or principal.reader:
         # the read-only builder key and a reader key cause no write at all (no link-cache refresh:
@@ -351,12 +351,14 @@ def patch_ticket(
     if "held" in given and body.held is not None:  # `false` releases a prepared ticket
         changes["held"] = body.held
     extra: TicketHook | None = None
+    removed = RemovedFiles()
     typed = typed_text.plain("title", changes.get("title"))  # only what is SENT is judged
     if "body" in given or "body_markdown" in given:
         ticket_id = str(ticket_service.get_ticket(state.db, ref)["id"])
-        sanitized = sanitize_input(body, hook=attachment_hook(state.db, principal.id, ticket_id))
+        hook = attachment_hook(state.db, principal.id, ticket_id, removed)
+        sanitized = sanitize_input(body, hook=hook)
         if sanitized is not None:
-            new_ids = sanitized.attachment_ids
+            new_ids = removed.without(sanitized.attachment_ids)
 
             def bind_attachments(tx: Tx, ticket: sqlite3.Row) -> None:
                 bind(tx, str(ticket["id"]), None, new_ids, principal)
@@ -376,6 +378,7 @@ def patch_ticket(
         version=body.version,
         changes=changes,
         deploy_unavailable=lifecycle.unavailable(state.services, "deploy"),
+        before=removed.check,
         extra=extra,
         check_typed=typed_text.check_typed(typed),
     )
@@ -494,7 +497,7 @@ def tick_checklist_item(
     row = checklist_service.tick(
         state.db, state.bus, ref, checklist_id, item_id, actor_id=principal.id, done=body.done
     )
-    return TicketResponse(ticket=ticket_detail(state.db, row))
+    return TicketResponse(ticket=ticket_detail(state.db, row, principal))
 
 
 @router.get("/tickets/{ref}/body-revisions")

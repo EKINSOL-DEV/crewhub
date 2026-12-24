@@ -33,7 +33,7 @@ standard output; without it, plain text meant for people whose wording can chang
 | `me`, `queue`, `release list`, `dm read`, `dm list` | The API's answer as it is. |
 | `ticket show REF` | `{"ticket": {...}, "comments": [...]}`: the top-level `comments` holds only the **last 5** comments. Use `ticket comments` for all of them. |
 | `ticket comments REF` | `{"comments": [...]}` with every page followed, oldest first; `--since` and `--limit` are applied by the client. |
-| `attachment list REF` | `{"attachments": [...]}` built from the ticket and its comments; each entry has an added `commentId` (null = the description). |
+| `attachment list REF` | `{"attachments": [...]}` built from the ticket and its comments; each entry has an added `commentId` (null = the description). `deletedComment` (`by`, `at`) says that its comment was deleted and the file stayed. |
 | `release show`, `release tickets` | `{"release": {...}}` and `{"tickets": [...]}`. |
 | `milestone list`, `milestone show` | `{"milestones": [...], "progress": {...}}` and `{"milestone": {...}, "progress": {...}}`, built from two calls. |
 | `milestone tickets REF` | `{"tickets": [...]}`, all pages. |
@@ -78,9 +78,9 @@ crewhub dm list press-lead --json    # exit 1 (feature off: the global flag bubb
 | `crewhub dm list AGENT`, `dm read MSG` | chat routes | Chat is visible to the thread's agent and admins; 409 while `bubbles` is off. `dm read` prints one reference line per attachment (`[image: name, at_…]`, `[file: …]`); `crewhub attachment get AT_ID` fetches it (CL-179). |
 | `crewhub deliveries list` | `GET /api/deliveries` | Router lane or operator only; 403 for a plain key. |
 
-Commands that **write** (not for a viewer): `ticket new|comment|progress|move|assign|wait|done|have-read|label|block|unblock`
+Commands that **write** (not for a viewer): `ticket new|comment|comment-delete|progress|move|assign|wait|done|have-read|label|block|unblock`
 (`ticket move REF done --reject --reason TEXT` closes as rejected: a person's key only, agents get `human_only_done`),
-`link add`, `dm reply`, `release notes|tagged|app-note|publish`, `deploy claim|report` (the operator agent only), `milestone ... new|attach|detach|handoff`,
+`attachment remove`, `link add`, `dm reply`, `release notes|tagged|app-note|publish`, `deploy claim|report` (the operator agent only), `milestone ... new|attach|detach|handoff`,
 `deliver next`, `deliveries requeue`, `deliveries settle` (operators; without `--confirm` and `--code` it only counts), `worker close`, `agents ...`, `skill install`, `admin request`. Commands that
 only touch this host: `lane show-input`, `agents captures`, `agents verify-export`.
 

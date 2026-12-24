@@ -27,6 +27,8 @@ import { Connections } from "../components/ticket/Connections";
 import { ProjectTabs } from "../components/board/ProjectHeader";
 import { useProjectState } from "../components/board/ArchivedProject";
 import { PluginTicketCards } from "../plugins/PluginTicketCards";
+import { ticketKeys } from "../api/keys";
+import { FilesOf } from "../components/ticket/Rich";
 import { BodyEdit, TicketEditProvider, TitleEdit } from "../components/ticket/TicketEdit";
 import "../components/ticket/ticket.css";
 import { commentFromHash } from "../components/ticket/commentHash";
@@ -224,6 +226,7 @@ function TicketView() {
 
       <div className="ticket-host">
       <div className="ticket">
+        <FilesOf attachments={ticket.attachments}>
         <TicketEditProvider key={ticket.id}>
         <article aria-labelledby="ticket-title">
           <TitleEdit ticketRef={ref} ticket={ticket} />
@@ -254,10 +257,11 @@ function TicketView() {
 
           {pluginsNode}
 
-          <AttachmentList attachments={ticket.attachments} />
+          <AttachmentList attachments={ticket.attachments} home="ticket" refresh={[ticketKeys.one(ref)]} />
           <Activity ticketRef={ref} ticket={ticket} tab={tab} onTab={setTab} focusComment={focusComment} focusKey={location.key} draft={commentDraft} composerRef={composer} />
         </article>
         </TicketEditProvider>
+        </FilesOf>
         <PropertyPanel ticketRef={ref} ticket={ticket} onClosing={onClosing} onClosed={onClosed} latest={latestNode} connections={connectionsNode} plugins={<PluginTicketCards slug={ticket.project.slug} ticketRef={ref} place="side" foldable />} />
       </div>
       </div>

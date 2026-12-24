@@ -11,7 +11,10 @@ import RichTextEditor, { type RichDoc, type RichTextEditorHandle } from "../rich
 import { useToast } from "../Toast";
 import { groupThread } from "../ticket/groupThread";
 import { CommentArticle, ComposerForm, useCommentSend } from "../ticket/CommentParts";
-import { RichView } from "../ticket/Rich";
+import { FileList } from "../ticket/AttachmentList";
+import { DeleteComment } from "../ticket/Removal";
+import { FilesOf, RichView } from "../ticket/Rich";
+import { reportKeys } from "../../api/keys";
 import { usePostReportComment, useReportComments } from "../../api/reports";
 
 /* The kept draft is the page's (it survives the phone/desktop layout switch, which remounts the comments, as a ticket's does); `autoFocus` puts the caret in a reply's editor when it opens. */
@@ -61,6 +64,8 @@ function Item({ c, slug, number, isReply, replies = [], replyingTo, setReplyingT
 }) {
   const { t } = useT();
   const name = c.author.displayName;
+  const refresh = [reportKeys.comments(slug, number), reportKeys.one(slug, number)];
+  const mine = c.attachments.filter((a) => a.canRemove); // for everybody the files stand in the text; here only those with a button
   return (
     <CommentArticle
       id={c.id}
@@ -74,10 +79,12 @@ function Item({ c, slug, number, isReply, replies = [], replyingTo, setReplyingT
       createdAt={c.createdAt}
       edited={c.editedAt ? t("reports.edited") : null}
     >
-      {c.deletedAt ? <p className="muted">{t("reports.comment.deleted")}</p> : <RichView body={c.body} className="comment-body prose prose-sm" />}
+      {c.deletedAt ? <p className="muted">{t("reports.comment.deleted")}</p> : <FilesOf attachments={c.attachments}><RichView body={c.body} className="comment-body prose prose-sm" /></FilesOf>}
+      {!c.deletedAt && mine.length > 0 ? <FileList attachments={mine} home="report" refresh={refresh} /> : null}
       {!c.deletedAt ? (
         <div className="comment-actions">
           <Button variant="ghost" aria-label={`${t("reports.comment.reply")} · ${name}`} onClick={() => setReplyingTo(replyingTo === c.id ? null : c.id)}>{t("reports.comment.reply")}</Button>
+          {c.canDelete ? <DeleteComment files={c.attachments} author={name} path={`/api/projects/${encodeURIComponent(slug)}/reports/${number}/comments/${encodeURIComponent(c.id)}`} home="report" refresh={refresh} /> : null}
         </div>
       ) : null}
       {replyingTo === c.id ? <Composer slug={slug} number={number} reply={c} autoFocus onDone={() => setReplyingTo(null)} /> : null}

@@ -43,7 +43,7 @@ def written(
     """What a write on a ticket that was there already answers. The write is done, so an older
     program is not refused (it would do it again): the description is left out, and `from_outside`
     says that there is one."""
-    ticket = ticket_detail(state.db, row)
+    ticket = ticket_detail(state.db, row, principal)
     if ticket.from_outside and not shows_outside(request, principal):
         ticket = ticket.model_copy(update={"body": None, "body_markdown": None})
     return TicketResponse(ticket=ticket)

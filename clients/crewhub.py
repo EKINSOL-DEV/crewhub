@@ -1903,9 +1903,16 @@ def ticket_attachments(ticket: dict[str, Any], comments: list[dict[str, Any]]) -
     return [{**a, "commentId": owner.get(a["id"])} for a in seen.values()]
 
 
+def attachment_place(a: dict[str, Any]) -> str:
+    gone = a.get("deletedComment")
+    if gone:  # CL-966: the file stayed when its comment was deleted
+        return f". From a comment that {shown(gone.get('by'))} deleted on {shown(gone.get('at'))[:10]}."
+    return f" in {shown(a['commentId'])}" if a.get("commentId") else " in the description"
+
+
 def attachment_lines(attachments: list[dict[str, Any]]) -> str:
     return "\n".join(
-        "  " + attachment_summary(a) + (f" in {shown(a['commentId'])}" if a.get("commentId") else " in the description")
+        "  " + attachment_summary(a) + attachment_place(a)
         for a in attachments
     )
 
@@ -2113,6 +2120,47 @@ def cmd_attachment_list(api: Api, args: argparse.Namespace) -> int:
     attachments = ticket_attachments(ticket, fetch_comments(api, args.ref))
     human = attachment_lines(attachments) if attachments else "no attachments"
     emit(args, {"attachments": attachments}, human.replace("\n  ", "\n").lstrip())
+    return EXIT_OK
+
+
+def cmd_attachment_remove(api: Api, args: argparse.Namespace) -> int:
+    """CL-966: remove one file you sent. The history of its ticket keeps the name, the size, who and when."""
+    api.request("DELETE", f"/api/attachments/{quote_ref(args.id)}")
+    emit(args, {"removed": args.id}, f"{shown(args.id)} is removed. Nobody can open it any more.")
+    return EXIT_OK
+
+
+COMMENT_TEXT_STAYS = (
+    "Its text stays in the database, and its first 500 characters in the ticket's history. "
+    "If it belongs to a question card, its words can still be read on the ticket."
+)
+
+
+def cmd_ticket_comment_delete(api: Api, args: argparse.Namespace) -> int:
+    """CL-966: delete a comment. When it has files somebody says what happens to them: without a choice nothing is deleted."""
+    path = f"/api/comments/{quote_ref(args.id)}?files={args.files or 'ask'}"
+    try:
+        conn, response = api.get_stream(path, method="DELETE")
+    except CliError as exc:
+        names = exc.detail.get("files") if isinstance(exc.detail, dict) and exc.detail.get("field") == "files" else None
+        if args.files or not isinstance(names, list) or not names:
+            raise
+        many = "1 file" if len(names) == 1 else f"{len(names)} files"
+        raise CliError(
+            f"This comment has {many}: {', '.join(printable_name(n) for n in names)}. Nothing was deleted. "
+            "Say what happens to them: --files remove or --files keep.", EXIT_USAGE, exc.detail, exc.status,
+        ) from None
+    count = response.getheader("X-Crewhub-Files-Removed")
+    conn.close()
+    if count is None:  # a server from before this choice: it deletes the comment and leaves every file
+        emit(args, {"deleted": args.id, "filesRemoved": None}, f"The comment is deleted.\n{COMMENT_TEXT_STAYS}")
+        if args.files == "keep":
+            return EXIT_OK
+        print("crewhub: this server is older than --files: if the comment had files, they are still on the ticket", file=sys.stderr)
+        return EXIT_ERROR if args.files else EXIT_OK
+    removed = int(count)
+    also = "" if args.files != "remove" else " No file was removed." if not removed else " 1 file is removed." if removed == 1 else f" {removed} files are removed."
+    emit(args, {"deleted": args.id, "filesRemoved": removed}, f"The comment is deleted.{also}\n{COMMENT_TEXT_STAYS}")
     return EXIT_OK
 
 
@@ -15086,6 +15134,10 @@ def build_parser() -> argparse.ArgumentParser:
     comment.add_argument("--parent", help="comment id to reply to")
     comment.add_argument("--attach", action="append", metavar="FILE", help=f"attach a file (repeatable, at most {MAX_ATTACH_FILES}, each at most 20 MiB): an image is shown in the comment")
     comment.set_defaults(run=cmd_ticket_comment)
+    cdelete = ticket.add_parser("comment-delete", parents=[common], help="delete a comment you wrote; it cannot be undone, and its text stays in the database")
+    cdelete.add_argument("id", metavar="CM_ID")
+    cdelete.add_argument("--files", choices=("remove", "keep"), help="what happens to its files; when it has files and this is not given, nothing is deleted")
+    cdelete.set_defaults(run=cmd_ticket_comment_delete)
     report = sub.add_parser("report", help="reports of a project (CL-498)").add_subparsers(dest="sub", required=True)
     rcreate = report.add_parser("create", parents=[common], help="write a report: a title, a summary and an optional body (for people to read later; a ticket is for work)")
     rcreate.add_argument("--project", required=True, help="project slug")
@@ -15240,6 +15292,9 @@ def build_parser() -> argparse.ArgumentParser:
     alist = attachment.add_parser("list", parents=[common], help="the attachments of a ticket")
     alist.add_argument("ref")
     alist.set_defaults(run=cmd_attachment_list)
+    aremove = attachment.add_parser("remove", parents=[common], help="remove a file you sent; it cannot be undone")
+    aremove.add_argument("id", metavar="AT_ID")
+    aremove.set_defaults(run=cmd_attachment_remove)
 
     link = sub.add_parser("link", help="links").add_subparsers(dest="sub", required=True)
     add = link.add_parser("add", parents=[common], help="attach a link to a ticket")

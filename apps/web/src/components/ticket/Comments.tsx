@@ -8,6 +8,8 @@ import { CommentArticle } from "./CommentParts";
 import { Composer } from "./Composer";
 import { groupThread } from "./groupThread";
 import { Button } from "../primitives";
+import { ticketKeys } from "../../api/keys";
+import { DeleteComment } from "./Removal";
 import { Linkified, RichView } from "./Rich";
 import { Time } from "../Time";
 
@@ -88,6 +90,7 @@ function CommentItem({ c, ticketRef, ticket, isReply, replies = [], highlightId,
           <Button variant="ghost" aria-label={`${t("ticket.comment.reply")} · ${name}`} onClick={() => setReplyingTo(replyingTo === c.id ? null : c.id)}>
             {t("ticket.comment.reply")}
           </Button>
+          {c.canDelete ? <DeleteComment files={c.attachments} author={name} path={`/api/comments/${encodeURIComponent(c.id)}`} home="ticket" refresh={[ticketKeys.one(ticketRef)]} /> : null}
         </div>
       ) : null}
       {replyingTo === c.id ? (

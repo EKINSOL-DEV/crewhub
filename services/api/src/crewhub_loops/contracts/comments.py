@@ -36,6 +36,7 @@ class CommentOut(Response):
     # the comment's place in the ticket's order (its rowid), on the comments list only:
     # a person's read mark is a place in it (CL-524)
     seq: int | None = None
+    can_delete: bool = False  # CL-966: the caller may delete it now
 
 
 class CommentsResponse(Page):

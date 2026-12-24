@@ -60,7 +60,7 @@ from crewhub_loops.domain.projects import get_project
 from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.richtext.markdown_out import doc_to_markdown
 from crewhub_loops.richtext.profiles import REPORT, REPORT_COMMENT
-from crewhub_loops.uploads import bind_report, report_attachment_hook
+from crewhub_loops.uploads import RemovedFiles, bind_report, removal, report_attachment_hook
 
 MOUNT_ORDER = 420  # CL-592.1: where create_app mounts this router (today's order)
 AUDIT = {  # CL-592.1: audit actions of this router's writes, with their evidence keys
@@ -84,7 +84,9 @@ def _marks(values: list[str]) -> str:
     return ", ".join("?" for _ in values)
 
 
-def reports_out(reader: Reader, rows: list[sqlite3.Row]) -> list[ReportOut]:
+def reports_out(
+    reader: Reader, rows: list[sqlite3.Row], principal: Principal | None = None
+) -> list[ReportOut]:
     lookup = Lookup(reader)
     ids = [str(r["id"]) for r in rows]
     counts = report_service.comment_counts(reader, ids)
@@ -96,6 +98,7 @@ def reports_out(reader: Reader, rows: list[sqlite3.Row]) -> list[ReportOut]:
             tuple(ids),
         ):
             files.setdefault(str(att["report_id"]), []).append(att)
+    facts = removal.facts(reader, [a for r in files.values() for a in r], _who(principal))
     out: list[ReportOut] = []
     for row in rows:
         body: dict[str, Any] | None = json.loads(row["body_json"]) if row["body_json"] else None
@@ -113,7 +116,7 @@ def reports_out(reader: Reader, rows: list[sqlite3.Row]) -> list[ReportOut]:
                 source_ref=row["source_ref"],
                 version=row["version"],
                 comment_count=counts.get(str(row["id"]), 0),
-                attachments=attachments_out(files.get(str(row["id"]), [])),
+                attachments=attachments_out(files.get(str(row["id"]), []), facts=facts),
                 created_at=row["created_at"],
                 edited_at=row["edited_at"],
                 archived_at=row["archived_at"],
@@ -122,8 +125,26 @@ def reports_out(reader: Reader, rows: list[sqlite3.Row]) -> list[ReportOut]:
     return out
 
 
-def comments_out(reader: Reader, rows: list[sqlite3.Row]) -> list[ReportCommentOut]:
+def _who(principal: Principal | None) -> removal.Who | None:
+    return None if principal is None else removal.who_of(principal)
+
+
+def _in_archived_projects(reader: Reader, report_ids: set[str]) -> set[str]:
+    ids = sorted(report_ids)
+    rows = reader.query(
+        "SELECT r.id FROM reports r JOIN projects p ON p.id = r.project_id"  # noqa: S608
+        f" WHERE p.archived_at IS NOT NULL AND r.id IN ({_marks(ids)})",
+        tuple(ids),
+    )
+    return {str(r["id"]) for r in rows}
+
+
+def comments_out(
+    reader: Reader, rows: list[sqlite3.Row], principal: Principal | None = None
+) -> list[ReportCommentOut]:
     lookup = Lookup(reader)
+    who = _who(principal)
+    archived = _in_archived_projects(reader, {str(r["report_id"]) for r in rows})
     ids = [str(r["id"]) for r in rows]
     files: dict[str, list[sqlite3.Row]] = {}
     if ids:
@@ -133,6 +154,7 @@ def comments_out(reader: Reader, rows: list[sqlite3.Row]) -> list[ReportCommentO
             tuple(ids),
         ):
             files.setdefault(str(att["report_comment_id"]), []).append(att)
+    facts = removal.facts(reader, [a for r in files.values() for a in r], who)
     out: list[ReportCommentOut] = []
     for row in rows:
         gone = row["deleted_at"] is not None
@@ -146,10 +168,16 @@ def comments_out(reader: Reader, rows: list[sqlite3.Row]) -> list[ReportCommentO
                 author=lookup.require_principal(row["author_id"]),
                 body=body,  # type: ignore[arg-type]
                 body_markdown=None if body is None else doc_to_markdown(body.get("doc")),
-                attachments=[] if gone else attachments_out(files.get(str(row["id"]), [])),
+                attachments=[]
+                if gone
+                else attachments_out(files.get(str(row["id"]), []), facts=facts),
                 created_at=row["created_at"],
                 edited_at=row["edited_at"],
                 deleted_at=row["deleted_at"],
+                can_delete=who is not None
+                and not gone
+                and str(row["report_id"]) not in archived
+                and report_service.may_delete_comment(row, who.id, who.is_admin),
             )
         )
     return out
@@ -162,6 +190,7 @@ def _source_of(principal: Principal) -> str:
 @router.get("/reports")
 def list_all(
     state: StateDep,
+    principal: PrincipalDep,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     cursor: str | None = None,
     project: str | None = None,
@@ -181,7 +210,7 @@ def list_all(
         only_archived=only_archived,
     )
     return ReportsResponse(
-        reports=reports_out(state.db, rows),
+        reports=reports_out(state.db, rows, principal),
         next_cursor=next_cursor,
         archived_count=report_service.count_archived(state.db, project),
     )
@@ -191,6 +220,7 @@ def list_all(
 def list_project(
     slug: str,
     state: StateDep,
+    principal: PrincipalDep,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     cursor: str | None = None,
     source: str | None = None,
@@ -209,7 +239,7 @@ def list_project(
         only_archived=only_archived,
     )
     return ReportsResponse(
-        reports=reports_out(state.db, rows),
+        reports=reports_out(state.db, rows, principal),
         next_cursor=next_cursor,
         archived_count=report_service.count_archived(state.db, slug),
     )
@@ -247,7 +277,7 @@ def create_report(
         source_ref=body.run,
         extra=bind_files,
     )
-    return ReportResponse(report=reports_out(state.db, [row])[0])
+    return ReportResponse(report=reports_out(state.db, [row], principal)[0])
 
 
 @router.post("/projects/{slug}/reports/export")
@@ -357,9 +387,9 @@ def undo_archive_batch(
 
 
 @router.get("/projects/{slug}/reports/{number}")
-def get_report(slug: str, number: int, state: StateDep) -> ReportResponse:
+def get_report(slug: str, number: int, state: StateDep, principal: PrincipalDep) -> ReportResponse:
     row = report_service.get_report(state.db, slug, number)
-    return ReportResponse(report=reports_out(state.db, [row])[0])
+    return ReportResponse(report=reports_out(state.db, [row], principal)[0])
 
 
 @router.patch("/projects/{slug}/reports/{number}")
@@ -367,12 +397,16 @@ def patch_report(
     slug: str, number: int, body: PatchReportRequest, principal: PrincipalDep, state: StateDep
 ) -> ReportResponse:
     current = report_service.get_report(state.db, slug, number)
+    removed = RemovedFiles()
     sanitized = sanitize_input(
         body,
-        hook=report_attachment_hook(state.db, principal.id, report_id=str(current["id"])),
+        hook=report_attachment_hook(
+            state.db, principal.id, report_id=str(current["id"]), removed=removed
+        ),
         profile=REPORT,
     )
-    ids = [*(() if sanitized is None else sanitized.attachment_ids), *body.attachment_ids]
+    shown = [] if sanitized is None else removed.without(sanitized.attachment_ids)
+    ids = [*shown, *body.attachment_ids]
 
     def bind_files(tx: Tx, report: sqlite3.Row) -> None:
         bind_report(tx, str(report["id"]), None, ids, principal.id, cap=REPORT.max_attachments)
@@ -389,9 +423,10 @@ def patch_report(
         body=None if sanitized is None else sanitized.envelope,
         body_text="" if sanitized is None else sanitized.body_text,
         body_given=sanitized is not None,
+        before=removed.check,
         extra=bind_files,
     )
-    return ReportResponse(report=reports_out(state.db, [row])[0])
+    return ReportResponse(report=reports_out(state.db, [row], principal)[0])
 
 
 @router.delete("/projects/{slug}/reports/{number}", status_code=204)
@@ -407,6 +442,7 @@ def list_comments(
     slug: str,
     number: int,
     state: StateDep,
+    principal: PrincipalDep,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     cursor: str | None = None,
 ) -> ReportCommentsResponse:
@@ -414,7 +450,9 @@ def list_comments(
     rows, next_cursor = report_service.list_comments(
         state.db, str(report["id"]), limit=limit, cursor=cursor
     )
-    return ReportCommentsResponse(comments=comments_out(state.db, rows), next_cursor=next_cursor)
+    return ReportCommentsResponse(
+        comments=comments_out(state.db, rows, principal), next_cursor=next_cursor
+    )
 
 
 @router.post("/projects/{slug}/reports/{number}/comments", status_code=201)
@@ -457,7 +495,7 @@ def create_comment(
         parent_id=body.parent_id,
         extra=bind_files,
     )
-    return ReportCommentResponse(comment=comments_out(state.db, [row])[0])
+    return ReportCommentResponse(comment=comments_out(state.db, [row], principal)[0])
 
 
 @router.patch("/projects/{slug}/reports/{number}/comments/{comment_id}")
@@ -470,15 +508,20 @@ def patch_comment(
     state: StateDep,
 ) -> ReportCommentResponse:
     report = report_service.get_report(state.db, slug, number)
+    removed = RemovedFiles()
     sanitized = require_sanitized(
         body,
         hook=report_attachment_hook(
-            state.db, principal.id, report_id=str(report["id"]), comment_id=comment_id
+            state.db,
+            principal.id,
+            report_id=str(report["id"]),
+            comment_id=comment_id,
+            removed=removed,
         ),
         profile=REPORT_COMMENT,
     )
     assert sanitized.envelope is not None
-    ids = [*sanitized.attachment_ids, *body.attachment_ids]
+    ids = [*removed.without(sanitized.attachment_ids), *body.attachment_ids]
 
     def bind_files(tx: Tx, comment: sqlite3.Row) -> None:
         bind_report(
@@ -499,15 +542,21 @@ def patch_comment(
         actor_id=principal.id,
         body=sanitized.envelope,
         body_text=sanitized.body_text,
+        before=removed.check,
         extra=bind_files,
     )
-    return ReportCommentResponse(comment=comments_out(state.db, [row])[0])
+    return ReportCommentResponse(comment=comments_out(state.db, [row], principal)[0])
 
 
 @router.delete("/projects/{slug}/reports/{number}/comments/{comment_id}", status_code=204)
 def delete_comment(
     slug: str, number: int, comment_id: str, principal: PrincipalDep, state: StateDep
 ) -> Response:
+    keys: list[str] = []
+
+    def take_files(tx: Tx, comment: sqlite3.Row) -> None:  # they always go along (CL-966)
+        keys.extend(removal.remove_with_report_comment(tx, str(comment["id"])))
+
     report_service.delete_comment(
         state.db,
         state.bus,
@@ -516,7 +565,9 @@ def delete_comment(
         comment_id,
         actor_id=principal.id,
         is_admin=principal.is_admin,
+        files=take_files,
     )
+    removal.drop(state.settings.uploads_dir, keys)
     return Response(status_code=204)
 
 
@@ -525,7 +576,7 @@ def archive_one(slug: str, number: int, principal: PrincipalDep, state: StateDep
     row = report_archive.archive_report(
         state.db, state.bus, slug, number, actor_id=principal.id, is_admin=principal.is_admin
     )
-    return ReportResponse(report=reports_out(state.db, [row])[0])
+    return ReportResponse(report=reports_out(state.db, [row], principal)[0])
 
 
 @router.post("/projects/{slug}/reports/{number}/restore")
@@ -533,7 +584,7 @@ def restore_one(slug: str, number: int, principal: PrincipalDep, state: StateDep
     row = report_archive.restore_report(
         state.db, state.bus, slug, number, actor_id=principal.id, is_admin=principal.is_admin
     )
-    return ReportResponse(report=reports_out(state.db, [row])[0])
+    return ReportResponse(report=reports_out(state.db, [row], principal)[0])
 
 
 @router.get("/projects/{slug}/reports/{number}/revisions")

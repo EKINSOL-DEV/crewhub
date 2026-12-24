@@ -15,7 +15,7 @@ from python_multipart.multipart import parse_options_header
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.shows_outside import ShowsOutside, refuse_unmarked
-from crewhub_loops.api.state import get_state
+from crewhub_loops.api.state import StateDep, get_state
 from crewhub_loops.auth.deps import PrincipalDep
 from crewhub_loops.contracts.attachments import AttachmentOut, AttachmentResponse
 from crewhub_loops.domain import outside
@@ -137,9 +137,9 @@ def file_response(
 
 @router.delete("/attachments/{attachment_id}", status_code=204)
 async def delete_attachment(
-    attachment_id: str, principal: PrincipalDep, service: UploadsDep
+    attachment_id: str, principal: PrincipalDep, service: UploadsDep, state: StateDep
 ) -> Response:
     if not _ID.fullmatch(attachment_id):
         raise ApiError("not_found", "Attachment not found")
-    service.delete(attachment_id, principal)
+    service.delete(attachment_id, principal, state.bus)
     return Response(status_code=204)

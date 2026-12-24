@@ -160,6 +160,7 @@ whether the code writes it (`never` means the type is accepted as a filter but n
 | A subtask of the ticket is created, assigned or moved (CL-111) | `{changed: ["subtasks"], subtask, change, total, done}`; `change` is `created`, `assigned` or `moved`; the counts are the parent's; no delivery, no version bump |
 | A person edits or clears a ticket's rule overrides (CL-115) | `{changed: ["rule_overrides"], keys}`; `keys` are the rules now overridden (empty when cleared); no delivery, no version bump and no `updatedAt` move, so a catch-up by `updatedSince` does not see it: re-read `GET /api/tickets/{ref}/rules` and compare `rulesHash`; the history is the audit row `rules.override` (a creation is announced by `ticket.created`) |
 | Hand-off withdrawn | `{changed: ["assignee"?, "held"?], code: "milestone_handoff_withdrawn"}` |
+| A file is removed from the ticket (CL-966) | `{changed: ["attachments"]}`; no delivery, no version bump. When its comment goes too there is only `comment.deleted` |
 
 ### Releases
 

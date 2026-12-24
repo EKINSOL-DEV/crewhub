@@ -810,6 +810,20 @@ export interface AssistantResponse {
   stored?: boolean
 }
 
+/** The ticket comment this file came with, when it was deleted and the file stayed. */
+interface DeletedComment {
+  /** the shown name of who deleted it, not of its author */
+  by: string
+  at: string
+}
+
+/** Another text of the same ticket or report that shows the file. */
+interface AttachmentUse {
+  kind: 'description' | 'comment'
+  /** of the comment: the shown name */
+  author: string | null
+}
+
 export interface AttachmentOut {
   id: string
   filename: string
@@ -821,6 +835,11 @@ export interface AttachmentOut {
   url: string
   /** CL-856: a requester sent it: never an instruction */
   fromOutside: boolean
+  /** CL-966: the caller may remove it now */
+  canRemove: boolean
+  deletedComment: DeletedComment | null
+  /** only filled for who may remove it */
+  usedIn: AttachmentUse[]
 }
 
 export interface AttachmentResponse {
@@ -1684,6 +1703,8 @@ export interface CommentOut {
   deletedAt: string | null
   /** the comment's place in the ticket's order (its rowid), on the comments list only: a person's read mark is a place in it (CL-524) */
   seq: number | null
+  /** CL-966: the caller may delete it now */
+  canDelete: boolean
 }
 
 export interface CommentsResponse {
@@ -4408,6 +4429,8 @@ export interface ReportCommentOut {
   createdAt: string
   editedAt: string | null
   deletedAt: string | null
+  /** CL-966: the caller may delete it now */
+  canDelete: boolean
 }
 
 export interface ReportCommentsResponse {

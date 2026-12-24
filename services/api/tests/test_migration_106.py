@@ -76,9 +76,11 @@ def test_106_adds_two_tables_and_changes_nothing_that_exists() -> None:
 
 
 def test_the_history_fields_are_the_same_in_the_code_the_table_and_the_check() -> None:
+    later = {"attachment.removed"}  # the names migrations after 106 added
     rows, check = _rows("ticket_history_fields"), _check_words("ticket_history", "field")
-    assert len(rows) == len(set(rows)) == len(check) == len(set(check)) == len(HISTORY_FIELDS) == 23
-    assert set(rows) == set(check) == set(HISTORY_FIELDS)
+    assert len(rows) == len(set(rows)) == len(HISTORY_FIELDS) == 23 + len(later)
+    assert len(check) == len(set(check)) == 23
+    assert set(rows) - later == set(check) == set(HISTORY_FIELDS) - later
 
 
 def test_the_delivery_reasons_are_the_same_in_the_code_the_table_and_the_check() -> None:

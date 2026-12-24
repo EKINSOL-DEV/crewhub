@@ -90,7 +90,7 @@ def create_held_ticket(
         ),
         **kwargs,
     )
-    return TicketResponse(ticket=ticket_detail(state.db, row))
+    return TicketResponse(ticket=ticket_detail(state.db, row, principal))
 
 
 @router.post("/milestones/{ref}/attach")
