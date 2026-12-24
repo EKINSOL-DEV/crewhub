@@ -164,11 +164,16 @@ def test_a_first_version_from_before_the_lifting_gives_nothing_back_a_later_one_
     assert (_page(db, "gamma"), _page(db, "delta")) == (sorted(ORDINARY), [])
 
 
-def test_a_lifting_is_a_newer_decision_than_an_older_gift(db: Database) -> None:
+@pytest.mark.parametrize("same_moment", [False, True])
+def test_a_lifting_is_a_newer_decision_than_an_older_gift(
+    db: Database, monkeypatch: pytest.MonkeyPatch, same_moment: bool
+) -> None:
     """Found by the reader: a fault had ended the gift, so the restriction had no row to end."""
     _restrict(db)
     _lift(db)
     _by_hand(db, "contributor", give=True)
+    if same_moment:  # the clock stands still from here
+        monkeypatch.setattr(sys.modules[__name__], "_later", lambda: None)
     with write_tx(db, Bus()) as tx:
         assert restriction.end_roles(
             tx, "pat", actor_id="ada", action=approval("settings.users_admin")
@@ -192,18 +197,18 @@ def test_the_last_decision_by_hand_counts(db: Database) -> None:
     assert _page(db, "beta") == ["reviewer"]
 
 
-def test_a_role_given_back_by_hand_comes_back_after_a_fault_ended_everything(db: Database) -> None:
+def test_what_somebody_gave_last_comes_back_after_a_fault_ended_everything(db: Database) -> None:
     """`roles_taken` ends every role when they cannot be worked out. That is nobody's decision."""
     _restrict(db)
-    _lift(db)
+    _lift(db, "reviewer")
     _by_hand(db, "planner", give=True)
     with write_tx(db, Bus()) as tx:
         assert restriction.end_roles(
             tx, "pat", actor_id="ada", action=approval("settings.users_admin")
         )
-    assert _page(db, "beta") == ["contributor", "reviewer"]
+    assert _page(db, "beta") == ["contributor"]
     _admin_and_back(db)
-    assert _roles(db, "pr_2") == {("planner", "standard")}
+    assert _roles(db, "pr_2") == {("planner", "standard"), ("reviewer", "standard")}
 
 
 def test_without_a_decision_the_ordinary_roles_come_back(db: Database) -> None:
