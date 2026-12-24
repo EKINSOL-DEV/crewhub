@@ -23,11 +23,6 @@ class Line:
 
 
 OPEN: tuple[Line, ...] = (
-    Line(
-        "links",
-        "on",
-        "Refreshing a link and the progress of a milestone were not tried with the roles on yet.",
-    ),
     # Every way to write once with a good answer, and what it wrote.
     Line("every_action", "on", "Not every action was tried with the roles on yet."),
     # With as many changes in one project, and on the whole server, as there really are.
