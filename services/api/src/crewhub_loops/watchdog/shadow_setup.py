@@ -21,8 +21,10 @@ from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import plugin_answers, reports, shadow_tap
 from crewhub_loops.domain import shadow_evidence as ev
 from crewhub_loops.domain.ask_times import AskTimes
+from crewhub_loops.domain.beside import NoAnswerError
 from crewhub_loops.domain.delivery_text import one_line
 from crewhub_loops.domain.feature_enablement import Graph, KnownContext, ReaderContext
+from crewhub_loops.domain.in_time import LIMIT_S, InTime
 from crewhub_loops.domain.report_input import ReportInput, ReportSample
 from crewhub_loops.domain.shadow_evidence import PLANNED_KINDS
 from crewhub_loops.domain.shadow_tap import ShadowCompose, ShadowDelivery, ShadowLost
@@ -114,8 +116,12 @@ def evaluator(
     return evaluate
 
 
-def _compare_report(state: Any, sample: ReportSample, times: AskTimes) -> ev.Result:
-    """Ask with the committed preview and compare only the branch the writer saved."""
+def _compare_report(
+    state: Any, sample: ReportSample, times: AskTimes, in_its_time: plugin_answers.InItsTime
+) -> ev.Result:
+    """Ask with the committed preview and compare only the branch the writer saved. The plugin is
+    asked in a thread of its own, so what is enabled is read here and no reader goes along.
+    `NoAnswerError`: it gave no answer in time."""
     kind = "keys_only" if sample.keys_only else "full"
     day, start = ev.today(), time.monotonic()
 
@@ -130,17 +136,25 @@ def _compare_report(state: Any, sample: ReportSample, times: AskTimes) -> ev.Res
     outcome: ev.Outcome
     try:
         dispatcher = state.services.get(SERVICE_KEY)
-        if not isinstance(dispatcher, Dispatcher) or dispatcher.enablement_graph is None:
+        graph = dispatcher.enablement_graph if isinstance(dispatcher, Dispatcher) else None
+        if not isinstance(dispatcher, Dispatcher) or not isinstance(graph, Graph):
             outcome, digest = "missing", ""
         else:
-            # A new reader per publication, even for the same project in one batch.
             asked = time.monotonic()
-            try:
-                with reader_session(dispatcher, state, dispatcher.enablement_graph) as session:
-                    answer = _ask(session, sample)
-            finally:
-                times.add(day, time.monotonic() - asked)
-            outcome, digest = compare(sample.saved, answer, fields)
+            # Read again per publication, even for the same project in one batch.
+            reader = ReaderContext(state.db, state.feature_states, graph)
+            unit = KnownContext(sample.project_id, reader.enabled(sample.project_id))
+
+            def put() -> Targeted:
+                try:
+                    with reader_session(dispatcher, None, None, unit) as session:
+                        return _ask(session, sample)
+                finally:  # one that is too late counts when it comes back, with its whole time
+                    times.add(day, time.monotonic() - asked)
+
+            outcome, digest = compare(sample.saved, in_its_time(put), fields)
+    except NoAnswerError:
+        raise
     except Exception:  # noqa: BLE001 - a bad view or unavailable reader costs one comparison
         outcome, digest = "error", ""
     slow = time.monotonic() - start > SLOW_S
@@ -167,6 +181,7 @@ class _ReportComparison:
         self._db: Database = state.db
         self._source = source
         self.times = AskTimes(_REPORT)
+        self._place = InTime(_REPORT)  # one question at a time, also while one hangs
         self._lock = threading.Lock()
         self._tainted = False
         # Only known commits advance the baseline. Once lost, no batch on this boot
@@ -192,16 +207,25 @@ class _ReportComparison:
         if not samples:
             return
         cause: ev.TaintReason = "worker_failed"
+        batch = plugin_answers.Page(self._db)  # one second for all of them together
+
+        def in_its_time(question: Callable[[], Any]) -> Any:
+            left = self._source.deadline - time.monotonic()  # a stop may leave less
+            batch.plugins_waited.seconds = max(batch.plugins_waited.seconds, LIMIT_S - left)
+            return self._place.ask(batch, question)
+
         try:
             deadline = time.monotonic() + BUDGET_S
             for sample in samples:
                 if time.monotonic() >= min(deadline, self._source.deadline):
                     cause = "budget"
                     break
-                result = _compare_report(self._state, sample, self.times)
+                result = _compare_report(self._state, sample, self.times, in_its_time)
                 if result.outcome in ("missing", "error"):
                     self._taints.add(("worker_failed", result.day))
                 self._results.append(result)
+        except NoAnswerError as exc:  # it fell away, with the rest of the batch
+            cause = "worker_hung" if exc.reason in ("too_late", "closed") else "worker_failed"
         except Exception:  # noqa: BLE001 - a failed clock or comparison costs the suffix
             cause = "worker_failed"
         finally:

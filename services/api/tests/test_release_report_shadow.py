@@ -630,9 +630,11 @@ def test_mid_batch_failure_accounts_for_the_unfinished_suffix_once(
 
 
 @pytest.mark.parametrize("signal", [SystemExit, KeyboardInterrupt])
+@pytest.mark.parametrize("where", ["round", "plugin"])
 def test_interrupted_second_ask_accounts_for_the_unfinished_suffix_before_exit(
-    state, monkeypatch, signal
+    state, monkeypatch, signal, where
 ):
+    """The interrupt of the round itself goes on; one of the plugin ends nothing but its answer."""
     db = state.db
     source = ReportInput(db)
     publish(db, source, monkeypatch)
@@ -649,14 +651,25 @@ def test_interrupted_second_ask_accounts_for_the_unfinished_suffix_before_exit(
 
     def interrupt_second(session, *args):
         sessions.append(session)
-        if len(sessions) == 2:
+        if len(sessions) == 2 and where == "plugin":
             raise interrupt
         return run(session, *args)
 
+    compare = shadow_setup.compare
+
+    def interrupt_round(*args):
+        if len(sessions) == 2:
+            raise interrupt
+        return compare(*args)
+
     monkeypatch.setattr(Session, "_run", interrupt_second)
-    with pytest.raises(signal) as caught:
-        observer.drain()
-    assert caught.value is interrupt
+    monkeypatch.setattr(shadow_setup, "compare", interrupt_round)
+    if where == "plugin":
+        assert observer.drain() == 3
+    else:
+        with pytest.raises(signal) as caught:
+            observer.drain()
+        assert caught.value is interrupt
     assert not observer.finish(deadline=float("inf"))
     assert not observer.finish(deadline=float("inf"))
     assert len(sessions) == 2 and all(not session.alive for session in sessions)

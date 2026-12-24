@@ -7,6 +7,7 @@ import threading
 from collections.abc import Iterator
 from contextlib import closing
 from datetime import timedelta
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
@@ -224,6 +225,38 @@ def test_the_report_comparison_counts_what_was_published_and_ends_clean(
     assert rows(db, "SELECT count(*) FROM builtin_shadow_taints") == [(0,)]
     both = wired(state, builtin_report_shadow="on", builtin_report_decides="on")
     assert both.report_input is None  # its own words are never evidence about itself
+
+
+def test_a_report_comparison_that_hangs_holds_up_neither_the_round_nor_the_stop(
+    state: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, go, asked = state.db, threading.Event(), []
+    short = partial(InTime, limit=0.01)
+    monkeypatch.setattr(shadow_setup, "InTime", short, raising=False)
+    monkeypatch.setattr(shadow_setup, "_ask", lambda *_: asked.append(1) or go.wait(5))
+    made = wired(state, builtin_nudges_decide="on", builtin_report_shadow="on")
+    draft = _draft(db, monkeypatch)
+    monkeypatch.setattr(reports, "SYSTEM_REPORTS_PER_DAY", 1)
+    _publish(db, None, draft, target=made.report_input)
+    (sample,) = made.report_input._items.queue  # type: ignore[union-attr]
+
+    def rounds() -> None:
+        made.tick()
+        made.report_input._items.put_nowait(sample)  # type: ignore[union-attr]
+        made.tick()  # the first question still hangs: this one is not asked, and nobody waits
+        made.report_input._items.put_nowait(sample)  # type: ignore[union-attr]
+        made.close(stopped=True, deadline=float("inf"))
+
+    watchdogs = threading.Thread(target=rounds)
+    watchdogs.start()
+    watchdogs.join(1)
+    held_up = watchdogs.is_alive()
+    go.set()
+    watchdogs.join(5)
+    assert not held_up and asked == [1]
+    assert rows(db, "SELECT outcome, count FROM builtin_shadow") == [("skipped", 3)]
+    assert set(rows(db, "SELECT reason FROM builtin_shadow_taints")) == {("worker_hung",)}
+    assert rows(db, "SELECT stopped_at FROM builtin_shadow_boots") == [(None,)]  # does not count
 
 
 # ---- nudges ---------------------------------------------------------------------------------------
