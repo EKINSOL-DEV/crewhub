@@ -23,6 +23,7 @@ def _summary_fields(row: sqlite3.Row, lookup: Lookup) -> dict[str, Any]:
         "target_date": row["target_date"],
         "position": row["position"],
         "owner": lookup.principal(row["owner_id"]),
+        "owner_off": lookup.off(row["owner_id"]),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "started_at": row["started_at"],

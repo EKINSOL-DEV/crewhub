@@ -11,7 +11,7 @@ from typing import Any, cast
 
 from crewhub_loops.api.errors import ApiError, revision_conflict
 from crewhub_loops.domain import request_ends, request_words
-from crewhub_loops.domain.common import Reader, strip_control
+from crewhub_loops.domain.common import Reader, is_off, strip_control
 from crewhub_loops.domain.repos import DEFAULT_BRANCH, SCHEMES, Repo, branch_ok
 from crewhub_loops.domain.request_words import (
     EXACT,
@@ -211,6 +211,10 @@ def project_restore_lines(tx: Tx, payload: dict[str, Any]) -> Lines:
             ("Tasks that start again", _tasks_on(tx, "t.project_id = ?", row["id"])),
             ("Who may manage it again", may or "No agent has a right for it."),
         ]
+        lead = str(row["lead_id"])
+        if is_off(tx, lead):
+            said = f"{_agent(tx, lead)} is switched off. Nobody leads this project then."
+            lines.append(("Its lead", request_words.Passing(said)))
     return [*lines, *_name(row)]
 
 

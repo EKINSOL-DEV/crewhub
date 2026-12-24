@@ -26,6 +26,7 @@ from crewhub_loops.domain.common import (
     decode_cursor,
     encode_cursor,
     get_principal,
+    is_off,
     require_not_renamed,
     require_not_viewer,
 )
@@ -129,19 +130,15 @@ def check_revision(row: sqlite3.Row, revision: int) -> None:
 
 
 def _require_owner(reader: Reader, owner_id: str | None) -> None:
-    """The milestone lead is a person or an enabled lead agent (never a router, a probe or
-    `system`)."""
+    """The milestone lead is a person or a lead agent (never a router, a probe or `system`), and
+    its account is on."""
     if owner_id is None:
         return
     require_not_renamed(reader, owner_id, "ownerId")
     principal = get_principal(reader, owner_id)
     ok = principal is not None and (
         principal["kind"] == "user"
-        or (
-            principal["kind"] == "agent"
-            and principal["agent_role"] == "lead"
-            and not principal["agent_disabled"]
-        )
+        or (principal["kind"] == "agent" and principal["agent_role"] == "lead")
     )
     if ok:  # L1: a viewer only looks; a milestone it owned could not be handed on
         require_not_viewer(principal, "ownerId")
@@ -150,6 +147,12 @@ def _require_owner(reader: Reader, owner_id: str | None) -> None:
             "validation_error",
             "The owner must be a person or a lead agent",
             {"field": "ownerId", "reason": "not_owner"},
+        )
+    if is_off(reader, owner_id):
+        raise ApiError(
+            "validation_error",
+            "This account is switched off, so it cannot be the owner of a milestone",
+            {"field": "ownerId", "reason": "owner_off"},
         )
 
 
@@ -388,7 +391,9 @@ def patch_milestone(
             )
         if refusal is not None:
             raise ApiError("milestone_closed", "This milestone is closed: reopen it to edit it")
-        if "owner_id" in changes:
+        if (
+            "owner_id" in sets
+        ):  # an owner that was switched off since stays, until another is chosen
             _require_owner(tx, changes["owner_id"])
         if reopening:  # a closed milestone becomes open: its owner must not be an alias
             require_not_renamed(tx, changes.get("owner_id", row["owner_id"]), "ownerId")

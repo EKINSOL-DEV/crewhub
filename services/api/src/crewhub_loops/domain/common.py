@@ -123,6 +123,21 @@ def get_principal(reader: Reader, principal_id: str) -> sqlite3.Row | None:
     )
 
 
+def is_off(reader: Reader, principal_id: str) -> bool:
+    """The account of this person or agent is switched off, or the agent was removed: nobody
+    answers there (CL-959)."""
+    return (
+        reader.query_one(
+            "SELECT 1 FROM principals p LEFT JOIN agents a ON a.principal_id = p.id"
+            " LEFT JOIN users u ON u.principal_id = p.id WHERE p.id = ?"
+            " AND ((p.kind = 'agent' AND COALESCE(a.disabled, 1) = 1)"
+            " OR (p.kind = 'user' AND COALESCE(u.disabled, 1) = 1))",
+            (principal_id,),
+        )
+        is not None
+    )
+
+
 def require_not_renamed(reader: Reader, principal_id: str | None, field: str) -> None:
     """The old name of a renamed agent (a disabled agent with a successor) is an alias: it may be
     mentioned, but never given work. 409 `agent_renamed`, and the message names the successor."""

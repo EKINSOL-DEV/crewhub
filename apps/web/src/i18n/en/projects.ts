@@ -142,6 +142,7 @@ const projects: Record<string, string> = {
 
   "project.lead": "Lead and work session",
   "project.lead.lead": "Lead",
+  "project.lead.off": "{name} is switched off. Nobody leads this project now.",
   "project.lead.current": "{name} (current)",
   "project.lead.session": "Fallback work session",
   "project.lead.sessionNone": "No fallback work session",

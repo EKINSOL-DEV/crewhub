@@ -61,6 +61,7 @@ class MilestoneSummary(MilestoneRef):
     target_date: str | None = None
     position: float
     owner: PrincipalRef | None = None
+    owner_off: bool = False  # CL-959: the account of the owner is switched off
     created_at: str
     updated_at: str
     started_at: str | None = None

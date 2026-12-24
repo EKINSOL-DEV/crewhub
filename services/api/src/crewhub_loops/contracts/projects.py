@@ -46,6 +46,7 @@ class ProjectOut(Response):
     key: str
     name: str
     lead: PrincipalRef
+    lead_off: bool = False  # CL-959: the lead is switched off, so nobody leads the project now
     herdr_session: str | None = None  # the fallback session; normally unused (Q3)
     counts: dict[Status, int]  # open + done tickets per status
     # Unarchived tickets per assignee (principal id -> n >= 1): what the assignee filter lists.

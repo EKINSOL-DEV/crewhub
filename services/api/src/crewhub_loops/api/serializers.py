@@ -40,7 +40,7 @@ from crewhub_loops.contracts.tickets import (
 )
 from crewhub_loops.domain import outside, ticket_kind
 from crewhub_loops.domain.cards import CardExtras, card_extras
-from crewhub_loops.domain.common import Reader
+from crewhub_loops.domain.common import Reader, is_off
 from crewhub_loops.domain.event_visibility import reads_history, sent_payload
 from crewhub_loops.domain.folders import extra_folders_of
 from crewhub_loops.domain.history_names import NamesThen
@@ -76,6 +76,7 @@ class Lookup:
         self.reader = reader
         self.principals: dict[str, PrincipalRef] = {}
         self.projects: dict[str, ProjectRef] = {}
+        self._off: dict[str, bool] = {}
         if extras is not None:
             for pid, row in extras.principals.items():
                 self.principals[pid] = PrincipalRef(
@@ -102,6 +103,14 @@ class Lookup:
         ref = self.principal(principal_id)
         assert ref is not None, principal_id
         return ref
+
+    def off(self, principal_id: str | None) -> bool:
+        """The account is switched off."""
+        if principal_id is None:
+            return False
+        if principal_id not in self._off:
+            self._off[principal_id] = is_off(self.reader, principal_id)
+        return self._off[principal_id]
 
     def then(self, principal_id: str, ts: str, names: NamesThen) -> HistoryRef:
         """Who did it, for a line of a history of `ts`."""
@@ -242,6 +251,7 @@ def project_out(
         key=row["key"],
         name=row["name"],
         lead=lookup.require_principal(lead_id),
+        lead_off=lookup.off(lead_id),
         herdr_session=row["herdr_session"],
         counts=counts if counts is not None else ticket_counts(reader, project_id),  # type: ignore[arg-type]
         assignee_counts=(

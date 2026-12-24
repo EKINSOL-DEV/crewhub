@@ -5073,7 +5073,7 @@ def milestone_human(m: dict[str, Any], progress: dict[str, Any]) -> str:
     project = (m.get("project") or {}).get("slug", "?")
     lines = [
         milestone_line(m, counts),
-        f"{shown(m.get('id'))}  project {shown(project)}  owner {_who(m.get('owner')) if m.get('owner') else '-'}  "
+        f"{shown(m.get('id'))}  project {shown(project)}  owner {_who(m.get('owner')) if m.get('owner') else '-'}{' (switched off)' if m.get('ownerOff') is True else ''}  "
         f"created by {_who(m.get('createdBy'))}  revision {shown(m.get('revision'))}",
     ]
     dates = [
@@ -5323,6 +5323,8 @@ def project_human(p: dict[str, Any], folders: list[dict[str, Any]], types: list[
         f"{p.get('slug')} ({p.get('key')})  {p.get('name')}  lead {_who(p.get('lead'))}  revision {p.get('revision')}"
         + ("  archived" if p.get("archivedAt") else "")
     ]
+    if p.get("leadOff") is True:
+        lines.append(f"{_who(p.get('lead'))} is switched off: nobody leads this project now")
     route = p.get("effectiveRoute") or {}
     lines.append(kind)
     lines.append(f"session: {route.get('session') or '-'}" + (f" ({route['source']})" if route.get("source") else ""))

@@ -84,6 +84,7 @@ const common: Record<string, string> = {
   "nav.waitingCount": "{n} waiting on you",
   "nav.team": "Team",
   "nav.projects": "Projects",
+  "account.off": "{name} (switched off)",
   "nav.projectLead": "Lead: {lead}",
   "nav.favorites": "Favorites",
   "nav.addFavorite": "Add to favorites",

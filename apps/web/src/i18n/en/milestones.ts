@@ -61,6 +61,8 @@ const milestones = {
   "milestones.header.date": "Target date",
   "milestones.header.dateHint": "A date from 2000 on, as YYYY-MM-DD. It is saved when you leave the field.",
   "milestones.owner.none": "No owner",
+  "milestones.owner.off": "The account of {name} is switched off.",
+  "milestones.owner.isOff": "This account is switched off, so it cannot be the owner of a milestone.",
   "milestones.owner.invalid": "The owner must be a person or a lead.",
 
   "milestones.description": "Description",

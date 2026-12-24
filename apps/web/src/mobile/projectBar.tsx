@@ -16,6 +16,7 @@ import { intakePath } from "../intake/navigation";
 import { useEnabledPlugins } from "../api/plugins";
 import { PLUGIN_WEB } from "../plugins/registry";
 import { useAppBar } from "./appbar";
+import { nameOrOff } from "../components/leadName";
 
 export type Section = "overview" | "board" | "reports" | "list" | "milestones" | "archive" | "releases" | "automations" | "scheduled" | "intake" | `x/${string}`;
 
@@ -76,7 +77,7 @@ export function useProjectBar({ slug, current, archived, search, filtersOn = 0, 
   const name = project?.name ?? slug;
   const section = tabs.find((x) => x.id === current)?.label ?? "";
   const open = project ? Object.entries(project.counts).reduce((n, [s, c]) => (s === "done" ? n : n + c), 0) : null;
-  const sub = project && open !== null ? `${t("board.summary", { open })} · ${t("board.lead", { lead: project.lead.displayName })}` : "";
+  const sub = project && open !== null ? `${t("board.summary", { open })} · ${t("board.lead", { lead: nameOrOff(t, project.lead.displayName, project.leadOff) })}` : "";
   const title = useMemo(
     () => (
       <>

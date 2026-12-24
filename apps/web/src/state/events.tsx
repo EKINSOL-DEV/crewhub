@@ -58,6 +58,7 @@ export function invalidationsFor(e: Envelope): QueryKey[] {
      also the people list (an agent is one of its principals: its name and whether it is disabled). */
   if (AGENT_LIST_EVENTS.has(e.type)) out.push(agentKeys.all, agentKeys.inventory);
   if (e.type === "agent.created" || e.type === "agent.updated") out.push(miscKeys.principals);
+  if (e.type === "agent.updated") out.push(projectKeys.all, milestoneKeys.all, ["milestones"]); // whether the lead of a project, or the owner of a milestone, is switched off
   /* A project feature was set (the server sends it to human admins only): the project's flags (the Releases, milestones and deploy tabs, the Features card). */
   if (e.type === "feature.updated" && e.project) out.push(featureKeys.project(e.project.slug), featureStateKeys.project(e.project.slug)); // the tabs and pages; the Limits card; the feature table (CL-849). The plugin, automations and scheduled-tasks switches send no event of their own.
   /* An installation flag was set (CL-724: `feature.updated` without a project, human admins only, the key and never the value): that flag's one entry refetches. */

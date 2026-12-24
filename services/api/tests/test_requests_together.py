@@ -440,8 +440,8 @@ def test_what_only_takes_away_is_carried_out_while_it_is_off(
         assert not db.query(left)
 
 
-def test_a_person_whose_account_is_off_can_be_named_as_the_owner_of_a_milestone() -> None:
-    """What happens today, the same as by hand: the request is carried out."""
+def test_an_account_that_went_off_does_not_become_the_owner_of_a_milestone() -> None:
+    """The request ends with the same words as by hand, and makes no milestone."""
     with closing(_world()) as db:
         action, content = _request(db, "on alpha")
         _by_hand(db, action, **content)
@@ -450,10 +450,11 @@ def test_a_person_whose_account_is_off_can_be_named_as_the_owner_of_a_milestone(
         content["owner_id"] = "other-admin"
         request = Asked(db, (action, content))
         assert AuthStore(db).update_user("other-admin", disabled=True) is not None
-        request.carry_out()
-        _by_hand(db, action, **{**content, "title": "by hand"})
-        owners = db.query("SELECT owner_id FROM milestones")
-        assert [row["owner_id"] for row in owners] == ["other-admin", "other-admin"]
+        with pytest.raises(ApiError, match="switched off"):
+            request.carry_out()
+        with pytest.raises(ApiError, match="switched off"):
+            _by_hand(db, action, **{**content, "title": "by hand"})
+        assert not db.query("SELECT 1 FROM milestones")
 
 
 @pytest.mark.parametrize("what", SWITCHES)

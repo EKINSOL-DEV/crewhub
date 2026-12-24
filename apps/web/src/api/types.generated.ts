@@ -3180,6 +3180,8 @@ export interface MilestoneSummary {
   targetDate: string | null
   position: number
   owner: PrincipalRef | null
+  /** CL-959: the account of the owner is switched off */
+  ownerOff: boolean
   createdAt: string
   updatedAt: string
   startedAt: string | null
@@ -3203,6 +3205,7 @@ export interface Milestone {
   targetDate: string | null
   position: number
   owner: PrincipalRef | null
+  ownerOff: boolean
   createdAt: string
   updatedAt: string
   startedAt: string | null
@@ -3918,6 +3921,8 @@ export interface ProjectOut {
   key: string
   name: string
   lead: PrincipalRef
+  /** CL-959: the lead is switched off, so nobody leads the project now */
+  leadOff: boolean
   /** the fallback session; normally unused (Q3) */
   herdrSession: string | null
   /** open + done tickets per status */
