@@ -56,6 +56,7 @@ OPEN: tuple[Line, ...] = (
         "on",
         "It is not written down yet what happens when somebody answers a wait of their own.",
     ),
+    # It leaves only when no table is marked `proven` in `scripts/write-table-words.txt` any more.
     Line(
         "who_decides",
         "on",
