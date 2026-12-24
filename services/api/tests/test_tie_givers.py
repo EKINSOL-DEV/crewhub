@@ -1217,10 +1217,17 @@ def test_every_writer_of_a_standing_is_known_here() -> None:
     assert listed == set(LEAVES) | NOT_READ
 
 
+# CL-965: this ONE statement, in this one file. What it may take is held by test_event_cleanup.py.
+OLD_HINTS = 'f"DELETE FROM events WHERE seq IN ({_OLDEST})"'
+
+
 def test_what_is_read_is_never_changed_or_thrown_away(project_db: Database) -> None:
     source = ROOT / "services" / "api" / "src" / "crewhub_loops"
     wrong = re.compile(r"(DELETE\s+FROM|UPDATE)\s+(main\.)?(events|audit_entries)\b", re.I)
-    texts = ((p, p.read_text()) for p in source.rglob("*.py"))
+    read = {p: p.read_text() for p in source.rglob("*.py")}
+    cleanup = source / "domain" / "event_cleanup.py"
+    read[cleanup] = read[cleanup].replace(OLD_HINTS, "", 1)
+    texts = read.items()
     named = [(p, text) for p, text in texts if "audit_entries" in text or "events" in text]
     assert len(named) > 50 and not [str(p) for p, text in named if wrong.search(text)]
     locked = {
