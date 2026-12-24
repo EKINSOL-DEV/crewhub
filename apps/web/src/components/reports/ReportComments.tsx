@@ -12,6 +12,7 @@ import { useToast } from "../Toast";
 import { groupThread } from "../ticket/groupThread";
 import { CommentArticle, ComposerForm, useCommentSend } from "../ticket/CommentParts";
 import { FileList } from "../ticket/AttachmentList";
+import { EraseText, ErasedLine } from "../ticket/Erase";
 import { DeleteComment } from "../ticket/Removal";
 import { FilesOf, RichView } from "../ticket/Rich";
 import { reportKeys } from "../../api/keys";
@@ -79,12 +80,16 @@ function Item({ c, slug, number, isReply, replies = [], replyingTo, setReplyingT
       createdAt={c.createdAt}
       edited={c.editedAt ? t("reports.edited") : null}
     >
-      {c.deletedAt ? <p className="muted">{t("reports.comment.deleted")}</p> : <FilesOf attachments={c.attachments}><RichView body={c.body} className="comment-body prose prose-sm" /></FilesOf>}
+      {c.erased ? <ErasedLine erased={c.erased} /> : c.deletedAt ? <p className="muted">{t("reports.comment.deleted")}</p> : <FilesOf attachments={c.attachments}><RichView body={c.body} className="comment-body prose prose-sm" /></FilesOf>}
       {!c.deletedAt && mine.length > 0 ? <FileList attachments={mine} home="report" refresh={refresh} /> : null}
       {!c.deletedAt ? (
         <div className="comment-actions">
           <Button variant="ghost" aria-label={`${t("reports.comment.reply")} · ${name}`} onClick={() => setReplyingTo(replyingTo === c.id ? null : c.id)}>{t("reports.comment.reply")}</Button>
           {c.canDelete ? <DeleteComment files={c.attachments} author={name} path={`/api/projects/${encodeURIComponent(slug)}/reports/${number}/comments/${encodeURIComponent(c.id)}`} home="report" refresh={refresh} /> : null}
+        </div>
+      ) : c.canErase ? (
+        <div className="comment-actions">
+          <EraseText kind="report" author={name} path={`/api/projects/${encodeURIComponent(slug)}/reports/${number}/comments/${encodeURIComponent(c.id)}`} editedAt={c.editedAt} refresh={refresh} />
         </div>
       ) : null}
       {replyingTo === c.id ? <Composer slug={slug} number={number} reply={c} autoFocus onDone={() => setReplyingTo(null)} /> : null}

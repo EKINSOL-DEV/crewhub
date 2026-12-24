@@ -10,8 +10,10 @@ import { useT } from "../../i18n";
 import { useSession } from "../../state/session";
 import RichTextEditor, { type RichDoc, type RichTextEditorHandle } from "../richtext/RichTextEditor";
 import { Button, Card, Chip } from "../primitives";
+import { ticketKeys } from "../../api/keys";
 import { useGrill, useGrillWrites } from "../../api/tickets";
 import { failureKey, typedTextRefusal } from "../../api/client";
+import { EraseText, ErasedLine } from "./Erase";
 import { isEmptyDoc, RichView } from "./Rich";
 import { formatMomentSentence } from "../../lib/time";
 
@@ -55,8 +57,27 @@ function useFocusBoxWhen(open: boolean, editor: RefObject<RichTextEditorHandle |
   }, [open, editor]);
 }
 
+/** CL-967: the question and its answer were erased for good: the head stays, with who erased it and when in the place of the words. */
+function ErasedQuestion({ q }: { q: GrillQuestionOut }) {
+  const { t } = useT();
+  return (
+    <li className="grill-q" data-state="erased" data-testid={`grill-q-${q.position}`}>
+      <div className="cluster grill-q-head">
+        <span className="grill-q-n">{t("grill.question", { n: q.position })}</span>
+        <StateChip q={q} />
+      </div>
+      {q.erased ? <ErasedLine erased={q.erased} card /> : null}
+    </li>
+  );
+}
+
+function EraseQuestion({ q, ticketRef }: { q: GrillQuestionOut; ticketRef: string }) {
+  if (!q.canErase) return null;
+  return <div className="grill-q-actions"><EraseText kind="card" path={`/api/tickets/${encodeURIComponent(ticketRef)}/grill/${q.position}`} editedAt={q.answerEditedAt} refresh={[ticketKeys.one(ticketRef)]} /></div>;
+}
+
 /** CL-813: a question of a withdrawn round: the head, the question, who withdrew it and when, and a saved answer that was never sent. No Button, no box. */
-function WithdrawnQuestion({ q }: { q: GrillQuestionOut }) {
+function WithdrawnQuestion({ q, ticketRef }: { q: GrillQuestionOut; ticketRef: string }) {
   const { t, lang } = useT();
   return (
     <li className="grill-q" data-state="withdrawn" data-testid={`grill-q-${q.position}`}>
@@ -69,12 +90,13 @@ function WithdrawnQuestion({ q }: { q: GrillQuestionOut }) {
         {t("grill.withdrawnBy", { name: q.withdrawnByName ?? q.withdrawnBy ?? "", when: formatMomentSentence(t, q.withdrawnAt ?? "", { lang }) })} {t(q.answer !== null ? "grill.withdrawnSaved" : "grill.withdrawnOpen")}
       </p>
       {q.answer !== null ? (q.answerBody ? <RichView body={q.answerBody} className="grill-q-answer prose" /> : <p className="grill-q-answer">{q.answer}</p>) : null}
+      <EraseQuestion q={q} ticketRef={ticketRef} />
     </li>
   );
 }
 
 /** `failed`: the save of THIS answer failed: the sentence to show, the server's own for a refused typed text (CL-624: the draft stays). */
-function Question({ q, canAnswer, saving, failed, onSave }: { q: GrillQuestionOut; canAnswer: boolean; saving: boolean; failed: string | false; onSave: SaveFn }) {
+function Question({ q, ticketRef, canAnswer, saving, failed, onSave }: { q: GrillQuestionOut; ticketRef: string; canAnswer: boolean; saving: boolean; failed: string | false; onSave: SaveFn }) {
   const { t } = useT();
   const choices = q.options ?? [];
   const multiple = q.multiple === true && choices.length > 0; // several of the options may be chosen
@@ -162,6 +184,7 @@ function Question({ q, canAnswer, saving, failed, onSave }: { q: GrillQuestionOu
         </>
       ) : null}
       {failed !== false && !form ? <p className="hint" role="alert">{failed}</p> : null}
+      <EraseQuestion q={q} ticketRef={ticketRef} />
     </li>
   );
 }
@@ -194,8 +217,8 @@ export function GrillCard({ ticketRef, kind }: { ticketRef: string; kind: string
     <section key={round} className="grill-round" aria-label={many ? t("grill.round", { n: round }) : undefined}>
       {many ? <h3 className="grill-round-title">{t("grill.round", { n: round })}</h3> : null}
       <ol className="grill-list">
-        {list.map((item) => item.withdrawnAt ? <WithdrawnQuestion key={item.questionCommentId} q={item} /> : (
-          <Question key={item.questionCommentId} q={item} canAnswer={canAnswer} saving={answer.isPending} failed={failedAt?.position === item.position ? failedAt.sentence : false} onSave={onSave(item.position)} />
+        {list.map((item) => item.erased ? <ErasedQuestion key={item.questionCommentId} q={item} /> : item.withdrawnAt ? <WithdrawnQuestion key={item.questionCommentId} q={item} ticketRef={ticketRef} /> : (
+          <Question key={item.questionCommentId} q={item} ticketRef={ticketRef} canAnswer={canAnswer} saving={answer.isPending} failed={failedAt?.position === item.position ? failedAt.sentence : false} onSave={onSave(item.position)} />
         ))}
       </ol>
     </section>

@@ -101,6 +101,9 @@ export function HistoryLine({ item, testId = "history-item", short = false }: { 
   } else if (item.field === "attachment.removed") {
     const file = (item.old ?? {}) as { filename?: string; size?: number };
     what = t("ticket.history.fileRemoved", { name: file.filename ?? "", size: fmtSize(file.size ?? 0) });
+  } else if (item.field === "comment.erased") {
+    const { what: part } = (item.new ?? {}) as { what?: string };
+    what = t(`ticket.history.erased.${part === "older" || part === "question" ? part : "text"}`);
   } else if (item.field === "park_kept") what = t("ticket.history.parkKept", { old: String(item.old ?? ""), new: String(item.new ?? "") });
   else if (item.field === "held") what = t(item.new === true ? "ticket.history.prepared" : "ticket.history.released");
   else if (item.field === "milestone") {

@@ -944,7 +944,7 @@ a.tab { text-decoration: none; }
 .comment-time { color: var(--text-subtle); font-size: var(--text-xs); }
 .comment-body { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-md); padding: var(--space-3) var(--space-4); }
 .comment[data-actor="agent"] > .comment-main > .comment-body { background: color-mix(in oklab, var(--surface-sunken) 60%, var(--surface)); }
-.comment-actions { display: flex; gap: var(--space-1); margin-top: var(--space-1); }
+.comment-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-top: var(--space-1); }
 .comment-actions .btn { height: var(--control-h-sm); padding: 0 var(--control-pad-x-sm); font-size: var(--control-text); }
 .replies { list-style: none; margin: var(--space-3) 0 0; padding: 0 0 0 var(--space-4); border-left: 2px solid var(--border); display: flex; flex-direction: column; gap: var(--space-3); }
 .replies .comment-body { padding: var(--space-2) var(--space-3); }
