@@ -82,15 +82,18 @@ def _world(
     spec.loader.exec_module(module)
     ctx = opened_sdk2_context(read_manifest(FOLDER), db, Bus())  # the class git now runs on
     module.register(ctx)
-    routes = {(m, r.path): in_a_click(r.endpoint) for r in ctx.router.routes for m in r.methods}  # type: ignore[attr-defined]
+    project = db.query_one("SELECT id FROM projects WHERE slug = 'demo'")["id"]  # type: ignore[index]
+    routes = {
+        (m, r.path): in_a_click(r.endpoint, project) for r in ctx.router.routes for m in r.methods
+    }  # type: ignore[attr-defined]
     return db, ctx, routes, host, key
 
 
-def in_a_click(endpoint: Any) -> Any:
+def in_a_click(endpoint: Any, project: str) -> Any:
     """The route without its guard: the click that the guard keeps is made here."""
 
     def call(*args: Any) -> Any:
-        with clicked("git", next(a.id for a in args if isinstance(a, Principal))):
+        with clicked("git", next(a.id for a in args if isinstance(a, Principal)), project):
             return endpoint(*args)
 
     return call

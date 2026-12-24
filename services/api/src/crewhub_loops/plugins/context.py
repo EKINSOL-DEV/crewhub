@@ -12,7 +12,7 @@ import logging
 import re
 import sqlite3
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from functools import partial
@@ -368,6 +368,16 @@ class NestedWriteError(PluginError, ApiError):
         self.detail, self.headers = {"plugin": plugin_id}, None
 
 
+def _is_repository_of(tx: Tx, values: dict[str, str], projects: Collection[str]) -> bool:
+    """A live repository of one of these projects."""
+    known = tx.query_one(
+        "SELECT 1 FROM project_repos WHERE owner = ? AND name = ? AND retired_at IS NULL"
+        " AND project_id IN (SELECT value FROM json_each(?))",
+        (values.get("owner"), values.get("repo"), json.dumps(list(projects))),
+    )
+    return known is not None
+
+
 class ContextBase:
     """The SDK 2 context provides the router, the readers and writers, the
     helpers, the timers and the secret handle. The context DECIDES nothing by itself: the plugin
@@ -609,13 +619,17 @@ class ContextBase:
             raise ApiError("forbidden", click.NO_CLICK)
         if not values:
             return  # what this computer may still ask: about no project
-        known = tx.query_one(
-            "SELECT 1 FROM project_repos WHERE owner = ? AND name = ? AND retired_at IS NULL"
-            " AND project_id IN (SELECT value FROM json_each(?))",
-            (values.get("owner"), values.get("repo"), json.dumps(mine)),
-        )
-        if known is None:
+        if not _is_repository_of(tx, values, mine):
             raise ApiError("forbidden", click.NO_CLICK)
+
+    def _click_may_ask(
+        self, tx: Tx, task: str, values: dict[str, str], projects: tuple[str, ...]
+    ) -> None:
+        """The plugin is still on, and a GitHub repository is one of the clicked project. Of a
+        Bitbucket repository the server cannot know that: only the plugin's own tables name it."""
+        self._still_on(*projects)
+        if task.startswith("git.gh.") and values and not _is_repository_of(tx, values, projects):
+            raise ApiError("forbidden", click.OTHER_REPOSITORY)
 
     def twg_installed(self, host_id: str) -> bool | None:
         """Whether the computer's latest report says `twg` is installed: None when it has no report
@@ -717,7 +731,8 @@ class ContextBase:
         returns the open one, with ITS values. `asked_by` is the person whose request this is (the
         route's own principal): a person, else refused. `asked_by` is not proof against a hostile
         plugin: plugins are trusted code. CL-854: only while that person's click on this plugin
-        runs, and while the plugin is on in the project of the click. Our own Git timer is the one
+        runs, while the plugin is on in the project of the click, and for a GitHub repository only
+        about one of that project. Our own Git timer is the one
         exception (`_timer_may_ask`)."""
         with self._core_write("host_task"):
             host = host_tasks.plugin_ask_host(
@@ -741,7 +756,7 @@ class ContextBase:
             if self._st.timer_tasks and click.in_timer(self._st.plugin_id):
                 return ask(may=lambda tx: self._timer_may_ask(tx, name, values, asked_by.id))
             with click.until_saved(self._st.plugin_id, asked_by.id) as now:
-                return ask(may=lambda _: self._still_on(*now.projects))
+                return ask(may=lambda tx: self._click_may_ask(tx, name, values, now.projects))
 
     def host_task_result(self, task_id: str) -> dict[str, Any] | None:
         """One of THIS plugin's tasks as it stands now (`state`, `answer`, and with `ok` its

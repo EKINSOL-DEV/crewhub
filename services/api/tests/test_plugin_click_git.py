@@ -31,6 +31,7 @@ PROJECT = "crewhub-loops"
 OWNER = Principal(OWNER_ID, "user", "Owner", "session", role="admin")
 ADA = Principal("ada", "user", "Ada", "session", role="admin")
 REPO = {"owner": "acme", "repo": "tiny"}
+OTHER_REPOSITORY = "only about a repository of the project where the person clicked"
 TIMER = {"git.gh.commits", "git.gh.prs", "git.gh.issues", "git.gh.rate"}
 
 
@@ -218,6 +219,30 @@ def test_a_repository_of_a_project_where_this_person_has_not_switched_git_on(
     with pytest.raises(ApiError):
         world.on_timer("git.gh.prs", {"owner": "acme", "repo": "other"})
     assert world.asked() == []
+
+
+@pytest.mark.parametrize("where", ["clicked", "other project", "no project", "retired"])
+def test_a_click_asks_only_about_a_repository_of_its_project(world: World, where: str) -> None:
+    _second(world, OWNER_ID)  # Git is on there too, by the same person
+    if where == "retired":
+        world.sql("UPDATE project_repos SET retired_at = 't' WHERE id = 'rp_1'")
+    repo = {**REPO, "repo": {"other project": "other", "no project": "secret"}.get(where, "tiny")}
+    commits = {**repo, "branch": "main", "page": "1"}
+    asks = {
+        "git.gh.commits": commits,
+        "git.gh.issues": repo,
+        "git.gh.prs": repo,
+        "git.gh.search": {**repo, "key": "CL-1"},
+    }
+    for task, values in asks.items():
+        with clicked("git", OWNER_ID, world.project):
+            if where == "clicked":
+                world.ctx.host_task(task, values, asked_by=OWNER)
+            else:
+                with pytest.raises(ApiError, match=OTHER_REPOSITORY) as refused:
+                    world.ctx.host_task(task, values, asked_by=OWNER)
+                assert refused.value.status == 403
+    assert [task for task, _ in world.asked()] == (list(asks) if where == "clicked" else [])
 
 
 def test_the_allowance_is_not_asked_while_git_is_on_nowhere(world: World) -> None:

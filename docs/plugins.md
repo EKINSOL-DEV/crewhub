@@ -144,7 +144,9 @@ answer goes out, so work that goes on after that (a background task, a thread, a
 or a pool that you start yourself does not know the click, also not while the route waits for it: call `ctx` from the
 route. Switched off meanwhile: refused too. A comment goes only to a ticket of the project that was clicked, also when
 your plugin is on in the other project. A comment needs a request that changes something (POST, PUT, PATCH or DELETE):
-opening a page (GET) writes none, but it may ask a task. This stops mistakes. A plugin runs inside the server, so it is no wall
+opening a page (GET) writes none, but it may ask a task. A `git.gh` task takes only a repository of the project that was
+clicked. For `twg.bitbucket.prs` the server cannot check that: take the repository from what your plugin saved for the
+project of the route, never from the request. This stops mistakes. A plugin runs inside the server, so it is no wall
 against code that means harm.
 
 **What you can count on.** The names in [`docs/plugin-api/`](plugin-api/hook-api.json) stay as they are through hook API 2.x: the hooks, the commands and the names on `ctx` in `hook-api.json`, and the fields of `plugin.json` in `plugin-manifest.schema.json`. The table above adds a few columns and fields, each called promised there, and the list below adds what some names give. **Everything else can change or go at any time, without notice**, also when this page describes it or a plugin of crewhub uses it. The list is short on purpose. A name is added when a plugin from outside can really use it.
@@ -395,7 +397,7 @@ The smallest plugin: a greeting per project, shown as a tab and as a ticket card
 
 Make a new plugin by copying this shape, not by editing hello.
 
-**Which plugin to copy.** Hello for a plugin, and Bitbucket for a host task that a person asks for. **Git is no example for a plugin of your own:** it uses parts of the server that are not promised (`ctx.user`, `ctx.enabled_by` and imports from crewhub's own code).
+**Which plugin to copy.** Hello for a plugin, and Bitbucket for a host task that a person asks for. **If you change the files of Git itself**, its background fetching stops and Refresh stands still ("Cannot read the repo"), while Search older still works. **Git is no example for a plugin of your own:** it uses parts of the server that are not promised (`ctx.user`, `ctx.enabled_by` and imports from crewhub's own code).
 
 **Adding a plugin to this repository also changes four checks, and the PR must carry them:** `docs/route-access.txt` lists every route of every plugin (`cd services/api && uv run python ../../scripts/gen_route_access.py`; `check.sh` fails on a stale file); the registry snapshot `test_the_three_real_plugins_are_declared_as_they_are_today` in `services/api/tests/test_hooks_loading.py` pins the bundled plugins' routes, jobs and capabilities; `test_the_rows_of_a_plugin_survive_its_move_to_sdk_2` in the same file asserts the exact set of SDK 2 plugins and their seeds (`moved`, `seeds`: a new SDK 2 plugin is added there, even one without routes); and the plugin's own test (section 8). The lead decides whether the new plugin belongs in these pins.
 
