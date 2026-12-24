@@ -1,9 +1,11 @@
 """CL-854: the one exception to "only while a click runs": the timer of our own Git asks this
 computer for its own fixed tasks. The package decides that, not its name."""
 
+import asyncio
 import json
 import shutil
 import sys
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +16,13 @@ from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.hosts import HostKeys, host_key_digest
 from crewhub_loops.db.connection import commit_guard
 from crewhub_loops.plugins import bundled, click, loader_state
-from crewhub_loops.plugins.loader import _load_module, read_manifest
+from crewhub_loops.plugins.errors import PluginError
+from crewhub_loops.plugins.loader import (
+    _load_module,
+    read_manifest,
+    start_plugin_timers,
+    stop_plugin_timers,
+)
 from owner_id import OWNER_ID
 from sdk2_context import clicked
 
@@ -134,6 +142,57 @@ def test_only_the_package_that_came_with_crewhub(
     code = folder / "plugin.py"
     code.write_text(code.read_text() + "# one line more\n")
     assert not bundled.timer_tasks(folder, manifest)
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_the_package_is_read_again_before_its_timers_start(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: bool
+) -> None:
+    program = tmp_path / "plugins"
+    skip = shutil.ignore_patterns("__pycache__")
+    folder = Path(shutil.copytree(ROOT / "plugins" / "git", program / "git", ignore=skip))
+    shutil.copy(ROOT / "plugins" / "bundled.json", program)
+    if changed:  # after its code was loaded
+        (folder / "plugin.py").write_text("# another one\n")
+    monkeypatch.setattr(bundled, "program_plugins_dir", lambda: program)
+    # the app is shared by this file: put back what a changed package takes away
+    monkeypatch.setitem(loader_state._TABLE, world.ctx, loader_state.of(world.ctx))
+    registry = world.door.services["plugins"]
+
+    async def start() -> None:
+        start_plugin_timers(registry)
+        await stop_plugin_timers(registry)
+
+    asyncio.run(start())
+    if changed:
+        with pytest.raises(ApiError, match=click.NO_CLICK):
+            world.on_timer("git.gh.prs", REPO)
+    else:
+        world.on_timer("git.gh.prs", REPO)
+    assert len(world.asked()) == (0 if changed else 1)
+
+
+def test_the_timer_of_another_plugin_gets_nothing_through_git(world: World) -> None:
+    """Also with Git's own `ctx`: no task, and no comment. Nor does Git's timer comment."""
+    ref = world.db.query_one(
+        "SELECT p.key || '-' || t.number AS ref FROM tickets t"
+        " JOIN projects p ON p.id = t.project_id WHERE p.id = ?",
+        (world.project,),
+    )["ref"]
+    count = "SELECT count(*) AS n FROM comments"
+    before = world.db.query_one(count)["n"]
+    for task, values in (
+        ("git.gh.prs", REPO),
+        ("git.gh.rate", {}),
+        ("git.gh.search", {**REPO, "key": "CL-1"}),
+    ):
+        with pytest.raises(ApiError, match=click.NO_CLICK):
+            click.run_timer("hello", partial(world.ctx.host_task, task, values, asked_by=OWNER))
+    for plugin in ("hello", "git"):
+        with pytest.raises(PluginError, match="does not declare the command comment.create"):
+            comment = partial(world.ctx.comment, ref, actor_id=OWNER_ID, text="made up")
+            click.run_timer(plugin, comment)
+    assert (world.asked(), world.db.query_one(count)["n"]) == ([], before)
 
 
 def _second(world: World, by: str) -> None:

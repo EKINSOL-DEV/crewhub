@@ -1425,6 +1425,10 @@ def start_plugin_timers(registry: PluginRegistry) -> None:
     for installed in registry.list():
         if installed.context is None:
             continue
+        if loader_state.of(installed.context).timer_tasks:  # read again, now its code was loaded
+            folder = bundled.program_plugins_dir() / installed.manifest.id
+            if not bundled.timer_tasks(folder, installed.manifest):
+                loader_state.no_timer_tasks(installed.context)
         for seconds, fn in installed.context.timers:
             plugin = installed.manifest.id
             timer = _Timer(plugin, seconds, partial(click.run_timer, plugin, fn))

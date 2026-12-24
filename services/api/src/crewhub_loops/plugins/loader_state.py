@@ -13,7 +13,7 @@ signature) keeps hostile code out. A scan refuses `ctx._...` and an import of th
 plugin code."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from weakref import WeakKeyDictionary
 
 from fastapi import APIRouter
@@ -43,6 +43,11 @@ def register(ctx: object, state: State) -> None:
     if ctx in _TABLE:
         raise RuntimeError("a context is registered once")
     _TABLE[ctx] = state
+
+
+def no_timer_tasks(ctx: object) -> None:
+    """Its package changed during the start: its timer asks nothing. Only ever taken away."""
+    _TABLE[ctx] = replace(_TABLE[ctx], timer_tasks=frozenset())
 
 
 def forget(ctx: object) -> None:
