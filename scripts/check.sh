@@ -258,6 +258,9 @@ run "doc commands: the check's own cases (scripts/test_doc_commands.py)" python3
 run "sensitive paths: scripts/sensitive-paths.txt is there, not empty, and every line is a valid pattern (scripts/sensitive-paths.sh --check, CL-678)" bash scripts/sensitive-paths.sh --check
 run "npm install scripts: every apps/web/package-lock.json entry with an install script is on scripts/npm-install-scripts.txt with its reason, and its built-in cases pass (CL-597)" python3 -I scripts/check_install_scripts.py
 run "image inputs: compose.yaml, the Dockerfiles and .dockerignore hold only forms scripts/image_inputs.py judges, and its built-in cases pass (--check, CL-608)" python3 -I scripts/image_inputs.py --check
+# This check builds the pages in a whole checkout and never builds the image: a file that the image does not get is only seen here.
+run "web image: infra/web.Dockerfile copies every file that the imports of apps/web and plugins read (scripts/check_web_image.py, CL-968)" python3 -I scripts/check_web_image.py
+run "web image: the check's own cases (scripts/test_check_web_image.py)" python3 -m unittest discover -s scripts -p test_check_web_image.py
 
 # -- repo-wide guards -------------------------------------------------------------------------
 # git grep exits 0 = match (a violation), 1 = no match (clean), >=2 = the grep itself failed (a failure).

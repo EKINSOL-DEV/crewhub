@@ -175,6 +175,7 @@ export function useReadToEnd(id: string, says: string, facts: Rows, pinned: bool
   const [waited, setWaited] = useState(false);
   const [loose, setLoose] = useState(false);
   const [off, setOff] = useState(false);
+  const [ended, setEnded] = useState(false);
   /* Lines count once they are drawn: this looks at the next frame, when the card still stands where it was drawn. `after` hears what came of it. */
   const check = useRef<(person?: boolean) => void>(() => {}), after = useRef<((all: boolean | null) => void) | null>(null);
   const { rested, begunHere, moved } = useRest(id, pinned);
@@ -187,6 +188,7 @@ export function useReadToEnd(id: string, says: string, facts: Rows, pinned: bool
   const measure = (): boolean | null => {
     const tooLarge = runsOff(card.current);
     setOff(tooLarge);
+    setEnded(false);
     if (tooLarge) return false;
     const view = look(card.current, end.current, actions.current);
     if (!view) return null;
@@ -197,7 +199,9 @@ export function useReadToEnd(id: string, says: string, facts: Rows, pinned: bool
       const { top } = card.current.getBoundingClientRect();
       so.to = freeTo(card.current, top + so.to, top + view.to) - top;
     }
-    return whole && so.to >= view.end - SLACK;
+    const all = so.to >= view.end - SLACK;
+    setEnded(all);
+    return whole && all;
   };
 
   /* Before the measuring below: a new card, or another text, is read from its first line. */
@@ -287,5 +291,5 @@ export function useReadToEnd(id: string, says: string, facts: Rows, pinned: bool
     check.current(true);
   };
   const toggle = (name: string) => setOpen(open.includes(name) ? open.filter((n) => n !== name) : [...open, name], [name]);
-  return { card, end, actions, read, ready: read && rested, begunHere, loose, /** it was not read at once: the sentence has its place, and keeps it */ waited, /** enlarged so far that its lines run off the screen */ off, isOpen: (name: string) => open.includes(name), toggle, further };
+  return { card, end, actions, read, ready: read && rested, begunHere, loose, /** it was not read at once: the sentence has its place, and keeps it */ waited, /** enlarged so far that its lines run off the screen */ off, /** every line was in view, but a text is still cut short */ onlyCut: ended && !whole, isOpen: (name: string) => open.includes(name), toggle, further };
 }

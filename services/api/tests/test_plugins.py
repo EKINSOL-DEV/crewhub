@@ -16,14 +16,20 @@ from fastapi.testclient import TestClient
 from comment_notices import has_mention
 from crewhub_loops.api.main import create_app
 from crewhub_loops.auth.deps import Principal, current_principal
+from crewhub_loops.auth.permission_roles import ROLES
 from crewhub_loops.domain import held_roles, project_access, role_asks
+from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.plugins import migrations
+from crewhub_loops.plugins.context import OwnTables
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.loader import discover_plugins
 from crewhub_loops.settings import Settings
 from owner_id import OWNER_ID
 
 ADMIN = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
+MEMBER = Principal(
+    id="member-a", kind="user", display_name="Member A", via="session", role="member"
+)
 LEAD = Principal(
     id="loop-lead",
     kind="agent",
@@ -256,3 +262,34 @@ def test_say_hello_writes_one_comment_through_the_comment_function(
         "SELECT recipient_id, reason FROM deliveries WHERE comment_id = ?", (comment_id,)
     )
     assert [tuple(row) for row in routes] == [("loop-lead", "comment")]
+
+
+@pytest.mark.usefixtures("private_home")
+def test_the_greeting_asks_the_right_on_the_settings_of_the_project(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CL-853: a text of the project is a setting of it. Off and Log let through who may today; On
+    lets through who may change the settings: of the people that is an admin."""
+    switch(client, A, "hello", True)
+    url = f"/api/plugins/hello/projects/{A}/greeting"
+    monkeypatch.setattr(held_roles, "_held", lambda *_: ROLES)  # every role: a ceiling stays one
+    for position, who, status in (
+        ("off", MEMBER, 200),
+        ("log", MEMBER, 200),
+        ("on", MEMBER, 403),
+        ("on", ADMIN, 200),
+    ):
+        monkeypatch.setattr(project_access, "position", lambda _, p=position: p)
+        client.app.dependency_overrides[current_principal] = lambda who=who: who  # type: ignore[attr-defined]
+        text = f"{position} {who.id}"
+        said = client.put(url, json={"text": text})
+        assert said.status_code == status, said.text
+        assert (client.get(url).json()["text"] == text) == (status == 200)
+
+
+@pytest.mark.usefixtures("private_home")
+def test_a_plugin_asks_only_for_a_right_of_its_own_roads(client: TestClient) -> None:
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    for plugin, action in (("hello", "project.repos"), ("mine", "project.configure")):
+        with pytest.raises(PluginError, match="none of its roads asks"), write_tx(db, None) as tx:
+            OwnTables(tx, plugin, db).ask(ADMIN.id, action, A)

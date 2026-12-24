@@ -71,6 +71,42 @@ When a start does not end in `ok`, ONE button runs the matching step: `no_sessio
 
 **Updating the app (a new file, by hand):** quit Crewhub, drag the new Crewhub over the old one, run `xattr -dr com.apple.quarantine /Applications/Crewhub.app` again (macOS holds back each new download of an unsigned build), open it. When the new build has to change how your data is stored, the app first makes a checked copy of your data itself (the window says so), into `backup/` in its data folder (`~/Library/Application Support/be.ekinsol.crewhub`): the newest five and the last copy made under each older version. It needs free space of about twice the size of your data plus 200 MB; without it, or if the copy fails, the window says `nocopy` or `nospace` (with the space it needs), nothing is changed and the update of your data does not happen: free some space and choose Crewhub > Start again. An app older than your data shows the `newerdata` page and starts nothing. A copy of your own, at any moment, in Terminal: `/Applications/Crewhub.app/Contents/Resources/sidecar/crewhub-sidecar/crewhub-sidecar copy-data --data-dir "$HOME/Library/Application Support/be.ekinsol.crewhub"`.
 
+**Is your work gone, or does Crewhub not start because its database is not there?** Do not set it up again. First choose **Quit** in the menu of
+Crewhub: closing the window only hides it, and it goes on working. These commands show, in Terminal, the copies that Crewhub made before
+its updates. Their time (UTC) is in the name:
+
+```sh
+cd "$HOME/Library/Application Support/be.ekinsol.crewhub" && ls backup
+```
+
+Look first in the folder `state` there, and in your home folder, for a folder `crewhub-rescued-...`: crewhub saved that itself, so it is usually
+the newest. It holds only the database. Put it back with step 3 of
+[when the database file is gone](install-source.md#when-the-database-file-is-gone), with this first line in the place of the one there:
+
+```sh
+cd "$HOME/Library/Application Support/be.ekinsol.crewhub/state" && ls -d crewhub-rescued-*
+```
+
+Is the folder in your home folder, then write `"$HOME"/` before `crewhub-rescued-TIME` in the line with `cp`.
+
+Is there no such folder, then run the first command again and take the newest copy in `backup` from before your work was gone. Put its name in
+the first line below, in the place of `crewhub-backup-VERSION-TIME.tar`, and run all of it in the same window:
+
+```sh
+COPY=crewhub-backup-VERSION-TIME.tar
+aside="set-aside-$(date +%Y%m%d-%H%M%S)"
+( umask 077; if pgrep -f crewhub-sidecar; then echo "Crewhub still runs: quit it first. Nothing was changed."; exit 1; fi; [ -f "backup/$COPY" ] || { echo "There is no such copy. Nothing was changed."; exit 1; }; mkdir "$aside" "$aside/new" "$aside/new/uploads" && tar -xf "backup/$COPY" -C "$aside/new" && tar -xf "$aside/new/uploads.tar" -C "$aside/new/uploads" && for f in state/crewhub.db-journal state/crewhub.db-shm state/crewhub.db-wal state/crewhub.db uploads; do if [ -e "$f" ]; then mv "$f" "$aside/" || exit 1; fi; done && mv "$aside/new/crewhub.db" state/crewhub.db && mv "$aside/new/uploads" uploads && echo "Done: open Crewhub." )
+```
+
+It changes nothing while Crewhub still runs, or when there is no copy with that name. Does it say that Crewhub runs, and did you quit it? Wait
+half a minute and try again. What stands there now moves to `set-aside-<time>` and is not removed: the database, with its `crewhub.db-wal`,
+`crewhub.db-shm` and `crewhub.db-journal`, and the uploaded files. Keep that folder: newer work and newer files are only in there. Does it not
+end with `Done`, then do not open Crewhub yet: first move those files from that folder back to their place.
+
+A copy knows nothing of what happened after it was made: keys, accounts and roles that you ended since then work again. **Do you use Intake?**
+Then there are steps to do before you open Crewhub. Both stand in [putting a backup back](install-source.md#putting-a-backup-back); the file
+`state/intake-closed` is in the folder of the first command here.
+
 ## 2. A new lead for a project
 
 1. Write this line to the crewhub lead in its chat, exactly (plain words; the name and the word `create`):

@@ -51,6 +51,7 @@ from crewhub_loops.domain import (
     host_tasks,
     inventory,
     removal_rest,
+    request_cards,
 )
 from crewhub_loops.domain.agent_admin import create_agent_rows
 from crewhub_loops.domain.agents import (
@@ -84,8 +85,8 @@ PANE_TTL = timedelta(minutes=15)
 POLL_MIN_INTERVAL = 1.0  # seconds between two reads of one request by one login
 MAX_EXECUTE_ATTEMPTS = 5
 CARD_ORDER = (
-    "v", "title", "operation", "target", "warnings", "fields", "before", "after", "terminal",
-    "requestedAt", "expiresAt",
+    "v", "title", "lines", "operation", "target", "warnings", "fields", "before", "after",
+    "terminal", "requestedAt", "expiresAt",
 )  # fmt: skip
 MAX_PENDING_PER_LOGIN = 10
 MAX_PENDING_PER_OWNER = 20
@@ -114,11 +115,6 @@ def check_login(tx: Tx, login_id: str, owner_user_id: str) -> sqlite3.Row:
     ):
         raise _ended()
     return row
-
-
-def _party(tx: Tx, principal_id: str) -> str:
-    row = tx.query_one("SELECT display_name FROM principals WHERE id = ?", (principal_id,))
-    return _plain(row["display_name"] if row else principal_id, 80)
 
 
 # -- the operations: closed adapters ----------------------------------------------------------
@@ -318,10 +314,6 @@ def _project_lead_prepare(
         "leadStamp": _stamp(tx, wanted.lead_id),  # the identity the project is handed to
     }
     card = {
-        "title": (
-            f"Make {_party(tx, wanted.lead_id)} the lead of the project "
-            f"{_plain(project['name'], 80)}"
-        ),
         "target": {"project": wanted.slug},
         "fields": [
             {"name": "project", "value": wanted.slug},
@@ -400,7 +392,6 @@ def _lead_new_prepare(tx: Tx, wanted: LeadNewPayload) -> tuple[str, dict[str, An
     if wanted.program_dir is not None:  # CL-744: the owner sees the home the lane will run on
         values["program folder"] = wanted.program_dir
     card = {
-        "title": f"Create the lead agent {wanted.name} in the herdr session {wanted.session}",
         "target": {"agent": wanted.name},
         "fields": [{"name": "name", "value": wanted.name}]
         + [{"name": k, "value": v} for k, v in values.items()]
@@ -480,7 +471,6 @@ def _lead_key_prepare(tx: Tx, wanted: LeadKeyPayload) -> tuple[str, dict[str, An
         raise ApiError("conflict", "This agent has or had a key", status=409)
     expect = {"agentStamp": _stamp(tx, wanted.name), "everKeyed": False}
     card = {
-        "title": f"Give the lead agent {wanted.name} its first key",
         "target": {"agent": wanted.name},
         "fields": [
             {"name": "agent", "value": wanted.name},
@@ -491,6 +481,17 @@ def _lead_key_prepare(tx: Tx, wanted: LeadKeyPayload) -> tuple[str, dict[str, An
         "warnings": [_key_warning(wanted.name, wanted.key_digest)],
     }
     return wanted.name, expect, card
+
+
+def _ends_too(reader: Reader, name: str) -> dict[str, Any]:
+    """What else a removal ends and its card names: in how many projects it has roles, and whether
+    it is the assistant."""
+    from crewhub_loops.domain import assistant, restriction
+
+    return {
+        "roleProjects": restriction.count_role_projects(reader, name),
+        "assistant": assistant.is_chosen(reader, name),
+    }
 
 
 def _agent_stale(tx: Tx, request: sqlite3.Row) -> bool:
@@ -512,6 +513,10 @@ def _agent_stale(tx: Tx, request: sqlite3.Row) -> bool:
         return True
     if "archive" in expect and ending_rules(tx, request["target"]) != expect.get("rules", []):
         return True  # and what goes off (CL-952)
+    if "roleProjects" in expect:  # a card of before this has neither
+        now = _ends_too(tx, request["target"])
+        if now != {key: expect[key] for key in now}:
+            return True
     if "liveKeys" in expect:
         counted = tx.query_one(
             "SELECT COUNT(*) AS n FROM agent_keys WHERE agent_id = ? AND revoked_at IS NULL",
@@ -593,7 +598,6 @@ def _lane_set_prepare(tx: Tx, wanted: LaneSetPayload) -> tuple[str, dict[str, An
             raise ApiError("conflict", PROGRAM_DIR_KIND_CHANGE, status=409)
         after["program folder"] = lane["desired_program_dir"]  # kept: the card says so
     card = {
-        "title": f"Write the lane of the agent {wanted.name}",
         "target": {"agent": wanted.name},
         "fields": [{"name": "agent", "value": wanted.name}]
         + [{"name": k, "value": v} for k, v in after.items()],  # `after` holds `account` already
@@ -674,11 +678,10 @@ def _agent_finish_prepare(tx: Tx, name: str) -> tuple[str, dict[str, Any], dict[
     ending = ending_rules(tx, name)
     expect = {
         "finish": True, "archive": [], "memberships": [], "liveKeys": 0,
-        "rules": ending,
+        "rules": ending, **_ends_too(tx, name),
         "agentStamp": _stamp(tx, name), "laneId": None, "laneRevision": None,
     }  # fmt: skip
     card = {
-        "title": f"Finish the removal of the agent {name}",
         "target": {"agent": name},
         "fields": [{"name": "agent", "value": name}],
         "before": {"lane": None},
@@ -730,6 +733,7 @@ def _agent_remove_prepare(
         ],  # the plan: a project added or changed since voids the confirm
         "memberships": memberships,
         "rules": ending,
+        **_ends_too(tx, wanted.name),
         "agentStamp": _stamp(tx, wanted.name),
         "laneId": None if lane is None else str(lane["id"]),
         "laneRevision": None if lane is None else int(lane["revision"]),
@@ -743,7 +747,6 @@ def _agent_remove_prepare(
     )
     slugs = [str(p["slug"]) for p in led]
     card = {
-        "title": f"Remove the lead agent {wanted.name}",
         "target": {"agent": wanted.name},
         "fields": [{"name": "agent", "value": wanted.name}]
         + ([{"name": "live projects", "value": _led_line(wanted.name, slugs)}] if led else []),
@@ -846,7 +849,6 @@ def _project_checkout_prepare(
     facts = _checkout_facts(tx, wanted.slug)
     branch = facts["branch"] or "the repo's default branch"
     card = {
-        "title": f"Clone {facts['owner']}/{facts['repo']} into the folder of {wanted.slug}",
         "target": {"slug": wanted.slug},
         "fields": [
             {"name": "project", "value": wanted.slug},
@@ -1118,6 +1120,9 @@ def submit(
         ):
             raise ApiError("too_many_requests", "Too many requests wait for the owner")
         target, expect, card_body = adapter.prepare(tx, wanted)
+        lines = request_cards.terminal_lines(
+            tx, operation, wanted.model_dump(), expect, str(enrolled["label"])
+        )
         canonical = json.dumps(
             {"operation": operation, "payload": canonical_payload},
             sort_keys=True,
@@ -1130,6 +1135,8 @@ def submit(
             "v": 1,
             "operation": operation,
             **card_body,
+            "title": lines[0]["value"],  # the terminal prints it: the sentence of the card
+            "lines": lines,
             "terminal": {
                 "label": _plain(enrolled["label"], 64),
                 "labelUnverified": True,  # a name the terminal gave itself: it proves nothing
@@ -1141,8 +1148,8 @@ def submit(
             "expiresAt": expires,
         }
         # Stored in READING order (CL-299): what is asked, the warnings, the facts, who asks.
-        # The web shows the card as stored, so this is the owner's order. A key not listed
-        # follows at the end: nothing is dropped.
+        # The web shows `lines` (CL-949); the rest is what the request was made of. A key not
+        # listed follows at the end: nothing is dropped.
         card = {k: whole[k] for k in CARD_ORDER if k in whole}
         card.update({k: v for k, v in whole.items() if k not in card})
         tx.execute(

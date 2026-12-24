@@ -25,6 +25,16 @@ const plan = (hash: string, more = {}) => ({ inForce: false, accounts: [], uncha
 const dialog = () => within(screen.getByTestId("contents-dialog"));
 const save = () => dialog().getByText<HTMLButtonElement>("Save");
 
+it("says that a change here is saved only where it can be", async () => {
+  show();
+  expect(await screen.findByText(/a change here is saved/)).toBeInTheDocument();
+  cleanup();
+  show({ closed: "This project is archived" });
+  expect(await screen.findByText("The roles do nothing yet, and nothing can be changed here now.")).toBeInTheDocument();
+  expect(screen.getByText("This project is archived.")).toBeInTheDocument();
+  expect(screen.queryByText(/a change here is saved/)).toBeNull();
+});
+
 it("saves a role with a reason on the comparison that was shown, and the planner along with the contributor", async () => {
   const bob = { id: "bob", displayName: "Bob", kind: "person", disabled: false, yourself: false, actions: [{ id: "edit", now: "allow", after: "deny" }], transitions: [{ id: "intake:admit_planned", now: "allow", after: "deny" }], gains: [], loses: ["edit", "intake:admit_planned"] };
   post.mockResolvedValueOnce(plan("h1", { accounts: [bob], nobody: { actions: ["edit"], transitions: ["create:done"] } })).mockRejectedValueOnce(new ApiError(409, "stale", "changed"))

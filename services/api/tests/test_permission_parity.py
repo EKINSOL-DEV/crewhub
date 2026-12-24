@@ -42,6 +42,7 @@ from conftest import record_in_memory_for_module_app
 from crewhub_loops.api import security
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.routers import milestones, projects, tickets
+from crewhub_loops.api.routers import project_access as project_access_router
 from crewhub_loops.api.security import _depends_on, iter_api_routes
 from crewhub_loops.auth import deps, permission_check
 from crewhub_loops.auth import permission_catalogue as cat
@@ -56,13 +57,16 @@ from crewhub_loops.auth.service import SESSION_COOKIE, token_hash
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.domain import (
     features,
+    filling_obstacles,
     plugin_answers,
     plugins,
+    role_asks,
     roles_open,
 )
 from crewhub_loops.domain.in_time import InTime
 from crewhub_loops.plugins.hook_load import HOOKS_SERVICE_KEY
 from crewhub_loops.plugins.loader import Installed
+from first_filling import NamedCopy
 from owner_id import OWNER_ID
 from permission_parity_world import (
     ADMIN2,
@@ -1831,9 +1835,9 @@ def _project_order(w: World, who: Any, state: str | None) -> Any:
 
 
 @contextlib.contextmanager
-def first_version(w: World, *, of_the_project: bool = True) -> Iterator[None]:
-    """The project has the first version of its roles (or only the installation has its roles), for
-    this moment only: the other rows of this file count on an installation without them. The rows
+def first_version(w: World, *, of_the_project: bool = True, filled: bool = True) -> Iterator[None]:
+    """The project has the first version of its roles (or only the installation has its roles, or
+    not even that: the probe itself fills them in), for this moment only: the other rows of this file count on an installation without them. The rows
     are append-only, so their own triggers are put aside for the clean-up and put back."""
     tables = (
         "project_own_role_actions",
@@ -1844,8 +1848,9 @@ def first_version(w: World, *, of_the_project: bool = True) -> Iterator[None]:
         "project_access_seed",
     )
     with w.client.app.state.chl.db.write() as conn:
-        conn.execute("INSERT INTO project_access_seed VALUES (1,'parity',?,'t')", (OWNER_ID,))
-        if of_the_project:
+        if filled:
+            conn.execute("INSERT INTO project_access_seed VALUES (1,'parity',?,'t')", (OWNER_ID,))
+        if filled and of_the_project:
             conn.execute(
                 "INSERT INTO project_access_revisions SELECT id,1,'parity','seed',?,'t','' FROM"
                 " projects WHERE slug=?",
@@ -1901,7 +1906,11 @@ def _manage_access(w: World, who: Any, state: str | None) -> Any:
     return got
 
 
-@probe("project.first_roles", standing={"admin": "owner"})
+@probe(
+    "project.first_roles",
+    standing={"admin": "owner"},
+    roads=(("POST", "/api/projects/{slug}/access/first-version"),),
+)
 def _first_roles(w: World, who: Any, state: str | None) -> Any:
     """Nobody may lose anything by it, so for this moment every agent is a member."""
     url = f"/api/projects/{PROJECT}/access/first-version"
@@ -2913,6 +2922,9 @@ ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
     "project.manage_access": {
         ("POST", "/api/projects/{slug}/access/contents"): "project.manage_access:contents-road",
     },
+    "project.first_roles": {
+        ("POST", "/api/access/first-filling"): "project.first_roles:all-at-once-road",
+    },
     "plugin.secrets": {
         ("DELETE", "/api/plugins/{plugin_id}/secrets/{name}"): "plugin.secrets:delete-road",
     },
@@ -3127,6 +3139,27 @@ def _role_contents(w: World, who: Principal, state: str | None, road: Road) -> A
         reviewer = next(role for role in page["roles"] if role["id"] == "reviewer")
         assert reviewer["own"] is (got.status_code == 200)
         assert (reviewer["actions"] == ["ticket.close"]) is (got.status_code == 200)
+    return got
+
+
+def _fill_first_roles(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    """Nobody loses anything here, so that is not what refuses."""
+    with (
+        first_version(w, filled=False),
+        mock.patch.object(filling_obstacles, "of_report", lambda _: ()),
+        mock.patch.object(project_access_router, "CopyBefore", NamedCopy),
+    ):
+        alive_session(w, WHO["admin"])
+        shown = w.admin("POST", "/api/permissions/preview", json={})
+        assert shown.status_code == 200, shown.text
+        assert shown.json()["fillingObstacles"] == []
+        sent = {"reason": "parity", "version": shown.json()["version"]}
+        got = w.send(
+            who, "POST", road[1], json=sent, headers={"cookie": f"{SESSION_COOKIE}=parity"}
+        )
+        for table in ("project_access_seed", "project_access_revisions", "project_roles"):
+            wrote_rows = w.client.app.state.chl.db.query(f"SELECT 1 FROM {table}")  # noqa: S608
+            assert bool(wrote_rows) is (got.status_code == 200)
     return got
 
 
@@ -4414,6 +4447,7 @@ VARIANT_PROBES: dict[str, VariantProbe] = {
     "milestone.members:held-creation-detach": _milestone_member,
     "milestone.members:transfer-source-check": _transfer,
     "project.manage_access:contents-road": _role_contents,
+    "project.first_roles:all-at-once-road": _fill_first_roles,
     "plugin.secrets:delete-road": _remove_plugin_value,
     "plugin.settings:discard-publish-back-roads": _plugin_settings_post,
     "plugin.switch:review-road": _revoke_plugin_access,
@@ -4980,10 +5014,18 @@ _OWN = (
 PLUGIN_WRITE_ACTIONS: dict[tuple[str, str], tuple[str, ...]] = {}
 PLUGIN_WRITES_EXEMPT: dict[tuple[str, str], str] = {
     ("POST", "/api/plugins/bitbucket/projects/{slug}/refresh"): _OWN + " (re-reads the repo)",
-    ("PUT", "/api/plugins/bitbucket/projects/{slug}/repo"): _OWN + " (sets the repo link)",
+    (
+        "PUT",
+        "/api/plugins/bitbucket/projects/{slug}/repo",
+    ): "asks `project.repos` beside its own admin"
+    " check, so it lets in fewer than that right: test_bitbucket_plugin.py",
     ("POST", "/api/plugins/git/projects/{slug}/refresh"): _OWN + " (re-reads the repo)",
     ("POST", "/api/plugins/git/projects/{slug}/tickets/{ref}/git/search"): _OWN + " (a search)",
-    ("PUT", "/api/plugins/hello/projects/{slug}/greeting"): _OWN + " (the example plugin)",
+    (
+        "PUT",
+        "/api/plugins/hello/projects/{slug}/greeting",
+    ): "asks `project.configure`, but lets in people"
+    " only, so fewer than that right with the roles on: test_plugins.py",
 }
 
 
@@ -5155,6 +5197,18 @@ def test_every_plugin_write_route_is_declared_or_exempt(world: World) -> None:
     """A mounted plugin write route either performs a catalogue action (ROADS) or is in `PLUGIN_WRITES_EXEMPT` with
     a reason. Intake and the other plugins that come with steps 10-11 cannot slip past the checks below as `()`."""
     assert plugin_write_problems(plugin_writes(world.client.app)) == []
+    # a road that asks is mounted, stands on that list, and is watched for a question it forgets
+    assert set(cat.PLUGIN_ROADS) <= set(PLUGIN_WRITES_EXEMPT)
+    assert all(role_asks.must_ask(*road) for road in cat.PLUGIN_ROADS)
+
+
+def test_a_new_road_of_our_own_plugins_is_red(world: World) -> None:
+    """CL-853: beside a road that is listed, a new one is not covered by it."""
+    mounted, new = plugin_writes(world.client.app), "/api/plugins/hello/projects/{slug}/new"
+    found = plugin_write_problems([*mounted, ("POST", new)])
+    assert found == [f"POST {new}: a plugin write route with no action and no exemption"]
+    # the start lets it through: it is also what a road of somebody else's plugin looks like
+    assert cat.actions_for("POST", new, plugin_route=True) == ()
 
 
 def test_the_door_credentials_are_what_their_labels_say() -> None:

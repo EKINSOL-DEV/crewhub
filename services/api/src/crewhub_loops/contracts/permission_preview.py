@@ -10,7 +10,9 @@ from crewhub_loops.contracts.common import Request, Response
 Outcome = Literal["allow", "conditional", "deny"]
 Delta = Literal["gain", "loss", "same"]
 BoundaryMode = Literal["off", "log", "on"]
-ObstacleKind = Literal["frozen", "filled", "switch", "intake", "record", "mapping", "rights"]
+ObstacleKind = Literal[
+    "frozen", "filled", "not_ready", "switch", "intake", "record", "mapping", "rights"
+]
 
 
 class PermissionPreviewRequest(Request):
@@ -46,6 +48,8 @@ class PermissionPreviewItem(Response):
     archived: bool
     principal_id: str | None
     enabled: bool | None
+    # The roles that this account gets by the first filling, or has now when that was done
+    roles: list[str]
     changes: list[PermissionChange]
     planned_changes: list[PermissionChange]
     # Of the actions in `newActions` only, never counted among `changes`
@@ -64,6 +68,8 @@ class FillingObstacle(Response):
     changed: int = Field(ge=0)
     disabled: int = Field(ge=0)
     archived: int = Field(ge=0)
+    # For `not_ready`: what people still have to do first
+    sentences: list[str]
 
 
 class PermissionPreviewResponse(Response):

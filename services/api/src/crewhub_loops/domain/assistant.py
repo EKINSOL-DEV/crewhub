@@ -104,11 +104,16 @@ def set_assistant(
         return resolve(tx)
 
 
+def is_chosen(reader: Reader, name: str) -> bool:
+    """Whether the stored choice holds this name: what `forget_removed_agent` clears."""
+    return _stored(reader) == name
+
+
 def forget_removed_agent(tx: Tx, name: str, *, actor_id: str) -> dict[str, str | None]:
     """The removal of an agent clears the choice of the assistant when it holds this name (CL-952),
     in the transaction of the removal. Then `{"assistantNow": ...}` says who is the assistant now,
     None for nobody. Empty when the agent was not the assistant."""
-    if _stored(tx) != name:
+    if not is_chosen(tx, name):
         return {}
     tx.execute("DELETE FROM meta WHERE key = ?", (KEY,))
     audit.record(

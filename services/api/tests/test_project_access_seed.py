@@ -8,7 +8,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -26,6 +26,7 @@ from crewhub_loops.domain import (
     agents,
     audit,
     automations,
+    filling_open,
     owner_requests,
     project_access_seed,
     projects,
@@ -39,7 +40,7 @@ from crewhub_loops.domain.permission_preview import preview_page
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.seed import config_loader, importer
 from crewhub_loops.settings import Settings
-from first_filling import REASON, SESSION, seed, sign_in
+from first_filling import REASON, SESSION, Copy, seed, sign_in
 
 OWNER = Principal("ada", "user", "", "session", role="admin")
 NOTE = f"First filling, given by the owner: {REASON}"
@@ -127,7 +128,12 @@ def test_seed_writes_each_projects_exact_mapping_and_shared_history_once(app: Ap
     (entry,) = db.query("SELECT * FROM audit_entries")
     assert (entry["actor_id"], entry["target_id"]) == (OWNER.id, operation)
     assert (entry["action"], entry["outcome"]) == ("project-access.seed", "seeded")
-    assert json.loads(entry["evidence"]) == {"projects": 2, "granted": 13, "reason": REASON}
+    assert json.loads(entry["evidence"]) == {
+        "projects": 2,
+        "granted": 13,
+        "reason": REASON,
+        "copy": "before-roles.db",
+    }
 
 
 def test_a_conditional_agent_loss_on_a_later_page_blocks_the_whole_seed(app: AppState) -> None:
@@ -158,7 +164,10 @@ def test_unchanged_denials_do_not_hide_a_different_mapping(app: AppState) -> Non
             "INSERT INTO agent_rights VALUES ('p','leader','pr_1','project_admin','ada','t',NULL,NULL)"
         )
     after = preview_page(app, OWNER, PermissionPreviewRequest())
-    assert before.items == after.items
+    assert [i.model_copy(update={"roles": []}) for i in before.items] == [
+        i.model_copy(update={"roles": []}) for i in after.items
+    ]
+    assert before.items != after.items  # only the roles tell it
     assert before.version != after.version
     with pytest.raises(ApiError, match="stale"):
         seed(app, OWNER, expected_version=before.version)
@@ -235,7 +244,12 @@ def test_empty_installation_keeps_the_freeze_and_writes_only_the_marker_and_audi
     assert not app.db.query("SELECT 1 FROM project_roles")
     assert not app.db.query("SELECT 1 FROM events")
     (entry,) = app.db.query("SELECT evidence FROM audit_entries")
-    assert json.loads(entry["evidence"]) == {"projects": 0, "granted": 0, "reason": REASON}
+    assert json.loads(entry["evidence"]) == {
+        "projects": 0,
+        "granted": 0,
+        "reason": REASON,
+        "copy": "before-roles.db",
+    }
 
 
 @pytest.mark.parametrize(
@@ -295,10 +309,15 @@ def test_a_silent_commit_guard_rollback_must_not_return_an_operation_id(app: App
     _unchanged(app.db)
 
 
-def _fill(app: AppState, *, session: str = SESSION, reason: str = REASON) -> str:
+def _fill(app: AppState, *, session: str = SESSION, reason: str = REASON, copy: Any = None) -> str:
     version = preview_page(app, OWNER, PermissionPreviewRequest()).version
     return project_access_seed.seed(
-        app, OWNER, session=session, reason=reason, expected_version=version
+        app,
+        OWNER,
+        session=session,
+        reason=reason,
+        expected_version=version,
+        copy=copy or Copy(),
     )
 
 
@@ -349,6 +368,67 @@ def test_a_session_that_ends_during_the_filling_leaves_nothing(
     _unchanged(app.db)
 
 
+def test_the_copy_is_made_when_all_is_right_and_before_the_first_row(app: AppState) -> None:
+    _two_projects(app.db)
+    sign_in(app, OWNER.id)
+
+    class Looks(Copy):
+        def make(self) -> str:
+            _unchanged(app.db)
+            return super().make()
+
+    kept = Looks()
+    _fill(app, copy=kept)
+    ((evidence,),) = app.db.query("SELECT evidence FROM audit_entries")
+    assert json.loads(evidence)["copy"] == "before-roles.db" and kept.kept
+
+
+def test_without_a_copy_nothing_is_written(app: AppState) -> None:
+    sign_in(app, OWNER.id)
+
+    class Full(Copy):
+        def make(self) -> str:
+            raise ApiError("unavailable", "no copy")
+
+    with pytest.raises(ApiError, match="no copy"):
+        _fill(app, copy=Full())
+    _unchanged(app.db)
+
+
+def test_a_refused_filling_makes_no_copy_and_leaves_none(
+    app: AppState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sign_in(app, OWNER.id)
+    kept = Copy()
+    with monkeypatch.context() as shut:
+        shut.setattr(filling_open, "OPEN", (filling_open.Line("x", "This is not done."),))
+        shut.setattr(kept, "make", lambda: pytest.fail("a copy for a filling that is refused"))
+        with pytest.raises(ApiError, match="cannot be filled in yet. This is not done."):
+            _fill(app, copy=kept)
+    monkeypatch.setattr(audit, "record", Mock(side_effect=ApiError("conflict", "too late")))
+    with pytest.raises(ApiError, match="too late"):
+        _fill(app, copy=kept)
+    assert not kept.kept
+    monkeypatch.setattr(audit, "record", Mock(side_effect=RuntimeError))
+    with pytest.raises(RuntimeError):  # it is not sure that nothing was saved: the copy stays
+        _fill(app, copy=kept)
+    assert kept.kept
+    _unchanged(app.db)
+
+
+def test_a_fault_after_the_filling_is_saved_leaves_its_copy(
+    app: AppState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The filling is final then, and this is its only copy."""
+    sign_in(app, OWNER.id)
+    kept = Copy()
+    monkeypatch.setattr(app.bus, "notify", Mock(side_effect=ApiError("conflict", "too late")))
+    with pytest.raises(ApiError, match="too late"):
+        _fill(app, copy=kept)
+    assert access.is_seeded(app.db)
+    assert kept.kept
+
+
 def test_two_fillings_at_once_give_one(app: AppState) -> None:
     _two_projects(app.db)
     sign_in(app, OWNER.id)
@@ -359,7 +439,12 @@ def test_two_fillings_at_once_give_one(app: AppState) -> None:
         start.wait(5)
         try:
             return project_access_seed.seed(
-                app, OWNER, session=SESSION, reason=REASON, expected_version=version
+                app,
+                OWNER,
+                session=SESSION,
+                reason=REASON,
+                expected_version=version,
+                copy=Copy(),
             )
         except ApiError as refused:
             return str(refused)
@@ -673,7 +758,7 @@ def test_a_removal_that_left_roles_is_done_again_and_finishes(app: AppState) -> 
     with write_tx(db) as tx:
         wanted = AgentRemovePayload(name="temp")
         target, expect, card = owner_requests._agent_remove_prepare(tx, wanted)
-        assert card["title"] == "Finish the removal of the agent temp"
+        assert expect["finish"] and "its name is free again" in card["warnings"][0]
         row: Any = {"target": target, "expect": json.dumps(expect)}
         assert not owner_requests._agent_stale(tx, row)
         with tx.savepoint():

@@ -15,6 +15,7 @@ from crewhub_loops.contracts.common import STATUSES, HistoryField
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import (
     lifecycle,
+    project_access,
     role_asks,
     status_rules,
     subtasks,
@@ -810,10 +811,26 @@ class _Patch:
 
 
 def _store_patch(
-    tx: Tx, ticket: sqlite3.Row, sets: Mapping[str, Any], patch: _Patch | None
+    tx: Tx,
+    ticket: sqlite3.Row,
+    sets: Mapping[str, Any],
+    patch: _Patch | None,
+    *,
+    actor_id: str,
+    claimed: bool,
 ) -> None:
     """The one statement of `update_ticket`. It always says which actions it needs and what it
-    writes; with a combination nobody knows it names no action, and the journal shows it."""
+    writes. With a combination nobody knows it names no action, and the journal shows it; while the
+    roles are on it is refused, but for what crewhub writes itself. That does not hang on the
+    journal: without one no patch is made, and an ordinary change still goes through."""
+    if (
+        patch is None
+        and _ticket_actor_kind(tx, actor_id) != "system"  # one that cannot be looked up is refused
+        and project_access.position_for(tx, actor_id) == "on"
+        and _known_patch(tx, ticket, actor_id, sets, claimed=claimed) is None
+    ):
+        # a fault of crewhub itself, so it answers and logs like one; names of columns, no values
+        raise RuntimeError(f"no known right for this change of a ticket: {', '.join(sorted(sets))}")
     actions = patch.actions if patch is not None else ()
     entry = Entry(
         "tickets",
@@ -834,10 +851,17 @@ def _store_patch(
 def _patch_effects(
     tx: Tx, ticket: sqlite3.Row, actor_id: str, sets: Mapping[str, Any], *, claimed: bool
 ) -> _Patch | None:
-    """One statement can write the text and the fields together. Determine every required action
-    from the final SQL columns first. An unknown combination leaves both statements uncovered."""
+    """For the journal: an unknown combination leaves both statements uncovered."""
     if not tx.write_journal_on:
         return None
+    return _known_patch(tx, ticket, actor_id, sets, claimed=claimed)
+
+
+def _known_patch(
+    tx: Tx, ticket: sqlite3.Row, actor_id: str, sets: Mapping[str, Any], *, claimed: bool
+) -> _Patch | None:
+    """One statement can write the text and the fields together. Determine every required action
+    from the final SQL columns first. None: a combination nobody knows."""
     actor = _ticket_actor_kind(tx, actor_id)
     if actor not in ("user", "agent"):
         return None
@@ -1085,7 +1109,7 @@ def update_ticket(
             )
         patch = _patch_effects(tx, ticket, actor_id, sets, claimed=claimed)
         if sets:
-            _store_patch(tx, ticket, sets, patch)
+            _store_patch(tx, ticket, sets, patch, actor_id=actor_id, claimed=claimed)
             if put_on_record and "waiting_on_id" in sets:
                 from crewhub_loops.domain import waits  # noqa: PLC0415 - import cycle
 

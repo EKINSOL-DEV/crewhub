@@ -21,6 +21,7 @@ from fastapi import APIRouter
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth import permission_catalogue
 from crewhub_loops.auth.deps import Principal, require_human
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.db.connection import (
@@ -215,6 +216,28 @@ class OwnTables:
                     if not self._tx.conn.in_transaction:
                         self._dead = True
                         write_journal.end(self._tx)
+
+    def ask(self, person_id: str, action: str, project_id: str) -> None:
+        """Ask the roles of a project for the right that this plugin's road needs
+        (`permission_catalogue.PLUGIN_ROADS`), in the write itself: a no undoes the write."""
+        prefix = f"/api/plugins/{self._plugin_id}/"
+        if not any(
+            action in actions and road.startswith(prefix)
+            for (_, road), actions in permission_catalogue.PLUGIN_ROADS.items()
+        ):
+            raise PluginError(
+                f"plugin {self._plugin_id}: none of its roads asks for {action}. `tx.ask` is only"
+                " for the plugins of crewhub itself: leave it out"
+            )
+        if threading.get_ident() != self._owner or self._dead or self._tx.ended:
+            raise PluginError(f"plugin {self._plugin_id}: ask inside its own `with` block")
+        # each right in so many words, so that a new one is a line of its own to read
+        if action == "project.repos":
+            role_asks.ask(self._tx, person_id, "project.repos", project_id)
+        elif action == "project.configure":
+            role_asks.ask(self._tx, person_id, "project.configure", project_id)
+        else:
+            raise PluginError(f"plugin {self._plugin_id}: {action} has no question here yet")
 
     def execute(self, sql: str, params: tuple[object, ...] = ()) -> WriteResult:
         found = _WRITE.match(sql)

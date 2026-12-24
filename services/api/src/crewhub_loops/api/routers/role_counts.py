@@ -21,7 +21,7 @@ def role_counts(
     _: Annotated[Principal, Depends(require_admin)], state: StateDep
 ) -> RoleCountsResponse:
     counts = state.services.get("role_counts")
-    live = counts.state() if isinstance(counts, RoleCounts) else None
+    live = counts.live() if isinstance(counts, RoleCounts) else None
     path = state.settings.state_dir / FILE_NAME
     with state.db.reading() as reader:
         found = role_count_days.shown(reader, path, datetime.now(UTC).date(), live)

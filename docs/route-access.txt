@@ -70,6 +70,8 @@ PUT	/api/(?:agents/[^/]+/(?:projects/[^/]+|lane)|projects/[^/]+/(?:features|rele
 PATCH	/api/(?:agents|projects|labels|milestones)/[^/]+(?:/(?:labels|repos)/[^/]+)?	admin-scope-rule	-	all
 GET	/api/(?:auth/me|agents(?:/export(?:/diff)?|/[^/]+/keys)?|features/global/[^/]+|lanes|agent-profiles|policy-overrides|claude-accounts|agent-rights|dm(?:/.*)?|projects(?:/.*)?)	admin-scope-rule	-	all
 DELETE	/api/(?:labels/[^/]+|projects/[^/]+/labels/[^/]+|agents/[^/]+(?:/projects/[^/]+)?)	admin-scope-rule	-	all
+POST	/api/access/first-filling	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.require_owner_session, auth.deps.scoped_principal	all
+POST	/api/access/first-filling	write-boundary	person-only	all
 GET	/api/access/state	guard	api.routers.project_access.require_admin_session, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
 GET	/api/activity	guard	api.shows_outside.shows_outside, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
 GET	/api/activity/context	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.require_user, auth.deps.scoped_principal	all

@@ -320,8 +320,8 @@ export function RoleContents({ slug, accounts }: { slug: string; accounts: RoleA
         {data ? (
           <Card.Body className="stack">
             <p>{t("roleContents.intro")}</p>
-            {!data.inForce ? <p>{t(data.inForce === null ? "projectRoles.cannotRead" : "roleContents.inactive")}</p> : null}
-            {data.closed ? <p>{data.closed}</p> : null}
+            {!data.inForce ? <p>{t(data.inForce === null ? "projectRoles.cannotRead" : data.closed ? "roleContents.inactive.closed" : "roleContents.inactive")}</p> : null}
+            {data.closed ? <p>{data.closed.replace(/[.]?$/, ".")}</p> : null}
             {data.unknown.length > 0 ? (
               <div className="stack">
                 <p><Chip tone="warn" className="chip-wrap">{t("roleContents.unknown")}</Chip></p>

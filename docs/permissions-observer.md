@@ -170,7 +170,9 @@ those days do not count for the seven days. The journal goes on for every other 
 `table`, `shape` (that table does not have the shape expected, so a restart does not help) and `unwatched`. The dashboard shows one line when it is
 `failed`, and one when a plugin's table is not watched. It never makes `ok` false.
 
-**The seven days.** The dashboard also shows an admin how many full days in a row the journal watched; the roles need seven. A roll-out that keeps
+**The seven days.** **Settings, Features** shows an admin how many full days in a row the journal watched; the roles need seven. What asks
+somebody to do something stands on the dashboard: that something else wrote in the database, or that restarts
+were too slow to compare. A roll-out that keeps
 crewhub stopped for longer than ten minutes, or a version that watches other tables, lets the seven days begin again. So plan no roll-out in that
 week without knowing this. A short, clean restart joins the day.
 

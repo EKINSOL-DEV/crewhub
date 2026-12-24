@@ -7,6 +7,7 @@ answer the state and empty lists, and a marking or a conversion writes the restr
 only."""
 
 import sqlite3
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
@@ -15,10 +16,13 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import StateDep
 from crewhub_loops.api.stream import StreamLimiter
 from crewhub_loops.auth.deps import Principal, require_admin, require_owner_session
+from crewhub_loops.auth.role_counts import RoleCounts
 from crewhub_loops.auth.service import SESSION_COOKIE, token_hash
 from crewhub_loops.contracts.auth import (
     ConversionPreviewRequest,
     ConversionRequest,
+    FirstFillingRequest,
+    FirstFillingResponse,
     FirstVersionPreviewResponse,
     FirstVersionRequest,
     FirstVersionResponse,
@@ -48,14 +52,15 @@ from crewhub_loops.domain import (
     roles_switch,
 )
 from crewhub_loops.domain.projects import get_project
+from crewhub_loops.filling_copy import CopyBefore
 
 MOUNT_ORDER = 617  # CL-853 S2: after the permission catalogue (615)
 AUDIT = {  # CL-592.1: audit actions of this router's writes, with their evidence keys
     # CL-853 S3: the operation, the state, the revision written per project and the counts
     restriction.MARK_AUDIT: {"operation", "state", "revisions", "ended", "assigned", "waitingOn"},
     restriction.CONVERT_AUDIT: {"operation", "state", "revisions", "granted"},
-    # Internal initialization only. Its operation id is the audit target.
-    project_access_seed.SEED_AUDIT: {"projects", "granted", "reason"},
+    # The owner fills in the roles of every project, once. Its operation id is the audit target.
+    project_access_seed.SEED_AUDIT: {"projects", "granted", "reason", "copy"},
     # The owner gives one project its first version. Its operation id is the audit target.
     first_version.AUDIT: {"projectSlug", "granted", "leftOut", "state"},
     # A role given or taken by hand: which one, where, the revision, and whether it was their own
@@ -97,6 +102,12 @@ def _state_or_none(reader: ReadTx) -> str | None:
         return None
 
 
+def _counts(state: StateDep) -> RoleCounts | None:
+    """The counter of the days on Log, when this server has one."""
+    found = state.services.get("role_counts")
+    return found if isinstance(found, RoleCounts) else None
+
+
 @router.get("/access/state")
 def access_state(_: _AdminSession, state: StateDep, missing: bool = False) -> dict[str, object]:
     """The installation's access state, where the switch of the roles stands (null: that cannot be
@@ -105,7 +116,7 @@ def access_state(_: _AdminSession, state: StateDep, missing: bool = False) -> di
     because it looks at every project."""
     with state.db.reading() as reader:
         return {
-            **(roles_switch.shown(reader) if missing else {}),
+            **(roles_switch.shown(reader, _counts(state)) if missing else {}),
             "state": _state_or_none(reader),
             "position": project_access.position_or_none(reader),
             "restricted": project_access.restricted_ids(reader),
@@ -123,6 +134,7 @@ def roles_on(body: RolesSwitchRequest, owner: _OwnerSession, state: StateDep) ->
         expected=body.revision,
         actor_id=owner.id,
         owner_user_id=state.settings.owner_user_id,
+        counts=_counts(state),
     )
     return {"position": body.to, "revision": revision}
 
@@ -134,6 +146,25 @@ def roles_off(owner: _OwnerSession, state: StateDep) -> dict[str, object]:
         state.db, state.bus, actor_id=owner.id, owner_user_id=state.settings.owner_user_id
     )
     return {"position": "off"}
+
+
+@router.post("/access/first-filling", dependencies=[Depends(require_admin)])
+def first_filling(
+    body: FirstFillingRequest, request: Request, owner: _OwnerSession, state: StateDep
+) -> dict[str, object]:
+    """The owner gives every project the first version of its roles, all at once and one time, only
+    when the comparison is still the one that they read. A copy of the database goes first."""
+    copy = CopyBefore(Path(state.db.path), state.settings.state_dir / "backup")
+    operation = project_access_seed.seed(
+        state,
+        owner,
+        session=token_hash(request.cookies.get(SESSION_COOKIE, "")),
+        reason=body.reason,
+        expected_version=body.version,
+        copy=copy,
+    )
+    assert copy.made is not None  # `seed` writes nothing without it
+    return FirstFillingResponse(operation_id=operation, copy_name=copy.made.name).dump()
 
 
 @router.get("/projects/{slug}/access")

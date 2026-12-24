@@ -6,15 +6,24 @@
 .owner-card-facts > div { display: grid; grid-template-columns: minmax(6rem, 10rem) minmax(0, 1fr); gap: var(--space-2); }
 .owner-card-facts dt { color: var(--text-muted); }
 .owner-card-facts dd { margin: 0; color: var(--text); overflow-wrap: anywhere; white-space: pre-wrap; font-variant-numeric: tabular-nums; }
-@media (max-width: 40rem) { .owner-card-facts > div { grid-template-columns: minmax(0, 1fr); } }
+/* One column: a value stands close under its own label, with clear room before the next one. */
+@media (max-width: 40rem) {
+  .owner-card-facts { gap: var(--space-3); }
+  .owner-card-facts > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
+}
 .terminal-login { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); min-width: 0; padding: var(--space-3) var(--space-4); }
 .terminal-login .subtle { min-width: 0; }
 .owner-dialog { width: min(48rem, calc(100vw - var(--space-4))); max-height: calc(100dvh - var(--space-4)); overflow-y: auto; }
-.owner-card-stored { min-width: 0; }
-.owner-card-stored .owner-card-facts .owner-card-facts, .owner-card-stored .owner-card-list .owner-card-facts { margin: 0 0 0 var(--space-2); padding-left: var(--space-2); border-left: 2px solid var(--border); }
-.owner-card-list { margin: 0; padding-left: var(--space-4); }
-/* CL-610.10: on a phone the dialog's Approve and Decline stay in view while the stored lines scroll (the Card body is the scroller): the row sticks to the bottom edge of it (over the notice body's own
-   bottom padding), as the card sheet's footer does. The buttons keep their markup order, so the visual order is the tab order and the desktop dialog's order. */
+/* CL-949: the dialog is the box that scrolls, not the card inside it: `useReadToEnd` measures what was in view against the box around the card. Two classes: the kit has rules of the same weight for `.card-dialog`. */
+.card-dialog.owner-dialog { overflow-y: auto; }
+.card-dialog.owner-dialog > .card { max-height: none; }
+.card-dialog.owner-dialog .card-body { overflow: visible; }
+.owner-dialog .owner-card-text { flex-basis: 100%; gap: var(--space-2); }
+.owner-card-lines { min-width: 0; }
+/* CL-610.10: on a phone the dialog's Approve and Decline stay in view while the lines scroll (the dialog is the scroller): the row sticks to its bottom edge,
+   as the card sheet's footer does; `data-loose`: it would cover too much of a low screen, so it stands at the end. The buttons keep their markup order, so the visual order is the tab order and the desktop dialog's order. */
 @media (max-width: 39.9375rem) {
-  .owner-dialog .notice-actions { position: sticky; bottom: calc(-1 * var(--space-3)); z-index: 1; flex: 1 0 calc(100% + 2 * var(--space-4)); display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--space-2); margin-inline: calc(-1 * var(--space-4)); padding: var(--space-3) var(--space-4) calc(var(--space-3) + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--border); background: var(--accent-soft); }
+  .owner-dialog .notice-actions { position: sticky; bottom: 0; z-index: 1; flex: 1 0 calc(100% + 2 * var(--space-4)); display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: var(--space-2); margin-inline: calc(-1 * var(--space-4)); padding: var(--space-3) var(--space-4) calc(var(--space-3) + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--border); background: var(--accent-soft); }
+  .owner-dialog .notice-actions[data-loose] { position: static; }
+  .owner-dialog .notice-actions .request-read { grid-column: 1 / -1; grid-row: 2; justify-self: center; }
 }

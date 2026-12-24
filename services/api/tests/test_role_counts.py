@@ -589,14 +589,13 @@ def test_the_page_names_every_role_and_action_that_was_not_seen(
     world.counts.put([role_counts.row_of(a) for a in rows])
     world.days(150)
     kept = role_counts.read_from(world.counts._conn, "2000-01-01")  # type: ignore[arg-type]
-    monkeypatch.setattr(role_counts, "read_counts", lambda *_: kept)
+    monkeypatch.setattr(role_counts, "read_counts", lambda *_, **__: kept)
     monkeypatch.setattr(role_count_days, "on_log_since", lambda _: MONDAY - timedelta(days=1))
     monkeypatch.setattr(
         role_count_days.journal_days, "why_not", lambda _, names: dict.fromkeys(names)
     )
-    shown: dict[str, Any] = role_count_days.shown(
-        world.db, world.path, world.clock().date(), world.counts.state()
-    )
+    now = {"counting": True, "why": None}  # this counter has no thread
+    shown: dict[str, Any] = role_count_days.shown(world.db, world.path, world.clock().date(), now)
     assert (
         shown["good"] == 1
         and "contributor" not in shown["rolesNotSeen"]
@@ -606,6 +605,38 @@ def test_the_page_names_every_role_and_action_that_was_not_seen(
     assert len(shown["actionsNotSeen"]) > 20 and names.isdisjoint(shown["actionsNotSeen"])
     (refused,) = shown["refused"]
     assert (refused["account"], refused["project"], refused["times"]) == ("worker", "Alpha", 1)
+
+
+def test_the_days_are_judged_the_same_from_the_sums(world: World) -> None:
+    more = [
+        answer(project_id="q", allowed=False, why="no role"),
+        answer(project_id="s", allowed=False, why="no role"),
+        answer(project_id="r", why="tie", tie="assignee"),
+        answer(project_id="r", allowed=False, why="fault"),
+        answer(project_id="r", apart="ready set"),
+        answer(project_id="r", kind="admin"),
+    ]
+    for _ in range(3):
+        world.counts.put([role_counts.row_of(a) for a in more] * 2)
+        world.days(149)
+    whole = world.judged()
+    conn = world.counts._conn
+    assert conn is not None
+    kept = role_counts.read_from(conn, "2000-01-01", sums=True)
+    since = MONDAY - timedelta(hours=1)
+    sums = role_count_days.judge(kept, dict.fromkeys, since, world.clock().date())
+    assert sums == whole and (whole.good, whole.days[1].tied, whole.days[1].faults) == (3, 2, 2)
+    assert len(kept.counts) < len(world.rows())
+
+
+def test_the_counter_says_nothing_of_itself_before_it_looked_for_an_older_copy(
+    world: World,
+) -> None:
+    counts = RoleCounts(world.path, world.db, world.counts_mark(), wall=world.clock)
+    assert counts.live() is None
+    counts._conn = world.counts._conn
+    counts._step()
+    assert counts.live() == counts.state()
 
 
 def test_the_thread_counts_and_leaves_its_row_at_a_clean_stop(world: World) -> None:

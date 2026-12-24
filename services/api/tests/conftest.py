@@ -960,6 +960,17 @@ def intake_list() -> "_Iterator[Any]":
         yield real
 
 
+@pytest.fixture(scope="session", autouse=True)
+def filling_list() -> "_Iterator[Any]":
+    """CL-853: the same for the first filling of the roles (`test_filling_open.py` judges the list in the code)."""
+    from crewhub_loops.domain import filling_open
+
+    with pytest.MonkeyPatch.context() as mp:
+        real = filling_open.OPEN
+        mp.setattr(filling_open, "OPEN", ())
+        yield real
+
+
 @_contextlib.contextmanager
 def record_in_memory_for_module_app() -> "_Iterator[None]":
     """CL-683: the same in-memory write-boundary record and permission observer for an app a test MODULE builds once (a module-scoped fixture starts before the

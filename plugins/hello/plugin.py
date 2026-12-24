@@ -50,6 +50,8 @@ def register(ctx: Any) -> None:
         project_id = str(ctx.project(slug)["id"])
         ctx.active_project(project_id)
         with ctx.write() as tx:
+            # only for the plugins of crewhub itself: leave this line out of a copy
+            tx.ask(principal.id, "project.configure", project_id)
             tx.execute(
                 "INSERT INTO p_hello_greetings (project_id, text, updated_at, updated_by)"
                 " VALUES (?, ?, ?, ?)"

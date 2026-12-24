@@ -45,7 +45,7 @@ it("gives a role only on the preview that was shown", async () => {
 });
 
 it("gives no role in a closed project, says why, and shows an entry of an unknown kind by who, when and its note", async () => {
-  show({ closed: "This project has no first version of its roles yet", history: [{ revision: 4, kind: "something_new", savedBy: "mira", savedByName: "Mira", savedAt: "2026-12-23T10:00:00Z", note: "Reviewer may plan", changes: [], contents: [] }] });
+  show({ inForce: true, closed: "This project has no first version of its roles yet", history: [{ revision: 4, kind: "something_new", savedBy: "mira", savedByName: "Mira", savedAt: "2026-12-23T10:00:00Z", note: "Reviewer may plan", changes: [], contents: [] }] });
   expect(await screen.findByText(/no first version of its roles yet/)).toBeInTheDocument();
   expect(screen.getByText(/Mira changed the roles of this project/)).toBeInTheDocument();
   expect(screen.getByText("Reviewer may plan")).toBeInTheDocument();
@@ -79,6 +79,20 @@ it("says in the history what a role got and lost, and what a move needs, with th
   expect(await screen.findByText("Mira changed what Reviewer may do. Added: Edit a ticket. Taken out: Write a comment.")).toBeInTheDocument();
   expect(screen.getByText("Mira changed what a move needs: Planned to Review needs Nobody")).toBeInTheDocument();
   expect(screen.getByText("Only designers edit")).toBeInTheDocument();
+});
+
+it("says that roles can be prepared only where that is so, and one thing once", async () => {
+  const says = async (data: Partial<ProjectRolesResponse>, readOnly: boolean, sentence: string, other: RegExp | null) => {
+    const view = show(data, readOnly);
+    expect(await screen.findByText(sentence)).toBeInTheDocument();
+    if (other) expect(screen.queryByText(other)).toBeNull();
+    return view;
+  };
+  const idle = "The roles do nothing yet: crewhub does not use them to decide who may do what";
+  (await says({}, false, `${idle}. You can already prepare them here.`, null)).unmount();
+  (await says({ firstVersion: false, closed: "The project has no first version" }, false, `${idle}, and nobody can be given a role in this project yet.`, /prepare them|first version/)).unmount();
+  await says({ firstVersion: false, closed: "This project is archived" }, true, `${idle}.`, /prepare them|nobody can be given/);
+  expect(screen.getByText("This project is archived.")).toBeInTheDocument();
 });
 
 it("before the first version nobody reads that they can change nothing, and no role is counted", async () => {

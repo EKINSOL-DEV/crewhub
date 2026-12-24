@@ -882,6 +882,46 @@ def test_an_agents_own_comments_do_not_push_out_the_mention_by_somebody_else(
     assert comment(client, REACH_LEAD, key) == 201
 
 
+def test_a_name_with_a_hyphen_or_code_behind_it_is_no_longer_name(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    on(monkeypatch)
+    monkeypatch.setattr(write_boundary, "MENTION_COMMENTS_MAX", 1)
+    # in plain text the second one is a longer name too: it is still read
+    for real, longer in (("@reach-lead- please", 1), ("@reach-lead`x`", 0)):
+        key = new_ticket(client, LOOP_LEAD)
+        for text in (real, *["for @reach-lead-two"] * longer):
+            assert comment(client, LOOP_LEAD, key, text) == 201
+        assert comment(client, REACH_LEAD, key) == 201, real
+    only = new_ticket(client, LOOP_LEAD)
+    assert comment(client, LOOP_LEAD, only, "for @reach-lead-two") == 201
+    assert comment(client, REACH_LEAD, only) == 404  # a longer name still lets nobody in
+
+
+def test_twenty_comments_with_a_longer_name_leave_the_mention_before_them(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = new_ticket(client, LOOP_LEAD)
+    assert comment(client, LOOP_LEAD, key, "please look, @reach-lead") == 201
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    row = db.query_one("SELECT * FROM comments ORDER BY created_at DESC LIMIT 1")
+    names = list(row.keys())
+    with db.write() as conn:
+        for n in range(20):
+            made = dict(row) | {
+                "id": f"cm_longer{n}",
+                "body_text": "for @reach-lead-two",
+                "body_json": row["body_json"].replace("@reach-lead", "@reach-lead-two"),
+                "created_at": f"2099-01-01T00:00:{n:02}.000Z",
+            }
+            conn.execute(
+                f"INSERT INTO comments ({', '.join(names)}) VALUES ({', '.join('?' * len(names))})",
+                [made[c] for c in names],
+            )
+    on(monkeypatch)
+    assert comment(client, REACH_LEAD, key) == 201
+
+
 def test_an_agents_own_mention_in_the_description_gives_it_nothing(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
