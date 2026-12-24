@@ -22,6 +22,7 @@ import { HelpDialog } from "./help/HelpDialog";
 import { ShortcutHost } from "./help/ShortcutHost";
 import { ShortcutHandlersProvider } from "../state/shortcutHandlers";
 import { MOBILE, PHONE, useMedia } from "../state/media";
+import { useSecondTap } from "../state/secondTap";
 import { useSidebarFold } from "../state/sidebarFold";
 import { AppBarProvider } from "../mobile/appbar";
 import { MobileAppBar, MobileBottom } from "../mobile/MobileShell";
@@ -51,6 +52,7 @@ export function AppShell() {
     return () => setNavigator(null);
   }, [navigate]);
   const [helpOpen, setHelpOpen] = useState(false);
+  useSecondTap();
   /* CL-474: the phone's settings index opens the help through this event, so the app has one HelpDialog (below). */
   useEffect(() => {
     const open = () => setHelpOpen(true);
