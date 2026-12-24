@@ -1,6 +1,5 @@
 """CL-854: a plugin brings a word on top of a ticket's own status; the ticket is never its."""
 
-from contextlib import nullcontext
 from typing import Any
 
 import pytest
@@ -185,10 +184,11 @@ def test_the_journal_names_the_fields_and_not_the_order_for_a_word_alone(
     board: Board, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     named: list[tuple[str, ...]] = []
+    real = board_module._move_scope
 
     def scope(tx: Any, ticket: Any, status: str, result: Any, *, actions: Any) -> Any:
         named.append(actions)
-        return nullcontext()
+        return real(tx, ticket, status, result, actions=actions)
 
     monkeypatch.setattr(board_module, "_move_scope", scope)
     board.move("in_progress", "demo:parts")
