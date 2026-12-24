@@ -23,8 +23,6 @@ class Line:
 
 
 OPEN: tuple[Line, ...] = (
-    # Every way to write once with a good answer, and what it wrote.
-    Line("every_action", "on", "Not every action was tried with the roles on yet."),
     Line("notices", "on", "The notices about the roles were not seen on a real server yet."),
     Line("owner", "on", "The owner has not decided yet to turn the project roles on."),
 )

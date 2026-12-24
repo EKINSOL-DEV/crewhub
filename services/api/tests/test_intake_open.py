@@ -28,7 +28,8 @@ def test_the_list_as_it_stands_in_the_code_keeps_intake_off(
 ) -> None:
     """Whoever takes a line away does it here too, on purpose, and in the guide with the last."""
     assert [line.id for line in intake_list] == [
-        "parts", "told", "programs", "trial", "mac", "disk", "backup", "versions", "review", "owner",
+        "parts", "told", "programs", "trial", "roles", "mac", "disk", "backup", "versions", "review",
+        "owner",
     ]  # fmt: skip
     guide = (Path(__file__).parents[3] / "docs/plugins.md").read_text(encoding="utf-8")
     assert ("As it is now, Intake cannot be switched on" in guide) == bool(intake_list)
