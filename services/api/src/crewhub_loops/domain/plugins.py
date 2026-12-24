@@ -198,4 +198,8 @@ def set_enabled(
             from crewhub_loops.domain import lead_triage  # it reads the switch here
 
             lead_triage.follow(tx, project_id, actor_id=actor_id, trigger="intake", action=SWITCH)
-        return enabled, new_revision
+    if enabled:  # saved: a check that stood still is asked again (`plugin_vetoes`)
+        item = plugin_permissions._installed(app, plugin_id)
+        if item.watch is not None:
+            item.watch.again()
+    return enabled, new_revision

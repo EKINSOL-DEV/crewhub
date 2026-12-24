@@ -513,7 +513,8 @@ def withdraw_publish_request(
         if not _request_open(release):
             return release
         _cas(release, revision)
-        role_asks.ask(tx, actor_id, "release.draft", str(release["project_id"]))
+        project_id = str(release["project_id"])
+        role_asks.ask(tx, actor_id, "release.draft", project_id, takes_back=True)
         _decide(db, tx, release, release_facts(tx, release, "withdraw"), new_work=False)
         withdraw_publish_request_tx(tx, release, actor_id)
         return get_release(tx, release_id)

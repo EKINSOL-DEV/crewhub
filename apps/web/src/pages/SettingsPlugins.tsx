@@ -7,6 +7,7 @@ import { ApiError } from "../api/client";
 import { useProjectsAuthed } from "../components/board/queries";
 import { Button, Card, Chip, Field } from "../components/primitives";
 import { useToast } from "../components/Toast";
+import { CheckTrouble } from "../plugins/CheckTrouble";
 import { KeptSecrets } from "../plugins/KeptSecrets";
 import { Listening, useListening } from "../plugins/Listening";
 import { PluginSecrets } from "../plugins/PluginSecrets";
@@ -61,7 +62,7 @@ function Contributes({ tabs, cards }: { tabs: number; cards: number }) {
 }
 
 /* The reasons whose own text leaves a fact out (which plugin, which versions): the server's sentence says it. */
-const WITH_DETAILS: readonly LeftOutPlugin["reason"][] = ["prefix_overlap", "hook_version", "sdk_version"];
+const WITH_DETAILS: readonly LeftOutPlugin["reason"][] = ["prefix_overlap", "hook_version", "sdk_version", "check_not_allowed"];
 
 /* The reasons whose answer is a new name: the plugin does not come back under this one, so its data stays with the old name. */
 const NEEDS_NEW_NAME: readonly LeftOutPlugin["reason"][] = ["reserved_id", "prefix_overlap"];
@@ -105,6 +106,7 @@ export default function SettingsPluginsPage() {
   return (
     <div data-testid="settings-plugins">
       <p className="page-sub plugin-intro">{t("plugins.intro")}</p>
+      <CheckTrouble />
       {leftOut.map((plugin) => (
         <LeftOutCard key={plugin.id} plugin={plugin} all={leftOut} />
       ))}

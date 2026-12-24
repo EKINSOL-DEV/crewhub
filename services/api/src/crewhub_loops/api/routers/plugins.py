@@ -30,6 +30,7 @@ from crewhub_loops.auth.deps import Principal, require_admin, require_human
 from crewhub_loops.contracts.plugins import (
     BuiltinOut,
     Channel,
+    CheckTroubleOut,
     Contributes,
     DecidesOut,
     HandOverOut,
@@ -58,6 +59,7 @@ from crewhub_loops.domain import (
     plugin_permissions,
     plugin_reviews,
     plugin_settings,
+    plugin_vetoes,
 )
 from crewhub_loops.domain import plugins as plugin_service
 from crewhub_loops.domain.agent_access import require_human_admin
@@ -199,6 +201,11 @@ def _kept_secrets(state: StateDep, registry: PluginRegistry) -> list[KeptSecretO
     ]
 
 
+def _check_trouble(state: StateDep, registry: PluginRegistry) -> list[CheckTroubleOut] | None:
+    found = plugin_vetoes.in_trouble(state, state.db, registry)
+    return [CheckTroubleOut(id=i, title=t, state=s, times=n) for i, t, s, n in found] or None
+
+
 @router.get("/plugins")
 def list_plugins(
     state: StateDep,
@@ -216,6 +223,7 @@ def list_plugins(
             hand_over=_hand_over(registry) if principal.is_admin else None,
             decides=_decides(state, registry) if principal.is_admin else None,
             kept_secrets=_kept_secrets(state, registry) if principal.is_admin else None,
+            check_trouble=_check_trouble(state, registry) if principal.is_admin else None,
         )
     project_id = str(get_project(state.db, project)["id"])
     out = []

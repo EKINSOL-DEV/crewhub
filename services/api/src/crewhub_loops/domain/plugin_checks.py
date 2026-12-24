@@ -6,12 +6,28 @@ occupied until it returns. Saturation fails closed without queuing more work.
 """
 
 import asyncio
+import logging
+from collections import deque
 from collections.abc import Callable
 from concurrent.futures import Future
-from threading import BoundedSemaphore, Thread
+from contextvars import ContextVar
+from threading import BoundedSemaphore, Lock, Thread
 from time import monotonic
+from typing import TYPE_CHECKING, Any, Protocol
+from weakref import WeakKeyDictionary
 
 from crewhub_loops import fault_record
+
+if TYPE_CHECKING:
+    from crewhub_loops.db.connection import Database
+
+log = logging.getLogger(__name__)
+MOST_FAULTS = 3
+WITHIN_S = 3600.0
+SLOW_S = 0.1  # an answer in time that took this long is counted, and is no fault
+OFTEN_SLOW = 10  # within `WITHIN_S`: then the admins are told
+_MOST_COUNTED = 1000
+checking: ContextVar[bool] = ContextVar("a plugin checks a write", default=False)
 
 _MAX_SECONDS = 0.1
 _slots = BoundedSemaphore(4)
@@ -21,9 +37,100 @@ def deadline() -> float:
     return monotonic() + _MAX_SECONDS
 
 
-def bounded(check: Callable[[], bool], until: float) -> bool:
+class Watch:
+    """The one place of one plugin of somebody else (`plugin_vetoes`), and its faults."""
+
+    def __init__(self, plugin: str, title: str, *, clock: Callable[[], float] = monotonic) -> None:
+        self.plugin, self.title = plugin, title
+        self.slots = BoundedSemaphore(1)
+        self.still = False  # it failed too often and is not asked any more
+        self._faults: deque[float] = deque()
+        self._slow: deque[float] = deque(maxlen=_MOST_COUNTED)
+        self._lock = Lock()
+        self._clock = clock
+        self._began: float | None = None  # of the last question: when the plugin really ran
+        self._ran = 0.0
+
+    def run(self, check: Callable[[Any], bool], change: Any) -> bool:
+        """The runner that core gives the plugin, on the thread of its question."""
+        self._began = began = monotonic()
+        try:
+            return check(change)
+        finally:
+            self._ran += monotonic() - began
+            self._began = None
+
+    def ran(self) -> float:
+        """How long the plugin ran since this was asked last, also when it has not come back."""
+        began, ran = self._began, self._ran
+        self._ran = 0.0
+        return ran if began is None else ran + monotonic() - began
+
+    def hangs(self) -> bool:
+        """Asked inside a write, and there is one write at a time: a taken place is an old one."""
+        if not self.slots.acquire(blocking=False):
+            return True
+        self.slots.release()
+        return False
+
+    def fault(self) -> None:
+        with self._lock:
+            now = self._clock()
+            self._faults.append(now)
+            while now - self._faults[0] >= WITHIN_S:
+                self._faults.popleft()
+            self.still = self.still or len(self._faults) >= MOST_FAULTS
+        if self.still:
+            log.error("plugin %s: its check stands still, writes go on without it", self.plugin)
+        else:
+            log.warning("plugin %s: its check gave no usable answer", self.plugin)
+
+    def answered(self, took: float) -> None:
+        """In time. A slow one costs everybody who saves something that much, so it is counted."""
+        if took >= SLOW_S:
+            with self._lock:
+                self._slow.append(self._clock())
+
+    def slow(self) -> int:
+        """How often it answered slowly within the hour, once that is often; else 0."""
+        with self._lock:
+            now = self._clock()
+            while self._slow and now - self._slow[0] >= WITHIN_S:
+                self._slow.popleft()
+            return len(self._slow) if len(self._slow) >= OFTEN_SLOW else 0
+
+    def again(self) -> None:
+        """An admin switched the plugin on: it is asked again, and the count starts at zero."""
+        with self._lock:
+            self.still = False
+            self._faults.clear()
+            self._slow.clear()
+
+
+class Asks(Protocol):
+    """`plugin_vetoes.Vetoes`."""
+
+    def ask(self, tx: Any, project_id: str, action: str, status: Any) -> None: ...
+
+
+_asks: "WeakKeyDictionary[Database, Asks]" = WeakKeyDictionary()
+
+
+def use(db: "Database", asks: Asks | None) -> None:
+    """The loader's, once at every start."""
+    if asks is None:
+        _asks.pop(db, None)
+    else:
+        _asks[db] = asks
+
+
+def of(db: "Database") -> Asks | None:
+    return _asks.get(db)
+
+
+def bounded(check: Callable[[], bool], until: float, slots: BoundedSemaphore | None = None) -> bool:
     result: Future[bool] = Future()
-    slots = _slots
+    slots = slots or _slots
     if monotonic() >= until or not slots.acquire(blocking=False):
         raise TimeoutError
 
@@ -32,7 +139,11 @@ def bounded(check: Callable[[], bool], until: float) -> bool:
             try:
                 if monotonic() >= until:
                     raise TimeoutError
-                answer = check()
+                mark = checking.set(True)
+                try:
+                    answer = check()
+                finally:
+                    checking.reset(mark)
             finally:
                 # A completed decision must never consume the next guard's last slot.
                 slots.release()

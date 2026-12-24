@@ -392,7 +392,12 @@ class PluginRemovalRequest(Request):
 
 # CL-915: the loader's word for why it left a plugin out (`plugins/fit.py`)
 LeftOutReason = Literal[
-    "reserved_id", "prefix_overlap", "hook_version", "sdk_version", "requires_left_out"
+    "reserved_id",
+    "prefix_overlap",
+    "hook_version",
+    "sdk_version",
+    "check_not_allowed",
+    "requires_left_out",
 ]
 
 
@@ -448,6 +453,16 @@ class KeptSecretOut(Response):
     running: bool  # its plugin runs here, and does not declare this name
 
 
+class CheckTroubleOut(Response):
+    """CL-854: a plugin whose check needs an admin. `failed` and `gone`: it is not asked now, so
+    changes go through without it. `slow`: it answers, and everybody who saves waits for it."""
+
+    id: str
+    title: str  # one short line between quotes, as in the sentences of the server
+    state: Literal["failed", "gone", "slow"]
+    times: int = 0  # `slow`: how often within the hour
+
+
 class PluginsResponse(Response):
     plugins: list[PluginOut]
     left_out: list[LeftOutOut] = Field(default_factory=list)  # CL-915: installed, not running
@@ -463,6 +478,8 @@ class PluginsResponse(Response):
     decides: list[DecidesOut] | None = None
     # Settings only, and only for an admin; left out of the answer for anybody else
     kept_secrets: list[KeptSecretOut] | None = None
+    # only for an admin; left out of the answer for anybody else, and while there is none
+    check_trouble: list[CheckTroubleOut] | None = None
 
     @model_serializer(mode="wrap")
     def _without_what_is_not_told(self, handler: SerializerFunctionWrapHandler):  # type: ignore[no-untyped-def]  # noqa: ANN202 - a return type would replace the schema
@@ -472,6 +489,9 @@ class PluginsResponse(Response):
             out.pop("hand_over", None)
         if self.decides is None:
             out.pop("decides", None)
+        if self.check_trouble is None:
+            out.pop("checkTrouble", None)
+            out.pop("check_trouble", None)
         if self.kept_secrets is None:
             out.pop("keptSecrets", None)
             out.pop("kept_secrets", None)
@@ -531,6 +551,8 @@ class PluginReviewOut(Response):
     actions: list[PluginDecision]
     # Intake, with accepted requests: after an approval it is chosen again what requesters see
     choose_again: bool = False
+    # a plugin of somebody else: after three faults its checks stand still and changes go through
+    checks_give_up: bool = False
 
 
 class PluginReviewsResponse(Response):

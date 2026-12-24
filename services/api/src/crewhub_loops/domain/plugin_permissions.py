@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import InitVar, dataclass, field
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
@@ -209,6 +209,7 @@ class Change:
 
 
 type Checks = Mapping[tuple[str, str], Callable[[Change], bool]]
+type Said = Literal["refused", "fault", "invalid", "late"]
 type GuardDispatch = Callable[[Callable[[Change], bool], Change], bool]
 
 
@@ -442,7 +443,8 @@ def _check(
     dispatch = item.guard_dispatch
     if not item.may_veto or dispatch is None:
         return False
-    return plugin_checks.bounded(lambda: dispatch(check, change), until)
+    slots = item.watch.slots if item.watch is not None else None
+    return plugin_checks.bounded(lambda: dispatch(check, change), until, slots)
 
 
 def check_switch(
@@ -463,8 +465,8 @@ def check_switch(
     if disabling and (registry is None or registry.get(plugin) is None):
         return  # it is gone, so nobody is left to ask: taking it off always works
     item = _installed(app, plugin)
-    if not disabling:
-        return
+    if not disabling or item.watch is not None:
+        return  # a plugin of somebody else is never asked whether it may go off
     policy = item.permission_policy
     if (policy is None or policy.plugin.access is not None) and not item.may_veto:
         return
@@ -619,14 +621,26 @@ def checked_write(
 
 def run_guards(item: "Installed", policy: PluginPolicy, rule: Permission, change: Change) -> None:
     """Host only. No plugin receives a transaction or chooses its own check list."""
-    plugin = change.plugin_id
-    until = plugin_checks.deadline()
+    said = guards_say(item, policy, rule, change, plugin_checks.deadline())
+    if said in ("fault", "late"):
+        raise ApiError("conflict", f"Plugin {change.plugin_id} could not check this change")
+    if said is not None:
+        raise ApiError("conflict", f"Plugin {change.plugin_id} refused this change")
+
+
+def guards_say(
+    item: "Installed", policy: PluginPolicy, rule: Permission, change: Change, until: float
+) -> Said | None:
+    """What the checks of this rule say, one after the other; None: every one said yes."""
     for name in sorted(rule.guards):
         try:
             accepted = _check(item, policy, name, change, until)
+        except TimeoutError:
+            return "late"
         except (Exception, asyncio.CancelledError) as exc:
             if isinstance(exc, asyncio.CancelledError) or not item.guard_refused(exc):
-                raise ApiError("conflict", f"Plugin {plugin} could not check this change") from None
-            accepted = False
+                return "fault"
+            return "refused"
         if accepted is not True:
-            raise ApiError("conflict", f"Plugin {plugin} refused this change")
+            return "refused" if accepted is False else "invalid"
+    return None

@@ -34,7 +34,7 @@ const scope: PluginScopeOut = {
 };
 const row: PluginReviewOut = {
   pluginId: "label-checks", channel: "stable", revision: 3, comparison: "a".repeat(64),
-  requested: scope, approved: scope, state: "consent", actions: ["revoke"], chooseAgain: false,
+  requested: scope, approved: scope, state: "consent", actions: ["revoke"], chooseAgain: false, checksGiveUp: false,
 };
 
 function markup(review: PluginReviewOut) {
@@ -58,6 +58,17 @@ describe("project plugin permissions", () => {
     const owner = markup({ ...row, actions: ["opt_in", "revoke"] });
     expect(owner).toContain("Allow blocking checks");
     expect(owner).not.toContain("Approve access");
+  });
+
+  it("says what the check costs where the owner says yes, and only for a check that gives up", () => {
+    const said = /fails three times within an hour, changes go through without it/;
+    for (const [checksGiveUp, times] of [[true, 1], [false, 0]] as const) {
+      const page = render(<PluginReview row={{ ...row, actions: ["opt_in"], checksGiveUp }} project={project} busy={false} onDecision={vi.fn()} />);
+      expect(page.queryAllByText(said)).toHaveLength(0);
+      fireEvent.click(page.getByText("Allow blocking checks"));
+      expect(page.queryAllByText(said)).toHaveLength(times);
+      cleanup();
+    }
   });
 
   it("keeps the approved scope visible when a prerequisite disappears", () => {

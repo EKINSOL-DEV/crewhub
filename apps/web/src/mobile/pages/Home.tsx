@@ -2,6 +2,7 @@
    The same hooks as the dashboard (waiting, watchdog, activity, the Inbox lead); search and the bell are in the app bar (MobileAppBar). */
 import { useNavigate } from "react-router-dom";
 import { IntakeWaiting, useIntakeWaiting } from "../../intake/Waiting";
+import { CheckTrouble } from "../../plugins/CheckTrouble";
 import { useT } from "../../i18n";
 import { useSession } from "../../state/session";
 import { LoadError } from "../../components/LoadError";
@@ -57,6 +58,7 @@ export default function HomePhone() {
           <IntakeWaiting />
         </header>
         <OnboardingNotice admin={isAdmin} />
+        <CheckTrouble link />
         <GettingStartedCard layout="card" />
         <NotRunningLeads leads={notRunning} />
         <form className="phone-ask" onSubmit={(e) => { e.preventDefault(); ask(); }}>

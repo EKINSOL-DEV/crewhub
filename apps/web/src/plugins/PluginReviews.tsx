@@ -67,6 +67,7 @@ export function PluginReview({ row, project, busy, onDecision }: {
       {choice && row.actions.includes(choice) ? (
         <>
           <p role="status">{t(`plugins.review.confirm.${choice}`, { target: title })}</p>
+          {choice === "opt_in" && row.checksGiveUp && <p>{t("plugins.review.confirm.gives_up")}</p>}
           <div className="cluster">
             <Button disabled={busy} onClick={() => setChoice(null)}>{t("common.cancel")}</Button>
             <Button

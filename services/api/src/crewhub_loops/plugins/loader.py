@@ -47,8 +47,10 @@ from crewhub_loops.domain import (
     intake_mark,
     lifecycle,
     plugin_answers,
+    plugin_checks,
     plugin_permissions,
     plugin_status,
+    plugin_vetoes,
 )
 from crewhub_loops.domain.feature_inventory import AUTOMATIONS_ID, default_of
 from crewhub_loops.domain.plugins import tell_admins_left_out
@@ -110,6 +112,8 @@ class Installed:
     # No production runner is installed. A future host adapter must bound each
     # invocation and terminate it before returning, without sharing the writer.
     guard_dispatch: plugin_permissions.GuardDispatch | None = field(default=None, repr=False)
+    # CL-854: the place and the faults of a plugin of somebody else that may check a write
+    watch: plugin_checks.Watch | None = field(default=None, repr=False)
 
     @property
     def reserved_intake(self) -> bool:
@@ -253,6 +257,16 @@ def _read_checked(folder: Path) -> tuple[PluginManifest, fit.Misfit | None]:
                 reason="invalid_manifest",
                 plugin=name,
             ) from None
+        wanted = plugin_vetoes.not_allowed(ReviewedManifest.of(manifest))
+        if wanted is not None:
+            misfit = fit.Misfit(
+                "check_not_allowed",
+                PluginError(
+                    f"plugin {name}: it wants to check {wanted}, and a plugin may not check that",
+                    reason="invalid_manifest",
+                    plugin=name,
+                ),
+            )
     if name == CORE_PLUGIN:
         raise PluginError(
             f"plugin {name}: this id is the core's own", reason="invalid_manifest", plugin=name
@@ -1003,6 +1017,7 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
         ", ".join(sorted(registry.installed)) or "none",
     )
     state.services["plugins"] = registry
+    plugin_vetoes.install(state, registry)
     registry.unload_registered = hook_load.unloader(state.services, registry.progress)
     registry.report_observation = hook_load.report_observer(state.services)
     assert_plain_inclusions(app)  # CL-610.19: also for a router a plugin included in its own
@@ -1168,6 +1183,10 @@ def _mount_sdk2(
         installed.permission_policy = plugin_permissions.PluginPolicy.declared(
             state.reviewed, ctx.hooks.checks()
         )
+        if plugin_vetoes.may_check(state.reviewed):  # `OPEN_FOR`: nobody now
+            installed.watch = plugin_checks.Watch(manifest.id, manifest.title)
+            installed.guard_owner = ctx
+            installed.guard_dispatch = installed.watch.run
 
 
 def _report_observation(registry: PluginRegistry) -> None:

@@ -32,6 +32,7 @@ _NEWER = "install a version of the plugin made for this version of crewhub"
 _STEP = {
     "hook_version": _NEWER,
     "sdk_version": _NEWER,
+    "check_not_allowed": "install a version of the plugin without that check",
     "requires_left_out": "solve that plugin first",
 }
 

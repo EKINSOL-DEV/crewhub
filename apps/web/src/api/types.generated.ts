@@ -354,7 +354,7 @@ type JobsUpdater = 'on' | 'off' | 'unknown'
 
 type LaneStatus = 'working' | 'idle' | 'done' | 'blocked' | 'unknown'
 
-type LeftOutReason = 'reserved_id' | 'prefix_overlap' | 'hook_version' | 'sdk_version' | 'requires_left_out'
+type LeftOutReason = 'reserved_id' | 'prefix_overlap' | 'hook_version' | 'sdk_version' | 'check_not_allowed' | 'requires_left_out'
 
 type ObstacleKind = 'frozen' | 'filled' | 'not_ready' | 'switch' | 'intake' | 'record' | 'mapping' | 'rights'
 
@@ -3821,6 +3821,16 @@ interface KeptSecretOut {
   running: boolean
 }
 
+/** CL-854: a plugin whose check needs an admin. `failed` and `gone`: it is not asked now, so changes go through without it. `slow`: it answers, and everybody who saves waits for it. */
+interface CheckTroubleOut {
+  id: string
+  /** one short line between quotes, as in the sentences of the server */
+  title: string
+  state: 'failed' | 'gone' | 'slow'
+  /** `slow`: how often within the hour */
+  times: number
+}
+
 export interface PluginsResponse {
   plugins: PluginOut[]
   /** CL-915: installed, not running */
@@ -3837,6 +3847,8 @@ export interface PluginsResponse {
   decides: DecidesOut[] | null
   /** Settings only, and only for an admin; left out of the answer for anybody else */
   keptSecrets: KeptSecretOut[] | null
+  /** only for an admin; left out of the answer for anybody else, and while there is none */
+  checkTrouble: CheckTroubleOut[] | null
 }
 
 export interface PluginSwitchRequest {
@@ -3888,6 +3900,8 @@ export interface PluginReviewOut {
   actions: PluginDecision[]
   /** Intake, with accepted requests: after an approval it is chosen again what requesters see */
   chooseAgain: boolean
+  /** a plugin of somebody else: after three faults its checks stand still and changes go through */
+  checksGiveUp: boolean
 }
 
 export interface PluginReviewsResponse {

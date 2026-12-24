@@ -50,7 +50,7 @@ from crewhub_loops.plugins.errors import CoreRefusal, PluginError
 from crewhub_loops.plugins.http import plugin_client
 from crewhub_loops.plugins.migrations import prefix_of
 from crewhub_loops.plugins.reviewed import ReviewedManifest
-from crewhub_loops.plugins.sql_guard import authorized
+from crewhub_loops.plugins.sql_guard import authorized, refuse_in_check
 from crewhub_loops.plugins.window import Window, WindowControl
 from crewhub_loops.timeutil import now_iso
 
@@ -302,6 +302,7 @@ def _gate(ctx: "ContextBase") -> None:
             " a timer, not while register(ctx) runs",
             "hooks_invalid",
         )
+    refuse_in_check(state.plugin_id)
 
 
 def core_refusal(state: "loader_state.State", message: str, reason: str = "refused") -> CoreRefusal:
