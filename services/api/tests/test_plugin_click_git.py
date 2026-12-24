@@ -3,6 +3,7 @@ computer for its own fixed tasks. The package decides that, not its name."""
 
 import json
 import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -11,9 +12,11 @@ import pytest
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.hosts import HostKeys, host_key_digest
-from crewhub_loops.plugins import bundled, click
-from crewhub_loops.plugins.loader import read_manifest
+from crewhub_loops.db.connection import commit_guard
+from crewhub_loops.plugins import bundled, click, loader_state
+from crewhub_loops.plugins.loader import _load_module, read_manifest
 from owner_id import OWNER_ID
+from sdk2_context import clicked
 
 ROOT = Path(__file__).resolve().parents[3]
 PROJECT = "crewhub-loops"
@@ -131,3 +134,81 @@ def test_only_the_package_that_came_with_crewhub(
     code = folder / "plugin.py"
     code.write_text(code.read_text() + "# one line more\n")
     assert not bundled.timer_tasks(folder, manifest)
+
+
+def _second(world: World, by: str) -> None:
+    """Another project with a repository; `by`: who switched Git on there."""
+    world.sql(
+        "INSERT INTO projects (id, slug, key, name, lead_id, created_at, updated_at)"
+        " SELECT 'pr_x', 'xx', 'XX', 'XX', lead_id, 't', 't' FROM projects WHERE id = ?",
+        world.project,
+    )
+    world.sql(
+        "INSERT INTO project_repos (id, project_id, owner, name, default_branch, position,"
+        " created_at, updated_at) VALUES ('rp_x', 'pr_x', 'acme', 'other', 'main', 1, 't', 't')"
+    )
+    if by:
+        world.sql("INSERT INTO project_plugins VALUES ('pr_x','git',1,1,'t',?)", by)
+
+
+@pytest.mark.parametrize("by", ["", "ada"])
+def test_a_repository_of_a_project_where_this_person_has_not_switched_git_on(
+    world: World, by: str
+) -> None:
+    _second(world, by)
+    with pytest.raises(ApiError):
+        world.on_timer("git.gh.prs", {"owner": "acme", "repo": "other"})
+    assert world.asked() == []
+
+
+def test_the_allowance_is_not_asked_while_git_is_on_nowhere(world: World) -> None:
+    world.switch(False)
+    with pytest.raises(ApiError):
+        world.on_timer("git.gh.rate", {})
+    assert world.asked() == []
+
+
+def test_the_code_of_the_timer_inside_a_click_is_a_click(world: World) -> None:
+    with clicked("git", "ada", world.project), pytest.raises(ApiError):
+        world.on_timer("git.gh.prs", REPO)
+    assert world.asked() == []
+
+
+def test_a_click_without_a_project_is_no_click(world: World) -> None:
+    now = click.Click(OWNER_ID, "git")
+    token = click._current.set(now)
+    try:
+        with pytest.raises(ApiError):
+            world.ctx.host_task("git.gh.prs", REPO, asked_by=OWNER)
+    finally:
+        click._current.reset(token)
+    assert world.asked() == []
+
+
+def test_a_guard_that_stood_before_the_commit_still_counts(world: World) -> None:
+    def no(_: Any) -> None:
+        raise ApiError("forbidden", "stood there")
+
+    token = commit_guard.set(no)
+    try:
+        with clicked("git", OWNER_ID, world.project), pytest.raises(ApiError, match="stood there"):
+            world.ctx.host_task("git.gh.prs", REPO, asked_by=OWNER)
+    finally:
+        commit_guard.reset(token)
+    assert world.asked() == []
+
+
+@pytest.mark.parametrize("name", ["git", "hello"])
+def test_our_git_runs_from_its_source_and_leaves_no_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """`hello`, an ordinary plugin, shows that Python would leave one here."""
+    monkeypatch.setattr(sys, "dont_write_bytecode", False)
+    monkeypatch.setattr(sys, "pycache_prefix", None)
+    skip = shutil.ignore_patterns("__pycache__")
+    folder = Path(shutil.copytree(ROOT / "plugins" / name, tmp_path / name, ignore=skip))
+    try:
+        _load_module(read_manifest(folder), folder)
+    finally:
+        sys.modules.pop(loader_state.module_name(name), None)
+    assert bool(bundled.python_cache(folder)) == (name == "hello")

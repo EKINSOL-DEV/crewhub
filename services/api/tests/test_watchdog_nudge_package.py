@@ -122,6 +122,9 @@ def test_the_two_pure_modules_are_byte_copies_of_cores_until_the_slice_that_remo
     assert (PACKAGE / "text.py").read_bytes() == (domain / "nudge_text.py").read_bytes()
 
 
+GIT = ROOT / "plugins" / "git"
+
+
 def test_the_inventory_entries_are_the_hashes_of_the_complete_packages():
     """No folder is copied: each folder must hold exactly its committed files (a cache or an editor
     file fails here, as it would fail the loader; a `.DS_Store` counts nowhere) and hash to the
@@ -136,6 +139,8 @@ def test_the_inventory_entries_are_the_hashes_of_the_complete_packages():
     for feature, entry in entries.items():  # what a refusal can name is what is not in this list
         folder = ROOT / "plugins" / feature
         on_disk = {p for p in folder.rglob("*") if p.is_file() and p.name not in finder}
+        if feature in bundled.TIMER_TASKS:  # Python's cache does not count there (CL-854)
+            on_disk -= {folder / name for name in bundled.python_cache(folder)}
         assert set(entry.pop("files")) == {p.relative_to(folder).as_posix() for p in on_disk}
     assert entries == {
         "automations": {
@@ -170,6 +175,12 @@ def test_the_inventory_entries_are_the_hashes_of_the_complete_packages():
                 "package_sha256": bundled.package_sha256(ROOT / "plugins" / feature),
             }
             for feature in LIFECYCLES
+        },
+        "git": {
+            "id": "git",
+            "version": "0.1.0",
+            "sdk": 2,
+            "package_sha256": bundled.package_sha256(GIT, but=bundled.python_cache(GIT)),
         },
     }, "the package changed: commit it, then run scripts/bundled_inventory.py --write"
 

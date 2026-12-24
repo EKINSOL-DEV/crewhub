@@ -726,7 +726,10 @@ class _SourceOnly(importlib.machinery.SourceFileLoader):
 
 def _loader(manifest: PluginManifest, folder: Path, path: Path, module_name: str):  # type: ignore[no-untyped-def]
     """A bundled built-in is read again right before it runs (a package that changed since
-    discovery stops the start) and imported from source only; every other plugin as ever."""
+    discovery stops the start) and imported from source only; every other plugin as ever. Our Git
+    too is imported from source only (CL-854): its sum counts the source and not Python's cache."""
+    if manifest.id in bundled.TIMER_TASKS:
+        return _SourceOnly(module_name, str(path))
     if manifest.id not in bundled.BUNDLED_BUILT_INS:
         return None
     if not bundled.is_bundled(folder, manifest):

@@ -324,20 +324,26 @@ def is_bundled(folder: Path, manifest: PluginManifest) -> bool:
     return _is_reviewed(folder, manifest) and absolute_imports_known(folder)
 
 
+def python_cache(folder: Path) -> frozenset[str]:
+    """What Python left in a package of `TIMER_TASKS`. It does not count there: an older version or
+    a test can have left it, an update leaves it in place, and the loader never runs it."""
+    try:
+        return frozenset(
+            p.relative_to(folder).as_posix()
+            for p in folder.rglob("*")
+            if "__pycache__" in p.relative_to(folder).parts
+        )
+    except OSError:
+        return frozenset()
+
+
 def timer_tasks(folder: Path, manifest: PluginManifest) -> frozenset[str]:
     """What the timer of this plugin may ask without a click: `TIMER_TASKS`, for the package that
-    came with this program only, else nothing. Python's own cache does not count here: this package
-    is imported as any other plugin, which can leave one in its folder."""
+    came with this program only, else nothing."""
     tasks = TIMER_TASKS.get(manifest.id)
     if tasks is None:
         return frozenset()
-    try:
-        cache = {
-            p.relative_to(folder).as_posix() for p in folder.rglob("*") if "__pycache__" in p.parts
-        }
-    except OSError:
-        cache = set()
-    if _is_reviewed(folder, manifest, but=cache):
+    if _is_reviewed(folder, manifest, but=python_cache(folder)):
         return tasks
     log.warning(
         "plugin %s: not the package that came with this version: its timer asks nothing",

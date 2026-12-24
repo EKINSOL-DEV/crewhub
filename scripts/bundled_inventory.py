@@ -19,7 +19,7 @@ import os
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -68,8 +68,8 @@ def read_tracked(plugin_id: str) -> list[Tracked]:
     return out
 
 
-def problems(tracked: list[Tracked], folder: Path, status: str) -> list[str]:
-    """Why the working tree is not exactly the tracked package (empty: it is)."""
+def problems(tracked: list[Tracked], folder: Path, status: str, *, but: Collection[str] = ()) -> list[str]:
+    """Why the working tree is not exactly the tracked package (empty: it is). `but`: files that do not count."""
     found: list[str] = []
     if status.strip():
         found.append(f"git status names: {status.strip()}")
@@ -84,7 +84,7 @@ def problems(tracked: list[Tracked], folder: Path, status: str) -> list[str]:
     on_disk = {
         PurePosixPath(os.path.relpath(p, folder).replace(os.sep, "/")) for p in folder.rglob("*") if not p.is_dir()
     }
-    if on_disk != {t.path for t in tracked}:
+    if {p for p in on_disk if str(p) not in but} != {t.path for t in tracked}:
         found.append("the files on disk are not the tracked files")
     return found
 
@@ -100,8 +100,10 @@ def digest_of(tracked: list[Tracked], hasher: Callable[[Path], str | None] = bun
         return hasher(folder)
 
 
-def dirty(plugin_id: str) -> str:
-    return git("status", "--porcelain", "--ignored", "--untracked-files=all", "--", f"plugins/{plugin_id}").decode()
+def dirty(plugin_id: str, but: Collection[str] = ()) -> str:
+    said = git("status", "--porcelain", "--ignored", "--untracked-files=all", "--", f"plugins/{plugin_id}").decode()
+    left_out = {f"!! plugins/{plugin_id}/{name}" for name in but}  # `!!`: ignored by git, never a tracked file
+    return "\n".join(line for line in said.splitlines() if line not in left_out)
 
 
 def entries() -> list[dict[str, object]]:
@@ -109,7 +111,9 @@ def entries() -> list[dict[str, object]]:
     for plugin_id in sorted(bundled.SHIPPED_BUNDLED | bundled.TIMER_TASKS.keys()):
         folder = ROOT / "plugins" / plugin_id
         tracked = read_tracked(plugin_id)
-        left = problems(tracked, folder, dirty(plugin_id)) if tracked else ["nothing is tracked"]
+        # the loader does not count Python's own cache for these (`bundled.timer_tasks`), so neither does this
+        but = bundled.python_cache(folder) if plugin_id in bundled.TIMER_TASKS else frozenset()
+        left = problems(tracked, folder, dirty(plugin_id, but), but=but) if tracked else ["nothing is tracked"]
         if left:
             print(f"{plugin_id}: the package is not exactly what is committed:")
             print("\n".join(left))
