@@ -547,7 +547,8 @@ class ContextBase:
         write). CL-624: a plugin's text is COMPOSED by its code (the hello plugin copies a stored
         greeting into it): redacted first (`agent_validation.redact_copied`). Set `copied` when
         forwarding stored text so handles in it do not address anyone. CL-854: only while a click
-        on this plugin runs, only as the person who clicked, and only where the plugin is on."""
+        on this plugin runs, only as the person who clicked, only in the project of the click while
+        the plugin is on there, and never on a request that only reads."""
         reviewed = self._st.reviewed
         if "comment.create" not in reviewed.commands:
             raise core_refusal(
@@ -561,7 +562,7 @@ class ContextBase:
         db = self._db  # shut while `register` runs: that refusal comes first
         with (
             self._core_write("comment"),
-            click.until_saved(self._st.plugin_id, actor_id),
+            click.until_saved(self._st.plugin_id, actor_id) as now,
             write_tx(db, self._bus) as tx,
         ):
             ticket = get_ticket(tx, ref)
@@ -571,6 +572,10 @@ class ContextBase:
                 self._st.control.record(refusal)
                 raise refusal
             self._still_on(project)
+            if now.method not in click.CHANGES:
+                raise ApiError("forbidden", click.ONLY_READ)
+            if project not in now.projects:
+                raise ApiError("forbidden", click.OTHER_PROJECT)
             row = comments.create_comment_in_tx(
                 tx,
                 ref,

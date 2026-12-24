@@ -20,6 +20,9 @@ from crewhub_loops.db.connection import commit_guard
 
 NO_CLICK = "A plugin can do this only while the click of a person runs."
 OTHER_NAME = "A plugin can do this only in the name of the person who clicked."
+ONLY_READ = "A plugin can comment only when the person changes something, not on opening a page."
+OTHER_PROJECT = "A plugin can comment only in the project where the person clicked."
+CHANGES = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
 @dataclass(eq=False, slots=True)

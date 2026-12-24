@@ -19,7 +19,11 @@ from test_plugins import make_plugin
 PROJECT = "crewhub-loops"
 NO_CLICK = "A plugin can do this only while the click of a person runs."
 OTHER_NAME = "A plugin can do this only in the name of the person who clicked."
+ONLY_READ = "A plugin can comment only when the person changes something, not on opening a page."
+OTHER_PROJECT = "A plugin can comment only in the project where the person clicked."
 TASK, VALUES = "twg.bitbucket.prs", {"workspace": "ws", "repo": "repo"}
+
+METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"]
 
 CODE = """
 import asyncio, contextvars, threading
@@ -57,6 +61,14 @@ def register(ctx):
     async def say_async(ref: str, what: str, principal: P):
         return {"id": write(what, ref, principal)}
 
+    @ctx.router.api_route("/tickets/{ref}/by/{what}", methods=box.methods)
+    def by(ref: str, what: str, principal: P):
+        return {"id": write(what, ref, principal)}
+
+    @ctx.router.post("/projects/{slug}/say-on/{ticket}")
+    def say_on(slug: str, ticket: str, principal: P):
+        return {"id": write("comment", ticket, principal)}
+
     @ctx.router.post("/tickets/{ref}/hold")
     def hold(ref: str, principal: P):
         box.inside.set()
@@ -92,7 +104,8 @@ def door_settings(tmp_path: Path) -> dict[str, Any]:
         told["requires"] = {"hooks": ">=2.1.0 <3.0.0"}
         told["commands"], told["hostTasks"] = ["comment.create", "host_task.ask"], [TASK]
         (folder / "plugin.json").write_text(json.dumps(told))
-    sys.modules["click_box"] = ModuleType("click_box")
+    sys.modules["click_box"] = box = ModuleType("click_box")
+    box.methods = METHODS  # type: ignore[attr-defined]
     return {"plugins_dir": plugins}
 
 
@@ -111,13 +124,13 @@ class World:
     def send(self, who: Any, path: str, body: Any = None, method: str = "POST") -> Any:
         return who.request(method, path, json=body, headers={"origin": self.door.origin})
 
-    def switch(self, on: bool, plugin: str = "demo") -> None:
-        listed = self.owner.get(f"/api/plugins?project={PROJECT}").json()["plugins"]
+    def switch(self, on: bool, plugin: str = "demo", project: str = PROJECT) -> None:
+        listed = self.owner.get(f"/api/plugins?project={project}").json()["plugins"]
         body = {
             "enabled": on,
             "revision": next(p["revision"] for p in listed if p["id"] == plugin),
         }
-        path = f"/api/projects/{PROJECT}/plugins/{plugin}"
+        path = f"/api/projects/{project}/plugins/{plugin}"
         done = self.send(self.owner, path, body, "PUT")
         assert done.status_code == 200, done.text
 
@@ -270,6 +283,30 @@ def test_a_write_that_is_busy_when_the_click_ends_is_taken_back(
     assert (world.box.out, world.written()) == ([NO_CLICK], [])
     monkeypatch.undo()
     assert world.click(world.ada, f"say/{what}").status_code == 200
+
+
+@pytest.mark.parametrize("what", ["comment", "host_task"])
+@pytest.mark.parametrize("method", METHODS)
+def test_a_comment_needs_a_request_that_changes_something(
+    world: World, method: str, what: str
+) -> None:
+    """A task may also be asked when a page is opened: Bitbucket does."""
+    done = world.send(world.ada, f"/api/plugins/demo/tickets/{world.ref}/by/{what}", method=method)
+    if (method, what) == ("GET", "comment"):
+        assert (done.status_code, done.json()["error"]["message"]) == (403, ONLY_READ)
+        assert world.written() == []
+    else:
+        assert done.status_code == 200, done.text
+        assert world.written() == [(what, "ada")]
+
+
+def test_a_comment_stays_in_the_project_that_was_clicked(world: World) -> None:
+    world.switch(True, project="acme-ops")  # on in both
+    for project, status in ((PROJECT, 200), ("acme-ops", 403)):
+        done = world.send(world.owner, f"/api/plugins/demo/projects/{project}/say-on/{world.ref}")
+        assert done.status_code == status, done.text
+    assert done.json()["error"]["message"] == OTHER_PROJECT
+    assert world.written() == [("comment", OWNER_ID)]
 
 
 def test_the_click_knows_its_road(world: World) -> None:

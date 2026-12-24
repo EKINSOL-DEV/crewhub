@@ -339,9 +339,10 @@ def test_a_plugin_comment_that_copies_a_key_shaped_greeting_is_written_redacted(
     db = _world()
     _person(db)
     key, _ = _open_ticket(db, 5)
+    project = db.query_one("SELECT project_id FROM tickets WHERE key = ?", (key,))["project_id"]
     folder = Path(__file__).resolve().parents[3] / "plugins" / "hello"
     ctx = opened_sdk2_context(read_manifest(folder), db, Bus())
-    with clicked("hello", "lead"):
+    with clicked("hello", "lead", project):
         row = ctx.comment(
             key, actor_id="lead", text=f"Hello from the hello plugin: {VENDOR[4]} {SHA40}"
         )
@@ -361,7 +362,7 @@ def test_a_plugin_comment_that_copies_a_key_shaped_greeting_is_written_redacted(
     accents = TICKET.max_bytes - doc_bytes(head) - (TICKET.max_text - len(head))
     at_limit = head + "é" * accents + "a" * (TICKET.max_text - len(head) - accents)
     assert len(at_limit) == TICKET.max_text and doc_bytes(at_limit) == TICKET.max_bytes
-    with clicked("hello", "lead"):
+    with clicked("hello", "lead", project):
         row = ctx.comment(key, actor_id="lead", text=at_limit)
     stored = str(row["body_text"])
     assert (

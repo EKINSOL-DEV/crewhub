@@ -275,7 +275,7 @@ def _check_dropped_access_timer(app: AppState) -> None:
                 else "A plugin with prior project access cannot request unscoped host tasks"
                 " or read their results."
             )
-        with clicked("demo", "ada"):
+        with clicked("demo", "ada", "pr_2"):
             ctx.comment("BE-1", actor_id="ada", text="allowed")
 
     module.__dict__["register"] = lambda context: context.every(120, tick)

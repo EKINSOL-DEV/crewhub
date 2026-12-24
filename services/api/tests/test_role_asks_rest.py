@@ -255,12 +255,13 @@ def test_a_comment_of_another_plugin_asks_the_ordinary_right(
     db = _world()
     _person(db)
     key, _ = _open_ticket(db, 1)
+    project = db.query_one("SELECT project_id FROM tickets WHERE key = ?", (key,))["project_id"]
     hello = read_manifest(Path(__file__).resolve().parents[3] / "plugins" / "hello")
     manifest = hello.model_copy(update={"id": "another"})
     ctx = opened_sdk2_context(manifest, db, Bus())
     monkeypatch.setattr(held_roles, "kinds", lambda *_: ())
     monkeypatch.setattr(project_access, "position", lambda _: "on")
-    with pytest.raises(ApiError) as refused, clicked("another", "lead"):
+    with pytest.raises(ApiError) as refused, clicked("another", "lead", project):
         ctx.comment(key, actor_id="lead", text="hello")
     assert refused.value.detail == {"reason": "no_role", "action": "comment.create"}
     for position in ("off", "log", "on"):  # no question is asked about crewhub itself
@@ -272,7 +273,7 @@ def test_a_comment_of_another_plugin_asks_the_ordinary_right(
     monkeypatch.setattr(held_roles, "kinds", lambda *_: ("agent",))
     monkeypatch.setattr(held_roles, "roles_or_fault", lambda *_: ())
     monkeypatch.setattr(ties, "held", lambda *asked: "mention" if asked[-1] == on else None)
-    with clicked("another", "lead"):
+    with clicked("another", "lead", project):
         assert ctx.comment(key, actor_id="lead", text="hello")["ticket_id"] == on[1]
 
 

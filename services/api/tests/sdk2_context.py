@@ -32,7 +32,7 @@ def opened_sdk2_context(
 def clicked(plugin: str, person: str, *projects: str) -> Iterator[click.Click]:
     """A click of this person that runs, as the guard before a plugin route keeps it (CL-854), for a
     test that calls `ctx` without a request."""
-    now = click.Click(person, plugin, projects or ("a-project",))
+    now = click.Click(person, plugin, projects or ("a-project",), "POST")
     token = click._current.set(now)
     try:
         yield now
