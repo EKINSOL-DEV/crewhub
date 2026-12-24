@@ -41,6 +41,7 @@ from crewhub_loops.contracts.plugins import (
     SUPPORTED_SDKS,
     PluginManifest,
 )
+from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import intake_mark, lifecycle, plugin_answers, plugin_permissions
 from crewhub_loops.domain.feature_inventory import AUTOMATIONS_ID, default_of
 from crewhub_loops.domain.plugins import tell_admins_left_out
@@ -815,6 +816,21 @@ def _not_there(registry: PluginRegistry, plugin_id: str, waits: str, switch: str
     )
 
 
+def _recorded(db: Database) -> list[str]:
+    """The ids with a `plugin_schema` row. A damaged row without an id says nothing about any
+    plugin: it stays where it is, the log names it, and the server starts (CL-941)."""
+    rows = db.query("SELECT rowid, plugin_id, version FROM plugin_schema ORDER BY rowid")
+    for row in rows:
+        if not row["plugin_id"]:
+            log.error(
+                "plugins: row %s of plugin_schema has no plugin id (schema version %s);"
+                " it is not used and stays where it is",
+                row["rowid"],
+                row["version"],
+            )
+    return [str(row["plugin_id"]) for row in rows if row["plugin_id"]]
+
+
 def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
     """Validate every registration before migrating or mounting any plugin."""
     from crewhub_loops.api.security import (
@@ -839,7 +855,7 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
         found, registry.left_out = judge(
             directory,
             removed.keys(),
-            [r["plugin_id"] for r in state.db.query("SELECT plugin_id FROM plugin_schema")],
+            _recorded(state.db),
         )
         # only a package that decides already is missed when it is gone
         since = lifecycle_setup.handed_over_since(state.db, state.settings)

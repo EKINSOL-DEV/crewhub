@@ -35,16 +35,48 @@ def files_of(folder: Path) -> list[tuple[int, Path]]:
     return sorted((int(f.name[:3]), f) for f in folder.glob("[0-9][0-9][0-9]_*.sql"))
 
 
+def look(database: Path) -> contextlib.closing[sqlite3.Connection]:
+    """Read only. At rest `immutable`, or a look would leave a -wal and a -shm behind."""
+    rest = "" if database.with_name(database.name + "-wal").exists() else "&immutable=1"
+    return contextlib.closing(
+        sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro{rest}", uri=True, timeout=5)
+    )
+
+
+def digest_of(files: list[tuple[int, Path]]) -> str:
+    digest = hashlib.sha256()
+    for number, path in files:
+        digest.update(f"{number}:".encode() + path.read_bytes())
+    return digest.hexdigest()
+
+
+def damaged_rows(version: Path, database: Path) -> list[str | None]:
+    """Every row of plugin versions without a plugin id: the plugin of `version` whose steps it
+    counts, or None when that is not certain (CL-941)."""
+    with look(database) as db:
+        table = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'plugin_schema'"
+        rows = "SELECT version, checksum FROM plugin_schema WHERE plugin_id IS NULL OR plugin_id = ''"
+        found = db.execute(rows).fetchall() if db.execute(table).fetchone() else []
+    out: list[str | None] = []
+    for applied, said in found:
+        names = []
+        if isinstance(applied, int) and applied > 0:
+            for folder in (version / "plugins").glob("*/migrations"):
+                files = files_of(folder)
+                if len(files) >= applied and digest_of(files[:applied]) == said:
+                    names.append(folder.parent.name)
+        out.append(names[0] if len(names) == 1 else None)
+    return out
+
+
 def newer_than(version: Path, database: Path) -> list[str]:
     """What this database holds that the version cannot read. Empty: it can start on it."""
-    # At rest: `immutable`, or a read-only look would leave a -wal and a -shm behind.
-    rest = "" if database.with_name(database.name + "-wal").exists() else "&immutable=1"
-    with contextlib.closing(
-        sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro{rest}", uri=True, timeout=5)
-    ) as db:
+    with look(database) as db:
         have = int(db.execute("PRAGMA user_version").fetchone()[0])
         table = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'plugin_schema'"
-        rows = "SELECT plugin_id, version, checksum FROM plugin_schema ORDER BY 1"
+        rows = (  # a damaged row without an id says nothing about any plugin (CL-941)
+            "SELECT plugin_id, version, checksum FROM plugin_schema WHERE plugin_id <> '' ORDER BY 1"
+        )
         plugins = db.execute(rows).fetchall() if db.execute(table).fetchone() else []
     known = files_of(version / CORE)
     if not known:
@@ -54,12 +86,9 @@ def newer_than(version: Path, database: Path) -> list[str]:
         if not (version / "plugins" / name).is_dir():
             continue  # it keeps the tables of a plugin that it does not have, and starts
         files = files_of(version / "plugins" / name / "migrations")
-        digest = hashlib.sha256()
-        for number, path in files[:applied]:
-            digest.update(f"{number}:".encode() + path.read_bytes())
         if len(files) < applied:
             out.append(f"the plugin {name} is at version {applied}, it knows {len(files)}")
-        elif digest.hexdigest() != said:
+        elif digest_of(files[:applied]) != said:
             out.append(f"the plugin {name} has other tables than it knows")
     return out
 
@@ -75,6 +104,28 @@ def copies_for(version: Path, folder: Path) -> list[str]:
                 when = f"{day[:4]}-{day[4:6]}-{day[6:]} {clock[:2]}:{clock[2:]} UTC"
                 found.append((day + clock, f"{path.name}: {when}"))
     return [line for _, line in sorted(found)]
+
+
+def warning(root: Path, now: str, older: str, damaged: list[str | None]) -> str:
+    """The way out calls the newer version itself: after the switch `crewhub go-back` is the older
+    one's, and that can stop on the same row."""
+    one, names = len(damaged) == 1, sorted({n for n in damaged if n})
+    count = "1 row does not say which plugin it is" if one else f"{len(damaged)} rows do not say which plugin they are"
+    whose = f"By their steps they belong to: {', '.join(names)}." if names else "Whose is not known."
+    if one and names:
+        whose = f"By its steps it belongs to {names[0]}."
+    elif names and None in damaged:
+        whose = f"By their steps some belong to: {', '.join(names)}. Of the others it is not known."
+    new = root / "versions" / now
+    python, runtime = new / "services/api/.venv/bin/python", new / "clients/source_runtime.py"
+    command = shlex.join(map(str, (python, runtime, "--root", root, "go-back", now, "--yes")))
+    return (
+        f"Look out: in the list of plugin versions in your database, {count}"
+        f" about. {whose} {now} starts all the same, but {older} may stop at its start because of"
+        " it. Nothing is lost then. You can stay on the version you have, or try it. Keep this"
+        f" command: if {older} does not start, stop CrewHub and give it to come back to {now}. Do not"
+        f" use crewhub go-back for that, it can stop on the same thing:\n    {command}"
+    )
 
 
 def refuse_running(root: Path) -> None:
@@ -126,6 +177,9 @@ def main(root: Path, argv: list[str]) -> int:
         database = state / "crewhub.db"
         try:
             newer = newer_than(then, database) if database.exists() else []
+            # The version this code belongs to starts on such a row; an older one may not.
+            own = then.resolve() == Path(__file__).resolve().parents[1]
+            damaged = damaged_rows(folder / now, database) if database.exists() and not own else []
         except sqlite3.Error as exc:
             raise Refused(f"cannot read {database} ({exc}); nothing was changed") from exc
         if newer:
@@ -174,6 +228,8 @@ def main(root: Path, argv: list[str]) -> int:
             f"Your data stays. Save {root / 'data/uploads'} first: an older version can remove files"
             " that it does not know."
         )
+        if damaged:
+            print(warning(root, now, args.version, damaged))
         if not args.yes:
             print(f"Nothing was changed yet. To go back:\n    {crewhub} go-back {args.version} --yes")
             return 0

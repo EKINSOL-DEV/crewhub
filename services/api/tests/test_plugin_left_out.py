@@ -28,7 +28,7 @@ from crewhub_loops.domain.tx import verified_storage
 from crewhub_loops.hooks.nudge_views import DECISION_HOOKS
 from crewhub_loops.hooks.spec import Kind
 from crewhub_loops.hooks.specs import SPECS
-from crewhub_loops.plugins import bundled, fit, loader, loader_state
+from crewhub_loops.plugins import bundled, check, fit, loader, loader_state
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.hook_load import HOOKS_SERVICE_KEY
 from crewhub_loops.plugins.loader import PluginRegistry, setup_plugins
@@ -525,3 +525,17 @@ def test_each_thing_that_is_wrong_with_a_folder_in_our_name_has_one_sentence(
     assert [_OURS in said for said in (left.message, line)] == [bool(strange)] * 2
     assert (_PUT_BACK in left.message) != bool(strange)
     assert ("is not crewhub's own, unchanged package" in line) != bool(strange)
+
+
+def test_a_damaged_row_without_a_plugin_id_does_not_stop_the_server(
+    db: Database, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    keep(db, "notes")
+    with db.write() as w:
+        w.execute("INSERT INTO plugin_schema (plugin_id, version, checksum) VALUES (NULL, 7, 'x')")
+    add(tmp_path, "notes-v2")
+    assert [p.id for p in load(tmp_path, db).left_out] == ["notes-v2"]  # the good row still counts
+    assert "row 2 of plugin_schema has no plugin id (schema version 7)" in caplog.text
+    assert db.query_one("SELECT version FROM plugin_schema WHERE plugin_id IS NULL")["version"] == 7  # type: ignore[index]
+    with db.write() as w:
+        assert check.read_kept(w)[1] == ["notes"]  # the check before an update says the same

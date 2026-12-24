@@ -279,17 +279,23 @@ def result_of(db: Database, plugin: str, task_id: str) -> dict[str, Any] | None:
     return None if row is None else view(row)
 
 
-def claim_for_host(db: Database, host_id: str) -> list[dict[str, Any]]:
+def claim_for_host(
+    db: Database, host_id: str, left_out: Collection[str] = ()
+) -> list[dict[str, Any]]:
     """The tasks assigned to `host_id` that were open: they become claimed and are handed out
-    ONCE. Only `id`, `task` and `values` leave."""
+    ONCE. Only `id`, `task` and `values` leave. A plugin that is `left_out` (installed, but it does
+    not fit this version) may have asked before the update: its task is never handed out and
+    closes as `expired` like any other that nobody answered."""
+    silent = json.dumps(sorted(set(left_out) - {CORE_PLUGIN}))
     expire(db, None)
     with write_tx(db, None) as tx:
         if is_folders_only(tx, host_id):
             raise ApiError("forbidden", "This host key reports the folder checks only", status=403)
         rows = tx.query(
             "SELECT id, task, task_values FROM host_tasks"
-            " WHERE host_id = ? AND state = 'open' ORDER BY rowid LIMIT ?",
-            (host_id, MAX_PER_READ),
+            " WHERE host_id = ? AND state = 'open'"
+            " AND plugin NOT IN (SELECT value FROM json_each(?)) ORDER BY rowid LIMIT ?",
+            (host_id, silent, MAX_PER_READ),
         )
         handed: list[dict[str, Any]] = []
         for row in rows:

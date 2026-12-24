@@ -50,7 +50,8 @@ HostDep = Annotated[Principal, Depends(require_host)]
 
 @router.get("/hosts/{host_id}/tasks")
 async def read_tasks(host_id: str, host: HostDep, state: StateDep) -> HostTasksResponse:
-    rows = await state.db.workers.run_sync(host_tasks.claim_for_host, state.db, host.id)
+    left_out = [p.id for p in getattr(state.services.get("plugins"), "left_out", ())]
+    rows = await state.db.workers.run_sync(host_tasks.claim_for_host, state.db, host.id, left_out)
     return HostTasksResponse(tasks=[HostTaskOut.model_validate(r) for r in rows])
 
 

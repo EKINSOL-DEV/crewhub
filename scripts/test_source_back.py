@@ -145,6 +145,24 @@ class GoBackTests(unittest.TestCase):
         self.fill(self.database, 2, 1, plugin="later")
         self.go("old", "--yes")
 
+    def test_a_damaged_row_without_a_plugin_id_is_no_reason(self):
+        with contextlib.closing(sqlite3.connect(self.database)) as db, db:
+            (known,) = db.execute("SELECT checksum FROM plugin_schema").fetchone()
+            rows = [(None, 1, known), ("", 7, "x")]
+            db.executemany("INSERT INTO plugin_schema VALUES (?, ?, ?)", rows)
+        before = self.database.read_bytes()
+        for said in (self.go("old"), self.go("old", "--yes")):  # it says so before it does it
+            self.assertIn("2 rows do not say which plugin they are about. By", said)
+            self.assertIn("some belong to: notes.", said)
+            self.assertIn("old may stop at its start", said)
+            (way_back,) = [x for x in said.splitlines() if x.endswith("go-back new --yes")]
+            self.assertIn(f"{self.new}/clients/source_runtime.py' --root", way_back)
+        self.assertEqual(os.readlink(self.root / "source"), "versions/old")
+        self.assertEqual(self.database.read_bytes(), before)
+
+    def test_without_a_damaged_row_nothing_is_said_about_one(self):
+        self.assertNotIn("Look out", self.go("old"))
+
     def test_a_step_that_was_changed_afterwards_is_a_reason(self):
         self.write(self.old / "plugins/notes/migrations/001_x.sql", FIRST + " -- not the same")
         self.assertIn("other tables", self.refused("old", "--yes"))

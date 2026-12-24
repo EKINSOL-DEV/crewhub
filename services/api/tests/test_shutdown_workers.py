@@ -793,6 +793,7 @@ def test_disconnect_disarms_queued_route_writes_including_pane_audits(db, monkey
     monkeypatch.setattr(hosts, "parse_capped", AsyncMock(return_value=Mock()))
     args = {name: Mock() for name in inspect.signature(route).parameters}
     args["state"].db = db
+    args["state"].services = {}
     if "request" in args:
         args["request"].headers = {"origin": "example"}
         args["request"].scope = {"server": ("example", None)}

@@ -19,6 +19,7 @@ from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.auth.hosts import HostKeys, host_key_digest
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.plugins.errors import PluginError
+from crewhub_loops.plugins.fit import LeftOut
 from crewhub_loops.plugins.loader import PluginRegistry, discover_plugins, read_manifest
 from crewhub_loops.timeutil import now_iso
 from other_host import record_other_host
@@ -119,6 +120,27 @@ def app(real_door: object, monkeypatch: pytest.MonkeyPatch) -> Iterator[FastAPI]
 def world(app: FastAPI) -> Iterator[World]:
     with served(app) as client:
         yield World(client, app.state.chl.settings.public_url)
+
+
+def test_the_task_of_a_plugin_that_is_left_out_is_not_handed_out(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Asked before an update that the plugin does not fit (CL-941)."""
+    done = world.ask(repo="done")
+    world.read()
+    assert world.answer(done["id"], {"word": "failed", "version": 1}).status_code == 204
+    waiting = world.ask(repo="waiting")
+    with world.db.write() as conn:  # crewhub's own task
+        conn.execute(
+            "INSERT INTO host_tasks (id, host_id, plugin, task, task_values, asked_by, state, requested_at)"
+            " VALUES ('ht_core', ?, 'crewhub-core', 'git.gh.rate', '{}', ?, 'open', ?)",
+            (world.host_a, OWNER_ID, now_iso()),
+        )
+    registry = world.client.app.state.chl.services["plugins"]  # type: ignore[attr-defined]
+    out = tuple(LeftOut(i, i, "1", "hook_version", "x") for i in ("bbplug", "crewhub-core"))
+    monkeypatch.setattr(registry, "left_out", out)
+    assert [t["id"] for t in world.read()] == ["ht_core"]
+    assert (world.state(waiting["id"]), world.state(done["id"])) == ("open", "answered")
 
 
 def test_a_task_is_asked_read_once_and_answered_and_the_audit_holds_no_result(world: World) -> None:

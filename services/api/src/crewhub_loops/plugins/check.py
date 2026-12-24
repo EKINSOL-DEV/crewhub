@@ -52,7 +52,7 @@ def read_kept(conn: sqlite3.Connection) -> tuple[set[str], list[str]]:
         removed = {str(n) for (n,) in rows}
     kept: list[str] = []
     if "plugin_schema" in tables:
-        kept = [str(n) for (n,) in conn.execute("SELECT plugin_id FROM plugin_schema")]
+        kept = [str(n) for (n,) in conn.execute("SELECT plugin_id FROM plugin_schema") if n]
     return removed, kept
 
 
