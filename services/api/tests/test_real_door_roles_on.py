@@ -541,7 +541,6 @@ def test_as_it_is_now_neither_log_nor_on_can_be_reached(
         "no_member": "log",
         "parts": "log",
         "checks": "log",
-        "own_wait": "on",
         "who_decides": "on",
         "plugins": "on",
         "other_plugins": "on",

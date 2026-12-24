@@ -293,17 +293,17 @@ a milestone that is handed off or taken back. An answer to a question that someb
 asked on a ticket in Review brings it back to In progress. The comparison names what still happens
 despite the rule (`stillHappens`).
 
-Whoever says that a ticket in Review waits for themselves, and then answers, moves it on their own:
-there the right for Review to In progress is asked, the ordinary one or the one a rule names in its
-place. When it says no, the answer is kept and the ticket stays in Review; the page says so. It then
-waits on the agent or person that had asked them something in the meantime, and that one hears it.
-When that one is gone or no longer works in the project, or nobody had asked, it waits on the lead;
-when the lead is off, the human admins of the project hear it. A card that is still open keeps its
-question: whatever is said beside it, the ticket goes on waiting for the answer to the card. A
-question from one's own agent counts as a question of somebody else. A question that comes while the
-ticket already waits for them by their own hand does not change that wait: their answer to it asks
-the same. When the roles or the rules cannot be read, nothing of the comment is saved and the
-refusal says so (`roles_unreadable`).
+Whoever puts a ticket in Review on themselves and then answers moves it to In progress only when
+they may make that move themselves; if not, their answer is kept and the ticket stays in Review. The
+right that is asked is the one for Review to In progress: the ordinary one, or the one a rule names
+in its place. The page says so when the answer was only kept. It then waits on the agent or person
+that had asked them something in the meantime, and that one hears it. When that one is gone or no
+longer works in the project, or nobody had asked, it waits on the lead; when the lead is off, the
+human admins of the project hear it. A card that is still open keeps its question: whatever is said
+beside it, the ticket goes on waiting for the answer to the card. A question from one's own agent
+counts as a question of somebody else. A question that comes while the ticket already waits for them
+by their own hand does not change that wait: their answer to it asks the same. When the roles or the
+rules cannot be read, nothing of the comment is saved and the refusal says so (`roles_unreadable`).
 
 An action the owner confirmed keeps its own road, and roles do not decide about it. Two things can
 carry one: the installation lead's admin key (`domain/delegations.py`) and the owner's own terminal
