@@ -201,6 +201,11 @@ While the state is not `active`, roles allow and refuse nothing. The answers say
 and not off. Then it refuses what the roles decide, except to an admin in their own browser session;
 a lead can still take somebody out of its own project.
 
+When the lead of a project comments on a ticket that nobody works on, the ticket becomes the lead's,
+and when its agent, the lead or an operator asks a person something in a comment, it waits for that
+person: both also when the project took the rights for that out of the roles. An automation does what
+the admin of crewhub who saved it set up, and does not ask the rights of whoever sets it off.
+
 ### Putting the roles on Log, and turning them on
 
 `POST /api/project-access/enforcing` takes `{"to": "log" | "on", "revision": n}`. Only the owner can
