@@ -23,8 +23,6 @@ class Line:
 
 
 OPEN: tuple[Line, ...] = (
-    # Four kinds of write are counted apart from the first day on, or the days begin again.
-    Line("counts", "log", "The counts of the days on Log are not kept yet."),
     # The owner has answered what counts as work that an agent was given. Only who may read a ticket
     # reads why it was refused there.
     Line(
