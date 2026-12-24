@@ -16,6 +16,7 @@ import { useTheme } from "../state/theme";
 import { Icon, type IconName } from "./Icon";
 import { OwnerApproval } from "./ownerlogin/OwnerApproval";
 import { useToast } from "./Toast";
+import { DatabaseFileNotice } from "./DatabaseFileNotice";
 import { LateNotice } from "./LateNotice";
 import { NeedsLoginNotice } from "./NeedsLoginNotice";
 import { NudgesNotice } from "./NudgesNotice";
@@ -189,6 +190,7 @@ export function AppShell() {
             </Card>
           )}
         </div>
+        <DatabaseFileNotice />
         <OwnerApproval />
         <PostmanNotice />
         <NudgesNotice />

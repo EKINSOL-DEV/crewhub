@@ -658,6 +658,19 @@ class NoFirstVersion(Response):
     more: int
 
 
+class DatabaseFileLost(Response):
+    """The file of the database is gone, or another one stands there, while crewhub still has the
+    real one open (CL-964). `folder`: where the newest copy is. Never a reason for `ok` to be
+    false: that could restart the server, and then what is not in the copy is lost."""
+
+    kind: Literal["gone", "replaced"]
+    since: str
+    folder: str | None = None
+    copied_at: str | None = None
+    damaged: bool = False
+    failed: Literal["full", "failed"] | None = None
+
+
 class HealthResponse(Response):
     ok: bool
     version: str
@@ -674,6 +687,7 @@ class HealthResponse(Response):
         None  # only for an operator (an admin, or an agent with the operator flag)
     )
     write_journal: WriteJournalHealth | None = None  # only for a human admin
+    database_file: DatabaseFileLost | None = None  # only for a human admin, while it is so
     roles_unreadable: RolesUnreadable | None = None  # only for a human admin, while it is so
     # only for a human admin in their own browser, while it is so: it names projects
     no_first_version: NoFirstVersion | None = None

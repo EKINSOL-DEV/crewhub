@@ -565,6 +565,7 @@ def in_memory(watch: Watch) -> Iterator[None]:
         mp.setattr(Observer, "submit", lambda self, event: None)
         mp.setattr(main, "start_plugin_timers", _register_plugin_timers_only)
         mp.setattr(main, "_pane_sweeper", no_sweep)
+        mp.setattr(main, "_database_file_timer", no_sweep)
         for module in (auth_setup, events):
             mp.setattr(module, "load_or_create_key", lambda state_dir: device_key)
         mp.setattr(plugin_secrets, "read_key_file", lambda path: ("ready", secrets_key))

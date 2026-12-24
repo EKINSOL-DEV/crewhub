@@ -178,6 +178,7 @@ export const healthKeys = {
   laneWakes: ["health", "lane-wakes"] as const,
   writeJournal: ["health", "write-journal"] as const,
   rolesUnreadable: ["health", "roles-unreadable"] as const,
+  databaseFile: ["health", "database-file"] as const,
   noFirstVersion: ["health", "no-first-version"] as const,
 };
 export const automationKeys = {

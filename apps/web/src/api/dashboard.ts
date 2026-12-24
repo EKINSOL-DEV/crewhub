@@ -43,6 +43,16 @@ export const useRolesUnreadable = (enabled: boolean) =>
     retry: false,
   });
 
+/* The file of the database is gone while crewhub runs (CL-964), given to a human admin only. */
+export const useDatabaseFile = (enabled: boolean) =>
+  useQuery({
+    queryKey: healthKeys.databaseFile,
+    queryFn: async () => (await api.get<HealthResponse>("/api/health")).databaseFile ?? null,
+    enabled: useAuthed() && enabled,
+    refetchInterval: 60_000,
+    retry: false,
+  });
+
 /* The roles are on and these projects have no first version of theirs, given to a human admin only. */
 export const useNoFirstVersion = (enabled: boolean) =>
   useQuery({

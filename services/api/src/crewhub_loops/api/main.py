@@ -54,6 +54,7 @@ from crewhub_loops.auth.setup import setup as setup_auth
 from crewhub_loops.auth.write_boundary import assert_write_boundary_routes
 from crewhub_loops.auth.write_boundary_record import FILE_NAME as WRITE_BOUNDARY_FILE
 from crewhub_loops.auth.write_boundary_record import Recorder
+from crewhub_loops.database_file import LOOK_S, DatabaseFile
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import agents as agents_service
 from crewhub_loops.domain import (
@@ -99,8 +100,18 @@ def load_routers() -> list[APIRouter]:
     return routers
 
 
+def _home() -> list[Path]:
+    """The last place for a copy when the disk of the data went away: often another disk. In a
+    container it cannot be written, so nothing lands where it is lost with the container."""
+    try:
+        return [Path.home()]
+    except RuntimeError:
+        return []
+
+
 def build_state(settings: Settings) -> AppState:
     db = Database(settings.db_path, busy_timeout_ms=settings.busy_timeout_ms)
+    file = DatabaseFile(db, Path(db.path).parent, settings.state_dir, *_home())
     # CL-444: a database that did not exist keeps no seeded account row; CL-536: the service
     # profile migrates only with a backup proof (the container road is unchanged)
     with db.exclusive("start-up: the gated migration, before the app serves") as conn:
@@ -108,6 +119,7 @@ def build_state(settings: Settings) -> AppState:
         found = journal_days.look_back(db.path, conn)
         backup_gate.migrate(conn, settings)
     state = AppState(settings=settings, db=db, bus=Bus())
+    state.services["database_file"] = file
     state.services["role_watch"] = held_roles.RoleWatch(db)
     days = journal_days.Watch(db, found)
     days.begin()  # at once: a start that ends before it serves must not leave the old stop behind
@@ -237,6 +249,17 @@ async def _pane_sweeper(state: AppState) -> None:
         days: journal_days.Watch | None = state.services.get("journal_days")
         if days is not None:
             await state.db.workers.run_sync(days.tick)  # CL-853; a fault stays inside
+
+
+async def _database_file_timer(state: AppState) -> None:
+    """CL-964: a timer of its own, because a copy can take a while."""
+    file: DatabaseFile = state.services["database_file"]
+    while True:
+        await asyncio.sleep(LOOK_S)
+        try:
+            await state.db.workers.run_sync(file.tick)
+        except Exception:  # noqa: BLE001 - the timer never stops
+            logger.warning("the look at the file of the database failed", exc_info=True)
 
 
 def assert_route_checks(app: FastAPI) -> None:
@@ -445,6 +468,7 @@ def create_app(
         sweeper = asyncio.create_task(
             _pane_sweeper(state)
         )  # CL-532 B: ended views are dropped on time
+        file_timer = asyncio.create_task(_database_file_timer(state))
         try:
             # CL-615: the start's whole sequence of route checks on the final route lists, then both
             # routing collections of every router frozen, in one call; no `await` between them and
@@ -457,6 +481,7 @@ def create_app(
             safe = False
             try:
                 sweeper.cancel()
+                file_timer.cancel()
                 # Cancelling the coroutine does not join a running provisioning tick.
                 provision_work.stop()
                 if provisioner is not None:

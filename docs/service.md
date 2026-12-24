@@ -305,6 +305,37 @@ Put both back before you start the service. Each restore asks you to type `resto
 
 Did you lose only files, and is the database good? Then leave out the restore of the `state-` folder.
 
+### When the database file is gone
+
+This is about the moment that `crewhub.db` was removed, moved or replaced **while crewhub runs**. crewhub sees it
+within two minutes. It still has the real database open, but only until it stops. An admin sees a notice on every
+page, and the log says `THE FILE OF THE DATABASE IS`.
+
+**Do not restart crewhub yet.** crewhub saves a copy of everything it still has open, in a new folder
+`crewhub-rescued-<time>` (UTC) in `~/.local/state/crewhub-loops/state`. It writes over nothing. As long as the notice is there, a newer copy
+follows every 15 minutes, and the newest two stay. When the disk is full, crewhub tries your home folder, and otherwise the notice says
+that nothing could be saved: make room, and wait for the next try.
+
+1. Let nobody work in crewhub any more, and wait for the next copy. The notice says how old the newest one is.
+2. Stop the service, put the copy back and start it. `restore` checks the copy, and moves what stands there now to `backup/replaced-<time>/`:
+
+```sh
+~/.local/bin/crewhub service stop
+~/.local/bin/crewhub service restore ~/.local/state/crewhub-loops/state/crewhub-rescued-TIME
+~/.local/bin/crewhub service start
+```
+
+The copy holds everything up to its own time. Uploaded files are not in it: they stay in their own folder. If the
+uploads are gone too, take them from a backup. Look around in crewhub before you remove the other `crewhub-rescued-...`
+folders: crewhub does not remove them after this, and `crewhub service uninstall --purge-data` leaves them too. Your whole database
+is in each of them.
+
+**Was it moved by mistake?** Then you can also move `crewhub.db`, with `crewhub.db-wal` and `crewhub.db-shm` when they were
+moved too, back to its place while crewhub still runs. The notice then goes away by itself.
+
+crewhub does not see it when somebody writes over the inside of the file (`cp other.db crewhub.db`): that damages the
+database. Stop crewhub first, always, before you put a database in its place.
+
 ### Updating again to the same version
 
 After you went back, or after an update that was cut off, run the same update again. The folder that the

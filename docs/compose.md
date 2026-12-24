@@ -226,6 +226,42 @@ Use the same project name and files as for `up`. You do not need `-v`: your data
 folders under `CHL_STATE_HOME`, not in Docker volumes. Start it again with the command of
 step 4.
 
+## When the database file is gone
+
+This is about the moment that `crewhub.db` was removed, moved or replaced **while crewhub runs**. crewhub sees it
+within two minutes. It still has the real database open, but only until it stops. An admin sees a notice on every
+page, and the log says `THE FILE OF THE DATABASE IS`.
+
+**Do not restart crewhub yet.** crewhub saves a copy of everything it still has open, in a new folder
+`crewhub-rescued-<time>` (UTC) in the folder `state` of your `CHL_STATE_HOME`; the notice names it as the container sees it, `/state/...`. It writes over nothing. As long as the notice is there, a newer copy
+follows every 15 minutes, and the newest two stay. When the disk is full, the notice says
+that nothing could be saved: make room, and wait for the next try. While a copy is made crewhub does not answer. With
+a big database on a slow disk that can take a minute, and Docker can call the container unhealthy: do not restart it for that.
+
+1. Let nobody work in crewhub any more, and wait for the next copy. The notice says how old the newest one is.
+2. [Stop crewhub](#stop-it).
+3. Put the newest copy in place. What stands there now moves to `set-aside-<time>` and is not removed. The old
+   `crewhub.db-wal` must go too: it belongs to the file that is gone. Is your user id (`id -u`) not 1000, then first type
+   `sudo sh`, give the commands in there, then `chown 1000:1000 crewhub.db` and `exit`.
+
+   ```sh
+   cd YOUR_CHL_STATE_HOME/state && ls -d crewhub-rescued-*
+   aside=set-aside-$(date +%Y%m%d-%H%M%S)
+   ( cp crewhub-rescued-TIME/crewhub.db crewhub.db.new && mkdir -m 700 "$aside" && for f in crewhub.db-shm crewhub.db-wal crewhub.db; do if [ -e "$f" ]; then mv "$f" "$aside/" || exit 1; fi; done && mv crewhub.db.new crewhub.db )
+   ```
+
+4. Start crewhub again, with the command of step 4 at the top.
+
+The copy holds everything up to its own time. Uploaded files are not in it: they stay in their own folder. If the
+uploads are gone too, take them from a backup. Look around in crewhub before you remove the other `crewhub-rescued-...`
+folders: crewhub does not remove them after this.
+
+**Was it moved by mistake?** Then you can also move `crewhub.db`, with `crewhub.db-wal` and `crewhub.db-shm` when they were
+moved too, back to its place while crewhub still runs. The notice then goes away by itself.
+
+crewhub does not see it when somebody writes over the inside of the file (`cp other.db crewhub.db`): that damages the
+database. Stop crewhub first, always, before you put a database in its place.
+
 ## Back up and put a backup back
 
 Stop it first, with the command above. Then copy the whole `CHL_STATE_HOME` folder to a private place.

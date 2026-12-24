@@ -279,6 +279,7 @@ RAW_CONNECTION = {
     "auth/agents_cli.py",
     "auth/cli_common.py",
     "auth/owner_name.py",
+    "database_file.py",  # a timer of its own, outside any request: the copy of a database whose file is gone
     # a timer of its own that only empties the write-ahead file, outside any request
     "domain/erase_traces.py",
     "domain/export.py",  # a database in memory of its own

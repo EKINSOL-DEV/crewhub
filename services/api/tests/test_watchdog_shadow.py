@@ -1693,6 +1693,7 @@ def test_every_write_transaction_that_can_revalidate_a_delivery_hands_over_after
 BOUNDED_SHUTDOWN = [
     "deadline = clock.workers_deadline()",
     "sweeper.cancel()",
+    "file_timer.cancel()",
     "provision_work.stop()",
     "if provisioner is not None:\n    provisioner.cancel()",
     "if sharing is not None:\n    await close_sharing(clock, sharing.shutdown)",

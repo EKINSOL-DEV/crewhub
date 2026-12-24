@@ -1450,6 +1450,16 @@ interface NoFirstVersion {
   more: number
 }
 
+/** The file of the database is gone, or another one stands there, while crewhub still has the real one open (CL-964). `folder`: where the newest copy is. Never a reason for `ok` to be false: that could restart the server, and then what is not in the copy is lost. */
+interface DatabaseFileLost {
+  kind: 'gone' | 'replaced'
+  since: string
+  folder: string | null
+  copiedAt: string | null
+  damaged: boolean
+  failed: 'full' | 'failed' | null
+}
+
 export interface HealthResponse {
   ok: boolean
   version: string
@@ -1464,6 +1474,8 @@ export interface HealthResponse {
   laneWakes?: LaneWakesHealth | null
   /** only for a human admin */
   writeJournal?: WriteJournalHealth | null
+  /** only for a human admin, while it is so */
+  databaseFile: DatabaseFileLost | null
   /** only for a human admin, while it is so */
   rolesUnreadable: RolesUnreadable | null
   /** only for a human admin in their own browser, while it is so: it names projects */
