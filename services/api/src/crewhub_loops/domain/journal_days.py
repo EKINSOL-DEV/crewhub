@@ -620,19 +620,8 @@ def judge(
         if oldest is None or name < oldest or good == NEEDED:
             break  # the count began here, or is full
         day = read.get(name)
-        ran = _command(commands[name]) if name in commands else dict.fromkeys(KINDS, 0)
-        if name not in days:
-            why = "no_proof"
-        elif day is None or ran is None:
-            why = "unreadable"
-        elif day.broken:
-            why = next(
-                (b["why"] for b in day.broken if b["why"] == "differs"), day.broken[0]["why"]
-            )
-        elif day.lists != now:
-            why = "lists"
-        elif not day.whole(begin - timedelta(days=back)):
-            why = "no_proof"
+        ran = _ran(commands, name)
+        why = _why_not(name, name in days, day, ran, now)
         if why is not None or day is None or ran is None:
             stopped = name
             break
@@ -653,6 +642,41 @@ def judge(
         _too_slow(marks, read, commands),
         good >= NEEDED and not uncovered and not unknown and on,
     )
+
+
+def _ran(commands: dict[str, str], name: str) -> dict[str, int] | None:
+    return _command(commands[name]) if name in commands else dict.fromkeys(KINDS, 0)
+
+
+def _why_not(
+    name: str, kept: bool, day: Day | None, ran: dict[str, int] | None, now: str
+) -> str | None:
+    """Why this one day was not watched whole; None when it was."""
+    if not kept:
+        return "no_proof"
+    if day is None or ran is None:
+        return "unreadable"
+    if day.broken:
+        return next((b["why"] for b in day.broken if b["why"] == "differs"), day.broken[0]["why"])
+    if day.lists != now:
+        return "lists"
+    return None if day.whole(date.fromisoformat(name)) else "no_proof"
+
+
+def why_not(reader: Reader, names: list[str]) -> dict[str, str | None]:
+    """The same answer per day, for the counts of the roles: they count on no day that this journal
+    did not watch whole."""
+    days, commands, now = _rows(reader, DAY), _rows(reader, COMMAND), lists()
+    return {
+        name: _why_not(
+            name,
+            name in days,
+            Day.read(days[name]) if name in days else None,
+            _ran(commands, name),
+            now,
+        )
+        for name in names
+    }
 
 
 def _is_day(name: str) -> bool:

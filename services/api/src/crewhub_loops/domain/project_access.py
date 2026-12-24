@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from crewhub_loops.api.errors import ApiError
-from crewhub_loops.auth import caller
+from crewhub_loops.auth import caller, role_counts
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.tx import Tx
 
@@ -75,6 +75,14 @@ def _switch(reader: Reader) -> tuple[bool | None, Position]:
     exactly `false`, is off. Any other value than `true` and `"log"` is unreadable, and so are
     those two without the filled-in roles. A stored `false` is off also when nobody can read
     whether the roles were filled in: that answer is then None, and never no."""
+    try:
+        return _read_switch(reader)
+    except SwitchUnreadableError:
+        role_counts.gap("switch")  # whoever asks now is not asked about the roles
+        raise
+
+
+def _read_switch(reader: Reader) -> tuple[bool | None, Position]:
     try:
         row = reader.query_one(
             "SELECT (SELECT 1 FROM project_access_seed) AS filled,"

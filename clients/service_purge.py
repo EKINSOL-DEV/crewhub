@@ -27,7 +27,7 @@ WHAT IS LISTED (the person's data, the four groups of the ticket), from this HOM
   the `.gate-*` proofs and `last-*.json`: all named as files, none parsed);
 - adopt.log: the file `XS/adopt.log`;
 - database: the named files in `XS/state`: `crewhub.db`, the write-boundary record `write-boundary.db` and the permission observer's
-  record `permission-observer.db`, each with its `-wal` and `-shm`; and the empty file `intake-closed` beside them. Also the note `XC/has-run.json`
+  record `permission-observer.db` and the counts of the project roles `role-counts.db`, each with its `-wal` and `-shm`; and the empty file `intake-closed` beside them. Also the note `XC/has-run.json`
   that crewhub ran here (CL-962): it goes first, else the service would not start with an empty database.
 A file is listed only when it is a plain file owned by this user with ONE hard link. Everything else found under a root is LEFT and NAMED with its reason (a symbolic
 link is never followed, a socket, fifo or device, a second hard link, another owner, a folder deeper than MAX_DEPTH or not ours); anything else in `XS/state` (the owner

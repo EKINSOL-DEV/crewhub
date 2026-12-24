@@ -168,6 +168,8 @@ export const featureStateKeys = {
 export const rolesSwitchKey = ["roles-switch"] as const;
 /* What Log and On still need; under the switch, so a change of the switch refreshes it too. */
 export const rolesReadyKey = ["roles-switch", "missing"] as const;
+/** What the roles would have said, per day: under the switch, so a click there asks it again. */
+export const roleCountsKey = ["roles-switch", "counts"] as const;
 export const projectRoleKeys = {
   all: ["project-roles"] as const,
   project: (slug: string) => ["project-roles", slug] as const,

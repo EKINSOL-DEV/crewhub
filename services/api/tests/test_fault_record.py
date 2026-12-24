@@ -230,6 +230,7 @@ SILENT = {
         "Observer._open_reader": READS,
         "read_observed": READS,
     },
+    "auth/role_counts.py": {"RoleCounts._open": OWN, "read_counts": READS},
     "auth/write_boundary_record.py": {
         "Recorder._open": OWN,
         "Recorder._open_windows": OWN,
@@ -304,6 +305,7 @@ ROADS = {
         ("add_ticket_link", "create_ticket", "get_ticket"), "after the answer: it asks for a title"
     ),
     "auth/permission_observer.py": {"Observer._start": OWN},
+    "auth/role_counts.py": {"RoleCounts.start": OWN},
     "auth/write_boundary_record.py": {"Recorder.start": OWN},
     "domain/beside.py": {"Beside._started": OWN},
     "domain/claude_install.py": {
@@ -430,4 +432,4 @@ def test_the_other_database_files_hold_the_servers_own_counts() -> None:
     """Never somebody's change, so they are not outside. A new file in that list has to be judged."""
     listed = (ROOT / "scripts" / "write-other-databases.txt").read_text(encoding="utf-8")
     files = {line.split("|")[2].strip() for line in listed.splitlines() if line.count("|") == 2}
-    assert files == {"permission-observer.db", "write-boundary.db"}
+    assert files == {"permission-observer.db", "role-counts.db", "write-boundary.db"}

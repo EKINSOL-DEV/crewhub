@@ -26,6 +26,7 @@ from typing import Any, Literal
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import caller, permission_check
 from crewhub_loops.auth import permission_catalogue as catalogue
+from crewhub_loops.auth.permission_roles import Role
 from crewhub_loops.domain import delegations, held_roles, project_access, ties
 from crewhub_loops.domain.tx import Tx
 
@@ -118,6 +119,7 @@ class Answer:
     change: str | None = None  # the status change it is about; `action` is what that needs here
     door: Door | None = None  # how somebody makes that change
     own_rule: bool = False  # what it needs is a rule of the project
+    roles: tuple[str, ...] = ()  # what it held here; empty also when the answer needed no role
 
 
 def answers(tx: Tx) -> tuple[Answer, ...]:
@@ -200,20 +202,27 @@ def _answer(
     """From the account's standing and its roles; after their no, from a tie with this one
     thing. A tie never goes above the ceiling."""
     kinds = held_roles.kinds(tx, actor_id, project_id)
-    said = permission_check.decide_by_roles(  # it reads the roles only when the answer needs one
-        action_id, kinds, lambda _: held_roles.roles_or_fault(tx, actor_id, project_id)
-    )
+    held: list[str] = []
+
+    def roles_of(_: str) -> tuple[Role, ...]:
+        found = held_roles.roles_or_fault(tx, actor_id, project_id)
+        held[:] = [role.id for role in found]
+        return found
+
+    # it reads the roles only when the answer needs one
+    said = permission_check.decide_by_roles(action_id, kinds, roles_of)
     # an admin key may do these things for one reason only: the owner confirmed them
     allowed = said.outcome != "deny" and kinds != ("admin_key",)
     if allowed or on is None or kinds in ((), ("admin_key",)):
-        return Answer(action_id, project_id, said.kind, allowed, "role" if allowed else "no role")
+        why: Why = "role" if allowed else "no role"
+        return Answer(action_id, project_id, said.kind, allowed, why, roles=tuple(held))
     most = permission_check.decide(action_id, kinds)
     tie = None
     if most.outcome != "deny":
         tie = ties.held(tx, actor_id, action_id, on)
     if tie is not None:
-        return Answer(action_id, project_id, most.kind, True, "tie", tie=tie)
-    return Answer(action_id, project_id, said.kind, False, "no role")
+        return Answer(action_id, project_id, most.kind, True, "tie", tie=tie, roles=tuple(held))
+    return Answer(action_id, project_id, said.kind, False, "no role", roles=tuple(held))
 
 
 def or_tie(

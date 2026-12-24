@@ -44,6 +44,7 @@ from typing import Any
 from fastapi import FastAPI, Request
 
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth import role_counts
 from crewhub_loops.auth.deps import (
     Principal,
     PrincipalDep,
@@ -684,6 +685,8 @@ def _enforce(
         raise _not_found(refused.how) from None
     except Exception:  # noqa: BLE001 - `log` never fails a request; `on` and an unreadable mode do
         log.warning("write boundary: could not judge %s %s", method, template, exc_info=True)
+        if mode is None:
+            role_counts.gap("switch")  # refused before the roles could be asked
         if mode in (None, "on"):
             raise _unavailable() from None
 

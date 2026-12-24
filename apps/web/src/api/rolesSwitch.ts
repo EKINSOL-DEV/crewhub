@@ -1,7 +1,8 @@
 /* The switch of the project roles (CL-853): where it stands, the owner's way out, and the way to Log and On. */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, ApiError } from "./client";
-import { featureKeys, projectRoleKeys, rolesReadyKey, rolesSwitchKey } from "./keys";
+import type { RoleCountsResponse } from "./types.generated";
+import { featureKeys, projectRoleKeys, roleCountsKey, rolesReadyKey, rolesSwitchKey } from "./keys";
 
 /** `null`: crewhub cannot read it. That is not off. */
 export type RolesPosition = "off" | "log" | "on" | null;
@@ -31,6 +32,10 @@ export type RolesReady = { position: RolesPosition; revision: number | null; mis
 /** A question of its own, because it looks at every project: Off never waits for it. */
 export const useRolesReady = () =>
   useQuery({ queryKey: rolesReadyKey, retry: false, queryFn: () => api.get<RolesReady>("/api/access/state?missing=true") });
+
+/** For every admin, not only the owner. */
+export const useRoleCounts = () =>
+  useQuery({ queryKey: roleCountsKey, retry: false, queryFn: () => api.get<RoleCountsResponse>("/api/permissions/role-counts") });
 
 export function useRolesTurn() {
   const qc = useQueryClient();

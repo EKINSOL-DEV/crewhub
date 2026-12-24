@@ -443,6 +443,7 @@ installation directory to a private backup location. At minimum retain
 `config.json`, all of `data/` and the source commit ID (`cat <directory>/source/.crewhub-complete`,
 or before the first update `git -C <directory>/source rev-parse HEAD`). Keep a full copy for easiest restoration at the original path.
 Copying only `crewhub.db` while the server is running is not a safe backup.
+The copy also holds the counts of the project roles, with the names of accounts for the last 90 days: keep it as carefully as the folder itself (`permissions-observer.md`).
 
 ### When the disk is full
 

@@ -52,7 +52,7 @@ from crewhub_loops.api.security import (
 )
 from crewhub_loops.api.state import AppState
 from crewhub_loops.api.web_static import install_web
-from crewhub_loops.auth import setup_token
+from crewhub_loops.auth import role_counts, setup_token
 from crewhub_loops.auth.permission_catalogue import assert_permission_catalogue
 from crewhub_loops.auth.permission_observer import FILE_NAME as OBSERVER_FILE
 from crewhub_loops.auth.permission_observer import Observer
@@ -125,6 +125,7 @@ def build_state(settings: Settings) -> AppState:
     with db.exclusive("start-up: the gated migration, before the app serves") as conn:
         # before the migration: only what others wrote since the last stop can differ
         found = journal_days.look_back(db.path, conn)
+        event = role_counts.last_event(conn)
         backup_gate.migrate(conn, settings)
     state = AppState(settings=settings, db=db, bus=Bus())
     state.services["database_file"] = file
@@ -134,6 +135,8 @@ def build_state(settings: Settings) -> AppState:
     days = journal_days.Watch(db, found)
     days.begin()  # at once: a start that ends before it serves must not leave the old stop behind
     state.services["journal_days"] = days
+    path = settings.state_dir / role_counts.FILE_NAME
+    state.services["role_counts"] = role_counts.RoleCounts(path, db, event)
     return state
 
 
@@ -398,6 +401,9 @@ def create_app(
         days: journal_days.Watch | None = state.services.get("journal_days")
         if days is not None:
             clock.after_last_write = days.stop
+        counts: role_counts.RoleCounts | None = state.services.get("role_counts")
+        if counts is not None:
+            counts.start()  # CL-853: before the first write of this run that can ask the roles
         app.state.chl = state
         if feature_service.lane_wakes_forced_off():  # CL-467: a fixed sentence, no value
             logger.warning("lane wakes are forced off by the operator (the emergency brake is on)")
@@ -526,6 +532,9 @@ def create_app(
                         and all(t.done() for t in state.services.get("sharing_changes", ()))
                     )
             finally:  # also when a step above fails: its error then ends the server with code 1
+                # after the workers: nothing asks the roles any more
+                if counts is not None:
+                    counts.stop(timeout=min(1.0, clock.for_workers()))
                 _finish_database(state.db, clock, safe=safe)
                 last_lines(state.services, state.db)  # CL-862: only the log, waits for nothing
 

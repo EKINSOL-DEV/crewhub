@@ -271,7 +271,7 @@ not come up, `crewhub service status` is red and the choices are to fix forward 
 
 ## Restoring
 
-A backup knows nothing of what happened after it was made. Keys, accounts and roles that you ended since then work again after a restore: end them again before you let anybody back in. What you switched off since then is on again too, also a plugin that listens. Only the database you have now knows which ones, so keep it, even when it looks broken. If crewhub still starts, first write down which ones you ended: Settings shows ended keys and switched-off accounts. For roles and agents, write down who and what there is now. After the restore, whatever is there but not on your list was ended or removed later: end it again. A key or an account made after the backup is gone, so make it again.
+A backup knows nothing of what happened after it was made. Keys, accounts and roles that you ended since then work again after a restore: end them again before you let anybody back in. Only the database you have now knows which ones, so keep it, even when it looks broken. If crewhub still starts, first write down which ones you ended: Settings shows ended keys and switched-off accounts. For roles and agents, write down who and what there is now. After the restore, whatever is there but not on your list was ended or removed later: end it again. A key or an account made after the backup is gone, so make it again.
 
 After the restore, the database you had is in `~/.local/state/crewhub-loops/backup/replaced-<time>/`: keep all the files in that folder. Did you restore more than once just now? Then the oldest of the folders you made just now has it.
 
@@ -467,7 +467,7 @@ pattern and no folder is "owned" because the install made its parent: only what 
 - `uninstall`: the units this install wrote (only those are stopped and disabled), the launcher files, the `crewhub` wrapper, the release pointer and every release the install staged
   (accepted only when its files and its environment are still exactly what was staged), and the folders that are then empty. The **data stays**: the database, uploads, backups, the
   key, the manifest and the inventory (a later `install` brings the same install back with its data).
-- `uninstall --purge-data` also deletes the database files in a state folder the install made (`crewhub.db`, and the two small records `write-boundary.db` and `permission-observer.db`, each with its `-journal`, `-wal` and `-shm`; and the empty file `intake-closed` beside them), the owner-lock marker, the key the install
+- `uninstall --purge-data` also deletes the database files in a state folder the install made (`crewhub.db`, and the three small records `write-boundary.db`, `permission-observer.db` and `role-counts.db`, each with its `-journal`, `-wal` and `-shm`; and the empty file `intake-closed` beside them), the owner-lock marker, the key the install
   made, the manifest and the inventory. **`--purge-data` never touches your uploads, your backups or `adopt.log`** (nor `run/`, `update/` or anything else the install did not record):
   they are not in the inventory, so they stay. After the plan and again after the delete, the output lists them under the heading **`your data is NOT gone:`**, one path per line.
   The same goes for `host.toml`, `lane.toml`, `claude/permissions.json` and any key the install did not make (those are named as left in place). Remove those by hand when you are sure.
@@ -512,7 +512,7 @@ and only that: the install itself stays, stopped, so you can start again with an
 - **uploads**: every file under `~/.local/state/crewhub-loops/uploads`;
 - **backups**: every file under `~/.local/state/crewhub-loops/backup` (the daily snapshots, the snapshots an update took, what a restore moved aside, the uploads archives and their check files);
 - **adopt.log**: `~/.local/state/crewhub-loops/adopt.log`;
-- **database**: `crewhub.db`, the write-boundary record `write-boundary.db` and the permission observer's record `permission-observer.db` in `~/.local/state/crewhub-loops/state`, each with its `-journal`, `-wal` and `-shm`; and the empty file `intake-closed` beside them.
+- **database**: `crewhub.db`, the write-boundary record `write-boundary.db` and the permission observer's record `permission-observer.db` and the counts of the project roles `role-counts.db` in `~/.local/state/crewhub-loops/state`, each with its `-journal`, `-wal` and `-shm`; and the empty file `intake-closed` beside them.
 
 Each group shows its first files and counts the rest (`--all` prints every one); the totals always count every file. Only a plain file that is yours, with one hard link, is
 listed. Anything else is **left and named** with the reason (`stays:`): a symbolic link (never followed, never deleted), a socket or other special file, a file with a second hard

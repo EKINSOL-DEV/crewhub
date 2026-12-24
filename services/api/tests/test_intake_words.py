@@ -25,6 +25,7 @@ KNOWN = {  # who opens a database it could write in, and what that is
     "agents_cli.py": 1,  # read-only, its address is put together a line earlier
     "permission_observer.py": 1,  # these two keep a file of their own
     "write_boundary_record.py": 2,
+    "role_counts.py": 1,
 }
 
 

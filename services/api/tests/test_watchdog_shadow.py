@@ -1728,10 +1728,14 @@ def test_with_the_shadow_off_the_bounded_shutdown_order_is_pinned_statement_for_
     begin, unsafe, guarded = lifespan_finally()
     assert [ast.unparse(begin), ast.unparse(unsafe)] == [BOUNDED_SHUTDOWN[0], "safe = False"]
     assert isinstance(guarded, ast.Try)  # whatever fails in there, the last write still runs
-    assert [ast.unparse(n) for n in guarded.finalbody] == [
-        "_finish_database(state.db, clock, safe=safe)",
-        "last_lines(state.services, state.db)",
-    ]
+    assert (
+        [ast.unparse(n) for n in guarded.finalbody]
+        == [
+            "if counts is not None:\n    counts.stop(timeout=min(1.0, clock.for_workers()))",  # CL-853: it never raises
+            "_finish_database(state.db, clock, safe=safe)",
+            "last_lines(state.services, state.db)",
+        ]
+    )
     final = [begin, *guarded.body]
     (switched,) = [
         n for n in final if isinstance(n, ast.If) and ast.unparse(n.test) == "shadow is not None"

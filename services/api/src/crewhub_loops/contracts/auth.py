@@ -620,6 +620,52 @@ class WriteJournalDays(Response):
     enough: bool  # also: nobody names an action that crewhub does not know
 
 
+class RoleCountDay(Response):
+    """One day (UTC). `counts`; `quiet`: whole, with too few questions; `broken`: not whole, `why`
+    says it; `before`: the roles were not on Log all day; `running`: today."""
+
+    day: str
+    state: Literal["counts", "quiet", "broken", "before", "running"]
+    why: str | None
+    questions: int
+    refused: int
+    tied: int
+    faults: int
+
+
+class RoleCountRow(Response):
+    """Somebody the roles would refuse, somebody with a tie only, or a case that is counted apart
+    (`apart`: then `allowed` says whether the roles would let them)."""
+
+    project: str
+    action: str
+    account: str
+    roles: list[str]
+    allowed: bool
+    fault: bool
+    apart: str | None
+    tie: str | None
+    almost: str | None
+    times: int
+
+
+class RoleCountsResponse(Response):
+    """CL-853: the days on Log. `good` of the `needed` days count, each with `enough` questions."""
+
+    since: str | None
+    counting: bool
+    unreadable: bool
+    good: int
+    needed: int
+    enough: int
+    days: list[RoleCountDay]
+    refused: list[RoleCountRow]
+    tied: list[RoleCountRow]
+    apart: list[RoleCountRow]
+    roles_not_seen: list[str]
+    actions_not_seen: list[str]
+
+
 class WriteJournalHealth(Response):
     """The write journal (CL-853), which records what a change touched and never refuses one.
     `off`: by the setting. `failed`: a fault switched it off until the next start, `since` then,

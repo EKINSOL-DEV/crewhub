@@ -1440,6 +1440,47 @@ interface WriteJournalDays {
   enough: boolean
 }
 
+/** One day (UTC). `counts`; `quiet`: whole, with too few questions; `broken`: not whole, `why` says it; `before`: the roles were not on Log all day; `running`: today. */
+export interface RoleCountDay {
+  day: string
+  state: 'counts' | 'quiet' | 'broken' | 'before' | 'running'
+  why: string | null
+  questions: number
+  refused: number
+  tied: number
+  faults: number
+}
+
+/** Somebody the roles would refuse, somebody with a tie only, or a case that is counted apart (`apart`: then `allowed` says whether the roles would let them). */
+export interface RoleCountRow {
+  project: string
+  action: string
+  account: string
+  roles: string[]
+  allowed: boolean
+  fault: boolean
+  apart: string | null
+  tie: string | null
+  almost: string | null
+  times: number
+}
+
+/** CL-853: the days on Log. `good` of the `needed` days count, each with `enough` questions. */
+export interface RoleCountsResponse {
+  since: string | null
+  counting: boolean
+  unreadable: boolean
+  good: number
+  needed: number
+  enough: number
+  days: RoleCountDay[]
+  refused: RoleCountRow[]
+  tied: RoleCountRow[]
+  apart: RoleCountRow[]
+  rolesNotSeen: string[]
+  actionsNotSeen: string[]
+}
+
 /** The write journal (CL-853), which records what a change touched and never refuses one. `off`: by the setting. `failed`: a fault switched it off until the next start, `since` then, at a change of `table` when that is known. Never a reason for `ok` to be false. */
 interface WriteJournalHealth {
   state: 'on' | 'off' | 'failed'

@@ -25,6 +25,7 @@ from __future__ import annotations
 import sqlite3
 
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth.permission_roles import Role
 from crewhub_loops.auth.permission_transitions import MOVES, OPEN, PLAIN, what_it_does
 from crewhub_loops.domain import held_roles, role_asks, role_contents
 from crewhub_loops.domain.tx import Tx
@@ -132,9 +133,14 @@ def _judge(
     if change not in rules and (door == "accept" or (door == "create" and move[1] == "done")):
         return None
     kinds = held_roles.kinds(tx, actor_id, project_id)
-    found = role_contents.decide_change(
-        change, rules, kinds, lambda _: held_roles.roles_or_fault(tx, actor_id, project_id)
-    )
+    held: list[str] = []
+
+    def roles_of(_: str) -> tuple[Role, ...]:
+        roles = held_roles.roles_or_fault(tx, actor_id, project_id)
+        held[:] = [role.id for role in roles]
+        return roles
+
+    found = role_contents.decide_change(change, rules, kinds, roles_of)
     # what is conditional has met its condition: the fixed guards came first
     allowed = found.outcome != "deny" and kinds != ("admin_key",)
     needs = rules.get(change, MOVES[move])
@@ -148,6 +154,7 @@ def _judge(
         change=change,
         door=door,
         own_rule=change in rules,
+        roles=tuple(held),
     )
     return answer if stood is None else role_asks.or_tie(tx, answer, kinds, MOVES[move], stood)
 

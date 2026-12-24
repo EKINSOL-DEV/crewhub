@@ -27,7 +27,7 @@ from weakref import WeakKeyDictionary
 
 import crewhub_loops
 from crewhub_loops.api.bus import Bus
-from crewhub_loops.auth import caller
+from crewhub_loops.auth import caller, role_counts
 from crewhub_loops.contracts.common import HistoryField
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import beside, intake_mark, write_journal
@@ -645,8 +645,13 @@ def write_tx(
     saved without the record of changes gives it (a fixed list: `tests/test_before_save.py`); every
     other write goes on when that record fails, taking access away above all."""
     outcome: dict[str, bool] = {}
-    with beside.handing_over() as notes, db.write(outcome) as conn:
+    with (
+        role_counts.around(db, outcome) as counted,
+        beside.handing_over() as notes,
+        db.write(outcome) as conn,
+    ):
         tx = Tx(conn)
+        counted.append(tx)  # CL-853: what the roles answered, once this is saved or taken back
         tx.beside = notes
         tx.observer = db.event_observer
         tx.database = db.path

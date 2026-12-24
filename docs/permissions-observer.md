@@ -98,6 +98,25 @@ The observer is a leaf. It is **deleted one observation window after the step 8 
 roles would say" are the same function and the comparison tells nothing. `decide_by_roles` stays; the middleware, the worker, the route, the route-access
 line, this note and the state file go.
 
+## The kept counts of the project roles (CL-853)
+
+While the project roles stand on Log, every write still goes on. crewhub adds up per day what the roles would have said, in a small file of
+its own: `role-counts.db` in the data folder (with `-wal` and `-shm`). An admin reads it under Settings, Features, or with
+`GET /api/permissions/role-counts` (human admins only).
+
+- **What is in it:** per day the project, the action, the kind of account, the roles it held, the answer, and how often. The **account** stands
+  beside it only when the roles say no, when a role could not be read, when only a tie allowed it, and in the few cases that are counted apart.
+  Never a ticket, a title, a text or a key.
+- **What counts:** only what was really saved, and a refusal by the roles once they are on. The same question twice in one write counts once.
+- **When a day counts (UTC):** the roles stood on Log or on all day; the write journal watched that day whole; the counter kept everything from
+  midnight to midnight; and agents asked at least 150 questions. A quieter day is skipped. A day that is not whole starts the count again, and
+  the page says why. Seven such days are needed, within 21.
+- **After 90 days** a day is removed, also from the bytes of the file. When crewhub is off nothing is removed until it starts again.
+- The file has a fixed limit of 16 MB. A full file stops counting and says so; it never throws an old day away. A fault in the counter costs
+  that day, never a write.
+
+The backup that crewhub makes itself does not hold these counts. A copy of the whole data folder does: with the names of accounts, for the last 90 days before the copy was made. crewhub cannot remove them from a copy, so keep such a copy as carefully as the folder itself, and no longer than you need it.
+
 ## The write journal and its off switch (CL-853 S4)
 
 Like the observer, the write journal only WATCHES. It records which rows of the governed tables (`GOVERNED` in `auth/write_catalogue.py`) a write

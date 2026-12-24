@@ -520,6 +520,7 @@ def in_memory(watch: Watch) -> Iterator[None]:
     from crewhub_loops.api.routers import events, reports
     from crewhub_loops.auth import setup as auth_setup
     from crewhub_loops.auth.permission_observer import Observer
+    from crewhub_loops.auth.role_counts import RoleCounts
     from crewhub_loops.auth.write_boundary_record import Recorder
     from crewhub_loops.domain import report_export
     from crewhub_loops.plugins import secrets as plugin_secrets
@@ -560,7 +561,7 @@ def in_memory(watch: Watch) -> Iterator[None]:
 
     with pytest.MonkeyPatch.context() as mp:
         _watched(watch, mp)
-        for worker in (Observer, Recorder, Janitor):
+        for worker in (Observer, Recorder, RoleCounts, Janitor):
             mp.setattr(worker, "start", lambda self: None)
         mp.setattr(Observer, "submit", lambda self, event: None)
         mp.setattr(main, "start_plugin_timers", _register_plugin_timers_only)

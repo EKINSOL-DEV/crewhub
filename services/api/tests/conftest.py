@@ -899,6 +899,7 @@ from collections.abc import Iterator as _Iterator  # noqa: E402
 import pytest  # noqa: E402
 
 import crewhub_loops.auth.permission_observer as _observer  # noqa: E402
+import crewhub_loops.auth.role_counts as _role_counts  # noqa: E402
 import crewhub_loops.auth.write_boundary_record as _record  # noqa: E402
 from agent_table_recorder import agents_keep_out_of_these_tables  # noqa: E402, F401  (CL-853)
 
@@ -920,11 +921,19 @@ def _memory_observer_open(self: Any) -> sqlite3.Connection:
     return conn
 
 
+# CL-853: the same for the kept counts of the roles (`GET /api/permissions/role-counts` then finds no file).
+def _memory_role_counts_open(self: Any) -> sqlite3.Connection:
+    conn = sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)
+    _role_counts._prepare(conn)
+    return conn
+
+
 @pytest.fixture(autouse=True)
 def _record_in_memory(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     if request.module.__name__ not in _REAL_RECORD_MODULES:
         monkeypatch.setattr(_record.Recorder, "_open", _memory_record_open)
         monkeypatch.setattr(_observer.Observer, "_open", _memory_observer_open)
+        monkeypatch.setattr(_role_counts.RoleCounts, "_open", _memory_role_counts_open)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -945,6 +954,7 @@ def record_in_memory_for_module_app() -> "_Iterator[None]":
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(_record.Recorder, "_open", _memory_record_open)
         mp.setattr(_observer.Observer, "_open", _memory_observer_open)
+        mp.setattr(_role_counts.RoleCounts, "_open", _memory_role_counts_open)
         yield
 
 
@@ -965,7 +975,7 @@ def _no_write_boundary_file_left(
     yield
     if module in _RECORD_FILE_ALLOWED:
         return
-    names = (_record.FILE_NAME, _observer.FILE_NAME)
+    names = (_record.FILE_NAME, _observer.FILE_NAME, _role_counts.FILE_NAME)
     found = []
     for name in sorted(set(os.listdir(base)) - before):
         top = base / name
@@ -1541,6 +1551,7 @@ class _DoorWorld:
             )  # CL-836: the same never-made place as `_no_real_host_config`
             mp.setattr(_record.Recorder, "_open", _memory_record_open)
             mp.setattr(_observer.Observer, "_open", _memory_observer_open)
+            mp.setattr(_role_counts.RoleCounts, "_open", _memory_role_counts_open)
             mp.setattr(
                 "crewhub_loops.api.main.start_plugin_timers", _register_plugin_timers_only
             )  # no plugin timer is scheduled in a test world (see `RealDoor.plugin_timers`)
@@ -1876,7 +1887,14 @@ from crewhub_loops.domain import plugin_answers as _plugin_answers  # noqa: E402
 from crewhub_loops.domain import shadow_tap as _shadow_tap  # noqa: E402
 from crewhub_loops.timeutil import utcnow  # noqa: E402
 
-_KEEP_THEIR_OWN = (_Database, _Bus, _record.Recorder, _observer.Observer, threading.Thread)
+_KEEP_THEIR_OWN = (
+    _Database,
+    _Bus,
+    _record.Recorder,
+    _observer.Observer,
+    _role_counts.RoleCounts,
+    threading.Thread,
+)
 
 
 def _app_memory(app: Any) -> list[tuple[Any, Any]]:
