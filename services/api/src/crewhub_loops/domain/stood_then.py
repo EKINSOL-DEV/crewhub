@@ -18,6 +18,8 @@ from crewhub_loops.timeutil import now_iso
 _WORKS = ("contributor", "planner")
 # `+project_id` below: a project has far more events than there are changes of a project, so SQLite
 # has to look by type. By project it walks through all of them (80 ms at 500,000 events).
+# `ORDER BY +id`, for the audit: without the plus SQLite may take the index that has the lines in
+# that order, and read every line of the account. Now it reads those of one kind after the moment.
 _ADDED, _REMOVED = "membership.add", "membership.remove"  # `audit` cannot be imported here
 
 
@@ -95,7 +97,7 @@ def _person(reader: Reader, account_id: str, project_id: str, at: str) -> bool:
         return False
     role = reader.query_one(
         "SELECT coalesce((SELECT json_extract(evidence, '$.before.role') FROM audit_entries"
-        "  WHERE target_id = ? AND action = 'users.update' AND ts > ? ORDER BY id LIMIT 1),"
+        "  WHERE target_id = ? AND action = 'users.update' AND ts > ? ORDER BY +id LIMIT 1),"
         " (SELECT role FROM users WHERE principal_id = ?)) AS then_",
         (account_id, at, account_id),
     )
@@ -119,9 +121,10 @@ def _person(reader: Reader, account_id: str, project_id: str, at: str) -> bool:
 
 
 def _member(reader: Reader, account_id: str, project_id: str, at: str) -> bool:
+    # The plus in `+id` stays: without it this reads every line of the account (see the top).
     change = reader.query_one(
         "SELECT action FROM audit_entries WHERE target_id = ? AND ts > ? AND action IN (?, ?)"
-        " AND json_extract(evidence, '$.projectId') = ? ORDER BY id LIMIT 1",
+        " AND json_extract(evidence, '$.projectId') = ? ORDER BY +id LIMIT 1",
         (account_id, at, _ADDED, _REMOVED, project_id),
     )
     if change is not None:
@@ -159,7 +162,7 @@ def _lead(reader: Reader, account_id: str, project_id: str, at: str) -> bool:
 def _operator(reader: Reader, account_id: str, at: str) -> bool:
     change = reader.query_one(
         "SELECT outcome FROM audit_entries WHERE target_id = ? AND ts > ?"
-        " AND action = 'agents.operator' ORDER BY id LIMIT 1",
+        " AND action = 'agents.operator' ORDER BY +id LIMIT 1",
         (account_id, at),
     )
     if change is not None:

@@ -110,3 +110,23 @@ def test_the_events_are_found_by_their_type_and_not_by_walking_through_a_project
     assert len(plans) == 4
     for plan in plans:
         assert "idx_events_type_seq" in plan, plan
+
+
+def test_the_changes_of_an_account_are_found_by_their_kind(project_db: Any) -> None:
+    """Never by reading every line that the audit has about the account."""
+    plans = []
+
+    def seen(sql: str, args: Any = ()) -> Any:
+        if "FROM audit_entries WHERE target_id" in " ".join(sql.split()):
+            rows = project_db.query(f"EXPLAIN QUERY PLAN {sql}", args)
+            plans.append(" ".join(r["detail"] for r in rows))
+        return project_db.query_one(sql, args)
+
+    reader: Any = type("Reader", (), {"query_one": staticmethod(seen), "query": project_db.query})
+    stood_then.removed_since(reader, "leader", "pr_1", "2026")
+    stood_then._member(reader, "leader", "pr_1", "2026")
+    stood_then._operator(reader, "leader", "2026")
+    stood_then._person(reader, "ada", "pr_1", "2026")
+    assert len(plans) == 4
+    for plan in plans:
+        assert "idx_audit_entries_target_action (target_id=? AND action=? AND ts>?)" in plan, plan
