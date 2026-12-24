@@ -8,7 +8,7 @@ import { keys, agentKeys } from "./keys";
 import { useAuthed } from "./session";
 import { isLiveLead } from "./types";
 import type { AgentPatchedResponse,
-  PrincipalKind, AgentProfilesResponse, AgentSummaryResponse, AgentsDetailResponse, GrantRightRequest, LaneAccountRequest, LaneModelRequest, LanePermissionModeRequest, PatchAgentRequest,
+  PrincipalKind, AgentProfilesResponse, AgentSummaryResponse, AgentsDetailResponse, GrantRightRequest, LaneAccountRequest, LaneModelRequest, LanePermissionModeRequest, PatchAgentRequest, ExternalLimitsRequest,
   ProfileModelRequest, ReaderReadsResponse, RoleFlagRequest,
 } from "./types";
 
@@ -22,6 +22,7 @@ export const agentKeyRevokePath = (id: string, fingerprint: string) => `/api/age
 export const agentLanePath = (id: string, part: "account" | "model" | "permission-mode") => `/api/agents/${enc(id)}/lane/${part}`;
 export const agentOperatorPath = (id: string) => `/api/agents/${enc(id)}/operator`;
 export const agentProtectedPath = (id: string) => `/api/agents/${enc(id)}/protected`;
+export const agentExternalLimitsPath = (id: string) => `/api/agents/${enc(id)}/external-limits`;
 export const agentReadsPath = (id: string) => `/api/agents/${enc(id)}/reads`;
 export const agentStartRequestPath = (id: string) => `/api/agents/${enc(id)}/start-request`;
 export const agentTerminalPath = (id: string) => `/api/agents/${enc(id)}/terminal`;
@@ -108,6 +109,7 @@ export const removeAgentFromProjectWrite = (id: string, slug: string) => agentWr
 export const patchAgentWrite = (id: string, body: PatchAgentRequest) => agentWrite("agent.patch", () => api.patch<AgentPatchedResponse>(agentPath(id), body));
 export const setAgentOperatorWrite = (id: string, body: RoleFlagRequest) => agentWrite("agent.operator", () => api.put<unknown>(agentOperatorPath(id), body));
 export const setAgentProtectedWrite = (id: string, body: RoleFlagRequest) => agentWrite("agent.protected", () => api.put<unknown>(agentProtectedPath(id), body));
+export const setExternalLimitsWrite = (id: string, body: ExternalLimitsRequest) => agentWrite("agent.externalLimits", () => api.put<unknown>(agentExternalLimitsPath(id), body));
 export const revokeAgentKeyWrite = (id: string, fingerprint: string) => agentWrite("key.revoke", () => api.post<unknown>(agentKeyRevokePath(id, fingerprint)));
 export const grantAgentRightWrite = (body: GrantRightRequest) => agentWrite("right.grant", () => api.post<unknown>(agentRightsPath, body));
 export const revokeAgentRightWrite = (rightId: string) => agentWrite("right.revoke", () => api.post<unknown>(agentRightRevokePath(rightId)));

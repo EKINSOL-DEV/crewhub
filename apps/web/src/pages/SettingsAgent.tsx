@@ -6,6 +6,7 @@ import { useAgentsInventory } from "../api/agents";
 import type { AgentDetailOut, LaneOut } from "../api/types";
 import { LaneAccount, LanePermission } from "../components/agents/LaneAccount";
 import { LaneModel } from "../components/agents/LaneModel";
+import { ExternalLimits } from "../components/agents/ExternalLimits";
 import { Members } from "../components/agents/Members";
 import { ReaderReads } from "../components/agents/ReaderReads";
 import { AgentDialogs, type OpenDialog } from "../components/agents/ActionDialog";
@@ -140,6 +141,7 @@ export default function SettingsAgentPage() {
       {agent && !agent.external && !lanes.length ? <Card><Card.Body><span className="subtle">{t(agent.isBuilderReader ? "role.builderReadOnly" : "agents.inventory.noLane")}</span> <Location lane={null} session={agent.herdrSession} /></Card.Body></Card> : null}
       {agent ? <AgentCard agent={agent} open={setDialog} /> : null}
       {agent ? <Members agent={agent} /> : null}
+      {agent && data ? <ExternalLimits agent={agent} agents={data.agents} /> : null}
       {agent?.reader || agent?.viewer ? <ReaderReads agentId={agent.id} /> : null}
       {agent && isLead(agent) ? <LeadHelp agent={agent} /> : null}
       <AgentDialogs dialog={dialog} agent={agent} onClose={() => setDialog(null)} />
