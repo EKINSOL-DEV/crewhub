@@ -124,6 +124,8 @@ PATCH	/api/agents/{name}	write-boundary	exempt:agent_administration	all
 GET	/api/agents/{name}/changes	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
 PUT	/api/agents/{name}/coordinator	guard	api.routers.auth.auth_of, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
 PUT	/api/agents/{name}/coordinator	write-boundary	exempt:agent_administration	all
+PUT	/api/agents/{name}/external-limits	guard	api.routers.auth.auth_of, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
+PUT	/api/agents/{name}/external-limits	write-boundary	person-only	all
 DELETE	/api/agents/{name}/image	guard	api.routers.attachments.uploads_service, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
 DELETE	/api/agents/{name}/image	write-boundary	exempt:agent_administration	all
 GET	/api/agents/{name}/image	guard	api.routers.attachments.uploads_service, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all

@@ -24,6 +24,8 @@ domain/agent_admin.py::_set_flag | agents | - | -
 domain/agent_admin.py::create_agent_rows | agents | - | -
 domain/agents.py::_delete_agent_rows | agent_keys | - | -
 domain/agents.py::_delete_agent_rows | agents | - | -
+domain/agents.py::_delete_agent_rows | external_agent_limits | - | -
+domain/agents.py::_delete_agent_rows | external_agent_wakes | - | -
 domain/agents.py::_delete_principal | principals | - | -
 domain/agents.py::register_first_key_in_tx | agent_keys | - | -
 domain/agents.py::write_lane_in_tx | agents | - | -
@@ -34,6 +36,8 @@ domain/board.py::_renumber | tickets | domain/board.py::move_ticket_in_tx | doma
 domain/body_revisions.py::replace_body | tickets | domain/release_actions.py::_sync_carrier | -
 domain/comments.py::create_comment_in_tx | tickets | - | -
 domain/dm.py::_store_pins | users | - | -
+domain/external_limits.py::store | external_agent_limits | - | -
+domain/external_limits.py::store | external_agent_wakes | - | -
 domain/hosts.py::_touch_key | host_keys | - | -
 domain/intake_erase.py::blank | p_intake_texts | - | -
 domain/intake_erase.py::erase | p_intake_removals | - | -

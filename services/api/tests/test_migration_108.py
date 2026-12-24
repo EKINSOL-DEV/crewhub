@@ -249,7 +249,8 @@ def _objects(conn: sqlite3.Connection) -> list[tuple[Any, ...]]:
     return [
         tuple(r)
         for r in conn.execute(
-            "SELECT type, name, sql FROM sqlite_master WHERE tbl_name = 'deliveries' AND type != 'table' ORDER BY type, name"
+            "SELECT type, name, sql FROM sqlite_master WHERE tbl_name = 'deliveries' AND type != 'table'"
+            " AND name != 'trg_external_agent_wakes' ORDER BY type, name"  # 134 adds that one later
         )
     ]
 

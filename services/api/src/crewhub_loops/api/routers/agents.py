@@ -30,6 +30,8 @@ from crewhub_loops.contracts.agents import (
     AgentProjects,
     AgentRightOut,
     AgentsDetailResponse,
+    ExternalLimitsOut,
+    ExternalLimitsRequest,
     LaneAccountRequest,
     LaneModelRequest,
     LanePermissionModeRequest,
@@ -75,6 +77,15 @@ AUDIT_DELEGATED = (  # CL-592.1: audit actions with the shared delegated-write e
 )
 AUDIT = {  # CL-592.1: audit actions of this router's writes, with their evidence keys
     # CL-247: what an agent removal took away
+    # CL-314: whom an external bot may wake, and its number an hour (before, after)
+    "agents.external_limits": {
+        "added",
+        "from",
+        "removed",
+        "revision",
+        "settledDeliveries",
+        "to",
+    },
     "agents.remove": {"removed", "revokedKeys", "endedMemberships", "unfinished"},
     "keys.register": {"fingerprint", "scope"},
     "keys.revoke": {"fingerprint", "scope"},
@@ -196,6 +207,13 @@ def agent_detail_out(
         external=extras.external,
         reader=extras.reader,
         viewer=extras.viewer,
+        external_limits=(
+            None
+            if extras.external_limits is None
+            else ExternalLimitsOut(
+                per_hour=extras.external_limits.per_hour, wakes=list(extras.external_limits.wakes)
+            )
+        ),
         not_picked_up=extras.not_picked_up,
         needs_login_since=extras.needs_login_since,
         image_url=image_url("agent", agent.id, extras.image_id),
@@ -387,6 +405,29 @@ def set_protected(
         name=name,
         flag="protected",
         value=body.value,
+        revision=body.revision,
+    )
+    return _edited(name, principal, service, state)
+
+
+@router.put("/agents/{name}/external-limits")
+def set_external_limits(
+    name: str,
+    body: ExternalLimitsRequest,
+    principal: Annotated[Principal, Depends(require_admin)],
+    service: AuthDep,
+    state: StateDep,
+) -> dict[str, object]:
+    """CL-314: whom an external bot may wake and how much it writes in an hour. A person's own
+    session: more is the owner's to give, every admin may take away."""
+    agent_admin.set_external_limits(
+        state.db,
+        state.bus,
+        principal,
+        state.settings.owner_user_id,
+        name=name,
+        per_hour=body.per_hour,
+        wakes=body.wakes,
         revision=body.revision,
     )
     return _edited(name, principal, service, state)

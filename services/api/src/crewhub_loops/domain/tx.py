@@ -30,7 +30,13 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.auth import caller, role_counts
 from crewhub_loops.contracts.common import HistoryField
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import beside, intake_mark, plugin_checks, write_journal
+from crewhub_loops.domain import (
+    beside,
+    external_limits,
+    intake_mark,
+    plugin_checks,
+    write_journal,
+)
 from crewhub_loops.domain.in_time import Waited
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.timeutil import now_iso
@@ -297,6 +303,8 @@ class Tx:
         Every mutation emits, so this is where an identity migration's write freeze is enforced,
         inside the transaction of the write (a check before it would race the freeze)."""
         self.assert_not_frozen(actor_id)
+        if type_ in external_limits.COUNTED:
+            external_limits.require_room(self, actor_id)
         if project_id is None and ticket_id is not None:
             row = self.query_one("SELECT project_id FROM tickets WHERE id = ?", (ticket_id,))
             project_id = None if row is None else str(row["project_id"])
@@ -379,6 +387,8 @@ class Tx:
         ticket_id: str,
         reason: str,
         comment_id: str | None = None,
+        *,
+        addressed: bool = True,
     ) -> str | None:
         """Insert a `pending` delivery for `event_seq` and emit its `delivery.created` event.
 
@@ -387,6 +397,9 @@ class Tx:
         `trg_tutorial_no_delivery` trigger ignores the row), nothing is written and the result
         is None. The two other places that insert a delivery (a DM, a lane alert) check
         `dispatch_open` themselves.
+
+        An external bot wakes only who is on its list (`external_limits.may_wake`): the write is
+        refused, or with `addressed=False` (nobody was addressed) only this line is not made.
         """
         if not self.dispatch_open():
             return None
@@ -400,6 +413,10 @@ class Tx:
         )
         if parent is None:
             raise ValueError(f"unknown event seq {event_seq}")
+        if not external_limits.may_wake(
+            self, str(parent["actor_id"]), recipient_id, addressed=addressed
+        ):
+            return None
         delivery_id = new_id(PREFIXES["delivery"])
         now = now_iso()
         inserted = self._sql(
@@ -446,6 +463,7 @@ class Tx:
         )
         if project is None or project["tutorial_run_id"] is not None:
             return None
+        external_limits.may_wake(self, str(parent["actor_id"]), recipient_id)
         delivery_id = new_id(PREFIXES["delivery"])
         now = now_iso()
         self._sql(

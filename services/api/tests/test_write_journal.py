@@ -694,6 +694,16 @@ def test_every_governed_table_journals_a_real_insert_update_and_delete() -> None
             ("update", "UPDATE agents SET disabled = 1 WHERE principal_id = 'nick'"),
             ("delete", "DELETE FROM agents WHERE principal_id = 'nick'"),
         ),
+        "external_agent_limits": (
+            ("insert", "INSERT INTO external_agent_limits (agent_id, per_hour) SELECT principal_id, 5 FROM agents LIMIT 1"),
+            ("update", "UPDATE external_agent_limits SET per_hour = 6"),
+            ("delete", "DELETE FROM external_agent_limits"),
+        ),
+        "external_agent_wakes": (
+            ("insert", "INSERT INTO external_agent_wakes (agent_id, lead_id) SELECT principal_id, principal_id FROM agents LIMIT 1"),
+            ("update", "UPDATE external_agent_wakes SET agent_id = lead_id"),
+            ("delete", "DELETE FROM external_agent_wakes"),
+        ),
         "agent_keys": (
             ("insert", "INSERT INTO agent_keys (fingerprint, agent_id, digest, created_at) SELECT 'f', principal_id, 'd', 'now' FROM agents LIMIT 1"),
             ("update", "UPDATE agent_keys SET last_used_at = 'now' WHERE fingerprint = 'f'"),

@@ -191,6 +191,7 @@ STATUS_BY_CODE: dict[str, int] = {
     "not_your_team": 403,
     "open_elsewhere": 409,
     "open_failed": 502,
+    "outside_limit": 429,  # CL-314: an external bot wrote its number for this hour
     "park_by_assignee": 403,
     "pending_create": 409,
     "plugin_off": 409,
@@ -222,6 +223,7 @@ STATUS_BY_CODE: dict[str, int] = {
     "roles_switch_unreadable": 503,  # CL-853: whether the project roles are on cannot be read
     "use_trust": 409,
     "view_closed": 410,
+    "wake_not_allowed": 403,  # CL-314: an external bot wakes only who is on its list
 }
 
 _STATUS_TO_CODE = {

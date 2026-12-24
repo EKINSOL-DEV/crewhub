@@ -326,7 +326,8 @@ def releasing(
         )
         recipient = _recipient(tx, row)
         if recipient is not None:
-            create_deliveries(tx, seq, tid, [Route(recipient, "unblocked")])
+            # the move was about the blocker: an external bot addressed nobody here
+            create_deliveries(tx, seq, tid, [Route(recipient, "unblocked")], addressed=False)
 
 
 def unblocked_delivery_valid(reader: Reader, row: sqlite3.Row) -> bool:

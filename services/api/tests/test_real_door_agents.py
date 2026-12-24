@@ -42,6 +42,17 @@ def _agents(door, owner, o, n):  # type: ignore[no-untyped-def]
     return states
 
 
+def _bots(door, owner, o, n):  # type: ignore[no-untyped-def]
+    """n external bots that write, made by the product's `POST /api/agents` (the owner's session)."""
+    states = []
+    for i in range(n):
+        bot = {"name": f"b{i}", "displayName": f"B{i}", "external": True}
+        made = owner.post("/api/agents", json=bot, headers=o)
+        assert made.status_code == 201, made.text
+        states.append({"name": f"b{i}", "revision": made.json()["agent"]["revision"]})
+    return states
+
+
 def _lanes(door, owner, o, n):  # type: ignore[no-untyped-def]
     """n agents with a claude lane, made by the product's `PUT /api/agents/{name}/lane` (what `crewhub agent start` writes)."""
     states = _agents(door, owner, o, n)
@@ -198,6 +209,15 @@ ROUTES: dict[str, Route] = {
             _url(s, "/operator"), json={"value": True, "revision": s["revision"]}, headers=o
         ),
         codes=OWNER_ONLY,
+    ),
+    "external-limits": Route(  # less than it had, which every admin may set; more is the owner's (`test_external_limits.py`)
+        _bots,
+        lambda c, o, s: c.put(
+            _url(s, "/external-limits"),
+            json={"perHour": 5, "wakes": [], "revision": s["revision"]},
+            headers=o,
+        ),
+        open_to=("another admin",),
     ),
     "image-put": Route(  # a picture is decoded by a worker (a process): only as far as the route's first refusal (415 "Send multipart/form-data with a boundary")
         _agents,

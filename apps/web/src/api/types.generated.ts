@@ -262,6 +262,7 @@ export type ApiErrorCode =
   | 'not_your_team'
   | 'open_elsewhere'
   | 'open_failed'
+  | 'outside_limit'
   | 'park_by_assignee'
   | 'pending_create'
   | 'plugin_off'
@@ -293,6 +294,7 @@ export type ApiErrorCode =
   | 'roles_switch_unreadable'
   | 'use_trust'
   | 'view_closed'
+  | 'wake_not_allowed'
 
 type ActivityActorKind = 'user' | 'agent' | 'system'
 
@@ -513,6 +515,19 @@ export interface AgentRightOut {
   grantedAt: string
 }
 
+/** What an external bot that writes may do (CL-314): the agents it may wake, and how many comments and new tickets it may write in an hour. */
+interface ExternalLimitsOut {
+  perHour: number
+  wakes: string[]
+}
+
+/** The whole list and the number, as the page showed them at `revision`. */
+export interface ExternalLimitsRequest {
+  perHour: number
+  wakes: string[]
+  revision: number
+}
+
 export interface AgentDetailOut {
   revision?: number
   id: string
@@ -539,6 +554,8 @@ export interface AgentDetailOut {
   reader?: boolean
   /** L1: an external bot that only looks (the installation's reads and the stream, never a write) */
   viewer?: boolean
+  /** an external bot that writes; admins only */
+  externalLimits: ExternalLimitsOut | null
   /** CL-314: deliveries it has not acked for more than a day */
   notPickedUp: number
   /** CL-329: its tool says the login expired; since when */
