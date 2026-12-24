@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 import re
+import shutil
 import sqlite3
 from contextlib import closing, suppress
 from datetime import UTC, datetime
@@ -475,6 +476,78 @@ def test_a_file_that_is_no_database_gets_a_way_out_too(
         serve.main()
     assert stopped.value.code == serve.EXIT_REFUSED
     assert "put a copy from the folder `backup`" in caplog.text
+
+
+def rows(database: Path) -> dict[str, list[tuple[object, ...]]]:
+    with closing(sqlite3.connect(database)) as conn:
+        tables = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+        return {t: conn.execute(f'SELECT * FROM "{t}"').fetchall() for (t,) in tables}  # noqa: S608
+
+
+@pytest.mark.parametrize("folder", ["", "/state"])
+@pytest.mark.parametrize("fits", [True, False])
+def test_who_does_what_it_says_has_a_whole_database_again_and_keeps_the_old_files(
+    current: Settings, tmp_path: Path, folder: str, fits: bool
+) -> None:
+    """After a crash the `-wal` is left. Beside a copy that it fits, it silently brings back what
+    was there (and `integrity_check` says ok); beside another copy it damages that one."""
+    database = current.db_path
+    with closing(sqlite3.connect(database, isolation_level=None)) as conn:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA wal_autocheckpoint = 0")
+        conn.execute("CREATE TABLE a (x UNIQUE)")
+        conn.executemany("INSERT INTO a VALUES (?)", [(f"{n:0200}",) for n in range(200)])
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        backup = checked_copy.copy(database, tmp_path / "COPY.db")
+        conn.execute("DELETE FROM a WHERE rowid % 3 = 0")
+        if not fits:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        conn.executemany("INSERT INTO a VALUES (?)", [(f"{n:0200}",) for n in range(500, 600)])
+        left = {p: p.read_bytes() for p in database.parent.glob("crewhub.db*")}
+    left[database] = left[database][:4096].ljust(len(left[database]), b"\0")
+    for path, was in left.items():
+        path.write_bytes(was)
+    seen = current.model_copy(update={"state_dir": Path(folder)}) if folder else current
+    with pytest.raises(BackupGateRefused) as refused:
+        migration_copy.is_due(seen)
+    said = str(refused.value)
+
+    kept = tmp_path / "another folder"
+    kept.mkdir()
+    for name in set(re.findall(r"crewhub\.db[-\w]*", said)):  # every file that it names
+        (database.parent / name).rename(kept / name)
+    shutil.copy(backup, database)
+
+    assert rows(database) == rows(backup)
+    with closing(sqlite3.connect(database)) as conn:
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert {p.name for p in kept.iterdir()} == {p.name for p in left}
+    for path, was in left.items():
+        assert path.name.endswith("-shm") or (kept / path.name).read_bytes() == was
+    assert said.endswith(
+        "Nothing was changed. Stop crewhub. First move crewhub.db, and crewhub.db-wal and"
+        " crewhub.db-shm if they are there, together to another folder and keep them. Only then put"
+        " a copy from the folder `backup`, or your own backup, in place as crewhub.db"
+        + (": docs/compose.md has the steps." if folder else ".")
+    )
+
+
+@pytest.mark.parametrize("stopped", [True, False])
+def test_why_it_says_to_stop_crewhub_before_anything_is_moved(
+    old: tuple[Settings, Path], tmp_path: Path, stopped: bool
+) -> None:
+    """Docker starts it again by itself: a new, empty database, and its `-wal` wins from the copy."""
+    settings, steps = old
+    backup = shutil.copy(settings.db_path, tmp_path / "COPY.db")
+    settings.db_path.rename(tmp_path / "crewhub.db")  # moved, as it says
+    with closing(sqlite3.connect(":memory:" if stopped else settings.db_path)) as server:
+        server.isolation_level = None
+        server.execute("PRAGMA journal_mode = WAL")
+        backup_gate.migrate(server, settings, steps)
+        shutil.copy(backup, settings.db_path)
+    assert rows(backup)["a"] == [("mine",)]
+    assert (rows(settings.db_path) == rows(backup)) is stopped
+    assert stopped or rows(settings.db_path)["a"] == []
 
 
 def test_the_installer_asks_before_it_builds(
