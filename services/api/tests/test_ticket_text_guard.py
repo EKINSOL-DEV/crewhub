@@ -18,6 +18,8 @@ COLUMNS = {"body_json", "body_text", "title"}
 REPO = Path(__file__).resolve().parents[3]
 SCANNED = ("services/api/src", "scripts", "plugins")
 EXECUTES = {"execute", "executemany", "executescript"}
+# it runs the UPDATE of whoever calls it: a caller's own `x["title"] = ...` counts
+STORES = {"_store_patch"}
 
 # kind: `insert` a creation (nothing to keep) | `update` a constant UPDATE of one of the columns | `update_dynamic` an UPDATE whose
 # SET list is built at run time | `upsert` an INSERT ... DO UPDATE SET of one of them | `dict` a `x["title"] = ...` style write in a
@@ -27,7 +29,9 @@ ALLOWED: dict[tuple[str, str], tuple[dict[str, int], str]] = {
     ("services/api/src/crewhub_loops/domain/body_revisions.py", "replace_body"): (
         {"update": 1}, "the ONE overwrite helper: keeps the previous text and leaves the history line"),
     ("services/api/src/crewhub_loops/domain/tickets.py", "update_ticket"): (
-        {"update_dynamic": 1, "dict": 2}, "the dynamic UPDATE of a PATCH: keeps the previous text through body_revisions.keep"),
+        {"dict": 2}, "the text of a PATCH, written by `_store_patch`: keeps the previous text through body_revisions.keep"),
+    ("services/api/src/crewhub_loops/domain/tickets.py", "_store_patch"): (
+        {"update_dynamic": 1}, "the dynamic UPDATE of a PATCH, for `update_ticket` alone"),
     ("services/api/src/crewhub_loops/domain/release_actions.py", "_sync_carrier"): (
         {"update": 1}, "the carrier TITLE follows the release by the release's own rule (a history line with the actor)"),
     ("services/api/src/crewhub_loops/domain/tickets.py", "create_ticket_in_tx"): (
@@ -192,8 +196,10 @@ def python_writes(source: str) -> list[tuple[str, str]]:
     def runs_sql(fn: ast.AST) -> bool:
         return any(
             isinstance(n, ast.Call)
-            and isinstance(n.func, ast.Attribute)
-            and n.func.attr in EXECUTES
+            and (
+                (isinstance(n.func, ast.Attribute) and n.func.attr in EXECUTES)
+                or (isinstance(n.func, ast.Name) and n.func.id in STORES)
+            )
             for n in ast.walk(fn)
         )
 

@@ -41,7 +41,7 @@ NEEDED, WITHIN = 7, 21  # so many measured days, within so many days
 # `scripts/write-scoped-writers.txt` in one sum: another writer starts the count again. A test says
 # what to put here when that list changes.
 HOW = 2  # one more when `_add_up` makes another sum of the same rows
-WRITERS = "e05e00c36205a8319725c7e2b427c1cea022c512899360f4dc3455298f5827e7"
+WRITERS = "091a310eec7b781722f41ec5599c82d83ed71a9515694e0843f59658676baeeb"
 # Never read for the sum. A key or a password, its hash, or a piece of that hash (a fingerprint is
 # one); and the moment of ordinary use, which is no change.
 _KEYS = frozenset({"digest", "fingerprint", "last_used_at"})

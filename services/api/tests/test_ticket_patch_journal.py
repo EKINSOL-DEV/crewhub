@@ -15,9 +15,9 @@ from crewhub_loops.domain import write_journal as wj
 from crewhub_loops.domain.labels import AWAITING_DEPLOY_ID as READY
 from crewhub_loops.domain.labels import ticket_label_rows
 from crewhub_loops.domain.ticket_write import change_ticket
-from crewhub_loops.domain.tickets import create_ticket, get_ticket, update_ticket
+from crewhub_loops.domain.tickets import create_ticket, get_ticket, plain_doc, update_ticket
 from crewhub_loops.domain.tx import Tx, write_tx
-from test_park_kept_every_writer import draft_release, history, world
+from test_park_kept_every_writer import draft_release, history, park, world
 
 
 @pytest.fixture
@@ -405,3 +405,23 @@ def test_a_journal_rollback_never_splits_a_ticket_edit(
         assert wj.enabled()
     finally:
         wj.revive()
+
+
+@pytest.mark.parametrize("parker", [None, "nick", "a2"])
+def test_every_field_in_one_edit_names_its_actions_also_while_the_ticket_is_parked(
+    db: Database, updates: list[wj.Scope | None], parker: str | None
+) -> None:
+    """Parked by somebody else the park stays, and back to the one who parked it the park ends."""
+    ticket = create_ticket(db, None, actor_id="nick", project="demo", title="Draft")
+    if parker is not None:
+        park(db, ticket["id"], by=parker, assignee="a1")
+        ticket = get_ticket(db, ticket["id"])
+    fields = {"title": "T", "body": plain_doc("B"), "body_text": "B", "kind": "bug"}
+    fields |= {"priority": "high", "assignee_id": "a2", "waiting_on_id": "lead"}
+    changed = patch(db, ticket, labels=["lb_smoke"], **fields)
+    assert (changed["title"], changed["assignee_id"]) == ("T", "a2")
+    assert (changed["parked_until"] is None) == (parker != "nick")
+    parked = " park" if parker is not None else ""
+    needs = ("ticket.assign", "ticket.edit_text", "ticket.set_fields", "ticket.set_wait")
+    assert updates[0] == expected(ticket, f"text fields wait assign{parked}", *needs)
+    assert updates and None not in updates

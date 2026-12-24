@@ -37,7 +37,7 @@ def test_the_scoped_list_parses_and_a_caller_form_names_a_module_level_function(
     lines = wr.read_lines(SCOPED_FILE)
     entries, problems = wr.parse_scoped(lines)
     assert problems == []
-    assert len(entries) == len(lines) == 74
+    assert len(entries) == len(lines) == 76
     assert "domain/plugin_receipts.py::_append | plugin_permission_receipts | - | -" in lines
     for e in entries.values():
         if (

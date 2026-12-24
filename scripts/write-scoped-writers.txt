@@ -31,6 +31,7 @@ domain/automation_recovery_store.py::_append | automation_recovery | - | -
 domain/automation_run.py::_apply_add_label | ticket_labels | - | -
 domain/board.py::_apply_move | tickets | domain/board.py::move_ticket_in_tx | domain/board.py::_move_scope
 domain/board.py::_renumber | tickets | domain/board.py::move_ticket_in_tx | domain/board.py::_renumber_scope
+domain/body_revisions.py::replace_body | tickets | domain/release_actions.py::_sync_carrier | -
 domain/comments.py::create_comment_in_tx | tickets | - | -
 domain/dm.py::_store_pins | users | - | -
 domain/hosts.py::_touch_key | host_keys | - | -
@@ -66,6 +67,7 @@ domain/role_contents_changes.py::_write | project_own_roles | - | -
 domain/role_contents_changes.py::_write | project_status_rules | - | -
 domain/setup_lead.py::_follow_lead | agents | - | -
 domain/ticket_write.py::change_ticket | tickets | - | -
+domain/tickets.py::_store_patch | tickets | - | -
 domain/tickets.py::_write_labels | ticket_labels | - | -
 domain/tickets.py::create_ticket_in_tx | ticket_labels | - | -
 domain/tickets.py::create_ticket_in_tx | tickets | - | -

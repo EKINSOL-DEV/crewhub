@@ -47,7 +47,7 @@ ITSELF = {
 UNDER = {
     "domain/board.py::_apply_move",
     "domain/tickets.py::create_ticket_in_tx",
-    "domain/tickets.py::update_ticket",
+    "domain/tickets.py::_store_patch",
     "domain/ticket_write.py::change_ticket",
 }
 _WRITES = re.compile(

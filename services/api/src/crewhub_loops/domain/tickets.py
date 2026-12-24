@@ -4,7 +4,6 @@ import json
 import re
 import sqlite3
 from collections.abc import Callable, Iterable, Mapping, Set
-from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
@@ -810,17 +809,26 @@ class _Patch:
     groups: frozenset[str]
 
 
-def _patch_scope(tx: Tx, patch: _Patch, ticket: sqlite3.Row) -> AbstractContextManager[None]:
-    actions, columns = patch.actions, patch.groups
+def _store_patch(
+    tx: Tx, ticket: sqlite3.Row, sets: Mapping[str, Any], patch: _Patch | None
+) -> None:
+    """The one statement of `update_ticket`. It always says which actions it needs and what it
+    writes; with a combination nobody knows it names no action, and the journal shows it."""
+    actions = patch.actions if patch is not None else ()
     entry = Entry(
         "tickets",
         "update",
         str(ticket["id"]),
-        columns=columns,
+        columns=patch.groups if patch is not None else frozenset(),
         value=str(ticket["status"]),
         required_actions=actions,
     )
-    return authorize(tx, actions, (entry,))
+    assignments = ", ".join(f"{col} = ?" for col in sets)
+    with authorize(tx, actions, (entry,)):
+        tx.execute(
+            f"UPDATE tickets SET {assignments} WHERE id = ?",  # noqa: S608
+            (*sets.values(), ticket["id"]),
+        )
 
 
 def _patch_effects(
@@ -1072,12 +1080,7 @@ def update_ticket(
             )
         patch = _patch_effects(tx, ticket, actor_id, sets, claimed=claimed)
         if sets:
-            assignments = ", ".join(f"{col} = ?" for col in sets)
-            with _patch_scope(tx, patch, ticket) if patch is not None else nullcontext():
-                tx.execute(
-                    f"UPDATE tickets SET {assignments} WHERE id = ?",  # noqa: S608
-                    (*sets.values(), ticket_id),
-                )
+            _store_patch(tx, ticket, sets, patch)
             if put_on_record and "waiting_on_id" in sets:
                 from crewhub_loops.domain import waits  # noqa: PLC0415 - import cycle
 

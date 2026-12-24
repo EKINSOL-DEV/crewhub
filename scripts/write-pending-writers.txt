@@ -1,2 +1,0 @@
-domain/body_revisions.py::replace_body | tickets
-domain/tickets.py::update_ticket | tickets
