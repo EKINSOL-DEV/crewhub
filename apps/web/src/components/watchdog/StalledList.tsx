@@ -24,37 +24,6 @@ export function monitoringProblem(w: { monitoring: string; stopped: boolean; mod
 
 const ROLES = { on: "watchdog.card.rolesOn", log: "watchdog.card.rolesLog", unreadable: "watchdog.card.rolesUnreadable" } as const;
 
-/* For the switch of the roles (admins, until it is on): the days that count, and why the count stopped. It shows; people decide. */
-function JournalDays({ journal: { days, unknown } }: { journal: NonNullable<ReturnType<typeof useWriteJournal>["data"]> }) {
-  const { t, lang } = useT();
-  const day = (value: string) => formatLongDay(value, lang);
-  return (
-    <>
-      {days?.differs ? <Card.State role="status">{t("watchdog.days.differs", { day: day(days.differs) })}</Card.State> : null}
-      {days?.tooSlow ? <Card.State role="status">{t("watchdog.days.tooSlow")}</Card.State> : null}
-      {days ? (
-        <Card.State data-testid="journal-days">
-          {[
-            [
-              t("watchdog.days.count", { good: days.good, needed: days.needed }),
-              days.good < days.needed ? t("watchdog.days.needed", { n: days.needed - days.good }) : "",
-              t("watchdog.days.uncovered", { n: days.uncovered }),
-            ],
-            [t("watchdog.days.rule")],
-            [
-              unknown?.length ? t("watchdog.days.word") : "",
-              t("watchdog.days.setup", { n: days.setup }),
-              days.stopped ? t("watchdog.days.stopped", { day: day(days.stopped), why: t(`watchdog.days.why.${days.why ?? "unreadable"}`) }) : "",
-              t("watchdog.days.honest"),
-              t("watchdog.days.replaced"),
-            ],
-          ].map((line, n) => <div key={n}>{line.filter(Boolean).join(" ")}</div>)}
-        </Card.State>
-      ) : null}
-    </>
-  );
-}
-
 export function StalledList({ enabled }: { enabled: boolean }) {
   const { t, lang } = useT();
   const q = useWatchdog(enabled);
@@ -70,6 +39,8 @@ export function StalledList({ enabled }: { enabled: boolean }) {
   const reason = t(["snapshot_missing", "snapshot_stale", "off"].includes(reasonKey) ? `watchdog.reason.${reasonKey}` : "watchdog.reason.other");
   const partial = /^partial:(\d+)\/(\d+)$/.exec(w?.monitoring ?? "")?.slice(1) ?? ["?", "?"];
   const open = w?.open ?? [];
+  /* One of the lines about the record of changes stands here. */
+  const recordAsks = Boolean(journal && (journal.state === "failed" || (journal.state === "on" && journal.unwatched) || journal.unknown?.length || journal.days?.differs || journal.days?.tooSlow));
   return (
     <Card as="section" id="stalled" aria-labelledby="stalled-title" data-testid="stalled-card">
       <Card.Header
@@ -102,9 +73,10 @@ export function StalledList({ enabled }: { enabled: boolean }) {
       {journal?.unknown?.length ? (
         <Card.State role="status" data-testid="journal-unknown">{t("watchdog.card.journalUnknown", { names: journal.unknown.join(", ") })}</Card.State>
       ) : null}
-      {journal ? <JournalDays journal={journal} /> : null}
+      {journal?.days?.differs ? <Card.State role="status">{t("watchdog.days.differs", { day: formatLongDay(journal.days.differs, lang) })}</Card.State> : null}
+      {journal?.days?.tooSlow ? <Card.State role="status">{t("watchdog.days.tooSlow")}</Card.State> : null}
       {unversioned ? <NoFirstVersion found={unversioned} /> : null}
-      {q.isSuccess && open.length === 0 && journal?.state !== "failed" && !roles && !unversioned ? <Card.State>{t("watchdog.card.empty")}</Card.State> : null}
+      {q.isSuccess && open.length === 0 && !recordAsks && !roles && !unversioned ? <Card.State>{t("watchdog.card.empty")}</Card.State> : null}
       <ul className="list" data-testid="stalled-list">
         {open.map(({ ticket: k, stall }) => (
           <li key={k.id}>

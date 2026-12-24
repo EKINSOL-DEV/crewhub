@@ -182,6 +182,9 @@ export function Roles({ slug, readOnly }: { slug: string; readOnly: boolean }) {
   const [change, setChange] = useState<RoleChange | null>(null);
   const data = q.data;
   const account = data?.accounts.find((a) => a.id === change?.principalId);
+  /* While the roles do nothing: what somebody can prepare here. Without a first version one sentence says it all. */
+  const nothingYet = data?.inForce === false && !data.firstVersion && !readOnly;
+  const inactive = nothingYet ? "projectRoles.inactive.none" : readOnly ? "projectRoles.inactive.archived" : "projectRoles.inactive";
   return (
     <>
       <Card as="section" aria-labelledby="roles-title" data-testid="project-roles">
@@ -191,8 +194,8 @@ export function Roles({ slug, readOnly }: { slug: string; readOnly: boolean }) {
         {data ? (
           <>
             <Card.Body className="stack">
-              <p>{t(data.inForce === null ? "projectRoles.cannotRead" : data.inForce ? "projectRoles.intro" : "projectRoles.inactive")}</p>
-              {data.closed ? <p>{data.closed}</p> : null}
+              <p>{t(data.inForce === null ? "projectRoles.cannotRead" : data.inForce ? "projectRoles.intro" : inactive)}</p>
+              {data.closed && !nothingYet ? <p>{data.closed.replace(/[.]?$/, ".")}</p> : null}
               {data.leadTriageMissing ? <p><Chip tone="warn" className="chip-wrap">{data.leadTriageMissing}</Chip></p> : null}
               <p className="muted">{t("projectRoles.elsewhere")}</p>
             </Card.Body>

@@ -7,6 +7,7 @@ import { BuiltinPlugins, HandOver, WhoDecides } from "../components/settings/Bui
 import { RolesOff } from "../components/settings/RolesOff";
 import { RolesOn } from "../components/settings/RolesOn";
 import { RoleCounts } from "../components/settings/RoleCounts";
+import { JournalDays } from "../components/settings/JournalDays";
 import AdminOnly from "../components/settings/AdminOnly";
 import { usePageLayout } from "../mobile/layout";
 import { PhoneFlow } from "../mobile/flow";
@@ -27,6 +28,7 @@ export default function SettingsFeaturesPage() {
           <WhoDecides />
           {status === "authed" && isOwner && principal && !principal.restricted && !error &&
             <PermissionPreview key={principal.id} />}
+          <JournalDays />
         </PhoneFlow>
       </div>
     </AdminOnly>
