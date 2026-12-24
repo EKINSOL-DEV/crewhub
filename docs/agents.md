@@ -137,11 +137,22 @@ crewhub ticket comment-delete CM_ID --files keep       # the comment only: every
 ```
 
 Deleting a comment does not erase its text: the whole text stays in the database, and the ticket's history shows its first 500 characters.
-A question on a question card, the answer to it and the comment that holds the answers have no Delete button: the card and these comments
-repeat each other's words, so deleting one of them may not take its words away.
+Questions and answers of a card cannot be deleted. An admin can erase them.
 
 When the comment has files and you do not say `--files`, nothing is deleted and the command names them. `attachment list` says of a
 file that stayed: `From a comment that <name> deleted on <date>.`
+
+### Erasing the text of a comment
+
+Deleting a comment hides it. Its text stays in the database, and the first 500 characters stay in the history of the ticket. An admin can erase that text for good: at the deleted comment, choose "Erase its text…". For a comment that was edited, "Erase its older texts…" takes away what stood there before. At a question card, a question goes together with its answer. A reply under the question that was deleted earlier stays: it has its own button.
+
+crewhub empties the text at once, and then the log file beside the database (`crewhub.db-wal`). Usually that takes a few seconds. While another program reads the database, such as a backup, it waits and tries again every minute.
+
+**Older copies keep the text.** Those are your backups, the copies an update makes, and every folder `set-aside-…`, `replaced-…` or `crewhub-rescued-…`. Where they are and how long they stay is in [Erasing in Intake](intake-erasing.md). Make a new backup after erasing, before you remove the old ones.
+
+The description of a ticket is not a comment. Its earlier versions stay, and this does not erase them.
+
+The comments of a deleted report cannot be reached, so their text stays.
 
 ### Subtasks (CL-111)
 
