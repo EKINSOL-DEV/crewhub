@@ -2,8 +2,10 @@
 
     python3 rehearse.py --database crewhub.db --work /a/folder/with/room
 
-The given database is opened read-only. A copy is made in a new private folder under `--work` and
-removed again. On the copy, in one transaction:
+The given database is a CLOSED copy: a file with a `-wal` or `-journal` beside it, one that somebody
+is writing in, and the database of the server itself are refused. It is opened read-only, and
+nothing is made beside it. A copy is made in a new private folder under `--work` and removed again.
+On the copy, in one transaction:
 
 1. `000_switch.sql`: the project switch gets one home, `project_feature_state`. It goes on only when
    the old table and that home say the same for every project;
@@ -12,11 +14,15 @@ removed again. On the copy, in one transaction:
    the one form `plugins/history_lock.py` accepts. Its locks are installed after the rows.
 
 Every row is compared in both directions. No option changes the given database. Only counts and
-names of tables are printed, never a row. Exit 0: the move would work on this data; 1: it would not.
+names of tables are printed, never a row, also not in what SQLite says about an error.
+Exit 0: the move would work on this data; 1: it would not; 2: this file is refused; 3: there is no
+task in it, so nothing was tried.
 """
 
 import argparse
+import fcntl
 import hashlib
+import os
 import sqlite3
 import sys
 import tempfile
@@ -53,10 +59,50 @@ ONE_HOME = (
     " WHERE feature_id = 'scheduled-tasks'"
 )
 OTHER_SWITCHES = "SELECT * FROM legacy_feature_state WHERE feature_id <> 'scheduled-tasks'"
+LOCKS = (512, 0x40000000)  # the bytes SQLite locks in a database file: how many, and from where
 
 
 class MoveError(Exception):
     """The move does not fit this data."""
+
+
+class RefusedError(Exception):
+    """This file is not a closed copy."""
+
+
+def _live(database: Path) -> bool:
+    """The server's own database: `state/crewhub.db` in every kind of installation, or the file its
+    settings name."""
+    named = [os.environ.get("CHL_DB_PATH")]
+    if folder := os.environ.get("CHL_STATE_DIR"):
+        named.append(f"{folder}/crewhub.db")
+    return (database.parent.name, database.name) == ("state", "crewhub.db") or any(
+        name and os.path.exists(name) and database.samefile(name) for name in named
+    )
+
+
+def _closed(database: Path) -> os.stat_result:
+    """Refuses a file that is not a closed copy. SQLite does not have it open here yet: closing this
+    file would drop SQLite's own locks."""
+    if _live(database):
+        raise RefusedError("this is the database of the server itself, make a copy")
+    if any(os.path.lexists(f"{database}{end}") for end in ("-wal", "-journal")):
+        raise RefusedError("there is a -wal or -journal beside it, so it is not a closed copy")
+    with database.open("rb") as file:
+        try:
+            fcntl.lockf(file, fcntl.LOCK_SH | fcntl.LOCK_NB, *LOCKS)
+        except OSError:
+            raise RefusedError("somebody is writing in it, so it is not a closed copy") from None
+        return os.fstat(file.fileno())
+
+
+def _why(exc: Exception) -> str:
+    """What went wrong, in words that cannot hold a row: SQLite's own may quote one."""
+    if isinstance(exc, MoveError):
+        return str(exc)
+    if isinstance(exc, OSError):
+        return exc.strerror or type(exc).__name__
+    return getattr(exc, "sqlite_errorname", None) or type(exc).__name__
 
 
 def _columns(conn: sqlite3.Connection, table: str) -> list[tuple[str, str]]:
@@ -140,20 +186,30 @@ def main() -> int:
     parser.add_argument("--work", type=Path, required=True, help="a folder with room for a copy")
     given = parser.parse_args()
     try:
+        database = given.database.resolve(strict=True)
+        before = _closed(database)
         with tempfile.TemporaryDirectory(prefix="scheduled-move-", dir=given.work) as folder:
-            source = sqlite3.connect(f"{given.database.resolve().as_uri()}?mode=ro", uri=True)
+            # `immutable`: SQLite makes no -wal or -shm beside a copy in that form
+            source = sqlite3.connect(f"{database.as_uri()}?mode=ro&immutable=1", uri=True)
             with (
                 closing(source),
                 closing(sqlite3.connect(Path(folder) / "copy.db", isolation_level=None)) as copy,
             ):
                 source.backup(copy)
+                source.close()
+                after = _closed(database)
+                if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+                    raise RefusedError("it changed while it was read, so it is not a closed copy")
                 copy.execute("PRAGMA foreign_keys = ON")
                 started = time.monotonic()
                 counts = move(copy)
                 took = time.monotonic() - started
                 whole = copy.execute("PRAGMA integrity_check").fetchone()[0]
+    except RefusedError as exc:
+        print(f"REFUSED: {exc}")
+        return 2
     except (MoveError, sqlite3.Error, OSError) as exc:
-        print(f"REHEARSAL FAILED: {exc}")
+        print(f"REHEARSAL FAILED: {_why(exc)}")
         return 1
     for table, rows in counts.items():
         print(f"{table}: {rows} rows, the same in both")
@@ -161,6 +217,9 @@ def main() -> int:
     if whole != "ok":
         print("REHEARSAL FAILED: the copy is not whole")
         return 1
+    if not counts["scheduled_tasks"]:
+        print("NOTHING TO TRY: there is no scheduled task in this database")
+        return 3
     print("REHEARSAL GOOD: nothing of the given database was changed")
     return 0
 
