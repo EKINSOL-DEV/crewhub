@@ -34,12 +34,6 @@ OPEN: tuple[Line, ...] = (
     ),
     # Every way to write once with a good answer, and what it wrote.
     Line("every_action", "on", "Not every action was tried with the roles on yet."),
-    # Made again on the version that goes on: the one that `checks` needed is a week older.
-    Line(
-        "roads",
-        "on",
-        "The list of what asks the roles was not made again for this version yet.",
-    ),
     # With as many changes in one project, and on the whole server, as there really are.
     Line(
         "long_history",

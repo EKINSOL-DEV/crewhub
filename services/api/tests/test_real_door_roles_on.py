@@ -679,7 +679,6 @@ def test_as_it_is_now_log_can_be_reached_and_on_cannot(
         "forms": "on",
         "links": "on",
         "every_action": "on",
-        "roads": "on",
         "long_history": "on",
         "notices": "on",
         "trial": "on",
