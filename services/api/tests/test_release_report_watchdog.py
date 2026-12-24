@@ -12,8 +12,9 @@ import pytest
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.db.connection import Database, WriteDropped, commit_guard
-from crewhub_loops.domain import automation_run, automations, reports
+from crewhub_loops.domain import activity, automation_run, automations, reports
 from crewhub_loops.domain.features import RELEASE_REPORT, RELEASES
+from crewhub_loops.domain.releases import get_release
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import to_iso
@@ -259,6 +260,35 @@ def test_a_failed_tick_or_a_stop_during_the_probe_never_starts_a_retry(
     assert _pending(db, rid) == ("1.2.3", 0, to_iso(moment(60)))
 
 
+@pytest.mark.parametrize("where", ["waiting for the database", "a report that fails"])
+def test_a_stop_during_a_retry_begins_no_further_write_and_the_next_start_delivers(
+    pending: tuple[Database, str], monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    db, rid = pending
+    worker = Watchdog(db, Bus(), Settings.model_construct())
+    with monkeypatch.context() as stopped:
+        if where == "waiting for the database":
+
+            def waits(*args, **kwargs):
+                worker.close()
+                return write_tx(*args, **kwargs)
+
+            stopped.setattr(reports, "write_tx", waits)
+        else:
+
+            def fails(tx, facts, **_):
+                worker.close()
+                raise RuntimeError
+
+            stopped.setattr(reports, "_write_publication", fails)
+        tick(worker, stopped, 120)
+    assert _pending(db, rid) == ("1.2.3", 0, to_iso(moment(60)))
+    assert not db.query("SELECT id FROM reports")
+    tick(Watchdog(db, Bus(), Settings.model_construct()), monkeypatch, 240)
+    assert _pending(db, rid) == (None, None, None)
+    assert len(db.query("SELECT id FROM reports")) == 1
+
+
 def test_neither_off_mode_nor_the_fast_task_loop_handles_reports(
     pending: tuple[Database, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -407,3 +437,77 @@ def test_another_writer_can_resolve_the_due_record_between_the_read_and_the_lock
     assert _pending(db, rid) == (None, None, None)
     assert len(db.query("SELECT seq FROM events WHERE type='report.created'")) == 1
     assert deliveries(db) == original
+
+
+def test_expiry_warns_once_and_leaves_the_next_report_due(
+    pending: tuple[Database, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, release = pending
+    week = 7 * 24 * 60 * 60
+    assert reports.release_report_due(db, now=moment(week - 1))
+    _at(monkeypatch, 120)
+    second = _published_release(db, 2, "second", ["Another"])
+    with monkeypatch.context() as limited:
+        limited.setattr(reports, "SYSTEM_REPORTS_PER_DAY", 0)
+        _report_after(db, second)
+    warning = Mock()
+    monkeypatch.setattr(reports.logger, "warning", warning)
+    worker = Watchdog(db, Bus(), Settings.model_construct())
+    tick(worker, monkeypatch, week)
+    assert _pending(db, second) == (None, None, None)
+    assert _pending(db, release) == ("1.2.3", 0, to_iso(moment(60)))
+    tick(Watchdog(db, Bus(), Settings.model_construct()), monkeypatch, week + 120)
+    assert not reports.release_report_due(db, now=moment(week + 120))
+    warning.assert_called_once()  # once, and it says who can still have it written
+    said = warning.call_args.args[0] % warning.call_args.args[1:]
+    assert release in said and "seven days" in said and "An admin can have it written" in said
+
+
+def test_a_report_written_later_uses_the_publication_date_without_a_new_activity_row(
+    pending: tuple[Database, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, release = pending
+    week = 7 * 24 * 60 * 60
+    _at(monkeypatch, week)
+    second = _published_release(db, 2, "second", ["Another"])
+    _report_after(db, second)
+    assert not reports.retry_due_release_report(db, None)
+    assert not reports.release_report_due(db, now=moment(week))
+    with write_tx(db, None) as tx:
+        assert reports.write_given_up_in_tx(tx, get_release(tx, release))
+    assert _pending(db, release) == (None, None, None)
+    newest, cursor = reports.list_reports(db, limit=1)
+    assert cursor and [row["source_ref"] for row in newest] == [second]
+    older, end = reports.list_reports(db, limit=1, cursor=cursor)
+    assert end is None and [row["source_ref"] for row in older] == [release]
+    assert older[0]["created_at"] == to_iso(PUBLISHED)
+    assert older[0]["recovered_at"] == to_iso(moment(week))
+    rows, _ = activity.list_activity(db, limit=10, types=["reports"])
+    assert len(rows) == 1 and newest[0]["id"] in rows[0]["payload"]
+    third = _published_release(db, 3, "third", ["Later"])
+    _report_after(db, third)
+    assert _pending(db, third)[0] == "third"
+
+
+def test_failed_cleanup_yields_to_the_next_due_release(
+    pending: tuple[Database, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, first = pending
+    with db.write() as conn:
+        conn.execute("UPDATE releases SET deleted_at = ? WHERE id = ?", (to_iso(moment(1)), first))
+    _at(monkeypatch, 1)
+    second = _published_release(db, 2, "second", ["Another"])
+    with monkeypatch.context() as limited:
+        limited.setattr(reports, "SYSTEM_REPORTS_PER_DAY", 0)
+        _report_after(db, second)
+    worker = Watchdog(db, Bus(), Settings.model_construct())
+    with monkeypatch.context() as failure:
+        failure.setattr(reports, "_clear_retry", Mock(side_effect=RuntimeError))
+        tick(worker, failure, 120)
+    assert _pending(db, first) == ("1.2.3", 1, to_iso(moment(240)))
+    tick(worker, monkeypatch, 240)
+    assert _pending(db, second) == (None, None, None)
+    assert _pending(db, first) == ("1.2.3", 1, to_iso(moment(240)))
+    tick(worker, monkeypatch, 360)
+    assert _pending(db, first) == (None, None, None)
+    assert [r[0] for r in db.query("SELECT source_ref FROM reports")] == [second]

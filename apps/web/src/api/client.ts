@@ -25,16 +25,51 @@ export function nameKeyLikeRefusal(error: unknown): string | null {
   return error instanceof ApiError && error.code === "validation_error" && (error.detail as { reason?: unknown } | null)?.reason === "name_key_like" ? error.message : null;
 }
 
-/** CL-731: the server's own sentence when a lead start was refused because no computer can ever claim it (`conflict`, reason
-    `no_claiming_host` only: every other 409 keeps its toast; the sentence names the project and what to change), else `null`. */
+/** CL-856: the server's own sentence for refusals that say what a person can do: a project's rule for a status change
+    (`forbidden`, reason `status_rule`: another column may still be open) and a kind that is written wrong
+    (`validation_error`, reason `kind_name`), or that a requester can send nothing any more (`cannot_ask`). Else `null`. */
+export function intakeRefusal(error: unknown): string | null {
+  if (!(error instanceof ApiError)) return null;
+  const reason = (error.detail as { reason?: unknown } | null)?.reason;
+  return (error.code === "forbidden" && reason === "status_rule") || (error.code === "validation_error" && reason === "kind_name") || (error.code === "unavailable" && reason === "standstill") || (error.code === "forbidden" && reason === "cannot_ask") ? error.message : null;
+}
+
+/** CL-963: signed out in this browser, but the server could not save that. */
+export const signedOutNotSaved = (error: unknown): boolean =>
+  error instanceof ApiError && error.code === "unavailable" && (error.detail as { reason?: unknown } | null)?.reason === "signed_out_not_saved";
+
+/** The server's own sentence for two reasons of a `conflict`, else `null` (every other 409 keeps its toast). `no_claiming_host`
+    (CL-731): a lead start that no computer can ever claim; the sentence names the project and what to change. `not_paused`
+    (CL-862): "Try again" for a plugin that is asked already, because somebody else was first. */
 export function noClaimingHostRefusal(error: unknown): string | null {
-  return error instanceof ApiError && error.code === "conflict" && (error.detail as { reason?: unknown } | null)?.reason === "no_claiming_host" ? error.message : null;
+  const reason = error instanceof ApiError && error.code === "conflict" ? (error.detail as { reason?: unknown } | null)?.reason : null;
+  return reason === "no_claiming_host" || reason === "not_paused" ? (error as ApiError).message : null;
 }
 
 /** CL-624 step 3: the server's own sentence when a TYPED text was refused (`text_key_like`: it names the kind and the place, never the
     value), else `null`. A form shows it and keeps what was typed. */
 export function typedTextRefusal(error: unknown): string | null {
   return error instanceof ApiError && error.code === "text_key_like" ? error.message : null;
+}
+
+/** What the server or the page knows after a write that failed on a fault: nothing was saved, or doubt; and the same two when the disk of the server is full (CL-963). */
+export type Fault = "fault_nothing_saved" | "fault_maybe_saved" | "disk_full" | "disk_full_maybe_saved";
+const KNOWN_FAULTS: readonly string[] = ["fault_nothing_saved", "disk_full", "disk_full_maybe_saved"];
+export const isFault = (word: string): word is Fault => word === "fault_maybe_saved" || KNOWN_FAULTS.includes(word);
+/** Whether the change may have been saved after all: then a title never says that it failed. */
+export const maybeSaved = (word: string): boolean => word === "fault_maybe_saved" || word === "disk_full_maybe_saved";
+
+/** What is known after a write that got no refusal: the server's own word that nothing was saved, or doubt (another fault, a lost connection, an error of the page itself). `null` for a refusal:
+    then nothing was saved. */
+export function faultOf(error: unknown): Fault | null {
+  if (error instanceof ApiError && error.status > 0 && error.status < 500) return null;
+  return error instanceof ApiError && KNOWN_FAULTS.includes(error.code) ? (error.code as Fault) : "fault_maybe_saved";
+}
+
+/** The message key after a write that failed: `refused` when the server refused it, else what is known after the fault. */
+export function failureKey(error: unknown, refused: string): string {
+  const fault = faultOf(error);
+  return fault ? `error.${fault}` : refused;
 }
 
 /** Builds the ApiError for a non-ok response (reads the body once; a body that is not the envelope is tolerated). */

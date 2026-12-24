@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.domain import role_asks
 from crewhub_loops.domain.activity import excerpt
 from crewhub_loops.domain.common import Reader, load_party
 from crewhub_loops.domain.projects import require_active_project
@@ -449,6 +450,13 @@ def withdraw(tx: Tx, ref: str, actor_id: str) -> sqlite3.Row:
             "Only the one who asked, the project lead, an operator, an admin or the person"
             " asked may take a wait back",
         )
+    role_asks.ask(
+        tx,
+        actor_id,
+        "ticket.withdraw_wait",
+        str(ticket["project_id"]),
+        on=("ticket", str(ticket["id"])),
+    )
     return clear_withdrawn(tx, ticket, actor_id, action="ticket.withdraw_wait")
 
 
@@ -622,6 +630,48 @@ def latest_questions(
         if asked is not None:
             found[tid] = asked
     return found
+
+
+def who_asked_meanwhile(reader: Reader, ticket: sqlite3.Row, person_id: str) -> str | None:
+    """Who asked `person_id` something while the ticket waited on them by their own hand, so that
+    the wait names no asker. A card is not looked at (`card_is_open`)."""
+    ticket_id = str(ticket["id"])
+    known = reader.query_one(
+        "SELECT 1 FROM ticket_history WHERE ticket_id = ? AND field = 'waiting_on'", (ticket_id,)
+    )
+    asked = (
+        latest_questions(reader, person_id, [ticket_id]).get(ticket_id)
+        if known is not None
+        else _latest_question_of(  # it waited on them from the start
+            reader, ticket_id, person_id, str(ticket["created_at"]), inclusive=True
+        )
+    )
+    return None if asked is None else asked.author_id
+
+
+def card_is_open(reader: Reader, ticket_id: str) -> bool:
+    """A question on a card of this ticket still waits for its answer."""
+    return (
+        reader.query_one(
+            "SELECT 1 FROM ticket_grill WHERE ticket_id = ? AND sent_at IS NULL"
+            " AND withdrawn_at IS NULL LIMIT 1",
+            (ticket_id,),
+        )
+        is not None
+    )
+
+
+def works_on(reader: Reader, agent_id: str, ticket: sqlite3.Row) -> bool:
+    """A member agent or the lead of the project, now, or the assignee when that counts
+    (`given_by`): not one that was taken out of the project since. An operator is none of these by
+    its flag alone."""
+    from crewhub_loops.auth import write_boundary  # noqa: PLC0415 - import cycle
+
+    return _is_member_agent(reader, agent_id, ticket) or (
+        agent_id == ticket["assignee_id"]
+        and write_boundary.given_by(reader, agent_id, ticket, "assignee")
+        in write_boundary.GIVEN_COUNTS
+    )
 
 
 def set_wait(

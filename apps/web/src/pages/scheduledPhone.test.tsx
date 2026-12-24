@@ -17,7 +17,8 @@ vi.mock("../api/client", async (real) => ({ ...(await real<typeof import("../api
 
 import { ToastProvider } from "../components/Toast";
 import { AppBarProvider, useAppBarSpec } from "../mobile/appbar";
-import ScheduledPage from "./Scheduled";
+import { BuiltinContext } from "../plugins/builtinPage";
+import ScheduledPage from "@plugins/scheduled-tasks/web/List";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 const drawn = vi.fn();
@@ -35,7 +36,7 @@ it("stops drawing once everything is there", async () => {
         <ToastProvider>
           <AppBarProvider>
             <Bar />
-            <Routes><Route path="/p/:slug/scheduled" element={<ScheduledPage />} /></Routes>
+            <Routes><Route path="/p/:slug/scheduled" element={<BuiltinContext.Provider value="scheduled-tasks"><ScheduledPage /></BuiltinContext.Provider>} /></Routes>
           </AppBarProvider>
         </ToastProvider>
       </MemoryRouter>

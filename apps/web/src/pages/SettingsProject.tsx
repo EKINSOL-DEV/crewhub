@@ -1,5 +1,5 @@
-/* /settings/projects/:slug (admin): one project, a side menu of eight pages (CL-197): General (the project's own path), Lead and session,
-   Repos, Features, Rules, Labels, History, Danger zone. An archived project is shown read-only. The layout loads the project through
+/* /settings/projects/:slug (admin): one project, a side menu of nine pages (CL-197): General (the project's own path), Lead and session,
+   Repos, Roles, Features, Rules, Labels, History, Danger zone. An archived project is shown read-only. The layout loads the project through
    GET /api/projects/{slug}, which resolves archived ones, and hands it to the item pages. */
 import { useMemo } from "react";
 import { useOutletContext, useParams, useSearchParams } from "react-router-dom";
@@ -12,6 +12,7 @@ import AdminOnly from "../components/settings/AdminOnly";
 import { projectCrumbs } from "../components/settings/settingsCrumbs";
 import { DangerZone } from "../components/settings/projects/DangerZone";
 import { Features } from "../components/settings/projects/Features";
+import { Roles } from "../components/settings/projects/Roles";
 import { Rules } from "../components/settings/projects/Rules";
 import { History } from "../components/settings/projects/History";
 import { General } from "../components/settings/projects/General";
@@ -96,6 +97,10 @@ export function ProjectLeadPage() {
 export function ProjectReposPage() {
   const { project, readOnly } = useProjectCtx();
   return <ReposCard project={project} readOnly={readOnly} />;
+}
+export function ProjectRolesPage() {
+  const { project, readOnly } = useProjectCtx();
+  return <Roles key={project.slug} slug={project.slug} readOnly={readOnly} />;
 }
 export function ProjectFeaturesPage() {
   const { project, readOnly } = useProjectCtx();

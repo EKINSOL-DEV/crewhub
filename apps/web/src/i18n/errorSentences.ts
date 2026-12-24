@@ -41,6 +41,7 @@ export const USES_SERVER_SENTENCE = [
   "builtin_type",
   "channel_off",
   "choice_missing",
+  "client_too_old",
   "confirmation_required",
   "control_off",
   "credential_changed",
@@ -68,6 +69,7 @@ export const USES_SERVER_SENTENCE = [
   "no_trust_needed",
   "not_a_crewhub_file",
   "not_desktop",
+  "not_a_member",
   "not_mac",
   "not_ready",
   "not_untrusted",
@@ -90,6 +92,8 @@ export const USES_SERVER_SENTENCE = [
   "ticket_required",
   "too_many_streams",
   "unavailable",
+  "roles_unreadable", // CL-853: the roles are on and cannot be read
+  "roles_switch_unreadable", // CL-853: whether the project roles are on cannot be read
   "use_trust",
   "view_closed",
 ] as const satisfies readonly ApiErrorCode[];

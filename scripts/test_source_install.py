@@ -5,6 +5,7 @@ Run with: python3 -m unittest discover -s scripts -p test_source_install.py
 
 import contextlib
 import errno
+import fcntl
 import hashlib
 import importlib.abc
 import importlib.util
@@ -36,6 +37,7 @@ runtime = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(runtime)
 
 import source_errors  # noqa: E402 - beside the runtime
+import source_files  # noqa: E402 - beside the runtime
 from source_errors import LAUNCHER_END, half_updated, refuse_half_update, service_plist  # noqa: E402 - beside the runtime
 
 
@@ -55,6 +57,13 @@ class RuntimeTests(unittest.TestCase):
         step = patch.object(runtime, "migrate_first")  # CL-926: a program of its own
         step.start()
         self.addCleanup(step.stop)
+        self.ran_before = runtime.ran_before
+        question = patch.object(runtime, "ran_before", return_value=0)  # CL-962: another one
+        question.start()
+        self.addCleanup(question.stop)
+        own = patch.object(runtime, "OWN", self.root / "source")  # not this repository
+        own.start()
+        self.addCleanup(own.stop)
         self.call("init", "--owner", "test-owner", "--port", "18765")
 
     def call(self, *args):
@@ -91,6 +100,28 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(env["CHL_COOKIE_SECURE"], "false")
         self.assertEqual(env["TERM"], "xterm")
 
+    def test_a_version_keeps_its_own_folder_when_the_link_moves(self):
+        """CL-919, CL-926: `source` is a link; our plugins never come from another version."""
+        for name in ("a", "b"):
+            clients = self.root / "versions" / name / "clients"
+            clients.mkdir(parents=True)
+            shutil.copy(REPO / "clients/source_runtime.py", clients)
+            python = clients.parent / "services/api/.venv/bin/python"
+            python.parent.mkdir(parents=True)
+            python.touch()
+        (self.root / "source").symlink_to("versions/a")
+        spec = importlib.util.spec_from_file_location(
+            "linked_runtime", self.root / "source/clients/source_runtime.py"
+        )
+        linked = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(linked)
+        (self.root / "source").unlink()
+        (self.root / "source").symlink_to("versions/b")
+        env, own = linked.environment(self.root, "test-owner", 18765), self.root / "versions/a"
+        self.assertEqual(env["CHL_PLUGINS_DIR"], str(own / "plugins"))
+        self.assertEqual(env["CHL_WEB_DIR"], str(own / "apps/web/dist"))
+        self.assertEqual(linked.program_python(), str(own / "services/api/.venv/bin/python"))
+
     def test_macos_images_use_memory_watchdog(self):
         for platform_name, expected in (("darwin", "true"), ("linux", "false")):
             with (
@@ -123,6 +154,37 @@ class RuntimeTests(unittest.TestCase):
                 ):
                     self.call("init", "--owner", "other-owner", "--port", "18766")
                 self.assertEqual((self.root / "config.json").read_text(), content)
+
+    def test_a_config_that_was_cut_off_is_written_again_but_never_beside_a_database(self):
+        """CL-926. Older installers wrote it in place, so a full disk or a power cut left a part."""
+        path = self.root / "config.json"
+        whole = '{"owner": "anna", "port": 18765}\n'
+        for end in [0, 1, 9, 10, 13, 15, 16, 25, 27, 31]:  # up to all but the closing bracket
+            with self.subTest(cut=whole[:end]), contextlib.redirect_stdout(io.StringIO()) as said:
+                path.write_text(whole[:end])
+                self.call("init", "--owner", "admin", "--port", "18766")
+                owner = "anna" if end > 15 else "admin"
+                self.assertEqual(runtime.read_config(path), (owner, 18766))
+                self.assertIn(f"owner {owner}", said.getvalue())
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        (self.root / "data/state").mkdir(parents=True)
+        (self.root / "data/state/crewhub.db").touch()
+        path.write_text("")
+        with self.assertRaisesRegex(runtime.Refused, "repair"):
+            self.call("init", "--owner", "admin", "--port", "18766")
+        self.assertEqual(path.read_text(), "")
+
+    def test_a_config_is_there_whole_or_not_at_all(self):
+        path = self.root / "config.json"
+        before = path.read_text()
+        with (
+            patch.object(source_files, "to_disk", side_effect=OSError("disk full")),
+            self.assertRaises(OSError),
+        ):
+            source_files.write_whole(path, "new")
+        self.assertEqual(path.read_text(), before)
+        source_files.write_whole(path, "new")  # what the failed one left is no obstacle
+        self.assertEqual(path.read_text(), "new")
 
     def test_reserved_owner_and_invalid_port_refused_before_saving(self):
         for owner, port in (
@@ -265,6 +327,7 @@ class RuntimeTests(unittest.TestCase):
         plist.parent.mkdir(parents=True)
         self.enterContext(patch.dict(os.environ, {"HOME": str(home)}))
         self.enterContext(patch.object(sys, "platform", "linux"))  # also when a Mac runs this
+        self.enterContext(patch.object(runtime, "slow_down"))  # CL-920: so many starts would wait
         for name, state in states.items():
             state()
             for command in commands:
@@ -380,6 +443,42 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(list((self.root / "data").glob(".copy-in-progress*")), [])
         self.assertEqual(list((self.root / "data").glob("crewhub-before-*")), [])
 
+    def test_an_old_program_never_runs_the_new_migration_of_a_plugin(self):
+        """CL-919. Halfway an update `source/plugins` is new already, the program may be old."""
+        self.built_web()
+        old, new = "1" * 40, "2" * 40
+        database = self.root / "data/state/crewhub.db"
+        database.parent.mkdir(parents=True)
+        with contextlib.closing(sqlite3.connect(database)) as db:
+            db.execute("CREATE TABLE plugin_schema (plugin_id TEXT, version INTEGER)")
+            db.execute("INSERT INTO plugin_schema VALUES ('git', 1)")
+            db.commit()
+        migrations = self.root / "source/plugins/git/migrations"
+        migrations.mkdir(parents=True)
+        (migrations / "001_first.sql").touch()
+        note = self.root / "source/services/api/.venv/crewhub-commit"
+        note.parent.mkdir(parents=True)
+        copied = self.enterContext(patch.object(runtime, "copy_database"))
+        start = ["start", "--after-backup"]
+        self.half_updated(f"# installed: {old}", new)
+        self.assertEqual(self.outcome(*start), "ran")  # nothing new for the plugin
+        copied.reset_mock()
+        (migrations / "002_more.sql").touch()
+        for line, program in ((old, old), ("unfinished", old), ("unfinished", None)):
+            self.half_updated(f"# installed: {line}", new)
+            note.write_text(program) if program else note.unlink()
+            said = self.outcome(*start)
+            self.assertIn("for the newer one: git. Nothing was started", said)
+            self.assertIn(f"install-source.sh --dir {self.root}\n", said)
+            self.assertIn(f"checkout {old}" if line == old else "reflog", said)
+        copied.assert_not_called()
+        note.write_text(new)  # the program is the new one, only the web app was not built yet
+        self.assertEqual(self.outcome(*start), "ran")
+        note.unlink()
+        (migrations / "002_more.sql").unlink()  # gone back with Git
+        self.half_updated("# installed: unfinished", old)
+        self.assertEqual(self.outcome(*start), "ran")
+
     def test_the_copy_does_not_wait_for_ever_for_a_locked_database(self):
         path = REPO / "services/api/src/crewhub_loops/checked_copy.py"
         spec = importlib.util.spec_from_file_location("checked_copy", path)
@@ -443,6 +542,51 @@ class RuntimeTests(unittest.TestCase):
             self.call("start")
         execute.assert_not_called()
 
+    def serve_again_and_again(self, times, *, after=0, during=lambda: None):
+        """How long each start of the service waited; `after`: how long the server ran each time."""
+        now, waits, note = [1000.0], [], self.root / runtime.QUICK_STARTS
+
+        def sleep(seconds):
+            now[0] += seconds
+            during()
+
+        with (
+            patch.object(runtime, "launch"),
+            patch.object(runtime.time, "monotonic", side_effect=lambda: now[0]),
+            patch.object(runtime.time, "sleep", side_effect=sleep),
+            contextlib.redirect_stderr(io.StringIO()) as said,
+        ):
+            for _ in range(times):
+                before = now[0]
+                self.call("serve")
+                waits.append(now[0] - before)
+                ended = note.stat().st_mtime - after
+                os.utime(note, (ended, ended))
+        return waits, said.getvalue()
+
+    def test_a_server_that_keeps_stopping_is_tried_less_often(self):
+        """CL-920. And the installer that repairs it can take its lock during the wait."""
+        folder = os.open(self.root, os.O_RDONLY)
+        self.addCleanup(os.close, folder)
+
+        def installer():
+            fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(folder, fcntl.LOCK_UN)
+
+        waits, said = self.serve_again_and_again(6, during=installer)
+        self.assertEqual(waits, [0, 0, 0, 900, 900, 900])
+        self.assertEqual(said.count("\n"), 3)
+        self.assertRegex(said, r"The next try is at \d{4}-\d\d-\d\d \d\d:\d\d\.")
+        self.assertIn("To try at once: crewhub service start", said)
+
+    def test_a_server_that_ran_for_a_minute_comes_back_at_once(self):
+        self.assertEqual(self.serve_again_and_again(6, after=61), ([0] * 6, ""))
+
+    def test_a_start_by_hand_ends_the_wait_and_the_count(self):
+        note = self.root / runtime.QUICK_STARTS
+        waits, _ = self.serve_again_and_again(7, during=lambda: note.unlink(missing_ok=True))
+        self.assertEqual(waits, [0, 0, 0, 1, 0, 0, 1])
+
     def test_restart_after_setup_runs_server_without_another_code(self):
         self.built_web()
         done = subprocess.CompletedProcess([], 3, "", "")
@@ -456,6 +600,38 @@ class RuntimeTests(unittest.TestCase):
             self.call("start")
         self.assertEqual(execute.call_args.args[1][-1], "crewhub_loops.serve")
         self.assertNotIn("Setup code:", output.getvalue())
+
+    def test_without_the_database_nothing_starts_and_no_folder_takes_its_place(self):
+        """CL-962. A disk that comes later must not find a folder where it belongs."""
+        self.built_web()
+        for command, words in (("start", ["--say"]), ("serve", []), ("users", ["--say"])):
+            done = subprocess.CompletedProcess([], 7)
+            with (
+                patch.object(runtime, "ran_before", self.ran_before),
+                patch.object(runtime.subprocess, "run", return_value=done) as run,
+                patch.object(runtime.os, "execve") as execute,
+            ):
+                self.assertEqual(self.call(command), 7)
+            execute.assert_not_called()
+            self.assertEqual(run.call_args.args[0][1:], ["-m", "crewhub_loops.has_run", *words])
+            note = run.call_args.kwargs["env"]["CHL_HAS_RUN_FILE"]
+            self.assertEqual(Path(note), self.root / "has-run.json")
+            self.assertFalse((self.root / "data").exists())
+        with (
+            patch.object(runtime, "ran_before", self.ran_before),
+            patch.object(runtime.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)),
+            self.assertRaisesRegex(runtime.Refused, "nothing was started"),
+        ):
+            self.call("start")
+
+    def test_beginning_anew_is_the_programs_own_command(self):
+        with (
+            patch.object(runtime.os, "execve", side_effect=ReplacedProcess) as execute,
+            self.assertRaises(ReplacedProcess),
+        ):
+            self.call("begin-anew")
+        self.assertEqual(execute.call_args.args[1][-1], "crewhub_loops.begin_anew")
+        self.assertFalse((self.root / "data").exists())
 
     def test_fresh_setup_prints_code_only_to_terminal(self):
         done = subprocess.CompletedProcess([], 0, "test-only-code\n", "")
@@ -522,8 +698,8 @@ if tool == 'git':
         helper = pathlib.Path(os.environ['TEST_RUNTIME']).parents[1] / 'scripts/publish_source_macos.py'
         shutil.copyfile(helper, dest / 'scripts/publish_source_macos.py')
         shared = pathlib.Path(os.environ['TEST_RUNTIME']).with_name('source_errors.py')
-        if shared.exists():
-            shutil.copyfile(shared, dest / 'clients/source_errors.py')
+        for name in ('source_errors.py', 'source_files.py'):
+            shutil.copyfile(shared.with_name(name), dest / 'clients' / name)
     elif args[0] == '-C':
         dest = pathlib.Path(args[1])
         if 'fetch' in args:
@@ -531,6 +707,8 @@ if tool == 'git':
         elif args[2:4] == ['rev-parse', 'HEAD']:
             fetched = dest / '.git/fetched'
             print(os.environ.get('TEST_GIT_HEAD') or (fetched.read_text() if fetched.exists() else '0' * 40))
+        elif args[2] == 'cat-file':
+            sys.exit(1)  # a version from before the updates of test_source_update.py
         elif args[2] == 'status':
             print(os.environ.get('TEST_GIT_DIRTY', ''), end='')
         elif args[2:] == ['remote', 'get-url', 'origin']:
@@ -725,6 +903,18 @@ elif tool == 'curl':
         self.assertTrue(os.access(self.install / "crewhub", os.X_OK))
         self.assertFalse((self.install / ".install-lock").exists())
 
+    def test_an_update_without_the_database_changes_nothing(self):
+        """CL-962. Only what crewhub knows itself counts, not what its log wrote down."""
+        self.assertEqual(self.run_install("--owner", "test-owner").returncode, 0)
+        note, before = self.install / "has-run.json", len(self.calls())
+        note.write_text('{"v": 1, "database": "x", "since": "2026-12-01T00:00:00.000Z"}')
+        refused = self.run_install()
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("its database is not there", refused.stderr)
+        self.assertFalse(any(c[0] in ("uv", "npm") for c in self.calls()[before:]))
+        note.write_text('{"v": 1, "database": "x", "quiet": true}')
+        self.assertEqual(self.run_install().returncode, 0)
+
     def test_commit_install_fetches_and_checks_exact_revision(self):
         commit = "1" * 40
         first = self.run_install("--commit", commit)
@@ -800,7 +990,7 @@ elif tool == 'curl':
                 self.log.unlink(missing_ok=True)
                 self.env["TEST_FAIL_UV_STEP"] = step
                 result = self.run_install()
-                self.assertEqual(result.returncode, 15, result.stderr)
+                self.assertEqual(result.returncode, 1, result.stderr)
                 tools = [call[0] for call in self.calls()]
                 self.assertEqual(tools.count("uv"), count)
                 self.assertNotIn("npm", tools)
@@ -894,6 +1084,16 @@ else:
                 self.assertIn("refusing symbolic link", result.stderr)
                 self.assertEqual(list(target.iterdir()), [])
 
+    @unittest.skipIf(os.geteuid() == 0, "root reads every folder")
+    def test_a_folder_that_cannot_be_opened_is_named(self):
+        self.install.mkdir()
+        (self.install / ".crewhub-source-install").touch()
+        self.install.chmod(0o300)
+        self.addCleanup(self.install.chmod, 0o700)
+        result = self.run_install()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"crewhub: cannot open the folder {self.install}; solve what", result.stderr)
+
     def test_existing_unowned_directory_is_untouched(self):
         self.install.mkdir()
         sentinel = self.install / "keep"
@@ -902,6 +1102,10 @@ else:
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("not a source install", result.stderr)
         self.assertEqual(list(self.install.iterdir()), [sentinel])
+        sentinel.rename(self.install / ".hidden")
+        self.assertIn("not a source install", self.run_install().stderr)
+        (self.install / ".hidden").unlink()  # empty: what a run leaves that was killed at once
+        self.assertEqual(self.run_install().returncode, 0)
 
     def test_build_failure_can_be_resumed(self):
         self.env["TEST_FAIL_BUILD"] = "1"
@@ -973,7 +1177,7 @@ else:
         self.assertIn("After the checkout, do this instead", said)
         self.env["TEST_FAIL_UV_STEP"] = "--no-editable"  # it cannot even be asked: no network
         failed = self.run_install()
-        self.assertEqual(failed.returncode, 15, failed.stderr)
+        self.assertEqual(failed.returncode, 1, failed.stderr)
         self.assertIn("nothing is changed yet", failed.stdout)
         self.assertIn("the update is not finished", failed.stderr)
         self.assertEqual(self.installed(), old)
@@ -1022,16 +1226,15 @@ else:
         self.assertEqual(self.run_install().returncode, 0)
         (self.install / "crewhub").unlink()
         self.log.unlink()
-        # A signal at the very moment the lock is made.
-        makes = self.bin / "mkdir"
-        makes.write_text(
-            f"#!/bin/sh\n{shutil.which('mkdir')} \"$@\" || exit\n"
-            'case "$*" in *.install-lock) kill -TERM "$PPID" ;; esac\n'
-        )
-        makes.chmod(0o700)
         self.env["TEST_FAIL_BUILD"] = "1"
         self.assertNotEqual(self.run_install().returncode, 0)
         self.assertEqual(self.installed(), "unfinished")
+        note = self.install / "source/services/api/.venv/crewhub-commit"
+        self.assertEqual(note.read_text(), commit + "\n")  # the program is whole, the web is not
+        self.env["TEST_FAIL_UV_STEP"] = "--no-editable"
+        self.assertNotEqual(self.run_install().returncode, 0)
+        self.assertFalse(note.exists())
+        del self.env["TEST_FAIL_UV_STEP"]
         self.assertFalse((self.install / ".install-lock").exists())
         del self.env["TEST_FAIL_BUILD"]
         self.log.unlink()
@@ -1099,15 +1302,16 @@ else:
         self.assertEqual(list(self.install.glob(".downloads.*")), [])
 
     def test_a_second_interrupt_still_cleans_up_and_the_server_hears_the_next_one(self):
-        """CL-915. The slow `rmdir` stands for the cleanup of a large folder."""
+        """CL-915. The slow `rm` stands for the cleanup of a large folder."""
         script = self.installer.read_text()
         body = script[script.index("cleanup() {") : script.index("trap cleanup EXIT")]
         lock = self.root / "i/.install-lock"
-        lock.mkdir(parents=True)
+        lock.parent.mkdir()
+        lock.touch()
         probe = (
             f"set -euo pipefail\nunfinished=\ninstall_dir='{lock.parent}'\n{body}\n"
-            "locked=yes\nlauncher_tmp=x\nrm() { return 1; }\n"  # what cannot be removed does not keep the lock
-            'rmdir() { kill -INT $$; kill -HUP $$; kill -TERM $$; command rmdir "$1"; }\n'
+            "locked=yes\nlauncher_tmp=x\n"  # what cannot be removed does not keep the lock
+            'rm() { [ "$2" != x ] || return 1; kill -INT $$; kill -HUP $$; kill -TERM $$; command rm "$@"; }\n'
             "cleanup\n[ ! -e \"$install_dir/.install-lock\" ] && echo clean\n"
             "kill -INT $$\necho deaf\n"
         )
@@ -1130,6 +1334,71 @@ else:
         self.assertIn("another install is running", result.stderr)
         self.assertTrue(lock.is_dir())
         self.assertFalse((self.install / "source").exists())
+
+    def test_what_a_killed_installer_leaves_is_taken_over_but_nothing_else(self):
+        """CL-926. Only a file with our own text, or its beginning, and only under the held lock."""
+        self.assertEqual(self.run_install().returncode, 0)
+        lock = self.install / ".install-lock"
+        for left in ("Made by install-source.sh while it runs.\n", "Made by ins", ""):
+            with self.subTest(left=left):
+                lock.write_text(left)
+                self.assertEqual(self.run_install().returncode, 0)
+                self.assertFalse(lock.exists())
+        lock.write_text("notes of a person")
+        self.assertIn("another install is running", self.run_install().stderr)
+        self.assertEqual(lock.read_text(), "notes of a person")
+
+    def test_the_downloads_of_a_killed_run_go_and_the_update_goes_on_whatever_happens(self):
+        """CL-926. The mark a run makes is the one the next run accepts."""
+        (self.bin / "npm").unlink()
+        (self.bin / "npm").write_text("#!/bin/sh\nkill -9 $PPID\n")  # the step of the installer
+        (self.bin / "npm").chmod(0o700)
+        self.addCleanup(os.umask, os.umask(0))
+        self.run_install()
+        (left,) = self.install.glob(".downloads.*")
+        self.assertIn("a copy of your data", (left / ".made-by").read_text())
+        self.assertEqual(left.stat().st_mode & 0o777, 0o700)  # the shell that ran it had umask 0
+        self.assertEqual((left / ".made-by").stat().st_mode & 0o777, 0o600)
+        (self.bin / "npm").unlink()
+        (self.bin / "npm").symlink_to(self.bin / "fake")
+        kept = self.install / ".downloads.person"
+        kept.mkdir()
+        done = self.run_install()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(f"Removed the downloads of a run that was cut off: {left}", done.stdout)
+        self.assertIn(f"Left alone: {kept}", done.stdout)
+        self.assertEqual(list(self.install.glob(".downloads.*")), [kept])
+
+    def test_an_installer_and_a_use_of_the_installation_keep_each_other_out(self):
+        """CL-926. The kernel holds the lock, so it also ends with a kill."""
+        self.assertEqual(self.run_install().returncode, 0)
+        self.log.unlink()
+        for how, sentence in (
+            (fcntl.LOCK_SH, "CrewHub is running or starting"),
+            (fcntl.LOCK_EX, "another install is running"),
+        ):
+            with self.subTest(sentence=sentence):
+                held = os.open(self.install, os.O_RDONLY)
+                fcntl.flock(held, how)
+                refused = self.run_install()
+                os.close(held)
+                self.assertEqual(refused.returncode, 1)
+                self.assertIn(sentence, refused.stderr)
+                self.assertFalse(self.log.exists())  # nothing ran
+        with runtime.in_use(self.install):  # as a start does; a second start may come beside it
+            with runtime.in_use(self.install):
+                self.assertIn("running or starting", self.run_install().stderr)
+        seen = self.root / "seen"  # what a start says in the middle of an installation
+        (self.bin / "npm").unlink()
+        (self.bin / "npm").write_text(
+            f"#!/bin/sh\n'{sys.executable}' '{REPO}/clients/source_runtime.py' --root '{self.install}'"
+            f" setup-code 2>> '{seen}'\nexec '{self.bin}/fake-npm/npm' \"$@\"\n"
+        )
+        (self.bin / "npm").chmod(0o700)
+        (self.bin / "fake-npm").mkdir()
+        (self.bin / "fake-npm/npm").symlink_to(self.bin / "fake")
+        self.assertEqual(self.run_install().returncode, 0)
+        self.assertEqual(seen.read_text().count("installation is being rebuilt"), 2)
 
     def test_bad_arguments_do_not_create_installation(self):
         for args in (
@@ -1254,6 +1523,124 @@ else:
                 self.assertEqual(downloaded, not accepted)
 
 
+class ClearDownloadsTests(unittest.TestCase):
+    """CL-926: a folder goes only when every condition holds. The embedded Python of the installer."""
+
+    TEXT = "Downloads. "
+
+    @classmethod
+    def setUpClass(cls):
+        script = (REPO / "scripts/install-source.sh").read_text()
+        body = script.split("<<'CLEAR_DOWNLOADS' || :\n", 1)[1].split("\nCLEAR_DOWNLOADS\n", 1)[0]
+        cls.module = {"__name__": "clear_downloads"}
+        exec(compile(body, "clear_downloads", "exec"), cls.module)  # noqa: S102 - our own installer
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="cd-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve() / "install"
+        self.root.mkdir()
+        self.left = self.make(".downloads.aB3dE6gH")
+
+    def make(self, name, root=None):
+        folder = (root or self.root) / name
+        (folder / "check/plugins/own").mkdir(parents=True)
+        (folder / "check/plugins/own/plugin.py").write_text("x" * 5000)
+        (folder / ".made-by").write_text(f"{self.TEXT}{name}\n")
+        return folder
+
+    def clear(self, lock="held"):
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            self.module["clear"](str(self.root), lock, self.TEXT)
+        return said.getvalue()
+
+    def stays(self, folder, why, **how):
+        said = self.clear(**how)
+        self.assertIn(f"Left alone: {folder} (", said)
+        self.assertIn(why, said)
+        self.assertIn("It can hold a copy of your data", said)
+        self.assertTrue(os.path.lexists(folder))
+
+    def test_all_six_hold_and_it_says_what_went_and_how_big_it_was(self):
+        outside = self.root.parent / "of-a-person"
+        outside.mkdir()
+        (outside / "file").write_text("mine")
+        (self.left / "link").symlink_to(outside)
+        (self.left / "check/plugins/own/link").symlink_to(outside / "file")
+        (self.left / "check/plugins/own").chmod(0o500)  # an own plugin can be read-only
+        said = self.clear()
+        self.assertRegex(said, rf"Removed .*{re.escape(str(self.left))} \(\d+ MB\)")
+        self.assertEqual(os.listdir(self.root), [])
+        self.assertEqual((outside / "file").read_text(), "mine")
+
+    def test_1_only_directly_in_the_installation(self):
+        deeper = self.make(".downloads.aB3dE6gH", self.root / "data")
+        self.clear()
+        self.assertTrue((deeper / "check/plugins/own/plugin.py").exists())
+
+    def test_2_only_exactly_our_name(self):
+        for name in (".downloads.aB3dE6gHi", ".downloads.aB3dE6g", ".downloads.aB3d-6gH", ".downloads."):
+            with self.subTest(name=name):
+                self.stays(self.make(name), "name")
+
+    def test_3_never_a_link(self):
+        real = self.left.rename(self.root.parent / self.left.name)
+        self.left.symlink_to(real)
+        self.stays(self.left, "not a folder")
+        self.assertTrue((real / "check/plugins/own/plugin.py").exists())
+
+    def test_4_only_of_the_same_user(self):
+        with patch("os.getuid", return_value=os.getuid() + 1):
+            self.stays(self.left, "somebody else")
+
+    def test_5_only_with_our_mark_and_its_right_content(self):
+        mark = self.left / ".made-by"
+        good = mark.read_text()
+        for text in ("", good[:-3], good + "x", good.replace("aB3d", "xxxx")):
+            with self.subTest(text=text):
+                mark.write_text(text)
+                self.stays(self.left, "no mark")
+        mark.unlink()
+        self.stays(self.left, "no mark")  # as every older installer leaves it
+        (self.root.parent / "good").write_text(good)
+        mark.symlink_to(self.root.parent / "good")
+        self.stays(self.left, "no mark")
+
+    def test_6_only_while_the_run_holds_the_lock(self):
+        for lock in ("unknown", ""):
+            self.stays(self.left, "cannot tell", lock=lock)
+
+    def test_never_onto_another_disk(self):
+        with patch.dict(self.module, {"mounted": lambda _path: True}):
+            self.stays(self.left, "another disk")
+        real = os.lstat
+        inside = str(self.left / "check/plugins/own/plugin.py")
+
+        def elsewhere(path, **how):
+            found = real(path, **how)
+            if str(path) != inside:
+                return found
+            return SimpleNamespace(st_dev=found.st_dev + 1, st_mode=found.st_mode, st_blocks=8)
+
+        with patch.object(os, "lstat", elsewhere):
+            self.stays(self.left, "another disk")
+        self.assertTrue(Path(inside).exists())
+
+    def test_an_error_is_said_and_the_next_run_goes_on_with_the_rest(self):
+        other = self.make(".downloads.zzzzzzzz")
+        real = shutil.rmtree
+        refuse = lambda path: real(path) if str(other) in str(path) else self.denied()  # noqa: E731
+        with patch("shutil.rmtree", refuse):
+            self.stays(self.left, "Permission denied")
+        self.assertFalse(other.exists())
+        self.assertTrue((self.left / ".made-by").exists())
+        self.assertIn("Removed", self.clear())
+
+    def denied(self):
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+
 class DarwinProbeTests(unittest.TestCase):
     """Run the installer's embedded Python against fake sockets and parsers."""
 
@@ -1313,7 +1700,7 @@ class DarwinProbeTests(unittest.TestCase):
         self.assertIn("'crewhub-socket-ok legacy'|'crewhub-socket-ok foreground') verify_service=no", self.script)
         legacy = self.script.split("# Retain the preflight", 1)[1].split("fi # Darwin ownership", 1)[0]
         self.assertIn('"$python_bin" "$install_dir/source/clients/source_runtime.py" '
-                      '--root "$install_dir" service check-stopped\n', legacy)
+                      '--root "$install_dir" service check-stopped || fail', legacy)
         self.client.connect.side_effect = None
         with self.assertRaisesRegex(SystemExit, "service stop"):
             self.probe(self.root, True, True)
@@ -1408,7 +1795,7 @@ class PublicationTests(unittest.TestCase):
         original = before + move + common + legacy.split(b"\n", 1)[1] + build
         self.assertEqual(
             hashlib.sha256(original).hexdigest(),
-            "31510478abff23590fd23127da3b8c3155d19940fc365c208d3700c83803bd9a",
+            "78840bc3207794a1eff1f8f12d42c63fdec9bf093af9f1bb59a08572da4bc8fb",
         )
 
 

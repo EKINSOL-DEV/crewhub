@@ -8,6 +8,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from crewhub_loops import fault_record
+
 logger = logging.getLogger(__name__)
 
 # code -> HTTP status. Codes from the §2 headline list first, then those named in the tables.
@@ -100,6 +102,7 @@ STATUS_BY_CODE: dict[str, int] = {
     "too_many_attempts": 429,
     "upload_busy": 429,
     "upload_rate": 429,
+    "upload_full": 413,
     "progress_rate": 429,
     "link_fetch_failed": 502,
     "disk_low": 507,
@@ -123,6 +126,12 @@ STATUS_BY_CODE: dict[str, int] = {
     "too_many_requests": 429,
     "operation_unsupported": 400,
     "internal_error": 500,
+    # a fault nobody caught, on a request that can change something (`fault_record.py`)
+    "fault_nothing_saved": 500,
+    "fault_maybe_saved": 500,
+    "disk_full": 507,  # CL-963: the same faults, when the reason is that the disk is full
+    "disk_full_maybe_saved": 507,
+    "disk_full_sign_in": 507,
     # CL-592.8: every code the domain raises with an explicit `status=` at ALL its sites, listed so
     # that this table holds every code on the wire. The status is the sites' own: nothing changes at
     # run time (an explicit status still wins). A new code in the source missing here fails
@@ -136,6 +145,7 @@ STATUS_BY_CODE: dict[str, int] = {
     "builtin_type": 409,
     "channel_off": 503,
     "choice_missing": 422,
+    "client_too_old": 409,  # CL-856: an agent's program that does not show the mark of outside text
     "confirmation_required": 409,
     "control_off": 409,
     "credential_changed": 409,
@@ -173,6 +183,7 @@ STATUS_BY_CODE: dict[str, int] = {
     "not_desktop": 404,
     "not_held": 409,
     "not_in_progress": 409,
+    "not_a_member": 404,  # CL-315: the write boundary, to an agent that can read the thing
     "not_mac": 409,
     "not_ready": 409,
     "not_requested": 409,
@@ -191,17 +202,24 @@ STATUS_BY_CODE: dict[str, int] = {
     "running": 409,
     "self_change": 403,
     "send_busy": 409,
+    "request_outdated": 409,  # CL-947: the card of a request does not say what is there now
+    "head_moved": 409,  # CL-947: the branch has another commit than the one the owner saw
+    "page_outdated": 409,  # CL-947: the page is older than the server and does not say what it saw
+    "rules_unreadable": 503,  # CL-853: an answer that asks a rule of the project; nothing is saved
     "sha_mismatch": 409,
     "sha_unavailable": 503,
     "slow_down": 429,
     "stale": 409,
     "starters_unreadable": 409,
     "target_changed": 409,
+    "tickets_changed": 409,  # CL-947: other tickets go out than the owner saw
     "template_archived": 409,
     "template_assigned": 409,
     "ticket_required": 403,
     "too_many_streams": 429,
     "unavailable": 503,
+    "roles_unreadable": 503,  # CL-853: the roles are on and cannot be read; nothing was saved
+    "roles_switch_unreadable": 503,  # CL-853: whether the project roles are on cannot be read
     "use_trust": 409,
     "view_closed": 410,
 }
@@ -313,6 +331,9 @@ def install_error_handlers(app: FastAPI) -> None:
         )
 
     @app.exception_handler(Exception)
-    async def _unhandled(_: Request, exc: Exception) -> JSONResponse:
+    async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
         logger.error("unhandled error", exc_info=exc)
-        return JSONResponse(error_body("internal_error", "Internal server error"), status_code=500)
+        code, message = fault_record.answer(
+            request.method, request.scope.get("state") or {}, exc, request.url.path
+        )
+        return JSONResponse(error_body(code, message), status_code=STATUS_BY_CODE[code])

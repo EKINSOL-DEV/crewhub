@@ -19,7 +19,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.grill import ANSWER_MAX, MAX_QUESTIONS, QuestionIn
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import comments, waits
+from crewhub_loops.domain import comments, left_asker, role_asks, waits
 from crewhub_loops.domain.agent_validation import redact_copied
 from crewhub_loops.domain.common import (
     CheckTyped,
@@ -167,6 +167,9 @@ def post_questions(
             )
         _require_open(ticket)
         person = waits.card_addressee(tx, ticket, addressee)
+        role_asks.ask(
+            tx, actor_id, "card.ask", str(ticket["project_id"]), on=("ticket", str(ticket["id"]))
+        )
         last = tx.query_one(
             "SELECT COALESCE(MAX(position), 0) AS n, COALESCE(MAX(round), 0) AS r"
             " FROM ticket_grill WHERE ticket_id = ?",
@@ -302,6 +305,7 @@ def answer(
             raise ApiError(
                 "validation_error", "The answer is too long", {"field": "body", "max": ANSWER_MAX}
             )
+        role_asks.ask(tx, actor_id, "card.answer", str(ticket["project_id"]))
         if row["answer_comment_id"] is None or tx.query_one(
             "SELECT 1 FROM comments WHERE id = ? AND deleted_at IS NOT NULL",
             (row["answer_comment_id"],),
@@ -351,6 +355,7 @@ def send(db: Database, bus: Bus | None, ref: str, *, actor_id: str) -> dict[str,
         _require_open(ticket)
         if not read(tx, ref)["unsent"]:
             raise ApiError("conflict", "There is no answer to send", status=409)
+        role_asks.ask(tx, actor_id, "card.answer", str(ticket["project_id"]))
         _send(tx, ticket, actor_id)
         return read(tx, ref)
 
@@ -406,6 +411,13 @@ def withdraw_round(
         open_rows = [r for r in rows if r["sent_at"] is None and r["withdrawn_at"] is None]
         if not open_rows:
             raise ApiError("conflict", f"Nothing of round {round_no} is open any more", status=409)
+        role_asks.ask(
+            tx,
+            actor_id,
+            "card.withdraw",
+            str(ticket["project_id"]),
+            on=("ticket", str(ticket["id"])),
+        )
         now = now_iso()
         for r in open_rows:
             tx.execute(
@@ -549,7 +561,8 @@ def _send(tx: Tx, ticket: sqlite3.Row, actor_id: str, *, withdrawer: str | None 
     is none, or when it is a round's own (`_round_of_wait`) AND `waits.may_withdraw` lets the
     withdrawer take that wait back; otherwise it stays exactly as it is. The wait goes to the asker
     of the OLDEST round in the summary; every asker in it is told by a delivery (CL-886), but only
-    that one holds the wait."""
+    that one holds the wait. Never to an asker that was taken out of the project since: then the
+    ticket says so (`left_asker`), and it waits on nobody when no other asker is left."""
     reply = withdrawer is None
     rows = tx.query(
         "SELECT g.*, a.body_text AS answer FROM ticket_grill g"
@@ -596,19 +609,22 @@ def _send(tx: Tx, ticket: sqlite3.Row, actor_id: str, *, withdrawer: str | None 
         )
     # CL-886: routing wakes the assignee only; every OTHER asker whose round is in this summary is
     # told once by its exact id (an asker of two rounds once, the assignee never twice)
-    for asker_id in dict.fromkeys(str(r["asker_id"]) for r in rows):
+    asked: dict[str, list[str]] = {}
+    for r in rows:
+        asked.setdefault(str(r["asker_id"]), []).append(str(r["question_comment_id"]))
+    gone = [a for a, questions in asked.items() if left_asker.gone(tx, ticket, a, questions)]
+    holder = next((a for a in asked if a not in gone), None)
+    for asker_id in (a for a in asked if a not in gone):
         _tell_asker(tx, get_ticket(tx, str(ticket["id"])), str(summary["id"]), actor_id, asker_id)
+    for asker_id in gone:
+        left_asker.tell(tx, ticket, asker_id)
     fresh = get_ticket(tx, str(ticket["id"]))
     if withdrawer is not None:
         if fresh["waiting_on_id"] is None or (
             _round_of_wait(tx, fresh) is not None and waits.may_withdraw(tx, withdrawer, fresh)
         ):
-            waits.set_wait(
-                tx, fresh, actor_id, str(rows[0]["asker_id"]), False, card_action="card.withdraw"
-            )
+            waits.set_wait(tx, fresh, actor_id, holder, False, card_action="card.withdraw")
         return
     # the person had the ball (their comment may have cleared the wait already): the agent has it
     if fresh["waiting_on_id"] in (None, actor_id):
-        waits.set_wait(
-            tx, fresh, actor_id, str(rows[0]["asker_id"]), False, card_action="card.answer"
-        )
+        waits.set_wait(tx, fresh, actor_id, holder, False, card_action="card.answer")

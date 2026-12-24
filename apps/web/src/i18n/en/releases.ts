@@ -68,6 +68,16 @@ const releases: Record<string, string> = {
   "release.tickets.one": "{n} ticket",
   "release.published.text": "The discussion ticket {key} is in Review. A person sets it to Done.",
 
+  "release.report.title": "Release report",
+  "release.report.givenUp": "The report of this release could not be written within seven days. crewhub gave it up on {date}.",
+  "release.report.write": "Write the report",
+  "release.report.written": "The report is written. It has the date of the release.",
+  "release.report.why.archived": "This project is archived, so the report cannot be written.",
+  "release.report.why.plugin_removed": "The plugin Release reports is removed, so the report cannot be written. An admin can restore it in the settings.",
+  "release.report.why.switched_off": "Release reports are off for this project, so the report cannot be written. An admin can turn them on in the project settings.",
+  "release.report.why.not_given_up": "The report of this release was not given up.",
+  "release.report.why.not_written": "The report could not be written now. Try again later.",
+
   "release.checklist": "Checklist",
   "release.step.notes": "Release notes",
   "release.step.version": "Version",

@@ -15,6 +15,7 @@ from pydantic_settings import BaseSettings
 
 import release_env
 from crewhub_loops.settings import Settings
+from repo_files import files_in
 
 ROOT = Path(__file__).resolve().parents[3]  # tests -> api -> services -> the repository
 FAKE = "TEST ONLY: not a secret"
@@ -219,7 +220,7 @@ def test_nothing_in_the_service_or_the_clients_names_a_release_variable_but_the_
     """A text scan of the service's source and the clients: a new place that names a release, git or R2 variable fails here until someone has read it."""
     found = set()
     for folder in (ROOT / "services/api/src", ROOT / "clients"):
-        for path in folder.rglob("*.py"):
+        for path in files_in(folder):
             for match in NAME.findall(path.read_bytes()):
                 found.add((str(path.relative_to(ROOT)), match.decode()))
     assert found == KNOWN_WRITERS

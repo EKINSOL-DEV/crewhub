@@ -36,9 +36,11 @@ FEATURE_IDS = {
 AUTOMATIONS_ID = "automations"
 SCHEDULED_TASKS_ID = "scheduled-tasks"
 BRAKE_ID = "scheduled-tasks-brake"
-# CL-915: the name of a plugin of our own that is not shipped yet. Its switch asks for checks only
-# core gives (`domain/plugin_permissions.py`), so a plugin of somebody else with this name could
-# never be switched on. Not in `reserved_ids()`: that says which saved switches are NOT a plugin's.
+# CL-915: the name of a plugin of our own that is no plugin here yet: `plugins/intake` ships only
+# its tables (CL-855, `plugins/intake_guard.py`), which the loader takes apart. Its switch asks for
+# checks only core gives (`domain/plugin_permissions.py`), so a plugin of somebody else with this
+# name could never be switched on. Not in `reserved_ids()`: that says which saved switches are NOT a
+# plugin's.
 OUR_PLUGIN_IDS = frozenset({"intake"})
 
 

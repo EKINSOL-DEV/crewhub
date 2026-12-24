@@ -10,6 +10,7 @@ import pytest
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.hosts import HostKeys, host_key_digest
+from crewhub_loops.domain import boundary_list, held_roles, project_access, ties
 from crewhub_loops.domain.features import get_global_feature, set_global_feature
 from crewhub_loops.domain.hook_commands import COMMANDS, TxContext
 from crewhub_loops.domain.tickets import create_ticket_in_tx
@@ -34,6 +35,12 @@ VALUES = {"workspace": "ws", "repo": "repo"}
 GH = {"owner": "o", "repo": "r", "branch": "main", "page": "1"}
 PROJECT = "pr_1"  # the project of the `project_db` fixture
 AUDIT = {"target_id": PROJECT, "outcome": "ok", "command": "x"}
+
+
+def _shown(db: Any) -> boundary_list.Shown:
+    """What the owner's page has on it now."""
+    body = boundary_list.read(db).body()
+    return boundary_list.Shown(body["since"], body["mark"])
 
 
 def dispatcher(*regs: Registration, table: Any = COMMANDS) -> Dispatcher:
@@ -199,6 +206,7 @@ def test_comment_create_is_the_comment_route_for_the_actor_in_this_project_only(
         revision=flag.revision,
         actor_id="ada",
         owner_user_id="ada",
+        shown=_shown(project_db),
     )
     with write_tx(project_db, None) as tx:
         for owner, code in (("ada", "not_found"), (None, "unavailable")):
@@ -211,6 +219,29 @@ def test_comment_create_is_the_comment_route_for_the_actor_in_this_project_only(
         )
     texts = [r["body_text"] for r in project_db.query("SELECT body_text FROM comments")]
     assert sorted(texts) == ["a lead", "a person", "hello"]  # every refusal left nothing behind
+
+
+def test_a_comment_of_a_plugin_asks_the_roles_of_who_acts(
+    project_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CL-853: through the command of a feature."""
+    d = dispatcher(Registration("aa", commands=("comment.create",)))
+    monkeypatch.setattr(held_roles, "kinds", lambda *_: ())
+    with write_tx(project_db, None) as tx:
+        key = create_ticket_in_tx(tx, actor_id="ada", project="alpha", title="T")["key"]
+        monkeypatch.setattr(project_access, "position", lambda _: "on")
+        with pytest.raises(ApiError) as refused:
+            unit(d, tx, "aa").commands("aa", LEADER, PROJECT).execute(
+                "comment.create", ref=key, text="hello"
+            )
+        assert refused.value.detail == {"reason": "no_role", "action": "comment.create"}
+        on = ("ticket", tx.query_one("SELECT id FROM tickets WHERE key = ?", (key,))["id"])
+        monkeypatch.setattr(held_roles, "kinds", lambda *_: ("agent",))
+        monkeypatch.setattr(held_roles, "roles_or_fault", lambda *_: ())
+        monkeypatch.setattr(ties, "held", lambda *asked: "mention" if asked[-1] == on else None)
+        unit(d, tx, "aa").commands("aa", LEADER, PROJECT).execute(
+            "comment.create", ref=key, text="hello"
+        )
 
 
 def test_host_task_ask_keeps_its_own_refusals_and_a_refusal_leaves_nothing(
@@ -289,3 +320,17 @@ def test_audit_record_takes_only_short_identifiers_and_writes_one_entry_by_the_a
         "done",
     )
     assert json.loads(rows[0]["evidence"]) == {"feature": "aa", "command": "nudged"}
+
+
+def test_a_reviewed_plugin_writes_no_audit_entry_outside_its_access(project_db: Any) -> None:
+    with project_db.write() as conn:  # a withdrawn review stays a review
+        conn.execute(
+            "INSERT INTO plugin_permission_receipts"
+            " VALUES (?,'aa:stable:1','aa','stable',1,'revoke','ada','t',NULL)",
+            (PROJECT,),
+        )
+    d = dispatcher(Registration("aa", commands=("audit.record",)))
+    with write_tx(project_db, None) as tx:
+        with pytest.raises(ApiError, match="Prior project access"):
+            unit(d, tx, "aa").commands("aa", ADA, PROJECT).execute("audit.record", **AUDIT)
+    assert not project_db.query("SELECT 1 FROM audit_entries WHERE action LIKE 'plugins.feature%'")

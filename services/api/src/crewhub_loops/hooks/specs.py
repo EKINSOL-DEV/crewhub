@@ -104,6 +104,66 @@ PLAN_AUTOMATIONS = HookSpec(
         " Quiet detection, action content and execution stay in core."
     ),
 )
+PLAN_SCHEDULED_SLOT = HookSpec(
+    "plan_scheduled_slot",
+    Kind.COLLECT,
+    args=("facts",),
+    result=views.ScheduledDecision,
+    scope=Scope.PROJECT,
+    declared_only=True,
+    doc=(
+        "Judge one due slot of a scheduled task. Only the bundled scheduled-tasks package may"
+        " implement this hook. Return the reason to skip the slot, or none to run it. Core checks"
+        " the answer and owns the clock, the pauses, the limits, the delivery and the history."
+    ),
+)
+CHECK_SCHEDULED_TASK = HookSpec(
+    "check_scheduled_task",
+    Kind.COLLECT,
+    args=("facts",),
+    result=views.ScheduledTaskCheck,
+    scope=Scope.INSTALLATION,  # a task is also saved while the project's switch is off
+    declared_only=True,
+    doc=(
+        "Check the lengths and numbers of a scheduled task that is saved or proposed. Only the"
+        " bundled scheduled-tasks package may implement this hook. Return the codes of the rules it"
+        " breaks. Core checks the agent, the skill, the schedule and who may save, and does the"
+        " write."
+    ),
+)
+PLAN_DEPLOY = HookSpec(
+    "plan_deploy",
+    Kind.COLLECT,
+    args=("facts",),
+    result=views.DeployDecision,
+    declared_only=True,
+    doc=(
+        "Plan a claim, owner cancellation or operator report for an existing deploy."
+        " Only the host checks authority, the pinned commit and ticket movement."
+    ),
+)
+PLAN_RELEASE = HookSpec(
+    "plan_release",
+    Kind.COLLECT,
+    args=("facts",),
+    result=views.ReleaseDecision,
+    declared_only=True,
+    doc=(
+        "Plan a publication request, withdrawal or publication from flags."
+        " The host retains all text, permissions and delivery control."
+    ),
+)
+PLAN_MILESTONE = HookSpec(
+    "plan_milestone",
+    Kind.COLLECT,
+    args=("facts",),
+    result=views.MilestoneDecision,
+    declared_only=True,
+    doc=(
+        "Plan a milestone state change or evaluate one hand-off candidate."
+        " The host retains ticket protection and revision checks."
+    ),
+)
 DECISION_SPECS = (
     ON_OBSERVATION,
     ON_PLANNED_SCAN,
@@ -111,5 +171,10 @@ DECISION_SPECS = (
     COMPOSE_NUDGE,
     COMPOSE_RELEASE_REPORT,
     PLAN_AUTOMATIONS,
+    PLAN_SCHEDULED_SLOT,
+    CHECK_SCHEDULED_TASK,
+    PLAN_DEPLOY,
+    PLAN_RELEASE,
+    PLAN_MILESTONE,
 )
 SPECS = (ON_STATE_CHANGED, ON_UNLOAD, *EVENT_HOOKS, *DECISION_SPECS)

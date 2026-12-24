@@ -5,7 +5,7 @@ import { api } from "./client";
 import { ticketListKeys, boardKeys, deployKeys } from "./keys";
 import { projectKeys, useProjectFeature } from "./projects";
 import { useAuthed } from "./session";
-import { OPEN_DEPLOY_STATES, type Deploy, type DeployList, type DeployResponse } from "./types";
+import { OPEN_DEPLOY_STATES, type Deploy, type DeployList, type DeployNext, type DeployResponse, type PressRequest } from "./types";
 
 const enc = encodeURIComponent;
 export const DEPLOY_POLL_MS = 15_000;
@@ -27,10 +27,22 @@ function invalidate(qc: QueryClient, slug: string) {
   for (const key of [deployKeys.project(slug), boardKeys.project(slug), ticketListKeys.all, projectKeys.all]) void qc.invalidateQueries({ queryKey: key });
 }
 
+/* CL-947: the repository, the branch and its newest commit, read once each time the window opens (and by `refetch`), never by itself. */
+export function useNextDeploy(slug: string) {
+  return useQuery({
+    queryKey: deployKeys.next(slug),
+    queryFn: () => api.get<DeployNext>(`/api/projects/${enc(slug)}/deploys/next`),
+    retry: false,
+    staleTime: Infinity,
+    gcTime: 0,
+  });
+}
+
+/* The press sends what the owner saw; the server refuses anything else (409 `head_moved`, `target_changed`, `tickets_changed`). */
 export function usePressDeploy(slug: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: () => api.post<DeployResponse>(`/api/projects/${enc(slug)}/deploys`, {}),
+    mutationFn: (seen: PressRequest) => api.post<DeployResponse>(`/api/projects/${enc(slug)}/deploys`, seen),
     onSuccess: ({ deploy }) => qc.setQueryData(deployKeys.project(slug), deploy),
     onSettled: () => invalidate(qc, slug),
   });

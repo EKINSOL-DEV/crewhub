@@ -19,6 +19,8 @@
     "paths": {
       "@plugins/*": ["../../plugins/*"],
       "@crewhub/plugin-sdk": ["./src/plugins/sdk.ts"],
+      "@crewhub/plugin-sdk/pages": ["./src/plugins/sdkPages.ts"],
+      "@crewhub/plugin-sdk/graph": ["./src/plugins/sdkGraph.ts"],
       "react": ["./node_modules/@types/react"],
       "react/jsx-runtime": ["./node_modules/@types/react/jsx-runtime"]
     },

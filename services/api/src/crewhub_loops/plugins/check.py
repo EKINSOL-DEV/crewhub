@@ -6,11 +6,13 @@ the later refusals of the start it sees those that need no plugin code (`loader.
 not a plugin whose code or migrations fail. It runs no code of a plugin and migrates nothing.
 
 With `--before-build` (the installer) it also asks, when something will migrate, what
-`migration_copy` asks at the start: room for the copy, and a database that is not damaged.
+`migration_copy` asks at the start: room for the copy, and a database that is not damaged. With
+`--trial-in` it then runs every migration on a copy there (`migration_trial.py`).
 
 Exit codes: 0 every plugin runs, or each one that does not was named with `--leave-out`; 2 it cannot
 look; 3 the database was made by a newer version; 4 this version would not start at all; 5 a plugin
-would be left out; 6 the database cannot be copied and migrated.
+would be left out; 6 the database cannot be copied and migrated;
+7 a migration fails on the copy.
 Never 1, which is also what a Python that fails ends with."""
 
 import argparse
@@ -22,7 +24,7 @@ from pathlib import Path
 
 from crewhub_loops import checked_copy, migration_copy
 from crewhub_loops.db.migrate import EXIT_SCHEMA_NEWER, SchemaNewer, check_opened
-from crewhub_loops.plugins import loader
+from crewhub_loops.plugins import loader, migration_trial
 from crewhub_loops.plugins.errors import PluginError
 
 # what to do, for the reasons whose sentence does not say it (the others say what to rename)
@@ -37,6 +39,7 @@ EXIT_CANNOT_LOOK = 2
 EXIT_WOULD_NOT_START = 4
 EXIT_LEFT_OUT = 5
 EXIT_NO_COPY = 6
+EXIT_TRIAL_FAILED = 7
 
 
 def read_kept(conn: sqlite3.Connection) -> tuple[set[str], list[str]]:
@@ -49,7 +52,7 @@ def read_kept(conn: sqlite3.Connection) -> tuple[set[str], list[str]]:
         removed = {str(n) for (n,) in rows}
     kept: list[str] = []
     if "plugin_schema" in tables:
-        kept = [str(n) for (n,) in conn.execute("SELECT plugin_id FROM plugin_schema")]
+        kept = [str(n) for (n,) in conn.execute("SELECT plugin_id FROM plugin_schema") if n]
     return removed, kept
 
 
@@ -92,12 +95,13 @@ def report(
 
 
 def look_before_build(
-    conn: sqlite3.Connection, database: Path, plugins: Path, damaged_ok: bool
+    conn: sqlite3.Connection, database: Path, plugins: Path, damaged_ok: bool, trial: bool
 ) -> None:
-    """Refuse now, while the installed program still works, what the first start would refuse."""
+    """Refuse now, while the installed program still works, what the first start would refuse.
+    `trial`: the copy for it is checked, so the database is not read twice."""
     if migration_copy.is_pending(conn, plugins):
         migration_copy.refuse_without_room(database, database.parent, extra=migration_copy.BUILD)
-        if damaged_ok:
+        if damaged_ok or trial:
             return
         print("Looking whether the database is whole; a large one can take minutes…", flush=True)
         if not checked_copy.is_whole(conn):
@@ -131,6 +135,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="do not name --leave-out as a way to go on (`crewhub service update` has none)",
     )
     parser.add_argument("--before-build", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--trial-in", type=Path, metavar="FOLDER", help=argparse.SUPPRESS)
     parser.add_argument("--migrate-damaged", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     directory, database = args.plugins, args.db
@@ -145,6 +150,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise FileNotFoundError("there is no database")
         removed: set[str] = set()
         kept: list[str] = []
+        trial = False
         # none: a first start, which keeps nothing yet
         if not args.no_database and database is not None and database.exists():
             conn = _open(database)
@@ -152,14 +158,22 @@ def main(argv: Sequence[str] | None = None) -> int:
                 check_opened(conn)
                 removed, kept = read_kept(conn)
                 if args.before_build:
-                    look_before_build(conn, database, directory, args.migrate_damaged)
+                    due = migration_copy.is_pending(conn, directory)
+                    trial = due and args.trial_in is not None and not args.migrate_damaged
+                    look_before_build(conn, database, directory, args.migrate_damaged, trial)
             finally:
                 conn.close()
         code, lines = report(directory, removed, kept, args.leave_out, not args.no_offer)
+        if trial and code == 0 and database is not None:
+            print("Trying the update on a copy of your database first…", flush=True)
+            found, _ = loader.judge(directory, removed, kept)
+            lines += migration_trial.run(database, found, directory, args.trial_in, _open)
     except SchemaNewer as exc:
         code, lines = EXIT_SCHEMA_NEWER, [str(exc)]
     except migration_copy.BackupGateRefused as exc:
         code, lines = EXIT_NO_COPY, [str(exc)]
+    except migration_trial.TrialFailed as exc:
+        code, lines = EXIT_TRIAL_FAILED, [str(exc)]
     except (OSError, sqlite3.Error) as exc:
         why = f"cannot check the plugins ({type(exc).__name__}: {exc}); the database is {database}"
         code, lines = EXIT_CANNOT_LOOK, [why]

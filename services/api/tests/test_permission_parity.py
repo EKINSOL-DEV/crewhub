@@ -21,6 +21,7 @@ import hashlib
 import inspect
 import io
 import itertools
+import json
 import os
 import re
 import stat
@@ -31,6 +32,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import pytest
 from fastapi import FastAPI
@@ -39,6 +41,7 @@ from starlette.requests import Request
 from conftest import record_in_memory_for_module_app
 from crewhub_loops.api import security
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.api.routers import milestones, projects, tickets
 from crewhub_loops.api.security import _depends_on, iter_api_routes
 from crewhub_loops.auth import deps, permission_check
 from crewhub_loops.auth import permission_catalogue as cat
@@ -49,8 +52,17 @@ from crewhub_loops.auth.deps import (
     require_admin,
     restricted_routes,
 )
-from crewhub_loops.domain import plugins
+from crewhub_loops.auth.service import SESSION_COOKIE, token_hash
+from crewhub_loops.contracts.plugins import PluginManifest
+from crewhub_loops.domain import (
+    features,
+    plugin_answers,
+    plugins,
+    roles_open,
+)
+from crewhub_loops.domain.in_time import InTime
 from crewhub_loops.plugins.hook_load import HOOKS_SERVICE_KEY
+from crewhub_loops.plugins.loader import Installed
 from owner_id import OWNER_ID
 from permission_parity_world import (
     ADMIN2,
@@ -72,6 +84,7 @@ from permission_parity_world import (
     make_client,
     proxy_keys,
 )
+from sdk2_context import opened_sdk2_context
 from test_entity_images import png
 
 # Only the door kinds are checked separately, through the real current_principal. The scoped
@@ -694,7 +707,11 @@ def _assistant(w: World, who: Any, state: str | None) -> Any:
     return w.send(who, "PUT", "/api/assistant", json={})
 
 
-@probe("settings.global_feature", standing={"admin": "owner"})
+@probe(
+    "settings.global_feature",
+    roads=(("PUT", "/api/features/global/{key}"),),
+    standing={"admin": "owner"},
+)
 def _global_feature(w: World, who: Any, state: str | None) -> Any:
     got = w.admin("GET", "/api/features/global/agent_write_boundary").json()["feature"]
     return w.send(
@@ -713,13 +730,9 @@ def release(w: World, *, request: bool = False, own_note: bool = False) -> dict[
     slug, key = f"par{n}", "P" + "".join(chr(65 + int(d)) for d in f"{n:03d}")
     base = f"/api/projects/{slug}"
     ok = lambda r, code: (r.status_code == code and r) or pytest.fail(r.text)  # noqa: E731
-    ok(
-        w.admin(
-            "POST",
-            "/api/projects",
-            json={"slug": slug, "key": key, "name": slug, "leadId": PROJECT_LEAD},
-        ),
-        201,
+    w.made(
+        projects.create_project,
+        json={"slug": slug, "key": key, "name": slug, "leadId": PROJECT_LEAD},
     )
     ok(
         w.admin("PUT", f"{base}/features", json={"key": "releases", "value": True, "revision": 0}),
@@ -743,18 +756,21 @@ def release(w: World, *, request: bool = False, own_note: bool = False) -> dict[
         w.admin(
             "PUT",
             f"{base}/release-target",
-            json={"projectRevision": revision, "repoId": repo},
+            json={
+                "projectRevision": revision,
+                "repoId": repo,
+                "seen": {"repo": f"acme/{slug}", "branch": "main"},
+            },
         ),
         200,
     )
     if own_note:
         revision = w.admin("GET", base).json()["project"]["revision"]
         ok(w.admin("PATCH", base, json={"appNote": "own", "revision": revision}), 200)
-    made = ok(
-        w.admin("POST", "/api/tickets", json={"project": slug, "title": "Ship", "status": "done"}),
-        201,
-    )  # an admin creates it already Done: one request instead of four
-    ticket = made.json()["ticket"]
+    made = w.made(
+        tickets.create_ticket, json={"project": slug, "title": "Ship", "status": "done"}
+    )  # an admin creates it already Done: one step instead of four
+    ticket = made["ticket"]
     created = ok(
         w.admin(
             "POST",
@@ -1079,11 +1095,21 @@ def _reports_bulk(w: World, who: Any, state: str | None) -> Any:
 # leaves the process. Nothing claims or runs the deploy (no operator, no runner): each allowed press is cancelled.
 DEPLOY_SHA = SHA
 DEPLOY_SLUG, DEPLOY_KEY = "deployp", "DPLY"
+DEPLOY_SEEN = {"repo": f"acme/{DEPLOY_SLUG}", "branch": "main", "sha": DEPLOY_SHA}
 
 
-def fake_head(owner: str, name: str, branch: str) -> str:
+def deploy_seen(w: World) -> dict[str, Any]:
+    """What the owner saw: the target, its commit and the one ready ticket."""
+    db = w.client.app.state.chl.db  # type: ignore[attr-defined]
+    ticket = db.query_one("SELECT id FROM tickets WHERE key = ?", (f"{DEPLOY_KEY}-1",))
+    return {**DEPLOY_SEEN, "tickets": [ticket["id"]]}
+
+
+def fake_head(owner: str, name: str, branch: str) -> Any:
     """The commit of any branch: a fixed 40-hex sha (the seam's `HeadResolver`)."""
-    return DEPLOY_SHA
+    from crewhub_loops.domain.deploy_head import Head
+
+    return Head(DEPLOY_SHA)
 
 
 def deploy_world(w: World) -> str:
@@ -1130,7 +1156,13 @@ def deploy_world(w: World) -> str:
     revision = ok(w.admin("GET", base), 200)["project"]["revision"]
     ok(
         w.admin(
-            "PUT", f"{base}/release-target", json={"projectRevision": revision, "repoId": repo}
+            "PUT",
+            f"{base}/release-target",
+            json={
+                "projectRevision": revision,
+                "repoId": repo,
+                "seen": {"repo": f"acme/{DEPLOY_SLUG}", "branch": "main"},
+            },
         ),
         200,
     )
@@ -1171,7 +1203,7 @@ def _deploy(w: World, who: Any, state: str | None) -> Any:
 
     ticket = deploy_world(w)
     assert deploy_head.resolver(w.client.app.state.chl) is fake_head  # type: ignore[attr-defined]
-    got = w.send(who, "POST", f"/api/projects/{DEPLOY_SLUG}/deploys")
+    got = w.send(who, "POST", f"/api/projects/{DEPLOY_SLUG}/deploys", json=deploy_seen(w))
     if got.status_code < 300:
         deploy = got.json()["deploy"]
         cancelled = w.admin(
@@ -1430,7 +1462,11 @@ def change_repo(
         confirmed,
         "PATCH",
         f"/api/projects/{slug}/repos/{repo['id']}",
-        json={"revision": repo["revision"], "defaultBranch": "dev"},
+        json={
+            "revision": repo["revision"],
+            "defaultBranch": "dev",
+            "seen": {"repo": repo["fullName"], "branch": repo["defaultBranch"]},
+        },
     )
     wrote(got, lambda b: b["repo"]["defaultBranch"] == "dev")
     return got
@@ -1491,13 +1527,11 @@ def _repo_admin(w: World, who: Any, state: str | None) -> Any:
 def new_project(w: World) -> dict[str, Any]:
     n = next(COUNTER)
     key = "Q" + "".join(chr(65 + int(d)) for d in f"{n:03d}")
-    made = w.admin(
-        "POST",
-        "/api/projects",
+    made = w.made(
+        projects.create_project,
         json={"slug": f"prj{n}", "key": key, "name": f"prj{n}", "leadId": PROJECT_LEAD},
     )
-    assert made.status_code == 201, made.text
-    return dict(made.json()["project"])
+    return dict(made["project"])
 
 
 @probe("project.create_archive", states=("delegation",), roads=(("POST", "/api/projects"),))
@@ -1565,9 +1599,7 @@ def milestone(w: World, owner: str | None = None, project: str = PROJECT) -> dic
     body: dict[str, Any] = {"title": "M"}
     if owner:
         body["ownerId"] = owner
-    made = w.admin("POST", f"/api/projects/{project}/milestones", json=body)
-    assert made.status_code == 201, made.text
-    return dict(made.json()["milestone"])
+    return dict(w.made(milestones.create_milestone, project, json=body)["milestone"])
 
 
 def held_ticket(w: World, ms: dict[str, Any]) -> dict[str, Any]:
@@ -1765,6 +1797,19 @@ def _release_delete(w: World, who: Any, state: str | None) -> Any:
     return w.send(who, "DELETE", f"/api/releases/{r['id']}?revision={r['revision']}")
 
 
+@probe("release.report")
+def _release_report(w: World, who: Any, state: str | None) -> Any:
+    r = release(w)
+    with w.client.app.state.chl.db.write() as conn:  # published, and its report was given up
+        conn.execute(
+            "UPDATE releases SET state = 'published', published_at = ?, published_by = created_by,"
+            " report_retry_label = '1.0.0', report_retry_step = 6, report_retry_at = ?,"
+            " report_retry_expired_at = ? WHERE id = ?",
+            (*["2026-01-01T00:00:00.000Z"] * 3, r["id"]),
+        )
+    return w.send(who, "POST", f"/api/releases/{r['id']}/report")
+
+
 # -- batch 2 (CL-850 part B2b): a human admin only, the owner only, the reports -----------------------------------
 @probe("project.rules")
 def _rules(w: World, who: Any, state: str | None) -> Any:
@@ -1785,6 +1830,110 @@ def _project_order(w: World, who: Any, state: str | None) -> Any:
     )
 
 
+@contextlib.contextmanager
+def first_version(w: World, *, of_the_project: bool = True) -> Iterator[None]:
+    """The project has the first version of its roles (or only the installation has its roles), for
+    this moment only: the other rows of this file count on an installation without them. The rows
+    are append-only, so their own triggers are put aside for the clean-up and put back."""
+    tables = (
+        "project_own_role_actions",
+        "project_own_roles",
+        "project_status_rules",
+        "project_roles",
+        "project_access_revisions",
+        "project_access_seed",
+    )
+    with w.client.app.state.chl.db.write() as conn:
+        conn.execute("INSERT INTO project_access_seed VALUES (1,'parity',?,'t')", (OWNER_ID,))
+        if of_the_project:
+            conn.execute(
+                "INSERT INTO project_access_revisions SELECT id,1,'parity','seed',?,'t','' FROM"
+                " projects WHERE slug=?",
+                (OWNER_ID, PROJECT),
+            )
+    try:
+        yield
+    finally:
+        with w.client.app.state.chl.db.write() as conn:
+            triggers = conn.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND tbl_name IN"
+                " (SELECT value FROM json_each(?))",
+                (json.dumps(tables),),
+            ).fetchall()
+            for name, _ in triggers:
+                conn.execute(f"DROP TRIGGER {name}")
+            for table in tables:
+                conn.execute(f"DELETE FROM {table}")
+            for _, sql in triggers:
+                conn.execute(sql)
+
+
+def alive_session(w: World, who: Any) -> None:
+    """The change asks for a session that is alive. The first request of the second admin stores
+    them, so these rows count alone too."""
+    if who.kind == "user":
+        w.send(who, "GET", "/api/projects")
+    with w.client.app.state.chl.db.write() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO sessions (token_hash,user_id,created_at,last_seen_at,"
+            "expires_at) VALUES (?,?,'t','t','2999-01-01T00:00:00Z')",
+            (token_hash("parity"), who.id if who.kind == "user" else OWNER_ID),
+        )
+
+
+@probe(
+    "project.manage_access",
+    roads=(("POST", "/api/projects/{slug}/access/{principal_id}/roles"),),
+)
+def _manage_access(w: World, who: Any, state: str | None) -> Any:
+    person = new_person(w)
+    url = f"/api/projects/{PROJECT}/access/{person['id']}/roles"
+    body = {"change": "give", "role": "triager"}
+    with first_version(w):
+        shown = w.admin("POST", f"{url}/preview", json=body)
+        assert shown.status_code == 200, shown.text
+        alive_session(w, who)
+        sent = {**body, "hash": shown.json()["hash"]}
+        got = w.send(who, "POST", url, json=sent, headers={"cookie": f"{SESSION_COOKIE}=parity"})
+        page = w.admin("GET", f"/api/projects/{PROJECT}/access/roles").json()
+        held = next(a for a in page["accounts"] if a["id"] == person["id"])["roles"]
+        assert [r["role"] for r in held] == (["triager"] if got.status_code == 200 else [])
+    return got
+
+
+@probe("project.first_roles", standing={"admin": "owner"})
+def _first_roles(w: World, who: Any, state: str | None) -> Any:
+    """Nobody may lose anything by it, so for this moment every agent is a member."""
+    url = f"/api/projects/{PROJECT}/access/first-version"
+    db = w.client.app.state.chl.db
+    joined = "added_at='first-roles'"
+    with first_version(w, of_the_project=False):
+        with db.write() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO agent_projects SELECT a.principal_id,p.id,?,'first-roles'"
+                " FROM agents a, projects p WHERE p.slug=?",
+                (OWNER_ID, PROJECT),
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO sessions (token_hash,user_id,created_at,last_seen_at,"
+                "expires_at) VALUES (?,?,'t','t','2999-01-01T00:00:00Z')",
+                (token_hash("parity"), OWNER_ID),
+            )
+        try:
+            shown = w.admin("POST", f"{url}/preview")  # the owner
+            assert shown.status_code == 200, shown.text
+            sent = {"reason": "parity", "hash": shown.json()["hash"]}
+            got = w.send(
+                who, "POST", url, json=sent, headers={"cookie": f"{SESSION_COOKIE}=parity"}
+            )
+            wrote = db.query("SELECT 1 FROM project_access_revisions")
+            assert bool(wrote) is (got.status_code == 200)
+        finally:
+            with db.write() as conn:
+                conn.execute(f"DELETE FROM agent_projects WHERE {joined}")
+    return got
+
+
 @probe("plugin.secrets", roads=(("PUT", "/api/plugins/{plugin_id}/secrets/{name}"),))
 def _plugin_secret(w: World, who: Any, state: str | None) -> Any:
     value = f"value-{next(COUNTER)}"  # a test value, no secret
@@ -1793,7 +1942,76 @@ def _plugin_secret(w: World, who: Any, state: str | None) -> Any:
     )  # the world's vault
 
 
-@probe("plugin.switch")
+SETTINGS = "/api/plugin-settings/parity-texts"
+
+
+@contextlib.contextmanager
+def a_plugin_with_settings(w: World) -> Iterator[None]:
+    """A plugin that declares one setting, as the loader leaves it: no files, no routes."""
+    state = w.client.app.state.chl  # type: ignore[attr-defined]
+    field = {"name": "days", "title": "Days", "type": "number", "default": 7}
+    manifest = PluginManifest.model_validate(
+        {
+            "id": "parity-texts",
+            "version": "0.1.0",
+            "title": "Texts",
+            "sdk": 2,
+            "settings": [{"id": "texts", "title": "Texts", "fields": [field]}],
+        }
+    )
+    installed = state.services["plugins"].installed
+    context = opened_sdk2_context(manifest, state.db, state.bus)
+    installed["parity-texts"] = Installed(manifest, Path("."), context=context)
+    try:
+        yield
+    finally:
+        del installed["parity-texts"]
+
+
+def _settings_now(w: World) -> dict[str, Any]:
+    got = w.admin("GET", SETTINGS)
+    assert got.status_code == 200, got.text
+    return got.json()["sections"][0]  # type: ignore[no-any-return]
+
+
+@probe("plugin.settings", roads=(("PUT", "/api/plugin-settings/{plugin_id}/{section}/draft"),))
+def _plugin_settings_draft(w: World, who: Any, state: str | None) -> Any:
+    with a_plugin_with_settings(w):
+        now = _settings_now(w)
+        seen = {"draftRev": now["draftRev"], "revision": now["revision"]}
+        return w.send(who, "PUT", f"{SETTINGS}/texts/draft", json={"values": {"days": 3}, **seen})
+
+
+@probe("plugin.remove", roads=(("PUT", "/api/builtin-plugins/{plugin_id}/removal"),))
+def _plugin_removal(w: World, who: Any, state: str | None) -> Any:
+    got = w.admin("GET", "/api/plugins").json()["builtins"]
+    now = next((b for b in got if b["id"] == "release-report"), {"state": "ok", "revision": 0})
+    removed = now["state"] != "removed"
+    return w.send(
+        who,
+        "PUT",
+        "/api/builtin-plugins/release-report/removal",
+        json={
+            "removed": removed,
+            "reason": "a probe" if removed else "",
+            "revision": now["revision"],
+        },
+    )
+
+
+@probe("plugin.retry", roads=(("PUT", "/api/builtin-plugins/{plugin_id}/retry"),))
+def _plugin_retry(w: World, who: Any, state: str | None) -> Any:
+    place = InTime("release-report")
+    place.shut = True  # it decides, and stays closed
+    before = plugin_answers._armed
+    plugin_answers._armed = ({"release-report": (place, place)}, lambda *_: None, w)
+    try:
+        return w.send(who, "PUT", "/api/builtin-plugins/release-report/retry")
+    finally:
+        plugin_answers._armed = before
+
+
+@probe("plugin.switch", roads=(("PUT", "/api/projects/{slug}/plugins/{plugin_id}"),))
 def _plugin_switch(w: World, who: Any, state: str | None) -> Any:
     got = w.admin("GET", f"/api/plugins?project={PROJECT}").json()["plugins"]
     hello = next(p for p in got if p["id"] == "hello")
@@ -2252,6 +2470,7 @@ CLAUSES: dict[str, tuple[str, ...]] = {
     "project.configure": ("project_admin", "delegation"),
     "project.create_archive": ("delegation",),
     "project.features": ("delegation",),
+    "project.first_roles": ("owner",),
     "project.image": ("owner",),
     "project.lead": ("crewhub_lead",),
     "project.labels": ("project_admin", "delegation"),
@@ -2337,6 +2556,7 @@ CLAUSES_READ: dict[str, str] = {
     "project.configure": "e30afe83f26d",
     "project.create_archive": "50c394d7d88e",
     "project.features": "14cc735bacc4",
+    "project.first_roles": "f74b518016f8",
     "project.image": "7f42aa55681a",
     "project.labels": "13ef806c10f3",
     "project.lead": "854ec0342ab3",
@@ -2347,7 +2567,7 @@ CLAUSES_READ: dict[str, str] = {
     "project.report_comment_edit": "556e38490c48",
     "project.reports_change": "0dc102594982",
     "project.reports_export": "ded94753804c",
-    "project.repos": "c34496b663c0",
+    "project.repos": "50a003a0b3d4",
     "release.delete": "ab3ab22a3d77",
     "release.edit": "e228a6cb1513",
     "release.publish": "d47f772d86c9",
@@ -2480,13 +2700,21 @@ MODE_CASES = [
 
 
 def set_mode(w: World, mode: str) -> None:
-    got = w.admin("GET", "/api/features/global/agent_write_boundary").json()["feature"]
-    done = w.admin(
-        "PUT",
-        "/api/features/global/agent_write_boundary",
-        json={"value": mode, "revision": got["revision"]},
-    )
-    assert done.status_code == 200, done.text
+    db = w.client.app.state.chl.db  # type: ignore[attr-defined]
+    now = features.get_global_feature(db, "agent_write_boundary")
+    if now.value != mode:
+        shown = w.admin("POST", "/api/write-boundary/before-on").json()
+        done = w.admin(
+            "PUT",
+            "/api/features/global/agent_write_boundary",
+            json={
+                "value": mode,
+                "revision": now.revision,
+                "list": {"since": shown["since"], "mark": shown["mark"]},
+            },
+        )
+        assert done.status_code == 200, done.text
+        assert done.json()["feature"]["value"] == mode, done.text
     w.mode = mode
 
 
@@ -2515,7 +2743,7 @@ def test_an_agent_open_row_under_a_boundary_mode(
     finally:
         set_mode(world, "log")
     # `off` and `log` refuse nothing for standing; `on` asks for standing in EVERY project the request names (the
-    # boundary's own 404 of a missing target, on a target that exists); a role the row denies is the row's own 403.
+    # boundary's own 404; each of these agents can read the target, so it says why); a role the row denies is the row's own 403.
     # The designation is the one of PROJECT (the target project), not of any project.
     answer = permission_check.decide(
         action_id,
@@ -2523,7 +2751,7 @@ def test_an_agent_open_row_under_a_boundary_mode(
     )
     lacks = mode == "on" and not all(has_standing(world, principal, slug) for slug in slugs)
     if lacks:
-        expected = (404, "not_found")
+        expected = (404, "not_a_member")
     elif answer.outcome == "deny":
         expected = (403, "forbidden")
     else:
@@ -2676,8 +2904,31 @@ def test_every_doubted_caller_kind_is_probed_or_listed_with_a_reason() -> None:
 # `verification.ALLOW_ONE_ROAD`). One table (the PR 51 architecture review, candidate B): the names of the road
 # variants are read from it. Each variant is either probed on every named road or listed in the module.
 ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
+    "plugin.switch": {
+        (
+            "PUT",
+            "/api/projects/{slug}/plugins/{plugin_id}/access/{channel}",
+        ): "plugin.switch:review-road",
+    },
+    "project.manage_access": {
+        ("POST", "/api/projects/{slug}/access/contents"): "project.manage_access:contents-road",
+    },
     "plugin.secrets": {
         ("DELETE", "/api/plugins/{plugin_id}/secrets/{name}"): "plugin.secrets:delete-road",
+    },
+    "plugin.settings": {
+        (
+            "POST",
+            "/api/plugin-settings/{plugin_id}/{section}/discard",
+        ): "plugin.settings:discard-publish-back-roads",
+        (
+            "POST",
+            "/api/plugin-settings/{plugin_id}/{section}/publish",
+        ): "plugin.settings:discard-publish-back-roads",
+        (
+            "POST",
+            "/api/plugin-settings/{plugin_id}/{section}/back",
+        ): "plugin.settings:discard-publish-back-roads",
     },
     "project.image": {
         ("PUT", "/api/projects/{slug}/image"): "project.image:upload-road",
@@ -2777,6 +3028,10 @@ ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
         ): "release.draft:create-and-withdraw-roads",
         ("POST", "/api/projects/{slug}/releases"): "release.draft:create-and-withdraw-roads",
     },
+    "settings.global_feature": {
+        ("POST", "/api/project-access/enforcing"): "settings.global_feature:roles-on-road",
+        ("POST", "/api/project-access/enforcing/off"): "settings.global_feature:roles-off-road",
+    },
     "settings.users": {
         ("PATCH", "/api/users/{user_id}"): "settings.users:change-road",
         ("POST", "/api/users/{user_id}/restriction"): "settings.users:restriction-roads",
@@ -2826,6 +3081,55 @@ VARIANTS_LISTED = verification.VARIANTS  # the module holds them: the preview re
 VariantProbe = Callable[[World, Principal, str | None, Road], Any]
 
 
+def _revoke_plugin_access(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    # A previous installation left an obsolete declaration. The project keeps its
+    # switch and the admin must still be able to revoke the old grant.
+    db = w.client.app.state.chl.db  # type: ignore[attr-defined]
+    plugin = f"old-{next(COUNTER)}"
+    project = project_id(w, PROJECT)
+    with db.write() as conn:
+        conn.execute(
+            "INSERT INTO plugin_permission_receipts"
+            " (project_id,receipt_id,plugin_id,channel,revision,decision,actor_id,saved_at,scope)"
+            " VALUES (?,?,?,'stable',1,'approve',?,'t','{}')",
+            (project, f"{plugin}:stable:1", plugin, WHO["admin"].id),
+        )
+    base = f"/api/projects/{PROJECT}/plugins"
+    rows = w.admin("GET", f"{base}/access").json()["reviews"]
+    row = next(r for r in rows if r["pluginId"] == plugin)
+    result = w.send(
+        who,
+        "PUT",
+        f"{base}/{plugin}/access/stable",
+        json={"revision": 1, "decision": "revoke", "comparison": row["comparison"]},
+    )
+    wrote(result, lambda response: response["revision"] == 2)
+    latest = db.query_one(
+        "SELECT decision FROM plugin_permission_receipts"
+        " WHERE project_id=? AND plugin_id=? ORDER BY revision DESC LIMIT 1",
+        (project, plugin),
+    )
+    assert latest["decision"] == ("revoke" if result.status_code == 200 else "approve")
+    return result
+
+
+def _role_contents(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    url = road[1].format(slug=PROJECT)
+    with first_version(w):
+        made_from = w.admin("GET", url).json()["contentsRevision"]
+        body = {"roles": {"reviewer": ["ticket.close"]}, "contentsRevision": made_from}
+        shown = w.admin("POST", f"{url}/preview", json=body)
+        assert shown.status_code == 200, shown.text
+        alive_session(w, who)
+        sent = {**body, "hash": shown.json()["hash"], "reason": "Less"}
+        got = w.send(who, "POST", url, json=sent, headers={"cookie": f"{SESSION_COOKIE}=parity"})
+        page = w.admin("GET", url).json()
+        reviewer = next(role for role in page["roles"] if role["id"] == "reviewer")
+        assert reviewer["own"] is (got.status_code == 200)
+        assert (reviewer["actions"] == ["ticket.close"]) is (got.status_code == 200)
+    return got
+
+
 def _remove_plugin_value(w: World, who: Principal, state: str | None, road: Road) -> Any:
     made = _plugin_secret(w, WHO["admin"], None)
     assert made.status_code == 200 and made.json()["secrets"][0]["state"] == "present"
@@ -2834,6 +3138,37 @@ def _remove_plugin_value(w: World, who: Principal, state: str | None, road: Road
     plugins = w.admin("GET", "/api/plugins").json()["plugins"]
     vault = next(p for p in plugins if p["id"] == VAULT)
     assert vault["secrets"][0]["state"] == ("missing" if got.status_code == 200 else "present")
+    return got
+
+
+def _plugin_settings_post(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    what = road[1].rsplit("/", 1)[1]
+    with a_plugin_with_settings(w):
+
+        def seen() -> dict[str, Any]:
+            now = _settings_now(w)
+            return {"draftRev": now["draftRev"], "revision": now["revision"]}
+
+        def draft(days: int) -> None:
+            body = {"values": {"days": days}, **seen()}
+            assert w.admin("PUT", f"{SETTINGS}/texts/draft", json=body).status_code == 200
+
+        if what == "back":  # two published versions, the first one to go back to
+            for days in (4, 5):
+                draft(days)
+                body = {"reason": "parity", **seen()}
+                assert w.admin("POST", f"{SETTINGS}/texts/publish", json=body).status_code == 200
+        draft(6)
+        before = _settings_now(w)
+        more = {"publish": {"reason": "parity"}, "back": {"reason": "parity", "to": 1}}
+        url = f"{SETTINGS}/texts/{what}"
+        got = w.send(who, "POST", url, json={**more.get(what, {}), **seen()})
+        after = _settings_now(w)
+        if got.status_code == 200:
+            assert (after["draft"] is None) is (what != "back")
+            assert after["revision"] == before["revision"] + (what != "discard")
+        else:
+            assert after == before
     return got
 
 
@@ -3046,7 +3381,11 @@ def _restore_or_target(w: World, who: Principal, state: str | None, road: Road) 
                 state == "delegation",
                 "PUT",
                 f"{url}/release-target",
-                json={"projectRevision": project["revision"], "repoId": repo["id"]},
+                json={
+                    "projectRevision": project["revision"],
+                    "repoId": repo["id"],
+                    "seen": {"repo": repo["fullName"], "branch": repo["defaultBranch"]},
+                },
             )
             wrote(
                 got,
@@ -3550,7 +3889,7 @@ def _stop_deploy(w: World, who: Principal, state: str | None, road: Road) -> Any
 
     deploy_world(w)
     assert deploy_head.resolver(w.client.app.state.chl) is fake_head  # type: ignore[attr-defined]
-    pressed = w.admin("POST", f"/api/projects/{DEPLOY_SLUG}/deploys")
+    pressed = w.admin("POST", f"/api/projects/{DEPLOY_SLUG}/deploys", json=deploy_seen(w))
     assert pressed.status_code == 201, pressed.text
     before = pressed.json()["deploy"]
     assert before["state"] == "requested" and before["sha"] == DEPLOY_SHA
@@ -3602,11 +3941,9 @@ def make_draft(w: World, who: Principal) -> tuple[Any, str]:
         )
         assert enabled.status_code == 200, enabled.text
         w.seeded.add(slug)
-    done = w.admin(
-        "POST", "/api/tickets", json={"project": slug, "title": "Ship", "status": "done"}
-    )
-    assert done.status_code == 201, done.text
-    ticket = done.json()["ticket"]
+    ticket = w.made(
+        tickets.create_ticket, json={"project": slug, "title": "Ship", "status": "done"}
+    )["ticket"]
     got = w.send(
         who,
         "POST",
@@ -4041,6 +4378,33 @@ def _create_ready_ticket(w: World, who: Principal, state: str | None, road: Road
     return got
 
 
+def _roles_off(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    got = w.send(who, *road)
+    wrote(got, lambda b: b == {"position": "off"})
+    return got
+
+
+def _roles_on(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    """To Log, with nothing left in the list of what only people can say."""
+    with first_version(w), mock.patch.object(roles_open, "OPEN", ()):
+        db = w.client.app.state.chl.db
+        with db.write() as conn:  # every other project has one too
+            conn.execute(
+                "INSERT INTO project_access_revisions SELECT id,1,'parity','seed',?,'t','' FROM"
+                " projects WHERE slug<>?",
+                (OWNER_ID, PROJECT),
+            )
+        now = w.admin("GET", "/api/access/state?missing=true").json()
+        assert now["position"] == "off" and not [m for m in now["missing"] if m["holds"] == "log"]
+        got = w.send(who, *road, json={"to": "log", "revision": now["revision"]})
+        wrote(got, lambda b: b == {"position": "log", "revision": now["revision"] + 1})
+        after = w.admin("GET", "/api/access/state").json()["position"]
+        assert after == ("log" if got.status_code == 200 else "off")
+        with db.write() as conn:
+            conn.execute("DELETE FROM global_features WHERE key='roles_enforced'")
+    return got
+
+
 VARIANT_PROBES: dict[str, VariantProbe] = {
     "automation.propose:scheduled-task-road": _scheduled_proposal,
     "card.answer:send-road": _send_answers,
@@ -4049,7 +4413,10 @@ VARIANT_PROBES: dict[str, VariantProbe] = {
     "milestone.handoff:handoff-and-withdraw": _withdraw_handoff,
     "milestone.members:held-creation-detach": _milestone_member,
     "milestone.members:transfer-source-check": _transfer,
+    "project.manage_access:contents-road": _role_contents,
     "plugin.secrets:delete-road": _remove_plugin_value,
+    "plugin.settings:discard-publish-back-roads": _plugin_settings_post,
+    "plugin.switch:review-road": _revoke_plugin_access,
     "project.create_archive:archive-and-restore": _archive_or_restore,
     "project.create_setup:start-from-repo": _project_from_repo,
     "project.feature_switch:plugin-system": _plugin_feature,
@@ -4065,6 +4432,8 @@ VARIANT_PROBES: dict[str, VariantProbe] = {
     "project.repos:create-road": _create_repo,
     "release.delete:published": _delete_published,
     "release.draft:create-and-withdraw-roads": _create_or_withdraw_release,
+    "settings.global_feature:roles-off-road": _roles_off,
+    "settings.global_feature:roles-on-road": _roles_on,
     "settings.users:change-road": _change_person,
     "settings.users:restriction-roads": _restrict_or_convert,
     ADMIN_VARIANT: functools.partial(_change_admin, disable=False),
@@ -4359,6 +4728,8 @@ def status_and_reason(action_id: str, kind: str) -> tuple[str, str]:
     if cat.action(action_id).status == "planned":
         assert not any(action_id in acts for acts in cat.ROADS.values()), action_id  # no road yet
         return "planned_no_route", "planned"
+    if cat.action(action_id).status == "by_roles":
+        return "by_roles", "roles"
     if kind in DOOR_KINDS:
         # CL-853 S3: a restricted person is no credential but a standing; the same door proof
         return "credential_door", "restricted" if kind == "intake_person" else "door"
@@ -4387,7 +4758,34 @@ def written_block() -> str:
     return text.split("# BEGIN GENERATED\n")[1].split("# END GENERATED\n")[0]
 
 
-PERMITTED_STATUSES = frozenset({"planned_no_route", "credential_door", "smoke_only", "unprobed"})
+PERMITTED_STATUSES = frozenset(
+    {"planned_no_route", "credential_door", "by_roles", "smoke_only", "unprobed"}
+)
+# The coordinator's word (CL-856): exactly these, only Intake's. A new one here needs a new word.
+BY_ROLES = frozenset(
+    {
+        "intake.submit",
+        "intake.reply",
+        "intake.note",
+        "intake.reclassify",
+        "intake.sensitive_review",
+        "intake.admit",
+        "intake.decline",
+        "intake.policy_publish",
+        "intake.requester_view",
+        # CL-857, the coordinator's word: the project's lead, for its two routes
+        "intake.lead_delivery",
+        "intake.classify",
+        "intake.ask",
+        "intake.escalate",
+        "intake.erase",
+    }
+)
+
+
+def test_only_these_actions_are_decided_by_the_project_roles_alone() -> None:
+    assert {a.id for a in cat.actions(status="by_roles")} == BY_ROLES
+    assert {a.status for a in cat.ACTIONS} == {"existing", "planned", "by_roles"}
 
 
 def derived_rows() -> tuple[tuple[str, str, str, str], ...]:
@@ -4486,7 +4884,19 @@ RESTRICTED = Principal(
 # The ONLY requests a restricted person may make, written out here on their own (never read from
 # `restricted_routes()`): a route added to the allowlist by accident changes the code, not this pin.
 RESTRICTED_ALLOWED = frozenset(
-    {("GET", "/api/health"), ("GET", "/api/auth/me"), ("POST", "/api/auth/logout")}
+    {
+        ("GET", "/api/health"),
+        ("GET", "/api/auth/me"),
+        ("POST", "/api/auth/logout"),
+        # Intake (CL-856, the coordinator's word): their own requests only, one answer for the rest
+        ("GET", "/api/intake"),
+        ("POST", "/api/intake/{project_id}/files"),
+        ("GET", "/api/intake/{project_id}/requests/{request_id}/files/{attachment_id}"),
+        ("GET", "/api/intake/{project_id}/requests"),
+        ("POST", "/api/intake/{project_id}/requests"),
+        ("POST", "/api/intake/{project_id}/requests/{request_id}/reply"),
+        ("POST", "/api/intake/{project_id}/requests/{request_id}/withdraw"),
+    }
 )
 
 
@@ -4659,6 +5069,8 @@ def door_leaks(app: Any) -> dict[str, tuple[tuple[str, str, str], ...]]:
                     if not (err.status == 403 and err.code == "forbidden"):
                         leaks[kind].append((method, route.path, f"{who.id}: {err.code}"))
                 else:
+                    if kind == "intake_person" and (method, route.path) in RESTRICTED_ALLOWED:
+                        continue  # pinned above, and judged again by the boundary below
                     leaks[kind].append((method, route.path, who.id))
     # CL-853 S3: the restricted door is also the request boundary, judged over EVERY mounted route
     # (reads, previews, own-state writes like a password change or an upload, the plugins' routes),
@@ -4690,14 +5102,16 @@ def justified(
             action_id not in performed
         )
     if status == "credential_door":
-        # a restricted person holds letters on the PLANNED Intake rows only (they stay
-        # `planned_no_route`): its door is proven over the existing actions
-        existing = [a for a in cat.ACTIONS if kind != "intake_person" or a.status != "planned"]
+        # a restricted person holds letters on the Intake rows only (`planned_no_route` or
+        # `by_roles`): its door is proven over the existing actions
+        existing = [a for a in cat.ACTIONS if kind != "intake_person" or a.status == "existing"]
         return (
             kind in DOOR_PRINCIPALS
             and not leaks[kind]
             and all(a.ceilings[kind] == "-" for a in existing)
         )
+    if status == "by_roles":
+        return action_id in BY_ROLES and action_id in performed
     return status in {"smoke_only", "unprobed"}
 
 
@@ -4728,8 +5142,13 @@ def test_the_door_refuses_every_route_of_every_action_through_current_principal(
     assert any(path.startswith("/api/plugins/") for _, path in walked)
     assert {pair for pair, status in walked.items() if status == 0} == RESTRICTED_ALLOWED
     assert walked == {pair: expected_boundary_status(*pair) for pair in walked}
-    # CL-853 S3: no catalogue road is on the restricted allowlist (it opens no action)
-    assert not {(m, r.path) for m, r, _ in app_roads(app)} & restricted_routes()
+    # CL-853 S3: of the catalogue's roads only a requester's own two are on the restricted allowlist
+    assert {(m, r.path) for m, r, _ in app_roads(app)} & restricted_routes() == {
+        ("POST", "/api/intake/{project_id}/files"),
+        ("POST", "/api/intake/{project_id}/requests"),
+        ("POST", "/api/intake/{project_id}/requests/{request_id}/reply"),
+        ("POST", "/api/intake/{project_id}/requests/{request_id}/withdraw"),
+    }
 
 
 def test_every_plugin_write_route_is_declared_or_exempt(world: World) -> None:
@@ -4877,14 +5296,14 @@ def test_nothing_enforces_while_a_cell_of_an_existing_action_is_unverified(world
     )  # a kind is exempt only with a door probe (DOOR_PRINCIPALS)
     assert set(DOOR_PRINCIPALS) == set(DOOR_KINDS)
     performed, leaks = performed_actions(app), door_leaks(app)
-    exempt_kinds = {  # a restricted person's letters are on the PLANNED Intake rows only (as in `justified`)
+    exempt_kinds = {  # a restricted person's letters are on the Intake rows only (as in `justified`)
         k
         for k in DOOR_KINDS
         if not leaks[k]
         and all(
             a.ceilings[k] == "-"
             for a in cat.ACTIONS
-            if k != "intake_person" or a.status != "planned"
+            if k != "intake_person" or a.status == "existing"
         )
     }
     # candidates on their own (no helper the generator uses): every catalogue cell that no probe row sends
@@ -4892,7 +5311,9 @@ def test_nothing_enforces_while_a_cell_of_an_existing_action_is_unverified(world
     expected = {
         (a, k)
         for a, k in candidates
-        if k not in exempt_kinds and not (a in planned_ids() and a not in performed)
+        if k not in exempt_kinds
+        and a not in BY_ROLES
+        and not (a in planned_ids() and a not in performed)
     }
     assert set(verification.open_cells()) == expected
     assert not (permission_check.ENFORCING and (expected or verification.VARIANTS))

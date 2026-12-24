@@ -14,6 +14,7 @@ import type { AgentOut } from "../../../api/types";
 import { openChat } from "../../bubbles/queries";
 import { pendingKey, usePendingRequests, useDmMessages, useSendLine } from "../../../api/dm";
 import { PendingRefusal, RequestCard } from "../../bubbles/RequestCard";
+import { whoAsks } from "../../bubbles/whoAsks";
 import { Icon } from "../../Icon";
 import { Button, Card, Field } from "../../primitives";
 
@@ -68,7 +69,7 @@ export function LeadHandOff({ assistant, line, command, disabled, onActive }: { 
       {send.isError ? <p className="hint" role="alert" data-testid="lead-send-failed">{t("newlead.sendFailed")}</p> : null}
       {phase === "waiting" ? <p className="hint" role="status" data-testid="lead-waiting"><span className="spinner" aria-hidden="true" /> {t("newlead.waiting", { name: assistant.displayName })}</p> : null}
       {active ? <PendingRefusal error={pendingQuery.error} /> : null}
-      {phase === "card" && card ? <><p className="hint" role="status"><span className="spinner" aria-hidden="true" /> {t("newlead.card", { name: assistant.displayName })}</p><RequestCard request={card} /></> : null}
+      {phase === "card" && card ? <><p className="hint" role="status"><span className="spinner" aria-hidden="true" /> {t("newlead.card", { name: whoAsks(t, card.agent, card.agentName) })}</p><RequestCard request={card} /></> : null}
       {phase === "creating" ? <p className="hint" role="status" data-testid="lead-creating"><span className="spinner" aria-hidden="true" /> {t("newlead.creating")}</p> : null}
       {phase === "reply" && reply ? (
         <Card variant="notice" role="status" data-testid="lead-reply">

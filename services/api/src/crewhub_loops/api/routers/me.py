@@ -2,7 +2,7 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path
+from fastapi import APIRouter, Depends, Path, Query
 
 from crewhub_loops.api.serializers import TicketBatch, delivery_out
 from crewhub_loops.api.state import StateDep
@@ -13,7 +13,7 @@ from crewhub_loops.contracts.notifications import NotificationPrefs, PatchNotifi
 from crewhub_loops.contracts.panels import PanelPrefs, PutPanelRequest
 from crewhub_loops.contracts.sidebar import PutSidebarRequest, SidebarPrefs
 from crewhub_loops.contracts.tickets import WaitingResponse
-from crewhub_loops.domain import activity_seen
+from crewhub_loops.domain import activity_seen, delivery_summary
 from crewhub_loops.domain import deliveries as delivery_service
 from crewhub_loops.domain import notifications as notify_service
 from crewhub_loops.domain import panels as panel_service
@@ -35,8 +35,18 @@ def waiting(
 
 @router.get("/agents/me/queue")
 def queue(
-    principal: Annotated[Principal, Depends(require_agent)], state: StateDep
+    principal: Annotated[Principal, Depends(require_agent)],
+    state: StateDep,
+    line: Annotated[int | None, Query(ge=1)] = None,
 ) -> QueueResponse:
+    """`line`: only the deliveries that the typed line `[ev N]` stands for, no tickets (CL-929)."""
+    if line is not None:
+        found = delivery_summary.of_line(state.db, principal.id, line)
+        return QueueResponse(
+            deliveries=[delivery_out(r) for r in found],
+            tickets=[],
+            since=delivery_summary.since(state.db, found),
+        )
     deliveries, tickets = delivery_service.queue(state.db, principal.id)
     return QueueResponse(
         deliveries=[delivery_out(r) for r in deliveries],

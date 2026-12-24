@@ -28,26 +28,35 @@ def system_of(feature_id: str, installed: Container[str]) -> str | None:
 
 
 def _features(app: AppState, slug: str, key: str, enabled: bool, revision: int, **w: Any) -> None:
-    feature_service.set_feature(
-        app.db,
-        app.bus,
-        slug,
-        key,
-        enabled,
-        revision=revision,
-        actor_id=w["principal"].id,
-        authorization=w["principal"],
-        owner_user_id=app.settings.owner_user_id,
+    feature_service.switch_feature(
+        app.db, app.bus, slug, key, enabled, revision=revision, principal=w["principal"]
     )
 
 
 def _plugins(app: AppState, slug: str, key: str, enabled: bool, revision: int, **w: Any) -> None:
-    plugin_service.set_enabled(app, slug, key, enabled, revision=revision, principal=w["principal"])
+    plugin_service.set_enabled(
+        app,
+        slug,
+        key,
+        enabled,
+        revision=revision,
+        principal=w["principal"],
+        switch=True,
+        listens=w["listens"],
+    )
 
 
 def _settings_of(put: Callable[..., Any]) -> Callable[..., None]:
     def adapter(app: AppState, slug: str, key: str, enabled: bool, revision: int, **w: Any) -> None:
-        put(app.db, app.bus, principal=w["principal"], slug=slug, enabled=enabled, version=revision)
+        put(
+            app.db,
+            app.bus,
+            principal=w["principal"],
+            slug=slug,
+            enabled=enabled,
+            version=revision,
+            switch=True,
+        )
 
     return adapter
 
@@ -69,6 +78,7 @@ def switch(
     revision: int,
     principal: Principal,
     installed: Container[str],
+    listens: bool = False,
 ) -> None:
     """Switch one feature of a project: compare-and-swap on `revision` in the owning service.
     An ID that is no switch of a project is a 404; a service's own refusal (403, 404, 409) stays."""
@@ -76,4 +86,4 @@ def switch(
     if found is None:
         raise ApiError("not_found", "No such feature")
     system, key = found
-    ADAPTERS[system](app, slug, key, enabled, revision, principal=principal)
+    ADAPTERS[system](app, slug, key, enabled, revision, principal=principal, listens=listens)

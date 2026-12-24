@@ -8,6 +8,13 @@ point at `/api/attachments/{id}/raw`, which Markdown in drops again by design).
 import re
 from typing import Any
 
+from markdown_it.common.utils import (
+    isMdAsciiPunct,
+    isPunctChar,
+    isValidEntityCode,
+    isWhiteSpace,
+)
+
 Node = dict[str, Any]
 
 _NEWLINE = re.compile(r"\r\n?|\n")  # every line end of Markdown
@@ -178,6 +185,39 @@ def _escape_line_starts(lines: list[str]) -> list[str]:
     return [fix(line) for line in lines]
 
 
+class _Opens(str):
+    """A delimiter that opens a mark."""
+
+
+class _Closes(str):
+    """A delimiter that closes a mark."""
+
+
+def _is_word(char: str) -> bool:
+    return not (isWhiteSpace(ord(char)) or isMdAsciiPunct(ord(char)) or isPunctChar(char))
+
+
+def _joined(parts: list[str]) -> str:
+    """One line. Markdown takes `**` for plain stars between punctuation inside the mark and a word
+    outside it (`**Note:**text`), so that one letter of the word is written as its code. A character
+    whose code would not be read back stays as it is."""
+    parts = [part for part in parts if part]
+    for kind, inward in ((_Opens, 1), (_Closes, -1)):
+        for i, part in enumerate(parts):
+            outside = i - inward
+            if not isinstance(part, kind) or not 0 <= outside < len(parts):
+                continue
+            inside = i + inward
+            while isinstance(parts[inside], kind) and parts[inside][0] == part[0]:
+                inside += inward
+            word, edge = parts[outside], -1 if inward == 1 else 0
+            readable = _is_word(word[edge]) and isValidEntityCode(ord(word[edge]))
+            if readable and not _is_word(parts[inside][-1 - edge]):
+                code = f"&#{ord(word[edge])};"
+                parts[outside] = word[:-1] + code if inward == 1 else code + word[1:]
+    return "".join(parts)
+
+
 def _inline(nodes: list[Node]) -> list[str]:
     """Render inline content to lines (a hard break ends a line)."""
     lines: list[str] = []
@@ -191,7 +231,9 @@ def _inline(nodes: list[Node]) -> list[str]:
         while len(open_marks) > keep:
             mark = open_marks.pop()
             buf.append(
-                "](" + _dest(open_link[0] or "") + ")" if mark == "link" else _DELIMITER[mark]
+                "](" + _dest(open_link[0] or "") + ")"
+                if mark == "link"
+                else _Closes(_DELIMITER[mark])
             )
         buf.append(pending_ws)
         pending_ws = ""
@@ -199,7 +241,7 @@ def _inline(nodes: list[Node]) -> list[str]:
     for node in nodes:
         if node["type"] == "hardBreak":
             close_to(0)
-            lines.append("".join(buf) + "\\")
+            lines.append(_joined(buf) + "\\")
             buf.clear()
             continue
         # a line end inside a text is a space: printed, it would leave the quote or list it is in
@@ -232,7 +274,7 @@ def _inline(nodes: list[Node]) -> list[str]:
                     buf[-1] = buf[-1][:-1] + "\\!"
                 buf.append("[")
             else:
-                buf.append(_DELIMITER[mark])
+                buf.append(_Opens(_DELIMITER[mark]))
             open_marks.append(mark)
         if "code" in marks:
             buf.append(_code_span(stripped))
@@ -241,7 +283,7 @@ def _inline(nodes: list[Node]) -> list[str]:
         pending_ws = trail
     close_to(0)
     if buf or not lines:
-        lines.append("".join(buf))
+        lines.append(_joined(buf))
     return lines
 
 

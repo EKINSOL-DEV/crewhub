@@ -16,7 +16,8 @@ const emptyDraft = (): ChatDraft => ({ text: "", files: [], submittedText: null,
    (the same cache entry `useChat` reads); `openChat` says WHICH agent to open, by id only, in one window event the dock listens to. The dock opens only an agent that is in its
    own chat list, so the event can name nothing else. A draft that holds other text keeps it and gets the line on a new line after it; an earlier `Create the lead` line is replaced. */
 export const OPEN_CHAT_EVENT = "crewhub:open-chat";
-export const openChat = (agentId: string) => window.dispatchEvent(new CustomEvent(OPEN_CHAT_EVENT, { detail: { agentId } }));
+/* CL-958: `requestId` names a request card of that chat to bring into view. It only shows the card: it presses nothing, and an id the chat does not have does nothing. */
+export const openChat = (agentId: string, requestId?: string) => window.dispatchEvent(new CustomEvent(OPEN_CHAT_EVENT, { detail: { agentId, requestId } }));
 /* What the message box holds after the button: a box that is empty, or holds only an earlier `Create the lead ...` line (each of its lines), is REPLACED by the new line (CL-291:
    the old line used to stay, and what was sent was the old one); any other text is kept and the line goes under it. The card shows this very text. */
 const EARLIER_LINE = /^Create the lead\b/;

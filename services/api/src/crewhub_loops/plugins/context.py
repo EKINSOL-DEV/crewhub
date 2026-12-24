@@ -29,7 +29,15 @@ from crewhub_loops.db.connection import (
     block_owner,
     plugin_writer,
 )
-from crewhub_loops.domain import comments, feature_enablement, host_tasks, write_journal
+from crewhub_loops.domain import (
+    comments,
+    feature_enablement,
+    host_tasks,
+    plugin_permissions,
+    plugin_settings,
+    role_asks,
+    write_journal,
+)
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.feature_states import FeatureStateStore
 from crewhub_loops.domain.hosts import working_host
@@ -195,9 +203,11 @@ class OwnTables:
                 " ROLLBACK): nothing more can be written in it"
             )
         with authorized(self._db, self._plugin_id, self._prefix, may_write=True):
+            self._tx.plugin_window = True
             try:
                 yield
             finally:
+                self._tx.plugin_window = False
                 # this statement may have ended it (the window's lock is still held)
                 with suppress(
                     sqlite3.Error
@@ -286,6 +296,18 @@ def _declared_host_tasks(reviewed: ReviewedManifest) -> tuple[str, ...]:
     if "host_task.ask" in reviewed.commands:
         return reviewed.host_tasks
     return ()
+
+
+class UnscopedCommentError(CoreRefusal, ApiError):
+    """Keep the registration refusal and give routes a safe HTTP response."""
+
+    def __init__(self, plugin: str) -> None:
+        ApiError.__init__(
+            self,
+            "forbidden",
+            "A plugin with prior project access cannot post an unscoped comment.",
+        )
+        self.reason, self.plugin = "refused", plugin
 
 
 class NestedWriteError(PluginError, ApiError):
@@ -382,6 +404,13 @@ class ContextBase:
         the secret store, so it passes the same gate as every database road."""
         _gate(self)
         return self._st.secret(name)
+
+    def settings(self, section: str) -> dict[str, bool | int | str]:
+        """The values of a settings section this plugin declares: what an admin published last,
+        and the declared defaults for the rest. A draft is never in it. Read it when you need it,
+        and do not keep it: a published change counts from the next call."""
+        with self._db.reading() as reader:
+            return plugin_settings.read(reader, self._st.reviewed, section)
 
     @property
     def _db(self) -> Database:
@@ -495,11 +524,29 @@ class ContextBase:
                 f"plugin {reviewed.id}: it does not declare the command comment.create"
                 " in plugin.json",
             )
+        if actor_id == role_asks.SYSTEM:  # nobody asks the roles about crewhub itself
+            raise core_refusal(self._st, f"plugin {reviewed.id}: it cannot write as crewhub itself")
         body, body_text = comments.plugin_text_envelope(text, copied=copied)
-        with self._core_write("comment"):
-            return comments.create_comment(
-                self._db, self._bus, ref, actor_id=actor_id, body=body, body_text=body_text
+        with self._core_write("comment"), write_tx(self._db, self._bus) as tx:
+            ticket = get_ticket(tx, ref)
+            project, on = str(ticket["project_id"]), ("ticket", str(ticket["id"]))
+            if plugin_permissions.reviewed_before(tx, project, self._st.plugin_id):
+                refusal = UnscopedCommentError(self._st.plugin_id)
+                self._st.control.record(refusal)
+                raise refusal
+            row = comments.create_comment_in_tx(
+                tx,
+                ref,
+                timestamp_action="comment.create",
+                actor_id=actor_id,
+                body=body,
+                body_text=body_text,
             )
+            if self._st.plugin_id == "hello":  # its button has a right of its own
+                role_asks.ask(tx, actor_id, "plugin.hello.say_hello", project)
+            else:
+                role_asks.ask(tx, actor_id, "comment.create", project, on=on)
+            return row
 
     def twg_installed(self, host_id: str) -> bool | None:
         """Whether the computer's latest report says `twg` is installed: None when it has no report
@@ -548,17 +595,38 @@ class ContextBase:
     def enabled_projects(self, limit: int) -> list[EnabledProject]:
         """The live projects THIS plugin is switched on for, by project id, at most `limit`.
         CL-713. Read through the feature state store (CL-852 S3): the same rows as before."""
-        return [
-            EnabledProject(id=r.project_id, updated_by=r.updated_by, refuse=self._removed)
-            for r in feature_enablement.enabled_in(
-                self._db, self._states, self._st.plugin_id, limit
+        if self._st.reviewed.access is not None:
+            raise core_refusal(self._st, "Project access cannot use an unscoped switch list")
+        with self._db.reading() as reader:
+            # Exclude reviewed projects before applying the caller's limit. An unrelated
+            # project with no receipt must still be visible to its original timer.
+            excluded = frozenset(
+                str(row["project_id"])
+                for row in reader.query(
+                    "SELECT DISTINCT project_id FROM plugin_permission_receipts WHERE plugin_id=?",
+                    (self._st.plugin_id,),
+                )
             )
-        ]
+            return [
+                EnabledProject(id=r.project_id, updated_by=r.updated_by, refuse=self._removed)
+                for r in feature_enablement.enabled_in(
+                    reader, self._states, self._st.plugin_id, limit, excluded=excluded
+                )
+            ]
 
     def enabled_by(self, project_id: str) -> str | None:
         """Who switched THIS plugin on (or last changed it) for the project, enabled or not; None
         when there is no row. CL-713."""
-        return feature_enablement.enabled_by(self._db, self._states, project_id, self._st.plugin_id)
+        if self._st.reviewed.access is not None:
+            raise core_refusal(self._st, "Project access cannot use an unscoped switch reader")
+        if not isinstance(project_id, str):
+            return None
+        with self._db.reading() as reader:
+            if plugin_permissions.reviewed_before(reader, project_id, self._st.plugin_id):
+                return None
+            return feature_enablement.enabled_by(
+                reader, self._states, project_id, self._st.plugin_id
+            )
 
     def host_task(
         self,

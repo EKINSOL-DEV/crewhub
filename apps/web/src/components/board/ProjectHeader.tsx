@@ -3,6 +3,8 @@
    narrow. An archived project (CL-26) is in no list: its pages hand it in as `archived` (the project itself); the name then carries the
    "Archived" chip and the tabs are Board and List, the two views an archived project has. */
 import { useEffect, useRef, type ReactNode } from "react";
+import { useIntakeProject } from "../../intake/Directory";
+import { intakePath } from "../../intake/navigation";
 import { useEnabledPlugins } from "../../api/plugins";
 import { PLUGIN_WEB } from "../../plugins/registry";
 import { useMilestonesFeature } from "../../api/milestones";
@@ -20,7 +22,7 @@ import { ProjectMark } from "../ProjectMark";
 export function ProjectTabs({ slug, search, current, archived: archivedProject = null, sub }: {
   /* CL-523: `sub` is the ticket page's slim second row (`.menu-tabs-sub`: the ticket's place and its actions); it joins the bar in one sticky header. */
   sub?: ReactNode;
-  slug: string; search: string; current: "overview" | "board" | "reports" | "list" | "milestones" | "archive" | "releases" | "automations" | "scheduled" | `x/${string}`; archived?: ProjectOut | boolean | null;
+  slug: string; search: string; current: "overview" | "board" | "reports" | "list" | "milestones" | "archive" | "releases" | "automations" | "scheduled" | "intake" | `x/${string}`; archived?: ProjectOut | boolean | null;
 }) {
   const { t } = useT();
   const projects = useProjectsAuthed();
@@ -30,6 +32,9 @@ export function ProjectTabs({ slug, search, current, archived: archivedProject =
   const releases = useReleasesFeature(slug);
   const milestones = useMilestonesFeature(slug);
   const plugins = useEnabledPlugins(slug);
+  const intakeProject = useIntakeProject(slug);
+  const intake = Boolean(intakeProject);
+  const intakeWaiting = intakeProject?.waiting ?? 0;
   const q = search ? `?${search}` : "";
   /* The tabs scroll sideways in a narrow window: the open one is brought into view when the page opens, and a soft fade (`data-more`) marks the side(s) with more to scroll. */
   const list = useRef<HTMLUListElement>(null);
@@ -54,7 +59,7 @@ export function ProjectTabs({ slug, search, current, archived: archivedProject =
     const ro = new ResizeObserver(mark);
     ro.observe(box);
     return () => { box.removeEventListener("scroll", mark); ro.disconnect(); };
-  }, [current, project?.slug, archived, releases.enabled, milestones.enabled, plugins.length]); /* a tab that appears later (a feature that is on) moves the open one */
+  }, [current, project?.slug, archived, releases.enabled, milestones.enabled, plugins.length, intake]); /* a tab that appears later (a feature that is on) moves the open one */
   /* CL-525: the sticky header's whole height (both rows, which can wrap) goes to the page as `--menu-tabs-stack-h`, so the ticket's side column sticks below it. */
   const stack = useRef<HTMLDivElement>(null);
   const hasSub = Boolean(sub);
@@ -133,6 +138,13 @@ export function ProjectTabs({ slug, search, current, archived: archivedProject =
         <li><Link className="menu-tab" to={`/p/${slug}/scheduled`} aria-current={current === "scheduled" ? "page" : undefined}>
           <Icon name="clock" size="sm" />
           {t("board.tab.scheduled")}
+        </Link></li>
+      )}
+      {!archived && intake && (
+        <li><Link className="menu-tab" to={intakePath(slug)} aria-current={current === "intake" ? "page" : undefined}>
+          <Icon name="inbox" size="sm" />
+          {t("board.tab.intake")}
+          {intakeWaiting > 0 && <span className="badge badge-accent" aria-label={t(intakeWaiting === 1 ? "intake.tab.waiting.one" : "intake.tab.waiting.other", { n: intakeWaiting })}>{intakeWaiting}</span>}
         </Link></li>
       )}
       {/* CL-259: a tab per project tab of every plugin that is ON for this project (its label is the plugin's own word). */}

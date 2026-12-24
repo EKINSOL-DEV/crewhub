@@ -28,12 +28,13 @@ from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import quote
 
+from crewhub_loops import has_run
 from crewhub_loops.auth.agents import AgentKeyError, AgentKeys
-from crewhub_loops.auth.cli_common import open_db
+from crewhub_loops.auth.cli_common import close_db, full_disk, open_db
 from crewhub_loops.db.connection import Database
 from crewhub_loops.db.drain import DrainRequired
 from crewhub_loops.db.migrate import SchemaNewer, current_version, discover, exit_newer, migrate
-from crewhub_loops.domain import inventory
+from crewhub_loops.domain import inventory, journal_days
 from crewhub_loops.settings import Settings
 
 
@@ -187,7 +188,7 @@ def open_for_import(settings: Settings, *, dry_run: bool) -> Database:
             exit_newer(exc)
         return copy
     try:
-        db = Database(settings.db_path, busy_timeout_ms=settings.busy_timeout_ms)
+        db = has_run.open_database(settings)
     except SchemaNewer as exc:  # CL-292: refused before any write, exit 3
         exit_newer(exc)
     with db.exclusive("command line: one read of the schema version") as conn:
@@ -209,17 +210,19 @@ def _import_lanes(args: argparse.Namespace) -> int:
         inventory.NAMEPLATES: read_inventory_file(args.nameplates, settings.inventory_dirs),
     }
     db = open_for_import(settings, dry_run=args.dry_run)
+    if not args.dry_run:
+        journal_days.command_begins(db)
     try:
         report = inventory.import_inventory(
             db, texts, dry_run=args.dry_run, owner_user_id=settings.owner_user_id
         )
     finally:
-        db.close()
+        close_db(db)
     print(inventory.render(report))
     return 0
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def _run(argv: Sequence[str] | None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "import-lanes":
         try:
@@ -263,8 +266,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"error: {exc.strerror or exc}", file=sys.stderr)  # never echoes the path's content
         return 1
     finally:
-        db.close()
+        close_db(db)
     return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    try:
+        return _run(argv)
+    except (sqlite3.Error, OSError) as exc:
+        return full_disk(exc)
 
 
 if __name__ == "__main__":

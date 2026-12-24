@@ -20,9 +20,9 @@ COPY --chown=crewhub:crewhub plugins /app/plugins
 RUN .venv/bin/python -c "import crewhub_loops.serve; print('import ok')"
 # The slim image has no system zoneinfo: the burn-up's Brussels days come from the `tzdata` package.
 RUN .venv/bin/python -c "import zoneinfo; zoneinfo.reset_tzpath(to=[]); zoneinfo.ZoneInfo('Europe/Brussels'); print('tz ok')"
-# /state, /data/uploads and the socket dir are mounts; pre-own them so SQLite (WAL) can write
-# and the API never runs as root.
-RUN mkdir -p /state /data/uploads /run/crewhub-loops && chown -R crewhub:crewhub /app /state /data/uploads /run/crewhub-loops
+# /state, /data/uploads, /known (CL-962: one small note, compose.local.yaml) and the socket dir are mounts; pre-own them so
+# SQLite (WAL) can write and the API never runs as root: a new volume takes the owner of the folder in the image.
+RUN mkdir -p /state /data/uploads /known /run/crewhub-loops && chown -R crewhub:crewhub /app /state /data/uploads /known /run/crewhub-loops
 USER crewhub
 ENV PATH="/app/services/api/.venv/bin:${PATH}"
 # nginx reaches the API over the Compose network.

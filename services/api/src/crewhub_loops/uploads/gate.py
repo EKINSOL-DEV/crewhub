@@ -83,8 +83,19 @@ def is_image_request(scope: Scope) -> bool:
     return _IMAGE_ROUTE.fullmatch(normal) is not None
 
 
+_INTAKE_ROUTE = re.compile(r"/api/intake/[^/]+/files")
+
+
+def is_intake_upload(scope: Scope) -> bool:
+    """CL-856: `POST /api/intake/<project>/files`: the same gate, with the limits of Intake."""
+    if scope.get("method") != "POST":
+        return False
+    normal = "/" + str(scope.get("path", "")).lstrip("/").lower().rstrip("/")
+    return _INTAKE_ROUTE.fullmatch(normal) is not None
+
+
 def is_upload_request(scope: Scope) -> bool:
-    if is_image_request(scope):
+    if is_image_request(scope) or is_intake_upload(scope):
         return True
     if scope.get("method") != "POST":
         return False
@@ -122,6 +133,8 @@ class UploadGate:
         chunked = any(k.lower() == b"transfer-encoding" for k, _ in scope["headers"])
         image = is_image_request(scope)
         cap = limits.MAX_IMAGE_REQUEST_BYTES if image else limits.MAX_REQUEST_BYTES
+        if is_intake_upload(scope):
+            cap = limits.INTAKE_MAX_REQUEST_BYTES
         if chunked:  # a length next to it is ignored (RFC 9112 §6.3)
             reserve = cap
         elif not lengths:
@@ -137,7 +150,9 @@ class UploadGate:
                     send,
                     413,
                     "payload_too_large",
-                    "The image is over 1 MB" if image else "Request body over 21 MiB",
+                    "The image is over 1 MB"
+                    if image
+                    else f"Request body over {cap // limits.MIB} MiB",
                 )
                 return
         if store.free_bytes(self.uploads_dir) < limits.MIN_FREE_BYTES:
@@ -164,7 +179,7 @@ class UploadGate:
         service = None if chl is None else chl.services.get("uploads")
         if principal is None or service is None:
             return True
-        if not service.rate.charge(principal.id):
+        if not service.count_attempt(principal, intake=is_intake_upload(scope)):
             await _refuse(send, 429, "upload_rate", "Too many uploads this hour", retry=True)
             return False
         state[CHARGED_MARK] = True

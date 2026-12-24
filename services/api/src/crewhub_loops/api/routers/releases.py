@@ -36,6 +36,10 @@ ACCESS = {  # CL-592.1: routes this router opens to a key class (api/declare.py 
         ("GET", "/api/projects/{slug}/releases"),
     ],
 }
+AUDIT = {  # CL-592.1: audit actions of this router's writes, with their evidence keys
+    # CL-955: an admin has the report written that was given up (target: the release)
+    "releases.report.write": {"report", "number"},
+}
 router = APIRouter(prefix="/api", dependencies=[Depends(write_boundary)])
 
 
@@ -170,7 +174,11 @@ def request_publish(
 ) -> ReleaseResponse:
     """A person asks the requested lead to publish. Repeating it changes nothing."""
     row = actions.request_publish(
-        state.db, state.bus, release_id, actor_id=principal.id, revision=body.revision
+        state.db,
+        state.bus,
+        release_id,
+        actor_id=principal.id,
+        revision=body.revision,
     )
     return ReleaseResponse(release=release_out(state.db, row))
 
@@ -201,6 +209,7 @@ def publish_release(
         is_admin=principal.is_admin,
         revision=body.revision,
         force=body.force,
+        target=state.services.get("report_input"),  # CL-859: None while reports are not compared
     )
     return ReleaseResponse(release=release_out(state.db, row))
 
@@ -236,6 +245,24 @@ def app_note(
         revision=body.revision,
         url=body.url,
         skipped=body.skipped,
+    )
+    return ReleaseResponse(release=release_out(state.db, row))
+
+
+@router.post("/releases/{release_id}/report")
+def write_given_up_report(
+    release_id: str,
+    principal: Annotated[Principal, Depends(require_human)],
+    state: StateDep,
+) -> ReleaseResponse:
+    """CL-955: an admin's own browser session only. The report of this release, which was given up,
+    is written with the date of its publication. A release that has a report changes nothing."""
+    row = actions.write_given_up_report(
+        state.db,
+        state.bus,
+        release_id,
+        principal=principal,
+        target=state.services.get("report_input"),
     )
     return ReleaseResponse(release=release_out(state.db, row))
 

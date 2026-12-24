@@ -21,8 +21,10 @@ import urllib.request
 from pathlib import Path
 
 from source_errors import Refused, refuse_half_update, service_plist
-from source_runtime import environment, migrate_first, read_config
+from source_runtime import QUICK_STARTS, environment, migrate_first, read_config
 
+# launchd kills the server after ExitTimeOut (30 s): longer than that.
+STOP_WAIT_S = 45
 # A smoke check's random token, passed to every service command it runs.
 # Smoke checks and ordinary commands share one ownership record. This guards
 # against honest races between commands, not against hostile code.
@@ -198,7 +200,7 @@ class Service:
             ["/bin/launchctl", *args],
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=STOP_WAIT_S if args[0] == "bootout" else 30,
             check=False,
         )
 
@@ -568,6 +570,7 @@ class Service:
         self.check_log_links()
         self.refuse_orphan()
         self.validate_plist()
+        (self.root / QUICK_STARTS).unlink(missing_ok=True)  # it tries now, also during a wait
         if self.loaded() is None:
             # Refuse a foreign server before starting an endlessly retrying agent.
             with socket.socket() as probe:
@@ -618,11 +621,9 @@ class Service:
         match = re.search(r"^\s*pid = ([1-9][0-9]*)\s*$", shown, re.MULTILINE)
         pid = int(match[1]) if match else None
         self.require_success("bootout", self.target)
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + STOP_WAIT_S
         # bootout can remove the job before the server finishes graceful shutdown.
         # Do not let a restart/rebuild race its database/socket cleanup.
-        # Uvicorn re-raises SIGTERM after shutdown; unlike Ctrl+C this can leave
-        # an unbound socket file. The API safely validates/clears it next start.
         # Wait for the process, never unlink a socket to manufacture a stopped state.
         while self.loaded() is not None or process_running(pid):
             if time.monotonic() >= deadline:
@@ -705,11 +706,6 @@ def main(root: Path, argv: list[str]) -> int:
         if args.check_ownership:
             print("crewhub-ownership-ok")
         return 0
-    if (
-        args.action in ("install", "start", "restart")
-        and (root / ".install-lock").exists()
-    ):
-        raise Refused("installation is being rebuilt; wait for the installer to finish")
     if args.action in ("install", "start", "restart"):
         refuse_half_update(root, service=True)
         service.check_log_links()  # before any launchctl call, lock or stop
@@ -731,15 +727,7 @@ def main(root: Path, argv: list[str]) -> int:
         )
     # As in the smoke script, take the command lock before probing the claim lock.
     with command_lock(root):
-        # Recheck after taking the service lock: the installer may have acquired
-        # its build lock between the first check and this one.
-        if (
-            args.action in ("install", "start", "restart")
-            and (root / ".install-lock").exists()
-        ):
-            raise Refused(
-                "installation is being rebuilt; wait for the installer to finish"
-            )
+        # (No installer can begin now: source_runtime holds the installation, source_files.in_use.)
         if args.action in LIFECYCLE:
             if args.require_claim:
                 service.require_smoke_lock()

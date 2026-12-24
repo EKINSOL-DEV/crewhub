@@ -17,13 +17,14 @@ from collections.abc import (
 )
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import feature_graph
+from crewhub_loops.domain import feature_graph, lifecycle, plugin_permissions
 from crewhub_loops.domain.feature_enablement import Graph, effective_ids
 from crewhub_loops.domain.feature_inventory import AUTOMATIONS_ID
 from crewhub_loops.domain.feature_states import FeatureStateStore
@@ -33,7 +34,7 @@ from crewhub_loops.domain.tx import Tx
 from crewhub_loops.hooks.dispatch import Dispatcher
 from crewhub_loops.hooks.dispatch import UnloadProgress as UnloadProgress
 from crewhub_loops.hooks.errors import HookRegistrationError, classify
-from crewhub_loops.hooks.events import EventDecl
+from crewhub_loops.hooks.events import AFTER_EVENT, EventDecl
 from crewhub_loops.hooks.nudge_views import DECISION_HOOKS, DECISION_OWNERS, owns_decision
 from crewhub_loops.hooks.registry import (
     Registration,
@@ -43,12 +44,14 @@ from crewhub_loops.hooks.registry import (
 )
 from crewhub_loops.hooks.spec import MARK, ImplMark, Mode, hookimpl, spec_key
 from crewhub_loops.hooks.specs import ON_UNLOAD, SPECS
-from crewhub_loops.plugins import loader_state
+from crewhub_loops.plugins import automation_host, lifecycle_setup, loader_state
+from crewhub_loops.plugins.after_events import AfterEvents, new_echoes
 from crewhub_loops.plugins.contributions import registration
 from crewhub_loops.plugins.errors import CoreRefusal, PluginError, PluginOwnFailure
 from crewhub_loops.plugins.hook_context import SDK2_CTX_NAMES, Sdk2Context
 from crewhub_loops.plugins.reviewed import ReviewedManifest
 from crewhub_loops.plugins.window import WindowControl
+from crewhub_loops.settings import Settings
 
 log = logging.getLogger(__name__)
 HOOKS_SERVICE_KEY = "hooks"  # where the loader keeps the dispatcher in `state.services`
@@ -166,6 +169,22 @@ def collect(
             plugin=manifest.id,
         )
     reviewed = loader_state.of(ctx).reviewed
+    # `after_event` asks the approval of the project before each call; no other hook or timer does
+    unscoped = [fn for fn in impls if spec_key(getattr(fn, MARK, None)) != AFTER_EVENT.name]
+    if reviewed.access is not None and (unscoped or ctx.timers):
+        raise PluginError(
+            f"plugin {reviewed.id}: project access cannot use unscoped hooks or timers",
+            reason="hooks_invalid",
+            plugin=reviewed.id,
+        )
+    if not reviewed.listens and any(
+        spec_key(getattr(fn, MARK, None)) == AFTER_EVENT.name for fn in impls
+    ):
+        raise PluginError(
+            f"plugin {reviewed.id}: it uses after_event, so its plugin.json must say listens",
+            reason="hooks_invalid",
+            plugin=reviewed.id,
+        )
     refuse_decision_hooks(reviewed, ctx, impls, decision_owner)
     return registration(ctx, reviewed, rank, impls=impls)
 
@@ -288,15 +307,6 @@ def report_observer(services: Mapping[str, object]) -> Callable[[], None]:
     return report
 
 
-def start_observer(services: Mapping[str, object]) -> Callable[[Iterable[tuple[str, int]]], None]:
-    """What the loader calls with the timers it started (feature, seconds): the registry's job list
-    is compared with them, in observation. Nothing when the registry is not there."""
-    dispatcher = services.get(HOOKS_SERVICE_KEY)
-    if isinstance(dispatcher, Dispatcher):
-        return dispatcher.observe_start_list
-    return lambda started: None
-
-
 def execute_unloads(services: Mapping[str, object]) -> None:
     """CL-858 S8, called by the lifecycle port when the app starts: `on_unload` is the one hook
     switched from observe to execute. Every other hook stays in observe. Nothing when the
@@ -371,6 +381,7 @@ def prepare(
     refuse_routes: Callable[[ReviewedManifest, Sdk2Context], None] = lambda reviewed, ctx: None,
     isolated: Collection[str] = (),
     absent: Collection[str] = (),
+    core_decides: Collection[str] = (),
     decisions_open: bool = False,
 ) -> Prepared:
     """Validate all plugins together without writing. Ranks come from the full dependency
@@ -442,7 +453,8 @@ def prepare(
             sdk2_ids - set(unavailable),
             # A failed decision package leaves the legacy automations observer in place.
             # Its own registration, context, manifest and routes are still discarded.
-            set(absent) | (set(unavailable) - {AUTOMATIONS_ID}),
+            # `core_decides` (CL-862): core does the work of these, with or without their package.
+            set(absent) | (set(unavailable) - {AUTOMATIONS_ID, *core_decides}),
         )
         # what it required (or was required by) no longer gives depth: rank and order again
         ordered = sorted(
@@ -578,6 +590,68 @@ def activate(
     services[HOOKS_SERVICE_KEY] = dispatcher
     if db is not None and states is not None:
         _observe_events(dispatcher, db, states, prepared.graph)
+
+
+def after_events(
+    services: Mapping[str, object],
+    db: Database,
+    states: FeatureStateStore,
+    may_use: Callable[[str, str], bool],
+) -> list[AfterEvents]:
+    """Who is told of saved events from here on. `may_use`: the switch and the approval, as the
+    plugin's routes read them; what it requires must be on there too."""
+    dispatcher = services.get(HOOKS_SERVICE_KEY)
+    if not isinstance(dispatcher, Dispatcher):
+        return []
+    graph, echoes = dispatcher.enablement_graph, new_echoes()
+
+    def hears(plugin_id: str, project_id: str) -> bool:
+        if not isinstance(graph, Graph) or not may_use(project_id, plugin_id):
+            return False
+        registry: Any = services.get("plugins")
+        item = registry.get(plugin_id) if registry is not None else None
+        with db.reading() as reader:
+            return plugin_permissions.may_listen(
+                item, reader, project_id
+            ) and plugin_id in effective_ids(reader, states, project_id, graph, original=True)
+
+    return [
+        AfterEvents(
+            db, plugin_id, partial(dispatcher.deliver, plugin_id), partial(hears, plugin_id), echoes
+        )
+        for plugin_id in sorted(dispatcher.hearers())
+    ]
+
+
+def install_automations(
+    services: Mapping[str, object], db: Database, states: FeatureStateStore, mode: str
+) -> None:
+    """Who decides the automation rules from here on (`CHL_AUTOMATIONS_PLUGIN`)."""
+    automation_host.install(db, services.get(HOOKS_SERVICE_KEY), states, mode)
+
+
+def hand_over_lifecycles(
+    services: Mapping[str, object],
+    db: Database,
+    settings: Settings,
+    since: str | None,
+    unavailable: Collection[str],
+) -> lifecycle_setup.HandOver | None:
+    """The one act for the three at a start (`CHL_LIFECYCLE_DECIDER`), before they are installed."""
+    return lifecycle_setup.hand_over(
+        db, services.get(HOOKS_SERVICE_KEY), settings, since, unavailable
+    )
+
+
+def install_lifecycles(
+    services: Mapping[str, object],
+    db: Database,
+    states: FeatureStateStore,
+    modes: Mapping[lifecycle.Feature, str],
+    unavailable: Collection[str],
+) -> dict[lifecycle.Feature, lifecycle.Decider]:
+    """Who decides Deploy, Releases and Milestones from here on (CL-862)."""
+    return lifecycle_setup.install(db, services.get(HOOKS_SERVICE_KEY), states, modes, unavailable)
 
 
 def load(

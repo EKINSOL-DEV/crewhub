@@ -1,5 +1,11 @@
 /* Layout modifiers of AG0's Card/Field variants; colours and contrast remain in the kit tokens. */
-.bubble-chat-actions { display: flex; align-items: center; }
+.bubble-chat-actions { display: flex; align-items: center; flex: none; }
+/* CL-949: the name at the top of a chat (`WhoName`): the fixed name keeps its room (one that is wider than the whole line goes on below), the shown name gives way. */
+.bubble-chat > .card-header .card-title { min-width: 0; }
+.who-name { display: flex; min-width: 0; }
+.who-fixed { flex: none; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.who-shown { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.bubble-chat > .card-header .chip-person:has(.who-fixed) { height: auto; min-height: calc(var(--chip-h) + var(--space-1)); }
 p.bubble-message-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* A message rendered with Rich (CL-180): paragraphs, lists, code and diagrams at the chat's size. */
 .bubble-message-text.prose { font-size: var(--text-sm); max-width: none; overflow-wrap: anywhere; }
@@ -15,14 +21,25 @@ p.bubble-message-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* CL-202, CL-518: the quick-chat bar stays at the bottom centre in focus mode; the window takes the rest, above it (the same offset as the normal window). */
 .card-chat.bubble-chat[data-focus] { right: var(--space-4); bottom: calc(var(--space-4) + var(--bubble-dock-height) + var(--space-3)); max-width: none; max-height: none; }
 .bubble-chat > .card-header, .bubble-chat > .chat-summary, .bubble-chat > .chat-compose { flex-shrink: 0; }
-/* CL-281: the oldest waiting request, pinned between the thread and the message field. It scrolls inside itself (at most half of the chat), so the message field is never covered. */
-.bubble-chat > .chat-pinned { flex: 0 0 auto; max-height: 50%; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-2) var(--space-3); border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: var(--space-1); }
+/* CL-281: the oldest waiting request, pinned between the thread and the message field. The thread gives way first, so the whole card is in view; in a very low window it scrolls inside itself. The message field never leaves the window. */
+/* the bar with the two buttons covers the bottom of this box: one page further skips no line */
+.bubble-chat > .chat-pinned { scroll-padding-bottom: 4rem; flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-2) var(--space-3); border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: var(--space-1); }
 .bubble-chat > .chat-pinned .request-card-pinned { margin: 0; }
-/* The pinned card is compact, so its two buttons are always in view: the facts in one row, the long line clamped to one line (the thread's card shows it whole), so the question and its two buttons fit the region. */
+/* CL-949: each line of the server stands on a row of its own, and a long name wraps inside it. */
+.request-card .request-line { flex: 1 1 100%; flex-wrap: wrap; }
+.request-card .notice-facts dt { flex: none; }
+.request-card .notice-facts dd { min-width: 0; overflow-wrap: anywhere; }
+.request-card .request-line dd { flex: 1 1 8rem; }
+.request-card .request-whole { display: block; white-space: pre-wrap; }
+.request-card .request-read { display: inline-flex; align-items: center; }
+.request-card .request-read[data-done] { visibility: hidden; }
+/* The pinned card is compact, so its two buttons are always in view: the facts in one row. Its sentences are never cut: they say what a click does. */
 .request-card-pinned > .card-body { gap: var(--space-2); }
+/* a card that is taller than its place in the chat window scrolls; its two buttons stay in view */
+.request-card-pinned .notice-actions { position: sticky; bottom: calc(-1 * var(--space-2)); flex: 1 1 100%; padding-block: var(--space-2); border-top: 1px solid var(--border); background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--surface); }
+.request-card-pinned .notice-actions[data-loose] { position: static; }
 .request-card-pinned .notice-facts { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); margin: 0; }
-.request-card-pinned .notice-text > .hint { display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; }
-.bubble-chat > .card-body { min-height: 0; }
+.card-chat.bubble-chat > .card-body { min-height: 0; flex-shrink: 1000; }
 .bubble-summary-label { margin-right: var(--space-2); }
 .bubble-chat .chat-summary .chip-link + .chip-link { margin-left: var(--space-1); }
 @media (max-width: 899px) {
@@ -34,6 +51,8 @@ p.bubble-message-text { white-space: pre-wrap; overflow-wrap: anywhere; }
   .bubble-dialog > .card-chat.bubble-chat { position: static; width: 100%; height: 100%; max-height: none; }
   .bubble-dialog .chat-compose { padding-bottom: max(var(--space-2), env(safe-area-inset-bottom)); }
 }
+/* A note under a message, on its own line, as far below the state chip as the button beside such a note. */
+.bubble-chat .comment-body > .chip-wrap { display: flex; width: fit-content; margin-top: var(--space-2); }
 .bubble-read-marker { display: block; height: 1px; width: 1px; }
 
 /* Attachments in the compose area (CL-179): a row of file chips above the box (one line, scrolling sideways on a phone), and the drop highlight. Each chip state has its own

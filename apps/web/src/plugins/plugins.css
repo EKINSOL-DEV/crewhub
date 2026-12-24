@@ -1,6 +1,8 @@
 /* Settings > Plugins (CL-259): the per-project switches of a plugin, one row each. Spacing tokens only. */
 .plugin-projects { list-style: none; margin: var(--space-3) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
-.plugin-project { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.plugin-project { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.plugin-listening { flex-basis: 100%; display: grid; gap: var(--space-2); }
+.plugin-listening p { margin: 0; }
 .plugin-secrets { margin-top: var(--space-5); }
 .plugin-secrets-title { margin: 0 0 var(--space-2); font-size: var(--text-base); font-weight: var(--weight-semibold); }
 .plugin-secret-list { list-style: none; margin: var(--space-3) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-3); }
@@ -8,3 +10,13 @@
 .plugin-secret-name { display: flex; align-items: center; gap: var(--space-2); }
 .plugin-secret-form > :first-child { flex: 1 1 14rem; min-width: 0; }
 .plugin-intro { margin-bottom: var(--space-4); }
+
+.plugin-review-body, .plugin-review, .plugin-scope { display: grid; gap: var(--space-3); min-width: 0; overflow-wrap: anywhere; }
+.plugin-review { border-top: 1px solid var(--border); padding-top: var(--space-4); }
+.plugin-review h3, .plugin-review h4, .plugin-review p { margin: 0; }
+.plugin-review h3, .plugin-review h4 { font-size: var(--text-base); font-weight: var(--weight-semibold); }
+.plugin-review-scopes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: var(--space-4); }
+.plugin-scope { align-content: start; gap: var(--space-1); }
+.plugin-scope ul { padding-inline-start: var(--space-4); margin: var(--space-1) 0; }
+.plugin-scope li + li { margin-top: var(--space-2); }
+.plugin-scope strong { margin-inline-end: var(--space-2); }

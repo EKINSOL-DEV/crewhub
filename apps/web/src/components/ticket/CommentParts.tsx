@@ -12,15 +12,15 @@ import type { RichDoc } from "../richtext/RichTextEditor";
 import { isEmptyDoc } from "./Rich";
 
 /** `post` is the page's request; `posted` is what the page does after a send went through (its toast and `onDone`); `failed` its error rule. A send clears the editor first. */
-export function useCommentSend({ doc, setDoc, pending, post, posted, failed }: {
+export function useCommentSend<T = unknown>({ doc, setDoc, pending, post, posted, failed }: {
   doc: RichDoc | null; setDoc: (doc: RichDoc | null) => void; pending: boolean;
-  post: (doc: RichDoc, options: { onSuccess: () => void; onError: (e: unknown) => void }) => void; posted: () => void; failed: (e: unknown) => void;
+  post: (doc: RichDoc, options: { onSuccess: (answer: T) => void; onError: (e: unknown) => void }) => void; posted: (answer: T) => void; failed: (e: unknown) => void;
 }) {
   const [uploading, setUploading] = useState(false);
   const canSend = !isEmptyDoc(doc) && !uploading && !pending;
   function send() {
     if (!canSend || !doc) return;
-    post(doc, { onSuccess: () => { setDoc(null); posted(); }, onError: failed });
+    post(doc, { onSuccess: (answer) => { setDoc(null); posted(answer); }, onError: failed });
   }
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();

@@ -1,5 +1,7 @@
 /* App shell: sidebar + top bar + main for every route except /login. Signed-out visitors go to /login and come
    back afterwards. Below 40rem the app is the phone shell (src/mobile), which has no sidebar. */
+import { RestrictedRequests } from "../intake/IntakePage";
+import { RestrictedNotices } from "./RestrictedNotices";
 import { Checklist } from "./tutorial/Checklist";
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -7,13 +9,18 @@ import { keys } from "../api/keys";
 import { flushSync } from "react-dom";
 import { Navigate, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useT } from "../i18n";
+import { useLiveStatus, useRetryStream } from "../state/events";
 import { setNavigator } from "../state/nav";
 import { useSession } from "../state/session";
 import { useTheme } from "../state/theme";
 import { Icon, type IconName } from "./Icon";
 import { OwnerApproval } from "./ownerlogin/OwnerApproval";
+import { useToast } from "./Toast";
+import { DatabaseFileNotice } from "./DatabaseFileNotice";
+import { DiskLowNotice } from "./DiskLowNotice";
 import { LateNotice } from "./LateNotice";
 import { NeedsLoginNotice } from "./NeedsLoginNotice";
+import { NudgesNotice } from "./NudgesNotice";
 import { PostmanNotice } from "./PostmanNotice";
 import "./needsLogin.css";
 import { Bubbles } from "./bubbles/Bubbles";
@@ -27,7 +34,7 @@ import { useSecondTap } from "../state/secondTap";
 import { useSidebarFold } from "../state/sidebarFold";
 import { AppBarProvider } from "../mobile/appbar";
 import { MobileAppBar, MobileBottom } from "../mobile/MobileShell";
-import { Button } from "./primitives";
+import { Button, Card } from "./primitives";
 import { TopbarSearch } from "./TopbarSearch";
 
 const NARROW = "(max-width: 899px)";
@@ -40,6 +47,9 @@ const THEME_ICON: Record<string, IconName> = { system: "monitor", light: "sun", 
 export function AppShell() {
   const { t } = useT();
   const { status, principal, retry, logout } = useSession();
+  const { toastError } = useToast();
+  const limited = useLiveStatus() === "limited";
+  const retryStream = useRetryStream();
   const { theme, cycle } = useTheme();
   const location = useLocation();
   const narrow = useNarrow();
@@ -107,18 +117,24 @@ export function AppShell() {
       </div>
     );
   if (!principal) return <Navigate to="/login" replace state={{ from: location.pathname + location.search + location.hash }} />;
-  /* CL-853 S3: a restricted person reaches nothing but who they are and signing out (the server refuses every page), so no page is
-     shown. Signing out is the one thing here. */
-  if (principal.restricted)
-    return (
+  /* Restricted people never reach an ordinary page. They can sign out and, when explicitly
+     provisioned, use their own requests for projects returned by the host. */
+  if (principal.restricted) {
+    const signOut = () => void logout().then(() => navigate("/login", { replace: true })).catch(toastError);
+    const fallback = (
       <div className="boot" data-testid="restricted-page">
         <div className="empty">
           <h1 className="empty-title">{t("shell.restricted.title")}</h1>
           <p className="empty-text">{t("shell.restricted.text")}</p>
-          <Button size="sm" onClick={() => void logout().then(() => navigate("/login", { replace: true }))}>{t("shell.restricted.signOut")}</Button>
+          <Button size="sm" onClick={signOut}>{t("shell.restricted.signOut")}</Button>
         </div>
       </div>
     );
+    return <>
+      <RestrictedNotices navigate={navigate} />
+      <RestrictedRequests fallback={fallback} signOut={signOut} navigate={navigate} />
+    </>;
+  }
 
   const project = /^\/p\/([^/]+)/.exec(location.pathname)?.[1];
   const themeLabel = t(`theme.${theme}`);
@@ -160,8 +176,26 @@ export function AppShell() {
         </header>
       )}
       <div className="main" id="main" tabIndex={-1}>
+        <div role="status" aria-atomic="true" className={limited ? "needs-login" : undefined}>
+          {limited && (
+            <Card variant="notice" state="attention">
+              <Card.Body>
+                <p className="notice-text">
+                  <span className="notice-title"><Icon name="alert" size="sm" />{t("shell.liveLimit.title")}</span>
+                  <span className="notice-hint">{t("shell.liveLimit.text")}</span>
+                </p>
+                <div className="notice-actions">
+                  <Button size="sm" onClick={retryStream}>{t("shell.liveLimit.retry")}</Button>
+                </div>
+              </Card.Body>
+            </Card>
+          )}
+        </div>
+        <DatabaseFileNotice />
+        <DiskLowNotice />
         <OwnerApproval />
         <PostmanNotice />
+        <NudgesNotice />
         <LateNotice />
         <NeedsLoginNotice />
         <Outlet />

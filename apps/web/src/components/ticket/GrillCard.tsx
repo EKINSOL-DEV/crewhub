@@ -11,7 +11,7 @@ import { useSession } from "../../state/session";
 import RichTextEditor, { type RichDoc, type RichTextEditorHandle } from "../richtext/RichTextEditor";
 import { Button, Card, Chip } from "../primitives";
 import { useGrill, useGrillWrites } from "../../api/tickets";
-import { typedTextRefusal } from "../../api/client";
+import { failureKey, typedTextRefusal } from "../../api/client";
 import { isEmptyDoc, RichView } from "./Rich";
 import { formatMomentSentence } from "../../lib/time";
 
@@ -73,8 +73,8 @@ function WithdrawnQuestion({ q }: { q: GrillQuestionOut }) {
   );
 }
 
-/** `failed`: the save of THIS answer failed: `null` for the card's own sentence, or the server's sentence of a refused typed text (CL-624: the draft stays). */
-function Question({ q, canAnswer, saving, failed, onSave }: { q: GrillQuestionOut; canAnswer: boolean; saving: boolean; failed: string | null | false; onSave: SaveFn }) {
+/** `failed`: the save of THIS answer failed: the sentence to show, the server's own for a refused typed text (CL-624: the draft stays). */
+function Question({ q, canAnswer, saving, failed, onSave }: { q: GrillQuestionOut; canAnswer: boolean; saving: boolean; failed: string | false; onSave: SaveFn }) {
   const { t } = useT();
   const choices = q.options ?? [];
   const multiple = q.multiple === true && choices.length > 0; // several of the options may be chosen
@@ -147,7 +147,7 @@ function Question({ q, canAnswer, saving, failed, onSave }: { q: GrillQuestionOu
           {folded ? null : <div className="grill-editor" role="group" aria-label={boxLabel} data-testid={`grill-editor-${q.position}`} id={id}>
             <RichTextEditor ref={editor} key={editorKey} profile="ticket" value={draft} onChange={setDraft} attachments={false} placeholder={boxLabel} />
           </div>}
-          {failed !== false ? <p className="hint" role="alert">{failed ?? t("grill.error")}</p> : null}
+          {failed !== false ? <p className="hint" role="alert">{failed}</p> : null}
           <div className="grill-q-actions">
             {showSave ? <Button size="sm" variant={saveVariant} aria-disabled={saving || empty || undefined} onClick={save}>{t("grill.save")}</Button> : null}
             {folded ? <Button size="sm" variant="ghost" onClick={() => setWriting(true)}>{boxLabel}</Button> : null}
@@ -161,7 +161,7 @@ function Question({ q, canAnswer, saving, failed, onSave }: { q: GrillQuestionOu
           {editable && !changing && choices.length === 0 ? <div className="grill-q-actions"><Button size="sm" onClick={() => { fill(q.answerBody as RichDoc | null); setChanging(true); }}>{t("grill.change")}</Button></div> : null}
         </>
       ) : null}
-      {failed !== false && !form ? <p className="hint" role="alert">{failed ?? t("grill.error")}</p> : null}
+      {failed !== false && !form ? <p className="hint" role="alert">{failed}</p> : null}
     </li>
   );
 }
@@ -180,7 +180,7 @@ export function GrillCard({ ticketRef, kind }: { ticketRef: string; kind: string
   const isGrill = kind === "grill";
   const q = useGrill(ticketRef, true);
   const { answer, send } = useGrillWrites(ticketRef);
-  const [failedAt, setFailedAt] = useState<{ position: number; sentence: string | null } | null>(null);
+  const [failedAt, setFailedAt] = useState<{ position: number; sentence: string } | null>(null);
   const [showEarlier, setShowEarlier] = useState(false);
   const grill = q.data?.grill;
   if (!isGrill && (!grill || grill.questions.length === 0)) return null; // an ordinary ticket shows the card only when it has questions (a withdrawn round counts: it stays visible, marked)
@@ -189,7 +189,7 @@ export function GrillCard({ ticketRef, kind }: { ticketRef: string; kind: string
   const current = openRounds.length > 0 ? openRounds : rounds.slice(-1);
   const earlier = rounds.filter((r) => !current.includes(r));
   const many = rounds.length > 1;
-  const onSave = (position: number): SaveFn => (payload, done) => { setFailedAt(null); answer.mutate({ position, ...payload }, { onSuccess: done, onError: (e) => setFailedAt({ position, sentence: typedTextRefusal(e) }) }); };
+  const onSave = (position: number): SaveFn => (payload, done) => { setFailedAt(null); answer.mutate({ position, ...payload }, { onSuccess: done, onError: (e) => setFailedAt({ position, sentence: typedTextRefusal(e) ?? t(failureKey(e, "grill.error")) }) }); };
   const renderRound = ([round, list]: [number, GrillQuestionOut[]]) => (
     <section key={round} className="grill-round" aria-label={many ? t("grill.round", { n: round }) : undefined}>
       {many ? <h3 className="grill-round-title">{t("grill.round", { n: round })}</h3> : null}
@@ -220,7 +220,7 @@ export function GrillCard({ ticketRef, kind }: { ticketRef: string; kind: string
             <div className="grill-send">
               <Button variant="primary" aria-disabled={send.isPending || !canAnswer || undefined} onClick={() => { if (!send.isPending && canAnswer) send.mutate(); }}>{t("grill.send")}</Button>
               <span className="hint">{t("grill.sendHint", { n: grill.unsent })}</span>
-              {send.isError ? <span className="hint" role="alert">{t("grill.error")}</span> : null}
+              {send.isError ? <span className="hint" role="alert">{t(failureKey(send.error, "grill.error"))}</span> : null}
             </div>
           ) : grill.answered === grill.total && grill.unsent === 0 ? <p className="hint" role="status">{t("grill.allSent")}</p> : null
         ) : null}

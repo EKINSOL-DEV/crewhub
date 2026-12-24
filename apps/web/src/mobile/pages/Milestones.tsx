@@ -25,6 +25,7 @@ import "./projectphone.css";
 import "./projectpages.css";
 import { NO_ACTION } from "../appbar";
 import { formatDay } from "../../lib/time";
+import { nameOrOff } from "../../components/leadName";
 
 /* CL-610.10: while the project's settings are being read the page says "Loading…"; when that read failed it says so, alone, with a way to ask again (it showed both lines before). */
 function FeatureState({ slug, feature }: { slug: string; feature: { enabled: boolean; ready: boolean; failed: boolean } }) {
@@ -88,7 +89,7 @@ export default function MilestonesPhone() {
             <ul className="phone-list" aria-label={t("milestones.title")} data-testid="milestone-list">
               {rows.map((m) => {
                 const c = counts[m.id] ?? EMPTY_COUNTS;
-                const meta = [m.key, m.targetDate ? (m.state !== "done" && isOverdue(m) ? t("milestones.overdue", { date: formatDay(m.targetDate) }) : formatDay(m.targetDate)) : "", progressText(t, c), m.owner?.displayName ?? ""].filter(Boolean).join(" · ");
+                const meta = [m.key, m.targetDate ? (m.state !== "done" && isOverdue(m) ? t("milestones.overdue", { date: formatDay(m.targetDate) }) : formatDay(m.targetDate)) : "", progressText(t, c), m.owner ? nameOrOff(t, m.owner.displayName, m.ownerOff) : ""].filter(Boolean).join(" · ");
                 return (
                   <li key={m.id} className="phone-row" data-milestone={m.key} data-state={m.state}>
                     <Link className="row-stack" to={milestonePagePath(slug, m.key)}>

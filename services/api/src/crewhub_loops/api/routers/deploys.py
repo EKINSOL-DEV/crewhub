@@ -1,6 +1,7 @@
 """Deploy requests (CL-128). The OWNER presses; the OPERATOR AGENT claims and reports; all read.
 
-POST /api/projects/{slug}/deploys   the owner's press: pins the sha now
+GET  /api/projects/{slug}/deploys/next   the owner: what a press would put live now
+POST /api/projects/{slug}/deploys   the owner's press: pins the sha now, if it is the one they saw
 GET  /api/deploys                   the requests, newest first
 GET  /api/deploys/{ident}           one request
 POST /api/deploys/{ident}/cancel    the owner cancels (a running one: cancelling, the slot stays)
@@ -19,8 +20,10 @@ from crewhub_loops.contracts.deploys import (
     CancelRequest,
     ClaimRequest,
     DeployList,
+    DeployNext,
     DeployResponse,
     ForceReleaseRequest,
+    PressRequest,
     ReportRequest,
 )
 from crewhub_loops.domain import deploys as service
@@ -52,10 +55,23 @@ UserDep = Annotated[
 ]  # a PERSON (the owner check is in the domain)
 
 
-@router.post("/projects/{slug}/deploys", status_code=201)
-def press_deploy(slug: str, principal: UserDep, state: StateDep) -> DeployResponse:
-    row = service.request_deploy(
+@router.get("/projects/{slug}/deploys/next")
+def next_deploy(slug: str, principal: UserDep, state: StateDep) -> DeployNext:
+    return service.next_deploy(
         state, slug, actor_id=principal.id, owner_user_id=state.settings.owner_user_id
+    )
+
+
+@router.post("/projects/{slug}/deploys", status_code=201)
+def press_deploy(
+    slug: str, principal: UserDep, state: StateDep, body: PressRequest | None = None
+) -> DeployResponse:
+    row = service.request_deploy(
+        state,
+        slug,
+        body or PressRequest(),
+        actor_id=principal.id,
+        owner_user_id=state.settings.owner_user_id,
     )
     return DeployResponse(deploy=service.deploy_out(state.db, row))
 

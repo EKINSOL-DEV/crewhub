@@ -36,8 +36,7 @@ from crewhub_loops.domain.watchdog_shadow import compare, freeze_item
 from crewhub_loops.hooks import nudge_views as v
 from crewhub_loops.hooks.spec import MARK
 from crewhub_loops.plugins import bundled, hook_load
-from crewhub_loops.plugins.errors import PluginError
-from crewhub_loops.plugins.loader import discover_plugins, setup_plugins
+from crewhub_loops.plugins.loader import discover_plugins, leave_out, setup_plugins
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import to_iso
 from crewhub_loops.watchdog import shadow_setup
@@ -47,7 +46,21 @@ ROOT = Path(__file__).resolve().parents[3]
 PACKAGE = ROOT / "plugins" / "watchdog-nudge"
 REPORT_PACKAGE = ROOT / "plugins" / "release-report"
 AUTOMATION_PACKAGE = ROOT / "plugins" / "automations"
-SHIPPED = ("automations", "release-report", "watchdog-nudge")
+SCHEDULED_PACKAGE = ROOT / "plugins" / "scheduled-tasks"
+SHIPPED = (
+    "automations",
+    "deploy",
+    "milestones",
+    "release-report",
+    "releases",
+    "scheduled-tasks",
+    "watchdog-nudge",
+)
+LIFECYCLES = {  # CL-862: the package, and the one decision it answers
+    "deploy": "plan_deploy",
+    "milestones": "plan_milestone",
+    "releases": "plan_release",
+}
 WATCHDOG_HOOKS = frozenset({"on_observation", "on_planned_scan", "delivery_check", "compose_nudge"})
 NOW = datetime(2026, 12, 19, 12, 0, tzinfo=UTC)
 LOGGER = "crewhub_loops.plugins.bundled"
@@ -110,14 +123,21 @@ def test_the_two_pure_modules_are_byte_copies_of_cores_until_the_slice_that_remo
 
 
 def test_the_inventory_entries_are_the_hashes_of_the_complete_packages():
-    """No folder is copied or filtered: each folder must hold exactly its committed files (a
-    cache, a `.DS_Store` or an editor file fails here, as it would fail the loader) and hash to
-    the entry. `scripts/bundled_inventory.py --write` refuses a folder git calls not clean."""
-    assert {p.name for p in PACKAGE.iterdir()} == FILES
+    """No folder is copied: each folder must hold exactly its committed files (a cache or an editor
+    file fails here, as it would fail the loader; a `.DS_Store` counts nowhere) and hash to the
+    entry. `scripts/bundled_inventory.py --write` refuses a folder git calls not clean."""
+    finder = {bundled.FINDER_FILE}
+    assert {p.name for p in PACKAGE.iterdir()} - finder == FILES
     manifest = json.loads((PACKAGE / "plugin.json").read_text())
-    assert {p.name for p in REPORT_PACKAGE.iterdir()} == {"plugin.json", "plugin.py", "compose.py"}
+    report = {p.name for p in REPORT_PACKAGE.iterdir()} - finder
+    assert report == {"plugin.json", "plugin.py", "compose.py"}
     assert bundled.SHIPPED_BUNDLED == frozenset(SHIPPED)
-    assert bundled.inventory(ROOT / "plugins") == {
+    entries = bundled.inventory(ROOT / "plugins")
+    for feature, entry in entries.items():  # what a refusal can name is what is not in this list
+        folder = ROOT / "plugins" / feature
+        on_disk = {p for p in folder.rglob("*") if p.is_file() and p.name not in finder}
+        assert set(entry.pop("files")) == {p.relative_to(folder).as_posix() for p in on_disk}
+    assert entries == {
         "automations": {
             "id": "automations",
             "version": "0.1.0",
@@ -130,11 +150,26 @@ def test_the_inventory_entries_are_the_hashes_of_the_complete_packages():
             "sdk": 2,
             "package_sha256": bundled.package_sha256(REPORT_PACKAGE),
         },
+        "scheduled-tasks": {
+            "id": "scheduled-tasks",
+            "version": "0.1.0",
+            "sdk": 2,
+            "package_sha256": bundled.package_sha256(SCHEDULED_PACKAGE),
+        },
         "watchdog-nudge": {
             "id": "watchdog-nudge",
             "version": manifest["version"],
             "sdk": 2,
             "package_sha256": bundled.package_sha256(PACKAGE),
+        },
+        **{
+            feature: {
+                "id": feature,
+                "version": "0.1.0",
+                "sdk": 2,
+                "package_sha256": bundled.package_sha256(ROOT / "plugins" / feature),
+            }
+            for feature in LIFECYCLES
         },
     }, "the package changed: commit it, then run scripts/bundled_inventory.py --write"
 
@@ -317,19 +352,31 @@ def test_the_shipped_package_is_genuine_loads_says_ok_once_and_registers_nothing
         state = started(bundled.program_plugins_dir(), tmp_path)
     lines = [(r.name, r.levelname, r.getMessage()) for r in caplog.records if r.name == LOGGER]
     assert lines == [
-        (LOGGER, "INFO", "built-in plugin automations: ok (genuine)"),
-        (LOGGER, "INFO", "built-in plugin release-report: ok (genuine)"),
-        (LOGGER, "INFO", "built-in plugin watchdog-nudge: ok (genuine)"),
+        (LOGGER, "INFO", f"built-in plugin {feature}: ok (genuine)") for feature in SHIPPED
     ]
     registry = state.services["plugins"]
     assert [(b.id, b.state) for b in registry.builtins] == [(name, "ok") for name in SHIPPED]
     table = state.services[hook_load.HOOKS_SERVICE_KEY].registry.table
+    (scheduled,) = table.impls["plan_scheduled_slot"]
+    assert scheduled.feature_id == "scheduled-tasks" and scheduled.params == {"facts"}
+    assert "scheduled-tasks" not in table.capabilities
+    assert all(item.feature_id != "scheduled-tasks" for item in table.jobs)
+    assert not [r for feature, r in table.routes if feature == "scheduled-tasks"]
+    assert registry.installed["scheduled-tasks"].version_applied == 0
     (automation,) = table.impls["plan_automations"]
     assert automation.feature_id == "automations" and automation.params == {"facts"}
     assert "automations" not in table.capabilities
     assert all(item.feature_id != "automations" for item in table.jobs)
     assert not [r for feature, r in table.routes if feature == "automations"]
     assert registry.installed["automations"].version_applied == 0
+    for feature, hook in LIFECYCLES.items():
+        (decision,) = table.impls[hook]
+        assert decision.feature_id == feature and decision.params == {"facts"}
+        assert not (decision.core or decision.wrapper)
+        assert feature not in table.capabilities
+        assert all(item.feature_id != feature for item in table.jobs)
+        assert not [r for source, r in table.routes if source == feature]
+        assert registry.installed[feature].version_applied == 0
     (report,) = table.impls["compose_release_report"]
     assert report.feature_id == "release-report" and report.params == {"facts"}
     assert not (report.core or report.wrapper)
@@ -416,12 +463,13 @@ def test_absent_report_does_not_change_the_watchdog_start_line(
 ):
     with caplog.at_level(logging.INFO, logger=LOGGER):
         bundled.report_shipped(
-            bundled.program_plugins_dir(), {"automations", "watchdog-nudge"}, removed, ()
+            bundled.program_plugins_dir(), set(SHIPPED) - {"release-report"}, removed, ()
         )
     assert [(r.name, r.levelname, r.getMessage()) for r in caplog.records] == [
-        (LOGGER, "INFO", "built-in plugin automations: ok (genuine)"),
-        (LOGGER, level, f"built-in plugin release-report: {message}"),
-        (LOGGER, "INFO", "built-in plugin watchdog-nudge: ok (genuine)"),
+        (LOGGER, level, f"built-in plugin release-report: {message}")
+        if feature == "release-report"
+        else (LOGGER, "INFO", f"built-in plugin {feature}: ok (genuine)")
+        for feature in SHIPPED
     ]
 
 
@@ -460,8 +508,11 @@ def _program(tmp_path: Path, layout: str) -> tuple[Path, Path]:
         site = base / "services" / "api" / ".venv" / "lib" / "python3.13" / "site-packages"
     plugins = base / "plugins"
     shutil.copytree(AUTOMATION_PACKAGE, plugins / "automations")
+    shutil.copytree(SCHEDULED_PACKAGE, plugins / "scheduled-tasks")
     shutil.copytree(PACKAGE, plugins / "watchdog-nudge")
     shutil.copytree(REPORT_PACKAGE, plugins / "release-report")
+    for feature in LIFECYCLES:
+        shutil.copytree(ROOT / "plugins" / feature, plugins / feature)
     shutil.copy(ROOT / "plugins" / "bundled.json", plugins / "bundled.json")
     return plugins, site / MODULE
 
@@ -476,9 +527,9 @@ def test_an_installed_layout_finds_the_package_genuine_and_an_override_stays_unt
     assert discover_plugins(plugins).genuine == frozenset(SHIPPED)
     other = tmp_path / "other" / "plugins"  # an operator's folder holding the same package
     shutil.copytree(plugins, other)
-    with pytest.raises(PluginError) as refused:
-        discover_plugins(other)
-    assert refused.value.reason == "reserved_id"
+    found = discover_plugins(other)
+    assert not found.genuine
+    assert {(p.id, p.reason) for p in leave_out(found, ())} == {(i, "reserved_id") for i in SHIPPED}
 
 
 def test_the_start_line_is_said_for_the_same_folder_however_it_is_spelled(
@@ -493,9 +544,7 @@ def test_the_start_line_is_said_for_the_same_folder_however_it_is_spelled(
         with caplog.at_level(logging.INFO, logger=LOGGER):
             bundled.report_shipped(spelled, SHIPPED, {}, {})
         assert [r.getMessage() for r in caplog.records] == [
-            "built-in plugin automations: ok (genuine)",
-            "built-in plugin release-report: ok (genuine)",
-            "built-in plugin watchdog-nudge: ok (genuine)",
+            f"built-in plugin {feature}: ok (genuine)" for feature in SHIPPED
         ], spelled
     caplog.clear()
     with caplog.at_level(logging.INFO, logger=LOGGER):
@@ -1136,7 +1185,13 @@ def test_only_the_shadow_setup_calls_run_targeted():
             name = node.attr if isinstance(node, ast.Attribute) else getattr(node, "id", "")
             if name == "run_targeted":
                 used.append(path.relative_to(src).as_posix())
-    assert used == ["watchdog/shadow_setup.py"]
+    assert sorted(used) == [
+        "plugins/automation_host.py",
+        "plugins/lifecycle_setup.py",
+        "watchdog/scheduled_setup.py",
+        "watchdog/scheduled_setup.py",
+        "watchdog/shadow_setup.py",
+    ]
 
 
 # ---- round 2 (the six points of the second review, and the frozen folder) ---------------------------
@@ -1286,7 +1341,8 @@ def test_no_package_file_holds_a_carriage_return_so_the_working_tree_is_the_blob
     on any platform (autocrlf or not) hashes as the inventory says."""
     for package in (PACKAGE, REPORT_PACKAGE):
         for path in package.iterdir():
-            assert b"\r" not in path.read_bytes(), path.name
+            if path.name != bundled.FINDER_FILE:
+                assert b"\r" not in path.read_bytes(), path.name
 
 
 def test_each_lead_of_an_attention_notice_names_its_own_lanes_as_core_does(
@@ -1805,6 +1861,8 @@ def test_identity_on_planned_scan_the_pass_writes_the_same_with_and_without_the_
         planned_world(db, ("CL-1", "2026-12-19T09:00:00.000Z"))
         with write_tx(db, None) as tx:
             results.append(watchdog.planned_pass(tx, now=NOW, cfg=cfg, nudging={"pr_1"}, sink=sink))
+        if sink is not None:
+            watchdog._look_up_early(db, sink)
         columns = "recipient_id, code, dedupe_key, ticket_id, created_at"
         sql = f"SELECT {columns} FROM notifications ORDER BY code"  # noqa: S608
         notes.append([tuple(r) for r in db.query(sql)])
@@ -1824,6 +1882,7 @@ def test_the_planned_pass_and_the_built_in_make_the_same_notices(pkg: SimpleName
     planned_world(db, ("CL-1", "2026-12-19T09:00:00.000Z"))
     with write_tx(db, None) as tx:
         made = watchdog.planned_pass(tx, now=NOW, cfg=cfg, nudging={"pr_1"}, sink=sink)
+    watchdog._look_up_early(db, sink)
     assert made == (1, 1)
     (first,) = sink
     item = shadow_setup.planned_item(first)
@@ -1843,6 +1902,7 @@ def test_the_planned_pass_and_the_built_in_make_the_same_notices(pkg: SimpleName
         again = watchdog.planned_pass(
             tx, now=NOW + timedelta(minutes=10), cfg=cfg, nudging={"pr_1"}, sink=sink
         )
+    watchdog._look_up_early(db, sink)
     assert again == (0, 0)
     item = shadow_setup.planned_item(sink[0])
     assert freeze_item(item).core == item.core  # what the shadow's submit would keep
@@ -1855,6 +1915,7 @@ def test_the_planned_pass_and_the_built_in_make_the_same_notices(pkg: SimpleName
         some = watchdog.planned_pass(
             tx, now=NOW + timedelta(minutes=11), cfg=cfg, nudging={"pr_1"}, sink=sink
         )
+    watchdog._look_up_early(db, sink)
     assert some == (1, 0)
     item = shadow_setup.planned_item(sink[0])
     assert freeze_item(item).core == item.core  # what the shadow's submit would keep
@@ -1877,6 +1938,7 @@ def planned_pass_items(db: Database, minutes: dict[str, int], *, who: dict[str, 
         made = watchdog.planned_pass(
             tx, now=NOW, cfg=watchdog.WatchdogConfig(mode="nudge"), nudging={"pr_1"}, sink=sink
         )
+    watchdog._look_up_early(db, sink)
     return made, sink
 
 
@@ -2196,6 +2258,7 @@ def test_an_empty_pass_and_tickets_below_their_threshold_are_asked_of_the_built_
         watchdog.planned_pass(
             tx, now=NOW, cfg=WatchdogConfig(mode="nudge"), nudging={"pr_1"}, sink=sink
         )
+    watchdog._look_up_early(db, sink)
     assert sink[0].early_agent == () and [k for k, _, _ in sink[0].early_coordinator] == ["CL-2"]
 
 
@@ -2264,6 +2327,7 @@ def test_planned_limits_keep_global_time_and_id_order_across_projects(
                 nudging={"pr_1", "pr_2", "pr_3"},
                 sink=sink,
             )
+        watchdog._look_up_early(db, sink)
         assert [key for key, _, _ in sink[0].agent] == ["AA-2", "AA-3"]
         assert [key for key, _, _ in sink[0].early_agent] == ["CL-5", "AA-6"]
         assert [key for key, _, _ in sink[0].early_coordinator] == ["CL-5", "AA-6"]
@@ -2307,10 +2371,44 @@ def test_equal_age_planned_tickets_after_prior_notices_keep_independent_limits(
             assert watchdog.planned_pass(
                 tx, now=NOW, cfg=WatchdogConfig(mode="nudge"), nudging={"pr_1"}, sink=sink
             ) == (0, 0)
+        watchdog._look_up_early(db, sink)
         assert [r[0] for r in sink[0].early_agent] == ["CL-4", "CL-8"]
         assert [r[0] for r in sink[0].early_coordinator] == ["CL-6", "CL-8"]
         lost = watchdog.ShadowLost("on_planned_scan", "planned_early_overflow")
         assert (lost in sink) is extra
+    finally:
+        db.close()
+
+
+def test_the_tickets_that_are_not_due_yet_are_read_after_the_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CL-917: up to eight pages that no write may wait for; and only what the pass itself saw."""
+    db = Database(":memory:")
+    try:
+        migrated(db)
+        planned_world(db, ("CL-1", to_iso(NOW - timedelta(minutes=10))))
+        read, in_a_write = watchdog._early_rows, []
+
+        def early(reader: Any, params: dict[str, object], *, coordinator: bool) -> Any:
+            with db.exclusive("test") as conn:
+                in_a_write.append(conn.in_transaction)
+                if not coordinator:  # another write comes in between
+                    conn.execute(
+                        "UPDATE tickets SET status_changed_at = ? WHERE key = 'CL-2'",
+                        (to_iso(NOW + timedelta(seconds=1)),),
+                    )
+            return read(reader, params, coordinator=coordinator)
+
+        planned_world(db, ("CL-2", to_iso(NOW - timedelta(minutes=5))))
+        monkeypatch.setattr(watchdog, "_early_rows", early)
+        monkeypatch.setattr(watchdog.nudge_switch, "intervening_projects", lambda tx: {"pr_1"})
+        sink: list[Any] = []
+        watchdog.tick(db, None, now=NOW, cfg=WatchdogConfig(mode="nudge"), sink=sink)
+        (raw,) = [r for r in sink if isinstance(r, watchdog.ShadowPlanned)]
+        assert in_a_write == [False, False]
+        assert [r[0] for r in raw.early_agent] == ["CL-1"]
+        assert [r[0] for r in raw.early_coordinator] == ["CL-1"]
     finally:
         db.close()
 
@@ -2345,6 +2443,7 @@ def test_a_band_of_told_tickets_cannot_starve_the_young_ones_and_an_overflow_is_
         watchdog.planned_pass(
             tx, now=NOW, cfg=watchdog.WatchdogConfig(mode="nudge"), nudging={"pr_1"}, sink=sink
         )
+    watchdog._look_up_early(db, sink)
     base = sink[0]
     assert {k for k, _, _ in base.early_agent} == {"CL-5", "CL-6"}  # every young one is asked
     assert len(base.early_coordinator) == 3  # the cap of the coordinator level
@@ -2685,6 +2784,7 @@ def test_every_item_reaches_the_real_dispatcher_with_every_field_it_was_built_wi
     praws: list[Any] = []
     with write_tx(pdb, None) as tx:
         watchdog.planned_pass(tx, now=NOW, cfg=cfg, nudging={"pr_1"}, sink=praws)
+    watchdog._look_up_early(pdb, praws)
     built.append(shadow_setup.planned_item(praws[0]))
     raws: list[Any] = []  # 2c: one rendered line
     shadow_tap.arm(raws.append)
@@ -2773,3 +2873,29 @@ def test_with_no_shadow_the_render_sites_prepare_nothing_for_one(monkeypatch: py
     assert type(nl._tickets(reader, row, "stalled")) is str  # type: ignore[arg-type]  # noqa: SLF001
     tracked = nl._tickets(reader, row, "stalled", track=True)  # type: ignore[arg-type]  # noqa: SLF001
     assert isinstance(tracked, nl._Keys) and tracked.keys == ("CL-1", "CL-2")  # noqa: SLF001
+
+
+def test_a_long_parked_run_exhausts_the_comparison_budget_without_sending(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(watchdog, "MAX_EARLY", 1)
+    monkeypatch.setattr(watchdog, "_MAX_EARLY_PAGES", 2)
+    db = Database(":memory:")
+    try:
+        migrated(db)
+        since = to_iso(NOW - timedelta(minutes=10))
+        planned_world(db, *((f"CL-{i}", since) for i in range(1, 6)))
+        sink: list[Any] = []
+        with write_tx(db) as tx:
+            tx.execute(
+                "UPDATE tickets SET parked_until = ?, parked_by = 'other',"
+                " parked_reason = 'waiting', parked_at = ? WHERE key != 'CL-5'",
+                (to_iso(NOW + timedelta(minutes=5)), since),
+            )
+            assert watchdog.planned_pass(
+                tx, now=NOW, cfg=WatchdogConfig(mode="nudge"), nudging={"pr_1"}, sink=sink
+            ) == (0, 0)
+        watchdog._look_up_early(db, sink)
+        assert sink == [watchdog.ShadowLost("on_planned_scan", "planned_early_overflow")]
+    finally:
+        db.close()

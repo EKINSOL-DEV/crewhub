@@ -19,6 +19,7 @@ export const ticketKeys = {
   history: (ref: string) => ["ticket", ref, "history"] as const,
   progress: (ref: string) => ["ticket", ref, "progress"] as const,
   grill: (ref: string) => ["ticket", ref, "grill"] as const,
+  request: (ref: string) => ["ticket", ref, "request"] as const,
   subtasks: (parentKey: string) => ["ticket", parentKey, "subtasks"] as const,
   latestProgress: (ref: string) => ["ticket", ref, "progress", "latest"] as const,
   latestHistory: (ref: string) => ["ticket", ref, "history", "latest"] as const,
@@ -163,15 +164,32 @@ export const featureStateKeys = {
   all: ["feature-states"] as const,
   project: (slug: string) => ["feature-states", slug] as const,
 };
+/* CL-853: where the switch of the project roles stands (`GET /api/access/state`). */
+export const rolesSwitchKey = ["roles-switch"] as const;
+/* What Log and On still need; under the switch, so a change of the switch refreshes it too. */
+export const rolesReadyKey = ["roles-switch", "missing"] as const;
+/** What the roles would have said, per day: under the switch, so a click there asks it again. */
+export const roleCountsKey = ["roles-switch", "counts"] as const;
+export const projectRoleKeys = {
+  all: ["project-roles"] as const,
+  project: (slug: string) => ["project-roles", slug] as const,
+  contents: (slug: string) => ["project-roles", slug, "contents"] as const,
+};
 export const healthKeys = {
   watchdog: ["watchdog"] as const,
   laneWakes: ["health", "lane-wakes"] as const,
+  writeJournal: ["health", "write-journal"] as const,
+  rolesUnreadable: ["health", "roles-unreadable"] as const,
+  databaseFile: ["health", "database-file"] as const,
+  diskLow: ["health", "disk-low"] as const,
+  noFirstVersion: ["health", "no-first-version"] as const,
 };
 export const automationKeys = {
   schema: ["automations", "schema"] as const,
   project: (slug: string) => ["automations", slug] as const,
   drafts: (slug: string) => ["automations", slug, "drafts"] as const,
   layout: (slug: string) => ["automations", slug, "layout"] as const,
+  recovery: (slug: string) => ["automations", slug, "recovery"] as const,
   typeDrafts: (type: string) => ["automation-drafts", "type", type] as const,
 };
 export const projectTypeKeys = {
@@ -197,6 +215,7 @@ export const ruleKeys = {
   ticket: (key: string) => ["ticket-rules", key] as const,
 };
 export const scheduledKeys = {
+  all: ["scheduled"] as const,
   project: (slug: string) => ["scheduled", slug] as const,
   runs: (slug: string, id: string) => ["scheduled", slug, "runs", id] as const,
 };
@@ -211,6 +230,8 @@ export const miscKeys = {
 export const deployKeys = {
   all: ["deploys"] as const,
   project: (slug: string) => ["deploys", slug] as const,
+  /* CL-947: what a press would put live. Not under "deploys": an event or a poll must not swap the commit under an open window. */
+  next: (slug: string) => ["deploy-next", slug] as const,
 };
 export const noticeKeys = {
   consistency: ["consistency"] as const,

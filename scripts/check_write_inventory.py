@@ -3,7 +3,7 @@
 its bites.
 
 Every table of the migrated schema, the plugins' own migrations included, has exactly one
-disposition: governed (`auth/write_catalogue.GOVERNED`), exempt with a reason and its columns
+disposition: governed (`auth/write_catalogue.governed_tables`), exempt with a reason and its columns
 (`EXEMPT`, `PLUGIN_TABLES`) or pending (`PENDING`, a list that can only shrink against
 `scripts/write-pending-baseline.txt`). A governed table's declaration must fit its schema: its
 object, key and value columns exist, every primary key column is the object or the key, and its
@@ -18,8 +18,11 @@ the closed automation actions with their declared governed effects, through help
 EDIT_HISTORY verifies the sole history inserts beside edits to live records.
 REFERENCE_TABLES verifies that four foreign-key vocabularies have only their original seed writes.
 FROZEN_TABLES verifies that three legacy tables have no row writers or new schema changes.
-BITES plants misses for GOVERNED_TABLES and WRITE_INVENTORY only. The API tests plant those of the
-other four: `test_write_edit_history.py`, `test_write_reference_tables.py`,
+EVIDENCE (CL-935) refuses a call of the five shared ticket writers without the argument that says
+which action it is. A variable that turns out to be None is left to the strict check at run time, and
+so is a new helper that takes the argument as optional itself: add it to `EVIDENCE`.
+BITES plants misses for GOVERNED_TABLES, WRITE_INVENTORY and EVIDENCE. The API tests plant those of
+the other four: `test_write_edit_history.py`, `test_write_reference_tables.py`,
 `test_write_frozen_tables.py` and `test_write_inventory.py` (SYSTEM_ACTIONS).
 """
 
@@ -41,14 +44,26 @@ sys.path.insert(0, str(ROOT / "services" / "api" / "src"))
 import check_write_sites as cws  # noqa: E402
 import write_roads as roads  # noqa: E402
 import write_scan as ws  # noqa: E402
+import write_tables as tables  # noqa: E402
 from crewhub_loops.auth import write_catalogue as cat  # noqa: E402
 from crewhub_loops.db.migrate import MIGRATIONS_DIR, migrate, statements  # noqa: E402
+from files_in import files_in  # noqa: E402
 
 BASELINE = Path(__file__).resolve().parent / "write-pending-baseline.txt"
 PENDING_WRITERS = Path(__file__).resolve().parent / "write-pending-writers.txt"
 SCOPED_WRITERS = Path(__file__).resolve().parent / "write-scoped-writers.txt"
 OTHER_DATABASES = Path(__file__).resolve().parent / "write-other-databases.txt"
 SRC = ROOT / "services" / "api" / "src" / "crewhub_loops"
+
+# CL-935: the ticket writers whose evidence is an optional argument, and that argument.
+EVIDENCE = {
+    "domain/ticket_write.py::change_ticket": "intent",
+    "domain/waits.py::record_asker": "intent",
+    "domain/waits.py::park_on": "intent",
+    "domain/labels.py::clear_awaiting_deploy": "removal",
+    "domain/board.py::_apply_move": "removal",
+}
+EVIDENCE_EXCEPTIONS: frozenset[str] = frozenset()  # callers, as `domain/file.py::function`
 
 
 def build_schema() -> tuple[sqlite3.Connection, set[str], dict[str, str]]:
@@ -92,7 +107,7 @@ class Decl:
 
 def live() -> Decl:
     return Decl(
-        dict(cat.GOVERNED), dict(cat.EXEMPT), dict(cat.PLUGIN_TABLES), cat.PENDING, baseline()
+        dict(cat.governed_tables()), dict(cat.EXEMPT), dict(cat.PLUGIN_TABLES), cat.PENDING, baseline()
     )
 
 
@@ -122,11 +137,16 @@ def check_governed_tables(
     for table in sorted(set(core_declared) & set(d.plugin)):
         problems.append(f"table {table} is declared as a core table and as a plugin table")
     plugin_tables = schema - core
-    for table in sorted(plugin_tables - set(d.plugin)):
+    governed_plugins = set(cat.GOVERNED_PLUGINS)
+    for table in sorted(governed_plugins):
+        if table not in d.governed or table in cat.GOVERNED or table not in plugin_tables:
+            problems.append(f"plugin table {table} must be separately governed and plugin-owned")
+    plugin_declared = set(d.plugin) | governed_plugins
+    for table in sorted(plugin_tables - plugin_declared):
         problems.append(f"plugin table {table} is not declared in PLUGIN_TABLES")
     for table in sorted(set(d.plugin) - plugin_tables):
         problems.append(f"PLUGIN_TABLES names {table}, which no plugin migration creates")
-    for table in sorted(plugin_tables & set(d.plugin)):
+    for table in sorted(plugin_tables & plugin_declared):
         prefix = "p_" + owner.get(table, "?").replace("-", "_") + "_"
         if not table.startswith(prefix):
             problems.append(
@@ -150,15 +170,17 @@ def check_governed_tables(
             problems.append(f"{table}: group names must be unique and non-empty")
         if any(not cols for _, cols in g.groups):
             problems.append(f"{table}: a column group holds no column")
-        for label, col in (("object", g.object_col), ("key", g.key_col), ("value", g.value_col)):
+        named = [("object", g.object_col), *(("key", c) for c in g.key_cols), ("value", g.value_col)]
+        for label, col in named:
             if col is not None and col not in columns:
                 problems.append(f"{table}: the {label} column {col} does not exist")
         info = list(conn.execute(f"PRAGMA table_info({table})"))  # noqa: S608
+        problems += [f"{table}: {p}" for p in g.key_problems({r[1]: r[2] for r in info})]
         pk = [r[1] for r in sorted(info, key=lambda r: r[5]) if r[5]]
         if not pk:
             problems.append(f"{table}: a governed table needs a primary key")
         for col in pk:
-            if col not in (g.object_col, g.key_col):
+            if col not in (g.object_col, *g.key_cols):
                 problems.append(
                     f"{table}: the primary key column {col} is neither the object nor the key"
                 )
@@ -197,19 +219,29 @@ REFERENCE_SEEDS = {
     ),
 }
 
+# A name added later: exactly this line from exactly this file, after the first seed.
+LATER_SEEDS = {
+    "ticket_history_fields": (("128_history_attachment_removed.sql", "attachment.removed"),)
+}
+
 
 def reference_migrations() -> Iterable[tuple[str, str]]:
     """Qualify plugin paths so only the named core migrations can supply seed statements."""
     for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
         yield path.name, path.read_text(encoding="utf-8")
-    for path in sorted((ROOT / "plugins").glob("*/migrations/*.sql")):
+    for path in files_in(ROOT / "plugins", "*/migrations/*.sql"):
         yield str(path.relative_to(ROOT)), path.read_text(encoding="utf-8")
+
+
+def seed_of(table: str, names: str) -> str:
+    values = ", ".join(f"('{name}')" for name in names.split())
+    return f"INSERT INTO {table} (id) VALUES {values};"  # noqa: S608
 
 
 def check_reference_tables(
     conn: sqlite3.Connection, scanner: ws.Scanner, migrations: Iterable[tuple[str, str]]
 ) -> list[str]:
-    """Require one literal seed per table and no other path to write it.
+    """Require the literal seeds of each table and no other path to write it.
 
     WRITE_INVENTORY separately rejects unreadable SQL and unpinned generic executors.
     Check every inbound trigger here even if its own table has no known caller.
@@ -233,11 +265,12 @@ def check_reference_tables(
     for table, (path, names) in REFERENCE_SEEDS.items():
         if table not in cat.EXEMPT or cat.EXEMPT[table].columns != ("id",):
             problems.append(f"{table}: missing id-only reference exemption")
-        ids = names.split()
-        values = ", ".join(f"('{name}')" for name in ids)
-        seed = f"INSERT INTO {table} (id) VALUES {values};"  # noqa: S608
-        if writes[table] != [(path, seed)]:
-            problems.append(f"{table}: expected only the original seed in {path}")
+        seeds = ((path, names), *LATER_SEEDS.get(table, ()))
+        expected = [(source, seed_of(table, words)) for source, words in seeds]
+        ids = [name for _, words in seeds for name in words.split()]
+        if writes[table] != expected:
+            wanted = " and ".join(source for source, _ in seeds)
+            problems.append(f"{table}: expected only the original seed in {wanted}")
         # A foreign-key action writes the CHILD table when its parent changes.
         for fk in conn.execute("SELECT * FROM pragma_foreign_key_list(?, 'main')", (table,)):
             if any(action not in ("NO ACTION", "RESTRICT") for action in (fk[5], fk[6])):
@@ -454,6 +487,16 @@ def _bites(conn: sqlite3.Connection, core: set[str], owner: dict[str, str]) -> l
         run(c=new_core, core_tables=core | {"zz_new_core"}),
         "table zz_new_core has no disposition",
     )
+    expect(
+        "a governed plugin table lost its journal",
+        run(dataclasses.replace(d, governed=dict(cat.GOVERNED))),
+        "must be separately governed and plugin-owned",
+    )
+    expect(
+        "a governed plugin table changed owner",
+        run(owners={**owner, "p_intake_history": "other"}),
+        "does not start with its plugin's prefix",
+    )
     new_plugin = _copy(conn)
     new_plugin.execute("CREATE TABLE p_git_cache (id TEXT PRIMARY KEY)")
     expect(
@@ -499,6 +542,15 @@ def _bites(conn: sqlite3.Connection, core: set[str], owner: dict[str, str]) -> l
         run(with_gov(ticket_labels=cat.Governed("ticket_id", None, None))),
         "neither the object nor the key",
     )
+    several = _copy(conn)
+    several.execute("CREATE TABLE zz_keys (id TEXT, a TEXT, b TEXT, raw BLOB, PRIMARY KEY (id, a, b))")
+    for label, key, needle in (
+        ("a key that names one column too few", ("a", "raw"), "b is neither the object nor the key"),
+        ("a key column for raw bytes", ("a", "b", "raw"), "can hold raw bytes"),
+        ("a key column named twice", ("a", "b", "b"), "each once"),
+        ("the object as part of the key", ("id", "a", "b"), "without the object"),
+    ):
+        expect(label, run(with_gov(zz_keys=cat.Governed("id", key, None)), c=several), needle)
     name, first = next(iter(d.exempt.items()))
     expect(
         "an empty exemption reason",
@@ -519,16 +571,15 @@ def _bites(conn: sqlite3.Connection, core: set[str], owner: dict[str, str]) -> l
     return fails
 
 
-# B3b. The governed tables each action may reach, including the conservative trigger closure.
-# Pin the SQL writes separately: the tutorial trigger inserts labels on ticket INSERT, but the
-# closure counts it on UPDATE too. Only add_label writes ticket_labels itself. An empty set
+# B3b. The governed tables each action may reach, including through triggers and foreign-key actions.
+# Pin the SQL writes separately. Only add_label writes ticket_labels itself. An empty set
 # means no governed effect today, even though the action writes other tables. This inventory
 # grants no permissions and does not change the journal.
 SYSTEM_ACTIONS = {
     "add_label": frozenset({"tickets", "ticket_labels"}),
-    "ask": frozenset({"tickets", "ticket_labels"}),
-    "send_to": frozenset({"tickets", "ticket_labels"}),
-    "ask_person": frozenset({"tickets", "ticket_labels"}),
+    "ask": frozenset({"tickets"}),
+    "send_to": frozenset({"tickets"}),
+    "ask_person": frozenset({"tickets"}),
     "add_checklist": frozenset(),
     "write_report": frozenset(),
 }
@@ -756,7 +807,7 @@ def _action_effects(
     for rec in unknown:
         if not _unused_hook(scanner, rec, callers):
             problems.append(f"{action}: unresolved transaction call {rec.unit.ident} -> {rec.bare}")
-    return tables, direct.intersection(cat.GOVERNED), sorted(set(problems))
+    return tables, direct.intersection(cat.governed_tables()), sorted(set(problems))
 
 
 def check_system_actions(
@@ -778,7 +829,7 @@ def check_system_actions(
     problems.extend(cws.trigger_problems(conn))
     if problems:
         return problems
-    governed = frozenset(cat.GOVERNED)
+    governed = frozenset(cat.governed_tables())
     sites = cws.governed_sites(scanner, governed, cws.trigger_closure(conn, governed))
     calls: dict[str, list[ws.Rec]] = {}
     for rec in scanner.recs:
@@ -804,13 +855,13 @@ def inventory(conn: sqlite3.Connection, scanner: ws.Scanner) -> list[str]:
     against the pinned lists. Every entry must be readable and accounted for."""
     generic = frozenset(g.function for g in cws.parse_generic(cws.read_lines(cws.GENERIC))[0])
     known = (
-        frozenset(cat.GOVERNED) | cat.PENDING | frozenset(cat.EXEMPT) | frozenset(cat.PLUGIN_TABLES)
+        frozenset(cat.governed_tables()) | cat.PENDING | frozenset(cat.EXEMPT) | frozenset(cat.PLUGIN_TABLES)
     )
-    closure = cws.trigger_closure(conn, frozenset(cat.GOVERNED))
+    closure = cws.trigger_closure(conn, frozenset(cat.governed_tables()))
     return roads.check(
         scanner,
         ws.package_sources(SRC),
-        frozenset(cat.GOVERNED),
+        frozenset(cat.governed_tables()),
         known,
         roads.read_lines(PENDING_WRITERS),
         roads.read_lines(OTHER_DATABASES),
@@ -818,6 +869,100 @@ def inventory(conn: sqlite3.Connection, scanner: ws.Scanner) -> list[str]:
         closure,
         roads.read_lines(SCOPED_WRITERS),
         cws.trigger_problems(conn),
+    )
+
+
+def check_evidence(
+    scanner: ws.Scanner, exceptions: frozenset[str] = EVIDENCE_EXCEPTIONS
+) -> list[str]:
+    """Every call of an `EVIDENCE` writer names its argument, and not as a literal None. The writers
+    are found by their bare name; another name for one, or handing one on, would hide its calls."""
+    wanted = {ident.partition("::")[2]: argument for ident, argument in EVIDENCE.items()}
+    problems = [
+        f"EVIDENCE: {ident} with an argument {argument} no longer exists"
+        for ident, argument in EVIDENCE.items()
+        if not any(
+            isinstance(node, ast.FunctionDef)
+            and any(a.arg == argument for a in node.args.kwonlyargs)
+            for node in (scanner.funcs[ident].nodes if ident in scanner.funcs else ())
+        )
+    ]
+    used = set()
+    for module, tree in sorted(scanner.trees.items()):
+        called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+        for node in ast.walk(tree):
+            why = name = ""
+            if isinstance(node, ast.Call):
+                name = getattr(node.func, "id", None) or getattr(node.func, "attr", "")
+                given = [k.value for k in node.keywords if k.arg == wanted.get(name)]
+                if not given:
+                    why = f"without {wanted.get(name)}="
+                elif isinstance(given[0], ast.Constant) and given[0].value is None:
+                    why = f"with {wanted.get(name)}=None"
+            elif isinstance(node, ast.Name | ast.Attribute) and id(node) not in called:
+                name = node.id if isinstance(node, ast.Name) else node.attr
+                why = "is not called here, so its calls cannot be read"
+            elif isinstance(node, ast.alias) and node.asname not in (None, node.name):
+                name, why = node.name, f"is renamed to {node.asname}, so its calls cannot be read"
+            if name not in wanted or not why:
+                continue
+            rec = scanner.rec_of.get(id(node))
+            if rec is not None and rec.unit.ident in exceptions:
+                used.add(rec.unit.ident)
+                continue
+            problems.append(f"{module}:{node.lineno}: {name} {why}")
+    problems.extend(f"stale evidence exception {ident}" for ident in sorted(exceptions - used))
+    return problems
+
+
+def _evidence_bites() -> list[str]:
+    """One writer module per entry of `EVIDENCE`, and a caller that misses in every known way."""
+    writers: dict[str, str] = {}
+    for ident, argument in EVIDENCE.items():
+        module, _, name = ident.partition("::")
+        key = module.removesuffix(".py")
+        writers[key] = writers.get(key, "") + f"def {name}(tx, *, {argument}=None): ...\n"
+    good = "from crewhub_loops.domain.ticket_write import change_ticket\n"
+    good += "def f(tx, i, kw): "
+    cases = {
+        "change_ticket(tx, intent=i)": "",
+        "change_ticket(tx)": "caller.py:2: change_ticket without intent=",
+        "change_ticket(tx, **kw)": "caller.py:2: change_ticket without intent=",
+        "change_ticket(tx, intent=None)": "caller.py:2: change_ticket with intent=None",
+        "g = change_ticket": "caller.py:2: change_ticket is not called here",
+        "g = m.change_ticket": "caller.py:2: change_ticket is not called here",
+        "from crewhub_loops.domain.ticket_write import change_ticket as g": "is renamed to g",
+    }
+    cases |= {
+        f"m.{ident.partition('::')[2]}(tx)": f"without {argument}="
+        for ident, argument in EVIDENCE.items()
+    }
+    fails = []
+    for body, needle in cases.items():
+        scanner, _ = roads.fixture_scan({**writers, "caller": good + body})
+        found = check_evidence(scanner)
+        if len(found) != bool(needle) or (needle and needle not in found[0]):
+            fails.append(f"evidence, {body}: wanted {needle or 'no problem'!r}, got {found}")
+        if body == "change_ticket(tx)" and check_evidence(scanner, frozenset({"caller.py::f"})):
+            fails.append("evidence: an exception is not used")
+    if "no longer exists" not in str(check_evidence(roads.fixture_scan({})[0])):
+        fails.append("evidence: a writer that is gone is not seen")
+    return fails
+
+
+def table_words(conn: sqlite3.Connection, scanner: ws.Scanner) -> list[str]:
+    """TABLE_WORDS: `write_tables.py` on the real package, its routes and its two lists."""
+    return tables.check(
+        conn,
+        scanner,
+        cat.PENDING,
+        roads.read_lines(tables.WORDS),
+        tables.open_roads(tables.ROUTES.read_text(encoding="utf-8")),
+        tables.endpoints(),
+        tables.BLIND,
+        tables.OTHERS | tables.plugin_doors(tables.PLUGINS),
+        tables.write_reach.KNOWN,
+        tables.BY_OWN_RULE,
     )
 
 
@@ -832,7 +977,9 @@ def main() -> int:
         "FROZEN_TABLES": check_frozen_tables(conn, scanner)
         + check_frozen_migrations(reference_migrations()),
         "SYSTEM_ACTIONS": check_system_actions(conn, scanner, SYSTEM_ACTIONS, DIRECT_ACTIONS),
-        "BITES": _bites(conn, core, owner) + roads.bites(),
+        "EVIDENCE": check_evidence(scanner),
+        "TABLE_WORDS": table_words(conn, scanner),
+        "BITES": _bites(conn, core, owner) + roads.bites() + _evidence_bites() + tables.bites(),
     }
     bad = 0
     for name, found in runs.items():

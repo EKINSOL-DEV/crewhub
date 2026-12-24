@@ -55,7 +55,7 @@ export function RestoreProject({ project }: { project: ProjectOut }) {
   return confirm.open ? (
     <ConfirmRow
       confirm={confirm}
-      question={t("project.danger.restoreConfirm", { name: project.name })}
+      question={[t("project.danger.restoreConfirm", { name: project.name }), project.leadOff ? t("project.lead.off", { name: project.lead.displayName }) : ""].filter(Boolean).join(" ")}
       disabled={restore.isPending}
       onConfirm={() => restore.mutate({ revision: project.revision }, { onSuccess: () => outcome.done("project.danger.restored"), onError: outcome.failed })}
     />

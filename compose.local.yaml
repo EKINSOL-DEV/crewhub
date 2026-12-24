@@ -28,7 +28,13 @@ services:
       # The root of the agents' folders (O6c): your own home, from the env file. There is no built-in default: an empty or missing
       # value would stop the api at boot, so Compose refuses it here, before anything starts.
       CHL_AGENT_HOME: ${CHL_AGENT_HOME:?set CHL_AGENT_HOME=<your own home folder, an absolute path such as /home/you or /Users/you> in the env file}
+      # CL-962: the note that crewhub ran here, apart from the data: when the database is gone, a start does not begin with an empty one
+      CHL_HAS_RUN_FILE: /known/has-run.json
     volumes:
+      # Docker keeps this volume itself, apart from CHL_STATE_HOME. It holds only that note (docs/compose.md, "Beginning anew").
+      - type: volume
+        source: chl-known
+        target: /known
       - type: bind
         source: ${CHL_STATE_HOME:?set CHL_STATE_HOME in the env file}/state
         target: /state
@@ -47,3 +53,6 @@ services:
 
   web:
     logging: *chl-logging
+
+volumes:
+  chl-known:

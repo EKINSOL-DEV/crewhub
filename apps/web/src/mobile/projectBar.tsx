@@ -11,11 +11,14 @@ import { Icon } from "../components/Icon";
 import { Button, Menu, type MenuItem } from "../components/primitives";
 import { useReleasesFeature } from "../api/releases";
 import { useT } from "../i18n";
+import { useIntakeProject } from "../intake/Directory";
+import { intakePath } from "../intake/navigation";
 import { useEnabledPlugins } from "../api/plugins";
 import { PLUGIN_WEB } from "../plugins/registry";
 import { useAppBar } from "./appbar";
+import { nameOrOff } from "../components/leadName";
 
-export type Section = "overview" | "board" | "reports" | "list" | "milestones" | "archive" | "releases" | "automations" | "scheduled" | `x/${string}`;
+export type Section = "overview" | "board" | "reports" | "list" | "milestones" | "archive" | "releases" | "automations" | "scheduled" | "intake" | `x/${string}`;
 
 interface Tab {
   id: Section;
@@ -44,6 +47,7 @@ export function useProjectBar({ slug, current, archived, search, filtersOn = 0, 
   const releases = useReleasesFeature(slug).enabled;
   const milestones = useMilestonesFeature(slug).enabled;
   const plugins = useEnabledPlugins(slug);
+  const intake = useIntakeProject(slug);
   const q = search ? `?${search}` : "";
   const live = !archived;
   const tabs: Tab[] = [
@@ -56,6 +60,7 @@ export function useProjectBar({ slug, current, archived, search, filtersOn = 0, 
     ...(live && releases ? [{ id: "releases" as const, to: `/p/${slug}/releases`, label: t("board.tab.releases") }] : []),
     ...(live ? [{ id: "automations" as const, to: `/p/${slug}/automations`, label: t("board.tab.automations") }] : []),
     ...(live ? [{ id: "scheduled" as const, to: `/p/${slug}/scheduled`, label: t("board.tab.scheduled") }] : []),
+    ...(live && intake ? [{ id: "intake" as const, to: intakePath(slug), label: t("board.tab.intake") }] : []),
     ...(live
       ? plugins.flatMap((p) =>
           (PLUGIN_WEB[p.id]?.projectTabs ?? [])
@@ -72,7 +77,7 @@ export function useProjectBar({ slug, current, archived, search, filtersOn = 0, 
   const name = project?.name ?? slug;
   const section = tabs.find((x) => x.id === current)?.label ?? "";
   const open = project ? Object.entries(project.counts).reduce((n, [s, c]) => (s === "done" ? n : n + c), 0) : null;
-  const sub = project && open !== null ? `${t("board.summary", { open })} · ${t("board.lead", { lead: project.lead.displayName })}` : "";
+  const sub = project && open !== null ? `${t("board.summary", { open })} · ${t("board.lead", { lead: nameOrOff(t, project.lead.displayName, project.leadOff) })}` : "";
   const title = useMemo(
     () => (
       <>

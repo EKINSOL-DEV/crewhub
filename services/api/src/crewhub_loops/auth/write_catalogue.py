@@ -10,20 +10,45 @@ the reference tables populated only by migrations.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import NewType
 
 
 @dataclass(frozen=True)
 class Governed:
     """A governed table: the column that names the object a row belongs to, the column that is the
     row's key inside that object (None: the row is the object), and the column whose NEW value the
-    journal records (a status write carries its value, §2.7)."""
+    journal records (a status write carries its value, §2.7). A table whose rows take more than one
+    column to name has them all in `key_col`: the journal then writes one text the database makes of
+    them, and a scope gets the same text from `write_journal.row_key`."""
 
     object_col: str
-    key_col: str | None
+    key_col: str | tuple[str, ...] | None
     value_col: str | None
     # the column groups a scope names (every column in exactly one group, checked against the
     # schema); a table without groups has one group per column
     groups: tuple[tuple[str, tuple[str, ...]], ...] = ()
+
+    @property
+    def key_cols(self) -> tuple[str, ...]:
+        if self.key_col is None:
+            return ()
+        return (self.key_col,) if isinstance(self.key_col, str) else self.key_col
+
+    def key_problems(self, types: dict[str, str]) -> list[str]:
+        """What is wrong with a key of several columns; `types`: the table's columns with their
+        declared type. Raw bytes cannot be in the text of a key, so a column that is made for them
+        is refused here and never at a write."""
+        if self.key_col is None or isinstance(self.key_col, str):
+            return []
+        found = []
+        if len(self.key_col) < 2 or len({self.object_col, *self.key_col}) <= len(self.key_col):
+            found.append(
+                "a key of several columns names two or more, each once, without the object"
+            )
+        for col in self.key_col:
+            if col in types and (not types[col] or "BLOB" in types[col].upper()):
+                found.append(f"the key column {col} can hold raw bytes")
+        return found
 
 
 @dataclass(frozen=True)
@@ -37,6 +62,8 @@ class Exempt:
 
 # THE governed tables. A table joins here in the slice that wraps ALL its writers in a scope.
 GOVERNED: dict[str, Governed] = {
+    "automation_recovery": Governed("project_id", "revision", "result"),
+    "plugin_permission_receipts": Governed("project_id", "receipt_id", "decision"),
     "tickets": Governed(
         "id",
         None,
@@ -56,7 +83,8 @@ GOVERNED: dict[str, Governed] = {
             ("position", ("position",)),
             ("wait", ("waiting_on_id", "waiting_asker_id")),
             ("assign", ("assignee_id",)),
-            ("text", ("title", "body_json", "body_text", "kind", "priority", "grill")),
+            ("text", ("title", "body_json", "body_text")),
+            ("fields", ("kind", "priority", "grill")),
             (
                 "park",
                 (
@@ -76,7 +104,119 @@ GOVERNED: dict[str, Governed] = {
         ),
     ),
     "ticket_labels": Governed("ticket_id", "label_id", None),
+    # What a role may do in one project, and what a move of a ticket needs there. A row is born in
+    # one revision and ends in a later one; a rule carries the action the move asks for.
+    "project_own_roles": Governed("project_id", ("role", "from_rev"), None),
+    "project_own_role_actions": Governed("project_id", ("role", "action", "from_rev"), None),
+    "project_status_rules": Governed("project_id", ("change", "from_rev"), "action"),
+    # Who has which role in one project, and the history of its access. A role is born in one
+    # revision and ends in a later one; a revision carries the kind of change that made it.
+    "project_access_revisions": Governed("project_id", "revision", "plan_kind"),
+    "project_roles": Governed("project_id", ("principal_id", "role", "source", "from_rev"), None),
+    # A key's row is the fact that it exists, was used or was revoked. The journal keeps no value
+    # of these tables: the row is named by its owner and its short fingerprint, never the digest.
+    "host_keys": Governed(
+        "host_id",
+        "fingerprint",
+        None,
+        (
+            ("use", ("last_used_at",)),
+            ("revoke", ("revoked_at",)),
+            ("identity", ("fingerprint", "host_id", "digest", "created_at")),
+        ),
+    ),
+    "hosts": Governed("id", None, None),
+    "principals": Governed("id", None, None),
+    "users": Governed("principal_id", None, None),
+    "agents": Governed("principal_id", None, None),
+    "agent_keys": Governed(
+        "agent_id",
+        "fingerprint",
+        None,
+        (
+            ("use", ("last_used_at",)),
+            ("revoke", ("revoked_at",)),
+            ("identity", ("fingerprint", "agent_id", "digest", "created_at", "scope", "made_by")),
+        ),
+    ),
 }
+
+# By which action a write is made, handed on from the change to the function that writes. A type of
+# its own, so that a plain text or tuple is refused by the type check; `write_journal.approval`
+# makes one, in crewhub's own code of a known word only.
+Approval = NewType("Approval", tuple[str, ...])
+# What a scope round a write of a key, a host, a person or an account names. The permission
+# catalogue has no action for these: it exempts their routes under this reason
+# (`permission_catalogue.EXEMPT`), and their own guards decide.
+IDENTITY = Approval(("identity_and_host",))
+
+# Plugin storage that needs the same journal and coverage as governed core data.
+# The plugin migration owns the tables. No payload, actor text or comment enters a journal row.
+GOVERNED_PLUGINS: dict[str, Governed] = {
+    "p_intake_requests": Governed(
+        "project_id", "request_id", None, (("identity", ("project_id", "request_id", "number")),)
+    ),
+    "p_intake_history": Governed(
+        "project_id",
+        "event_id",
+        "kind",
+        (
+            ("identity", ("project_id", "event_id", "stream_id", "revision")),
+            ("event", ("kind", "actor_id", "payload", "created_at")),
+        ),
+    ),
+    "p_intake_files": Governed(
+        "project_id",
+        "file_id",
+        None,
+        (
+            (
+                "file",
+                (
+                    "project_id",
+                    "file_id",
+                    "uploader_id",
+                    "filename",
+                    "mime",
+                    "size",
+                    "sha256",
+                    "storage_key",
+                    "created_at",
+                ),
+            ),
+            ("message", ("request_id", "revision", "sent_at")),
+        ),
+    ),
+    "p_intake_texts": Governed(
+        "request_id",
+        "id",
+        None,
+        (
+            ("identity", ("id", "project_id", "request_id", "revision", "field")),
+            ("words", ("text",)),
+        ),
+    ),
+    "p_intake_file_names": Governed(
+        "file_id",
+        "id",
+        None,
+        (("identity", ("id", "project_id", "file_id")), ("words", ("filename",))),
+    ),
+    "p_intake_removals": Governed(
+        "project_id",
+        "removal_id",
+        "what",
+        (
+            ("identity", ("project_id", "removal_id", "request_id")),
+            ("what", ("what", "through", "file_id", "storage_key", "actor_id", "created_at")),
+        ),
+    ),
+}
+
+
+def governed_tables() -> dict[str, Governed]:
+    return {**GOVERNED, **GOVERNED_PLUGINS}
+
 
 # Exemptions with reasons and exact columns, checked against the migrated schema.
 EXEMPT: dict[str, Exempt] = {
@@ -115,6 +255,25 @@ EXEMPT: dict[str, Exempt] = {
         ("id", "feature_id", "reason", "day", "boot_id", "created_at"),
     ),
     "sqlite_sequence": Exempt("SQLite's own counter table", ("name", "seq")),
+    "plugin_event_marks": Exempt(
+        "CL-936: how far each plugin was told of saved events; only raised, by the server",
+        ("plugin_id", "seq"),
+    ),
+    "plugin_setting_drafts": Exempt(
+        "CL-936: an admin's draft: it counts nowhere; only `domain/plugin_settings.py` writes it",
+        (
+            "plugin_id", "section", "project_id", "draft_rev",
+            "body_json", "based_on", "saved_by", "saved_at",
+        ),
+    ),
+    "plugin_setting_revisions": Exempt(
+        "CL-936: published settings of a plugin, no right of anybody; append-only by trigger;"
+        " only `domain/plugin_settings.py` writes it, for an admin's own session",
+        (
+            "plugin_id", "section", "project_id", "revision", "body_json",
+            "plugin_version", "back_to", "reason", "published_by", "published_at",
+        ),
+    ),
     "events": Exempt(
         "the event log: written only by `Tx.emit`, never a decision of a person",
         ("seq", "ts", "type", "project_id", "ticket_id", "actor_id", "payload"),
@@ -175,7 +334,7 @@ EXEMPT: dict[str, Exempt] = {
         "Migration 098 seeds the operation names, including two retired names", ("id",)
     ),
     "ticket_history_fields": Exempt(
-        "Migration 106 seeds the names accepted by the ticket history foreign key", ("id",)
+        "Migrations 106 and 128 seed the names accepted by the ticket history foreign key", ("id",)
     ),
     "delivery_reasons": Exempt(
         "Migration 106 seeds the names accepted by the delivery foreign key", ("id",)
@@ -301,14 +460,12 @@ PLUGIN_TABLES: dict[str, Exempt] = {
 # forgotten.
 PENDING: frozenset[str] = frozenset(
     {
-        "agent_keys",
         "agent_lanes",
         "agent_login_state",
         "agent_observed",
         "agent_profiles",
         "agent_projects",
         "agent_rights",
-        "agents",
         "attachments",
         "audit_entries",
         "automation_layouts",
@@ -332,11 +489,9 @@ PENDING: frozenset[str] = frozenset(
         "global_features",
         "grill_summaries",
         "host_folder_checks",
-        "host_keys",
         "host_reports",
         "host_tasks",
         "host_tools",
-        "hosts",
         "inventory_files",
         "labels",
         "lane_alerts",
@@ -361,14 +516,11 @@ PENDING: frozenset[str] = frozenset(
         "plugin_schema",
         "plugin_secrets",
         "policy_overrides",
-        "principals",
         "project_feature_state",
-        "project_access_revisions",
         "project_access_seed",
         "project_features",
         "project_links",
         "project_plugins",
-        "project_roles",
         "project_repos",
         "project_starts",
         "project_types_made",
@@ -402,7 +554,6 @@ PENDING: frozenset[str] = frozenset(
         "tutorial_runs",
         "user_panel_prefs",
         "user_project_prefs",
-        "users",
         "watchdog_reset_pending",
         "watchdog_restart",
         "watchdog_runs",

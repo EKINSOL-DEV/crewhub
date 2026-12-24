@@ -16,6 +16,7 @@ import secrets
 import time
 from collections.abc import Callable
 
+from crewhub_loops import has_run
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
 from crewhub_loops.auth import hosts_state, owner
@@ -90,6 +91,7 @@ def setup(state: AppState) -> AuthService:
         if not service.apply_initial_admin_password(password):
             log.info("auth: initial admin password not applied (a password already exists)")
     state.services["auth"] = service
+    has_run.remember(settings, state.db)  # CL-962
     owner.apply(settings, state.db)  # CL-327 (desktop flag only): a completed setup names the owner
     owner.announce(state.db, settings)  # CL-491: an install with no owner says so (nothing refused)
     hosts_state.announce(state.db, settings)  # CL-768 line 5: other computers are no longer used

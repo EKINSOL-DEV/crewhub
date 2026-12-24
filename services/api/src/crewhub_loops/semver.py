@@ -124,6 +124,50 @@ def _next_patch(patch: str) -> str:
     return carry + "0" * (len(patch) - len(prefix))
 
 
+class _Interval:
+    """Conjoined comparators reduce to two limits and the named prerelease cores."""
+
+    def __init__(self, terms: list[tuple[str, str]]) -> None:
+        self.lower: tuple[str, bool] | None = None
+        self.upper: tuple[str, bool] | None = None
+        self.prereleases: set[tuple[str, str, str]] = set()
+        for op, version in terms:
+            core, pre = parse(version)
+            if pre:
+                self.prereleases.add(core)
+            if op in (">", ">=", "="):
+                self.lower = self._tighten(self.lower, version, op == ">", 1)
+            if op in ("<", "<=", "="):
+                self.upper = self._tighten(self.upper, version, op == "<", -1)
+
+    @staticmethod
+    def _tighten(
+        limit: tuple[str, bool] | None, version: str, strict: bool, direction: int
+    ) -> tuple[str, bool]:
+        if limit is None:
+            return version, strict
+        order = compare(version, limit[0])
+        if order == direction or (order == 0 and strict):
+            return version, strict
+        return limit
+
+    def accepts(self, version: str) -> bool:
+        core, pre = parse(version)
+        if pre and core not in self.prereleases:
+            return False
+        if self.lower is not None:
+            low, strict = self.lower
+            order = compare(version, low)
+            if order < 0 or (strict and order == 0):
+                return False
+        if self.upper is not None:
+            high, strict = self.upper
+            order = compare(version, high)
+            if order > 0 or (strict and order == 0):
+                return False
+        return True
+
+
 def includes_range(approved: str, requested: str) -> bool:
     """Whether every version accepted by the new prerequisite already satisfied the old one.
 
@@ -136,11 +180,13 @@ def includes_range(approved: str, requested: str) -> bool:
     if approved == requested:
         return True
     candidates = {"0.0.0"}
-    for _, bound in _comparators(approved) + _comparators(requested):
+    old, new = _comparators(approved), _comparators(requested)
+    allowed, needed = _Interval(old), _Interval(new)
+    for _, bound in old + new:
         (major, minor, patch), pre = parse(bound)
         core = f"{major}.{minor}.{patch}"
         candidates.add(core)
         candidates.add(f"{major}.{minor}.{_next_patch(patch)}")
         if pre:
             candidates.update((core + "-0", bound, bound.partition("+")[0] + ".0"))
-    return all(not satisfies(v, requested) or satisfies(v, approved) for v in candidates)
+    return all(not needed.accepts(v) or allowed.accepts(v) for v in candidates)

@@ -29,6 +29,7 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.common import STATUSES, PrincipalRef
 from crewhub_loops.contracts.milestones import HandoffOut, HandoffTicket
 from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import lifecycle, outside, role_asks
 from crewhub_loops.domain.board import move_ticket_in_tx
 from crewhub_loops.domain.common import (
     Reader,
@@ -53,6 +54,7 @@ from crewhub_loops.domain.projects import get_project_by_id, require_active_proj
 from crewhub_loops.domain.routing import Route
 from crewhub_loops.domain.subtasks import open_children
 from crewhub_loops.domain.ticket_write import TicketChange, change_ticket
+from crewhub_loops.domain.tickets import POSITION_GAP, top_position
 from crewhub_loops.domain.tx import Tx, dumps, write_tx
 from crewhub_loops.domain.write_journal import Entry, authorize
 from crewhub_loops.ids import PREFIXES, new_id
@@ -106,21 +108,28 @@ def resolve_recipient(reader: Reader, milestone: sqlite3.Row, recipient_id: str 
     return chosen
 
 
-def exclusion(ticket: sqlite3.Row, recipient_id: str) -> str | None:
-    """Why a ticket of the milestone is not handed off, or `None` when it is eligible: attached,
-    unarchived, in Backlog, nobody's or the recipient's, waiting on nobody and not a release's
-    carrier (held or not). A ticket that started is never taken back."""
+def exclusions(ticket: sqlite3.Row, recipient_id: str) -> tuple[str, ...]:
+    """Why a ticket of the milestone is not handed off: every reason that is true, core's own first.
+    None of them: it is eligible, so attached, unarchived, in Backlog, nobody's or the recipient's,
+    waiting on nobody and not a release's carrier (held or not). A ticket that started is never
+    taken back."""
+    found: list[str] = []
     if ticket["archived_at"] is not None:
-        return "archived"
+        found.append("archived")
     if ticket["status"] != "backlog":
-        return str(ticket["status"])
+        found.append(str(ticket["status"]))
     if ticket["assignee_id"] is not None and ticket["assignee_id"] != recipient_id:
-        return "assigned_other"
+        found.append("assigned_other")
     if ticket["waiting_on_id"] is not None:
-        return "waiting"
+        found.append("waiting")
     if ticket["is_carrier"]:
-        return "carrier"
-    return None
+        found.append("carrier")
+    return tuple(found)
+
+
+def exclusion(ticket: sqlite3.Row, recipient_id: str) -> str | None:
+    """Core's own reason, or None: the ticket may go."""
+    return next(iter(exclusions(ticket, recipient_id)), None)
 
 
 def _require_open_for_handoff(reader: Reader, milestone: sqlite3.Row) -> None:
@@ -173,7 +182,11 @@ def request_hash(
 
 
 def _snapshot(
-    tx: Tx, milestone: sqlite3.Row, pairs: Sequence[tuple[str, int]], recipient_id: str
+    db: Database,
+    tx: Tx,
+    milestone: sqlite3.Row,
+    pairs: Sequence[tuple[str, int]],
+    recipient_id: str,
 ) -> list[sqlite3.Row]:
     """The tickets of `pairs` in the given order, every rule checked before anything is written:
     the milestone's project (400 `other_project`), and eligible at exactly the version the caller
@@ -193,6 +206,7 @@ def _snapshot(
             {"field": "tickets", "reason": "other_project", "ids": other},
         )
     reasons: dict[str, str] = {}
+    questions: dict[str, lifecycle.Asked] = {}
     for ticket_id, version in pairs:
         row = found.get(ticket_id)
         if row is None:
@@ -202,9 +216,25 @@ def _snapshot(
         elif int(row["version"]) != version:
             reasons[ticket_id] = "changed"
         else:
-            reason = exclusion(row, recipient_id)
-            if reason is not None:
-                reasons[ticket_id] = reason
+            facts = {
+                "operation": "handoff",
+                "current": milestone["state"],
+                "archived": row["archived_at"] is not None,
+                "ticket_status": row["status"],
+                "assigned_elsewhere": row["assignee_id"] not in (None, recipient_id),
+                "waiting": row["waiting_on_id"] is not None,
+                "carrier": bool(row["is_carrier"]),
+            }
+            choices = lifecycle.Choices("handoff", exclusions(row, recipient_id))
+            questions[ticket_id] = (facts, choices)
+    if questions:  # together: a question costs a hop to another thread (`in_time.py`)
+        project_id = str(milestone["project_id"])
+        answers = lifecycle.decide_all(
+            db, tx, "milestones", project_id, list(questions.values()), new_work=True
+        )
+        refused = {i: reason for i, reason in zip(questions, answers, strict=True) if reason}
+        # in the order of the request, as a person sees them
+        reasons = {i: r for i, _ in pairs if (r := reasons.get(i) or refused.get(i))}
     if reasons:
         raise ApiError(
             "snapshot_stale",
@@ -263,9 +293,9 @@ def _hand_off_ticket(
     recipient_id: str,
     milestone_id: str,
     handoff_id: str,
-    after_id: str | None,
+    place: float,
 ) -> None:
-    """One ticket: the recipient's, no longer held, into Planned below `after_id`, one `planned`
+    """One ticket: the recipient's, no longer held, into Planned at `place`, one `planned`
     delivery, and the row an undo restores from. One version bump (the move's)."""
     ticket_id = str(ticket["id"])
     # The snapshot admitted only unassigned tickets and the recipient's own.
@@ -290,7 +320,8 @@ def _hand_off_ticket(
         actor_id=actor_id,
         version=int(ticket["version"]),
         status="planned",
-        after_id=after_id,
+        after_id=None,
+        place=place,
         route=False,
         extra={"code": HANDOFF_CODE, "milestoneId": milestone_id, "handoffId": handoff_id},
     )
@@ -354,7 +385,9 @@ def hand_off(
         ):  # O8a: nothing of it is handed off
             raise ApiError("tutorial_locked", "A tutorial project has no hand-offs")
         recipient = resolve_recipient(tx, milestone, recipient_id)
-        rows = _snapshot(tx, milestone, tickets, recipient)
+        role_asks.ask(tx, actor_id, "milestone.handoff", str(milestone["project_id"]))
+        lifecycle.require_started(db, "milestones")
+        rows = _snapshot(db, tx, milestone, tickets, recipient)
 
         handoff_id = new_id(PREFIXES["milestone_handoff"])
         now = now_iso()
@@ -364,8 +397,11 @@ def hand_off(
             " VALUES (?, ?, ?, ?, ?, '{}', ?, ?)",
             (handoff_id, milestone_id, recipient, request_id, digest, actor_id, now),
         )
-        previous: str | None = None
-        for row in rows:
+        # Their places are chosen before the first one moves: a whole gap apart, above the top of
+        # Planned. One below the other would halve the same gap until the column is renumbered.
+        top = top_position(tx, str(milestone["project_id"]), "planned")
+        first = top - (len(rows) - 1) * POSITION_GAP
+        for index, row in enumerate(rows):
             _hand_off_ticket(
                 tx,
                 row,
@@ -373,9 +409,8 @@ def hand_off(
                 recipient_id=recipient,
                 milestone_id=milestone_id,
                 handoff_id=handoff_id,
-                after_id=previous,
+                place=first + index * POSITION_GAP,
             )
-            previous = str(row["id"])
 
         starting = milestone["state"] == "planned"
         tx.execute(
@@ -451,6 +486,7 @@ def _principal_ref(reader: Reader, principal_id: str) -> PrincipalRef:
 
 
 def _out(reader: Reader, handoff: sqlite3.Row, tickets: Sequence[sqlite3.Row]) -> HandoffOut:
+    marked = outside.tickets(reader, (t["ticket_id"] for t in tickets))
     return HandoffOut(
         id=handoff["id"],
         milestone_id=handoff["milestone_id"],
@@ -473,6 +509,7 @@ def _out(reader: Reader, handoff: sqlite3.Row, tickets: Sequence[sqlite3.Row]) -
                 id=t["ticket_id"],
                 key=t["key"],
                 title=t["title"],
+                from_outside=str(t["ticket_id"]) in marked,
                 version=t["version_after"],
                 event_seq=t["event_seq"],
                 delivery_id=t["delivery_id"],
@@ -607,6 +644,7 @@ def withdraw(
                 "A ticket changed since the hand-off",
                 {"ids": [t["ticket_id"] for t in stale]},
             )
+        role_asks.ask(tx, actor_id, "milestone.handoff", str(milestone["project_id"]))
         withdraw_handoff_deliveries(tx, handoff_id, actor_id)
         for entry in tickets:
             _restore_ticket(

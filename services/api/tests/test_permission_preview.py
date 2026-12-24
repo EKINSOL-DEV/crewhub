@@ -12,14 +12,22 @@ from crewhub_loops.api.errors import install_error_handlers
 from crewhub_loops.api.routers import permissions
 from crewhub_loops.api.security import HostOriginGuard
 from crewhub_loops.api.state import AppState
+from crewhub_loops.auth import permission_catalogue as catalogue
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import features
+from crewhub_loops.domain import boundary_list, features
+from crewhub_loops.domain import project_access_preview as model
 from crewhub_loops.settings import Settings
 
 OWNER = Principal("ada", "user", "", "session", role="admin")
 URL = "/api/permissions/preview"
 ORIGIN = {"Origin": "http://testserver"}
+
+
+def _shown(db: Database) -> boundary_list.Shown:
+    """What the owner's page has on it now."""
+    body = boundary_list.read(db).body()
+    return boundary_list.Shown(body["since"], body["mark"])
 
 
 def client(db: Database, principal: Principal = OWNER) -> TestClient:
@@ -76,30 +84,38 @@ def test_preview_pages_show_changes_and_remaining_conditions_without_standings(
     (admin,) = page["items"]
     assert admin["principalId"] == "ada" and admin["project"] == "alpha"
     assert admin["changes"] == []
-    assert any(r["id"] == "intake.submit" for r in admin["plannedChanges"])
+    assert any(r["id"] == "intake.submit" for r in admin["newChanges"])
+    new = {a["id"]: a["name"] for a in page["newActions"]}
+    assert new["intake.submit"] == catalogue.action("intake.submit").name
+    assert "ticket.create" not in new
+    assert {r["id"] for r in admin["newChanges"] if r["kind"] == "action"} <= set(new)
     request.update({"version": page["version"], "offset": page["nextOffset"]})
     second = own.post(URL, json=request, headers=ORIGIN).json()
     (lead,) = second["items"]
     assert second["nextOffset"] == 2 and lead["principalId"] == "leader"
-    changes = {r["id"]: r for r in lead["changes"]}
-    assert changes["ticket.reopen"]["conditional"]
-    assert changes["ticket.reopen"]["delta"] == "loss"
-    assert changes["ticket.reopen"]["remainingDelta"] == "same"
-    assert changes["move:done>review:plain:omitted:same"] == {
-        "id": "move:done>review:plain:omitted:same",
-        "kind": "transition",
-        "current": "conditional",
-        "proposed": "deny",
-        "delta": "loss",
-        "conditional": True,
-        "retained": "conditional",
-        "remainingDelta": "same",
-    }
-    assert "move:done>review:rejected:omitted:same" not in changes
+    assert lead["changes"] == []
     request.update({"offset": second["nextOffset"]})
     last = own.post(URL, json=request, headers=ORIGIN)
     assert last.json()["nextOffset"] is None
     (outsider,) = last.json()["items"]
+    changes = {r["id"]: r for r in outsider["changes"]}
+    assert changes["ticket.reopen"]["conditional"]
+    assert changes["ticket.reopen"]["delta"] == "loss"
+    assert changes["move:done>review:plain:omitted:same"] == {
+        "id": "move:done>review:plain:omitted:same",
+        "kind": "transition",
+        "name": catalogue.action("ticket.reopen").name,
+        "summary": catalogue.action("ticket.reopen").summary,
+        "more": catalogue.action("ticket.reopen").more,
+        "rule": "move:done>review:open",
+        "current": "conditional",
+        "proposed": "deny",
+        "delta": "loss",
+        "conditional": True,
+        "retained": "deny",
+        "remainingDelta": "loss",
+    }
+    assert "move:done>review:rejected:omitted:same" not in changes
     assert set(outsider) == {
         "project",
         "archived",
@@ -107,6 +123,7 @@ def test_preview_pages_show_changes_and_remaining_conditions_without_standings(
         "enabled",
         "changes",
         "plannedChanges",
+        "newChanges",
     }
     assert "Not for the report" not in last.text and "fake-room" not in last.text
     assert any(
@@ -126,6 +143,30 @@ def test_follow_up_pages_need_the_same_version_and_mode(project_db: Database) ->
     assert stale.status_code == 409 and stale.json()["error"]["code"] == "stale"
 
 
+@pytest.mark.parametrize("retain", [False, True])
+def test_one_preview_compares_once_until_a_fact_changes(project_db: Database, retain: bool) -> None:
+    own = client(project_db)
+    request = {"limit": 1, "retainAgentWork": retain}
+    with patch.object(model, "_compare", wraps=model._compare) as compare:
+        first = own.post(URL, headers=ORIGIN, json=request).json()
+        once = compare.call_count
+        after = {**request, "offset": 1, "version": first["version"]}
+        last = own.post(URL, headers=ORIGIN, json=after).json()
+        assert last["nextOffset"] is None and compare.call_count == once
+        # The last page has been read, so nothing is kept for the next preview.
+        assert own.post(URL, headers=ORIGIN, json=request).json() == first
+        assert compare.call_count == 2 * once
+        with project_db.write() as conn:
+            conn.execute("INSERT INTO agent_projects VALUES ('leader','pr_1','ada','t')")
+        assert own.post(URL, headers=ORIGIN, json=after).json()["error"]["code"] == "stale"
+        assert compare.call_count == 3 * once
+        # The kept comparison never answers somebody who may not see it.
+        own.post(URL, headers=ORIGIN, json=request)
+        with project_db.write() as conn:
+            conn.execute("UPDATE users SET disabled=1 WHERE principal_id='ada'")
+        assert own.post(URL, headers=ORIGIN, json=after).status_code == 403
+
+
 def test_boundary_change_and_return_to_original_mode_both_stale_the_preview(
     project_db: Database,
 ) -> None:
@@ -142,6 +183,7 @@ def test_boundary_change_and_return_to_original_mode_both_stale_the_preview(
             revision=revision,
             actor_id=OWNER.id,
             owner_user_id=OWNER.id,
+            shown=_shown(project_db),
         )
         stale = own.post(URL, headers=ORIGIN, json=after)
         assert stale.status_code == 409 and stale.json()["error"]["code"] == "stale"
@@ -188,9 +230,16 @@ def test_incomplete_or_unsupported_policy_returns_a_generic_conflict(project_db:
     own = client(project_db)
     with project_db.write() as conn:
         conn.execute("INSERT INTO project_access_seed VALUES (1,'seed1','ada','t')")
+        conn.execute("DROP TRIGGER trg_project_access_revisions_next")
+        conn.execute("DROP TRIGGER trg_project_access_revisions_del")
+        conn.execute(
+            "INSERT INTO project_access_revisions (project_id,revision,operation_id,plan_kind,saved_by,saved_at)"
+            " VALUES ('pr_1',2,'half','save','ada','t')"
+        )
     incomplete = own.post(URL, headers=ORIGIN, json={})
     assert incomplete.status_code == 409
     with project_db.write() as conn:
+        conn.execute("DELETE FROM project_access_revisions")
         conn.execute(
             "INSERT INTO project_access_revisions (project_id,revision,operation_id,plan_kind,saved_by,saved_at)"
             " VALUES ('pr_1',1,'seed1','seed','ada','t')"
@@ -262,7 +311,10 @@ def test_page_boundary_preserves_archived_projects_and_empty_results(project_db:
     (row,) = last["items"]
     assert row["archived"] and row["project"] == "beta"
     assert row["principalId"] == "leader" and not row["enabled"]
-    assert row["changes"] == row["plannedChanges"] == []
+    # Before the first roles exist it counts as if on, so it shows what the working project shows.
+    working = first["items"][1]
+    assert row["changes"] == working["changes"] == []
+    assert row["newChanges"] == working["newChanges"] != []
     whole = own.post(URL, headers=ORIGIN, json={}).json()
     assert first["items"] + last["items"] == whole["items"]
     for page in (first, last, whole):
@@ -298,3 +350,4 @@ def test_empty_installation_has_an_empty_first_page(project_db: Database) -> Non
         conn.execute("DELETE FROM projects WHERE id='pr_1'")
     page = client(project_db).post(URL, headers=ORIGIN, json={}).json()
     assert page["items"] == [] and page["nextOffset"] is None and page["total"] == 0
+    assert page["fillingObstacles"] == []

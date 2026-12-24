@@ -13,6 +13,7 @@ import asyncio
 import builtins
 import contextlib
 import functools
+import inspect
 import io
 import ipaddress
 import os
@@ -31,10 +32,11 @@ from typing import Any, NoReturn
 
 import httpx
 import pytest
-from fastapi import FastAPI, Response
+from fastapi import BackgroundTasks, FastAPI, Request, Response
 from fastapi.testclient import TestClient
 
 from crewhub_loops.api.main import create_app
+from crewhub_loops.api.routers import tickets
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.links.service import get_service as get_links
 from crewhub_loops.settings import Settings
@@ -518,6 +520,7 @@ def in_memory(watch: Watch) -> Iterator[None]:
     from crewhub_loops.api.routers import events, reports
     from crewhub_loops.auth import setup as auth_setup
     from crewhub_loops.auth.permission_observer import Observer
+    from crewhub_loops.auth.role_counts import RoleCounts
     from crewhub_loops.auth.write_boundary_record import Recorder
     from crewhub_loops.domain import report_export
     from crewhub_loops.plugins import secrets as plugin_secrets
@@ -558,11 +561,12 @@ def in_memory(watch: Watch) -> Iterator[None]:
 
     with pytest.MonkeyPatch.context() as mp:
         _watched(watch, mp)
-        for worker in (Observer, Recorder, Janitor):
+        for worker in (Observer, Recorder, RoleCounts, Janitor):
             mp.setattr(worker, "start", lambda self: None)
         mp.setattr(Observer, "submit", lambda self, event: None)
         mp.setattr(main, "start_plugin_timers", _register_plugin_timers_only)
         mp.setattr(main, "_pane_sweeper", no_sweep)
+        mp.setattr(main, "_database_file_timer", no_sweep)
         for module in (auth_setup, events):
             mp.setattr(module, "load_or_create_key", lambda state_dir: device_key)
         mp.setattr(plugin_secrets, "read_key_file", lambda path: ("ready", secrets_key))
@@ -674,6 +678,13 @@ def refused(response: Any) -> bool:
     return bool(response.status_code in (401, 403))
 
 
+@functools.cache
+def _parameters(route: Callable[..., Any]) -> tuple[Any, bool, bool]:
+    """The type of a route's body, and whether it asks for background tasks and for the request."""
+    given = inspect.signature(route, eval_str=True).parameters
+    return given["body"].annotation, "background" in given, "request" in given
+
+
 @dataclass
 class World:
     client: TestClient
@@ -710,17 +721,34 @@ class World:
             assert made.status_code == 201, made.text
             self.seeded.add(f"label:{name}")
 
+    def made(self, route: Callable[..., Any], *path: Any, json: dict[str, Any]) -> dict[str, Any]:
+        """Something a question needs first, made by the admin: the route's own function with its own
+        body, without the web layer around it. Only for what is no question itself: a question is
+        always a request (`send`)."""
+        assert isinstance(self.client.app, FastAPI)
+        body, background, request = _parameters(route)
+        kw: dict[str, Any] = {"body": body.model_validate(json)}
+        kw |= {"principal": WHO["admin"], "state": self.client.app.state.chl}
+        if background:
+            kw["background"] = BackgroundTasks()
+        if request:  # it judges an agent by it, and this is the admin
+            bare = {"type": "http", "method": "POST", "path": "/", "headers": []}
+            kw["request"] = Request(bare)
+        answer = route(*path, **kw)
+        assert "background" not in kw or not kw["background"].tasks
+        return dict(answer.model_dump(mode="json", by_alias=True))
+
     def ticket(self, **extra: Any) -> str:
-        made = self.admin("POST", "/api/tickets", json={"project": PROJECT, "title": "P", **extra})
-        assert made.status_code == 201, made.text
-        key = str(made.json()["ticket"]["key"])
-        self.versions[key] = int(made.json()["ticket"]["version"])
+        made = self.made(tickets.create_ticket, json={"project": PROJECT, "title": "P", **extra})
+        key = str(made["ticket"]["key"])
+        self.versions[key] = int(made["ticket"]["version"])
         return key
 
     def version(self, key: str) -> int:
         if key not in self.versions:
-            got = self.admin("GET", f"/api/tickets/{key}").json()["ticket"]["version"]
-            self.versions[key] = int(got)
+            db = self.client.app.state.chl.db  # type: ignore[attr-defined]
+            row = db.query_one("SELECT version FROM tickets WHERE key = ?", (key,))
+            self.versions[key] = int(row["version"])
         return self.versions[key]
 
     def changed(self, key: str) -> None:

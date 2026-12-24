@@ -46,7 +46,7 @@ def rendered() -> dict:
             },
         },
         "networks": {"default": {"name": f"{PROJECT}_default"}},
-        "volumes": {"chl-state": {"name": f"{PROJECT}_chl-state"}, "chl-uploads": {"name": f"{PROJECT}_chl-uploads"}},
+        "volumes": {v: {"name": f"{PROJECT}_{v}"} for v in ("chl-state", "chl-uploads", "chl-known")},
     }
 
 

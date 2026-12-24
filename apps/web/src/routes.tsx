@@ -1,6 +1,8 @@
 /* The route table of PLAN §9; the wiring of every page stays here. */
 import { Navigate, type RouteObject } from "react-router-dom";
 import { SettingsTerminalsPage } from "./pages/SettingsTerminals";
+import { IntakePage } from "./intake/IntakePage";
+import { INTAKE_ROUTE } from "./intake/navigation";
 import AppShell from "./components/AppShell";
 import ArchivePage from "./pages/Archive";
 import BoardPage from "./pages/Board";
@@ -24,17 +26,13 @@ import SettingsAgentPage from "./pages/SettingsAgent";
 import SettingsAgentsPage, { SettingsAgentsLimitsPage, SettingsAgentsRolesPage } from "./pages/SettingsAgents";
 import SettingsFeaturesPage from "./pages/SettingsFeatures";
 import SettingsGeneralPage from "./pages/SettingsGeneral";
-import AutomationBuilderPage from "./pages/AutomationBuilder";
-import AutomationsPage from "./pages/Automations";
-import ScheduledFormPage from "./pages/ScheduledForm";
-import ScheduledPage from "./pages/Scheduled";
-import ScheduledTaskPage from "./pages/ScheduledTask";
+import { BuiltinPage } from "./plugins/builtinPages";
 import SettingsSide from "./components/settings/SettingsSide";
 import SettingsIndexPage from "./pages/SettingsIndex";
 import { AGENTS_SIDE, NOTIFICATIONS_SIDE, PROFILE_SIDE, PROJECTS_SIDE } from "./components/settings/sideMenus";
 import { SettingsAlertsPage, SettingsDndPage, SettingsNotificationsPage, SettingsTroubleshootingPage } from "./pages/SettingsNotifications";
 import { SettingsAppearancePage, SettingsPasswordPage, SettingsProfilePage } from "./pages/SettingsProfile";
-import SettingsProjectPage, { ProjectDangerPage, ProjectFeaturesPage, ProjectGeneralPage, ProjectHistoryPage, ProjectLabelsPage, ProjectLeadPage, ProjectReposPage, ProjectRulesPage } from "./pages/SettingsProject";
+import SettingsProjectPage, { ProjectDangerPage, ProjectFeaturesPage, ProjectGeneralPage, ProjectHistoryPage, ProjectLabelsPage, ProjectLeadPage, ProjectReposPage, ProjectRolesPage, ProjectRulesPage } from "./pages/SettingsProject";
 import SettingsSetupPage from "./pages/SettingsSetup";
 import SettingsJobsPage from "./pages/SettingsJobs";
 import SettingsComputersPage from "./pages/SettingsComputers";
@@ -73,13 +71,14 @@ export const routes: RouteObject[] = [
       { path: "/p/:slug/milestones", element: <MilestonesPage /> },
       { path: "/p/:slug/milestones/:ref", element: <MilestonePage /> },
       { path: "/p/:slug/archive", element: <ArchivePage /> },
-      { path: "/p/:slug/automations", element: <AutomationsPage /> },
-      { path: "/p/:slug/automations/new", element: <AutomationBuilderPage /> },
-      { path: "/p/:slug/automations/:id/edit", element: <AutomationBuilderPage /> },
-      { path: "/p/:slug/scheduled", element: <ScheduledPage /> },
-      { path: "/p/:slug/scheduled/new", element: <ScheduledFormPage /> },
-      { path: "/p/:slug/scheduled/:id", element: <ScheduledTaskPage /> },
-      { path: "/p/:slug/scheduled/:id/edit", element: <ScheduledFormPage /> },
+      { path: "/p/:slug/automations", element: <BuiltinPage id="automations" page="list" /> },
+      { path: "/p/:slug/automations/new", element: <BuiltinPage id="automations" page="builder" /> },
+      { path: "/p/:slug/automations/:id/edit", element: <BuiltinPage id="automations" page="builder" /> },
+      { path: INTAKE_ROUTE, element: <IntakePage /> },
+      { path: "/p/:slug/scheduled", element: <BuiltinPage id="scheduled-tasks" page="list" /> },
+      { path: "/p/:slug/scheduled/new", element: <BuiltinPage id="scheduled-tasks" page="form" /> },
+      { path: "/p/:slug/scheduled/:id", element: <BuiltinPage id="scheduled-tasks" page="task" /> },
+      { path: "/p/:slug/scheduled/:id/edit", element: <BuiltinPage id="scheduled-tasks" page="form" /> },
       { path: "/p/:slug/releases", element: <ReleasesPage /> },
       { path: "/p/:slug/releases/:id", element: <ReleasePage /> },
       { path: "/p/:slug/x/:plugin/:tab", element: <PluginTabPage /> },
@@ -149,6 +148,7 @@ export const routes: RouteObject[] = [
                   { index: true, element: <ProjectGeneralPage /> },
                   { path: "lead", element: <ProjectLeadPage /> },
                   { path: "repos", element: <ProjectReposPage /> },
+                  { path: "roles", element: <ProjectRolesPage /> },
                   { path: "features", element: <ProjectFeaturesPage /> },
                   { path: "rules", element: <ProjectRulesPage /> },
                   { path: "labels", element: <ProjectLabelsPage /> },

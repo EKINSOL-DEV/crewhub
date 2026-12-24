@@ -7,8 +7,9 @@ from typing import Any
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit
+from crewhub_loops.domain import audit, delivery_wait
 from crewhub_loops.domain.agent_access import is_human_admin, require_human_admin
 from crewhub_loops.domain.agent_validation import key_like
 from crewhub_loops.domain.common import Reader, clip, get_principal
@@ -20,6 +21,7 @@ from crewhub_loops.domain.features import (
     require_global_feature,
 )
 from crewhub_loops.domain.tx import Tx, dumps, write_tx
+from crewhub_loops.domain.write_journal import UPDATE, authorize, one_row
 from crewhub_loops.ids import new_id
 from crewhub_loops.richtext.markdown_out import doc_to_markdown
 from crewhub_loops.richtext.profiles import IMAGE_SRC_RE, TICKET
@@ -110,7 +112,7 @@ def _thread(reader: Reader, agent_id: str) -> sqlite3.Row | None:
     return reader.query_one("SELECT * FROM dm_threads WHERE agent_id = ?", (agent_id,))
 
 
-def _ensure_thread(tx: Tx, agent_id: str) -> sqlite3.Row:
+def ensure_thread(tx: Tx, agent_id: str) -> sqlite3.Row:
     """The agent's thread, made when it is missing."""
     thread = _thread(tx, agent_id)
     if thread is None:
@@ -155,9 +157,7 @@ def _name_the_attachments(node: object, rows: dict[str, sqlite3.Row]) -> None:
 
 
 def message_out(reader: Reader, row: sqlite3.Row) -> dict[str, Any]:
-    delivery = reader.query_one(
-        "SELECT state, last_error FROM deliveries WHERE id = ?", (row["delivery_id"],)
-    )
+    delivery = reader.query_one("SELECT * FROM deliveries WHERE id = ?", (row["delivery_id"],))
     author = get_principal(reader, str(row["author_id"]))
     assert author is not None
     body = json.loads(row["body"])
@@ -202,6 +202,7 @@ def message_out(reader: Reader, row: sqlite3.Row) -> dict[str, Any]:
         "deliveryId": row["delivery_id"],
         "deliveryState": None if delivery is None else delivery["state"],
         "deliveryError": None if delivery is None else delivery["last_error"],
+        "deliveryWait": delivery_wait.for_sender(reader, delivery, utcnow()),
         "answeredAt": row["answered_at"],
         "kind": row["kind"],
         "state": "answered"
@@ -536,7 +537,7 @@ def _terminal_wait_thread(tx: Tx, actor_id: str) -> sqlite3.Row:
     ):
         raise ApiError("forbidden", "Only an enabled agent of a project may ask for its terminal")
     if agent["role"] == "lead":
-        return _ensure_thread(tx, actor_id)
+        return ensure_thread(tx, actor_id)
     leads = {
         str(r["lead_id"])
         for r in tx.query(
@@ -551,7 +552,7 @@ def _terminal_wait_thread(tx: Tx, actor_id: str) -> sqlite3.Row:
         )
     lead = next(iter(leads))
     _agent(tx, lead)  # the lead must be an enabled lead
-    return _ensure_thread(tx, lead)
+    return ensure_thread(tx, lead)
 
 
 def terminal_wait(
@@ -620,7 +621,7 @@ def send(
         _agent(tx, agent_id)
         if not tx.dispatch_open():  # O1a: nothing would deliver it, so nothing is stored
             raise ApiError("dispatch_gated", "Agents are not connected yet")
-        thread = _ensure_thread(tx, agent_id)
+        thread = ensure_thread(tx, agent_id)
         row = _insert(tx, thread, actor_id, sanitized, client_id, None)
         return message_out(tx, row)
 
@@ -685,6 +686,13 @@ def bubbles(reader: Reader, actor_id: str, *, owner_user_id: str) -> dict[str, A
     return {"pinnedAgentIds": pins}
 
 
+def _store_pins(tx: Tx, user_id: str, pins: list[str]) -> None:
+    with authorize(tx, IDENTITY, one_row("users", UPDATE, user_id, "pinned_bubbles")):
+        tx.execute(
+            "UPDATE users SET pinned_bubbles = ? WHERE principal_id = ?", (dumps(pins), user_id)
+        )
+
+
 def set_bubbles(
     db: Database, pins: list[str], *, actor_id: str, owner_user_id: str
 ) -> dict[str, Any]:
@@ -695,10 +703,21 @@ def set_bubbles(
             raise ApiError("validation_error", "Invalid pins")
         for agent_id in pins:
             _agent(tx, agent_id)
-        tx.execute(
-            "UPDATE users SET pinned_bubbles = ? WHERE principal_id = ?", (dumps(pins), actor_id)
-        )
+        _store_pins(tx, actor_id, pins)
         return bubbles(tx, actor_id, owner_user_id=owner_user_id)
+
+
+def unpin_removed_agent(tx: Tx, name: str) -> None:
+    """The removal of an agent takes it out of everyone's pinned chats (CL-952), in the transaction
+    of the removal. A stored value that is no list stays as it is and does not stop the removal."""
+    for user in tx.query(
+        "SELECT principal_id, pinned_bubbles FROM users WHERE CASE WHEN json_valid(pinned_bubbles)"
+        " THEN json_type(pinned_bubbles) = 'array' AND EXISTS"
+        " (SELECT 1 FROM json_each(users.pinned_bubbles) p WHERE p.value = ?) ELSE 0 END",
+        (name,),
+    ):
+        pins = [pin for pin in json.loads(user["pinned_bubbles"]) if pin != name]
+        _store_pins(tx, user["principal_id"], pins)
 
 
 def summary(

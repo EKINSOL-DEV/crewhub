@@ -68,7 +68,8 @@ thread; `nudge` also sends messages, and only for projects that switched the `wa
 
 **Which tickets it looks at.** Only tickets in `in_progress` whose assignee is an enabled agent with role
 `lead`. Excluded, first match wins: not in progress, archived, project archived, no lead assignee, waiting on a
-person, blocked by a blocker a *person* created, labelled `awaiting-deploy`, labelled `smoke`.
+person, blocked by a blocker a *person* created, labelled `awaiting-deploy` in a project with Deploy on,
+labelled `smoke`.
 
 **How it decides.** It looks at the assignee's lane and the lane's workers (same herdr session, `<stem>-*` of
 `<stem>-lead`) in a fresh snapshot. A member *attends* the ticket when it is `working` and is a worker, or is the

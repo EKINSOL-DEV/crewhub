@@ -15,7 +15,7 @@ import { Icon } from "../components/Icon";
 import { Button, Card, Chip, Field } from "../components/primitives";
 import { releaseName, releasesPath, shortSha } from "../components/releases/format";
 import {
-  useDeleteRelease, usePatchRelease, useRelease, useReleasesFeature, useRequestPublish, useWithdrawPublishRequest,
+  useDeleteRelease, usePatchRelease, useRelease, useReleasesFeature, useRequestPublish, useWithdrawPublishRequest, useWriteReleaseReport,
 } from "../api/releases";
 import { ReleaseStateChip } from "../components/releases/StateChip";
 import RichTextEditor from "../components/richtext/RichTextEditor";
@@ -34,7 +34,7 @@ import { ProjectBarOnly } from "../mobile/ProjectBarOnly";
 import { useSession } from "../state/session";
 import "../components/board/board.css";
 import "../components/releases/releases.css";
-import { formatAgo } from "../lib/time";
+import { formatAgo, formatDay } from "../lib/time";
 import { Time } from "../components/Time";
 
 
@@ -375,6 +375,43 @@ function useReleaseError() {
   };
 }
 
+/* CL-955: the report of this release was given up after seven days. Everyone reads it; an admin has the button. What is in the way (the plugin removed, the switch off) stands beside a
+   button that cannot be pressed, and the server refuses it with the same reason. */
+export function ReportGivenUp({ release, slug }: { release: Release; slug: string }) {
+  const { t } = useT();
+  const { toast, toastError } = useToast();
+  const { isAdmin } = useSession();
+  const write = useWriteReleaseReport(slug, release.id);
+  const lost = release.reportGivenUp;
+  if (!lost) return null;
+  const onError = (e: unknown) => {
+    const reason = e instanceof ApiError ? (e.detail as { reason?: string } | null)?.reason : undefined;
+    const key = `release.report.why.${reason}`;
+    if (reason && t(key) !== key) toast(t("common.error"), t(key));
+    else toastError(e);
+  };
+  return (
+    <Card data-testid="release-report-given-up">
+      <Card.Header title={t("release.report.title")} headingLevel={2} />
+      <Card.Body className="stack">
+        <p>{t("release.report.givenUp", { date: formatDay(lost.since) })}</p>
+        {lost.blocked ? <p className="hint" id="release-report-why">{t(`release.report.why.${lost.blocked}`)}</p> : null}
+        {isAdmin ? (
+          <div className="cluster">
+            <Button
+              disabled={write.isPending || lost.blocked !== null}
+              aria-describedby={lost.blocked ? "release-report-why" : undefined}
+              onClick={() => write.mutate(undefined, { onSuccess: () => toast(t("release.report.written")), onError })}
+            >
+              {t("release.report.write")}
+            </Button>
+          </div>
+        ) : null}
+      </Card.Body>
+    </Card>
+  );
+}
+
 /* The delete, at the bottom of the page and never where the main action sits (CL-610.11; the milestone page's pattern): the button and one sentence on what it does.
    A draft: anyone who may edit; tagged (frozen), an admin only (CL-835: an open publish request is withdrawn first). A published release: an admin only, and its
    page stays as a deleted record. */
@@ -523,6 +560,7 @@ function ReleaseBody({ phone }: { phone: boolean }) {
                 </Card.Body>
               </Card>
             ) : null}
+            <ReportGivenUp key={`report-${release.id}`} release={release} slug={slug} />
             <Actions release={release} slug={slug} />
             <Checklist release={release} />
             <Notes release={release} slug={slug} />

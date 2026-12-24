@@ -3,13 +3,14 @@
 import sqlite3
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Path, Query, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Path, Query, Request, Response
 from pydantic import AwareDatetime
 
 from crewhub_loops.api.bodies import sanitize_input
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.link_input import resolve_links
 from crewhub_loops.api.serializers import Lookup, TicketBatch, ticket_detail
+from crewhub_loops.api.shows_outside import ShowsOutside, refuse_unmarked, written
 from crewhub_loops.api.state import StateDep
 from crewhub_loops.auth.builder import builder_view
 from crewhub_loops.auth.deps import (
@@ -47,12 +48,13 @@ from crewhub_loops.contracts.tickets import (
 from crewhub_loops.domain import board as board_service
 from crewhub_loops.domain import checklists as checklist_service
 from crewhub_loops.domain import history as history_service
+from crewhub_loops.domain import lifecycle, outside, scheduled_tasks, table_sort, typed_text, waits
 from crewhub_loops.domain import park as park_service
 from crewhub_loops.domain import progress as progress_service
 from crewhub_loops.domain import ready_for_deploy as ready_service
-from crewhub_loops.domain import scheduled_tasks, table_sort, typed_text, waits
 from crewhub_loops.domain import tickets as ticket_service
 from crewhub_loops.domain.board import KEEP_WAIT
+from crewhub_loops.domain.history_names import NamesThen
 from crewhub_loops.domain.links import add_link_tx
 from crewhub_loops.domain.move_resolution import KEEP_RESOLUTION
 from crewhub_loops.domain.projects import get_project
@@ -61,7 +63,7 @@ from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.domain.watchdog_read import StateFilter
 from crewhub_loops.ids import MILESTONE_ID_RE
 from crewhub_loops.links.service import get_service
-from crewhub_loops.uploads import attachment_hook, bind
+from crewhub_loops.uploads import RemovedFiles, attachment_hook, bind
 
 MOUNT_ORDER = 300  # CL-592.1: where create_app mounts this router (today's order)
 AUDIT = {  # CL-592.1: audit actions of this router's writes, with their evidence keys
@@ -177,6 +179,7 @@ def create_ticket(
     body: CreateTicketRequest,
     principal: PrincipalDep,
     state: StateDep,
+    request: Request,
     background: BackgroundTasks,
 ) -> TicketResponse:
     if body.rule_overrides is not None and not principal.is_human:
@@ -185,7 +188,7 @@ def create_ticket(
             "overrides_people_only", "Only a person can override the rules of a ticket", status=403
         )
     note_create(
-        state, principal, body.project
+        state, request, principal, body.project
     )  # CL-315: judged from the parsed model (recorded; refused in `on`)
     svc = get_service(state)
     targets = resolve_links(svc, body.links)
@@ -239,6 +242,7 @@ def create_ticket(
         assignee_id=body.assignee_id,
         waiting_on_id=body.waiting_on_id,
         label_ids=body.labels,
+        deploy_unavailable=lifecycle.unavailable(state.services, "deploy"),
         extra=add_links_and_attachments,
         milestone_id=body.milestone_id,
         held=body.held,
@@ -249,7 +253,7 @@ def create_ticket(
     )
     for link_id in link_ids:  # after the commit; never raises
         background.add_task(svc.fetch_in_background, link_id)
-    return TicketResponse(ticket=ticket_detail(state.db, row))
+    return TicketResponse(ticket=ticket_detail(state.db, row, principal))
 
 
 @router.get("/tickets/lookup")
@@ -261,6 +265,7 @@ def lookup_tickets(
     ticket: no body, no comments, no people, no refresh in the background. A key that does not
     exist or that the caller may not read is absent."""
     rows = ticket_service.lookup_keys(state.db, [k.strip() for k in keys.split(",") if k.strip()])
+    marked = outside.tickets(state.db, (r["id"] for r in rows))
     return TicketLookupResponse(
         tickets=[
             TicketLookupItem(
@@ -270,6 +275,7 @@ def lookup_tickets(
                 resolution=r["resolution"],
                 priority=r["priority"],
                 archived=r["archived_at"] is not None,
+                from_outside=r["id"] in marked,
             )
             for r in rows
         ]
@@ -278,10 +284,15 @@ def lookup_tickets(
 
 @router.get("/tickets/{ref}", response_model=TicketResponse)
 def get_ticket(
-    ref: str, state: StateDep, background: BackgroundTasks, principal: PrincipalDep
+    ref: str,
+    state: StateDep,
+    background: BackgroundTasks,
+    principal: PrincipalDep,
+    shows: ShowsOutside,
 ) -> Any:
     row = ticket_service.get_ticket(state.db, ref)
-    response = TicketResponse(ticket=ticket_detail(state.db, row))
+    response = TicketResponse(ticket=ticket_detail(state.db, row, principal))
+    refuse_unmarked(shows, response.ticket.from_outside)
     if principal.builder_reader or principal.reader:
         # the read-only builder key and a reader key cause no write at all (no link-cache refresh:
         # it fetches out and writes) and see other projects' tickets as keys only (CL-120, CL-313)
@@ -327,6 +338,7 @@ def patch_ticket(
     ref: str,
     body: PatchTicketRequest,
     principal: PrincipalDep,
+    request: Request,
 ) -> TicketResponse:
     given = body.model_fields_set
     changes: dict[str, Any] = {}
@@ -339,12 +351,14 @@ def patch_ticket(
     if "held" in given and body.held is not None:  # `false` releases a prepared ticket
         changes["held"] = body.held
     extra: TicketHook | None = None
+    removed = RemovedFiles()
     typed = typed_text.plain("title", changes.get("title"))  # only what is SENT is judged
     if "body" in given or "body_markdown" in given:
         ticket_id = str(ticket_service.get_ticket(state.db, ref)["id"])
-        sanitized = sanitize_input(body, hook=attachment_hook(state.db, principal.id, ticket_id))
+        hook = attachment_hook(state.db, principal.id, ticket_id, removed)
+        sanitized = sanitize_input(body, hook=hook)
         if sanitized is not None:
-            new_ids = sanitized.attachment_ids
+            new_ids = removed.without(sanitized.attachment_ids)
 
             def bind_attachments(tx: Tx, ticket: sqlite3.Row) -> None:
                 bind(tx, str(ticket["id"]), None, new_ids, principal)
@@ -363,19 +377,23 @@ def patch_ticket(
         actor_id=principal.id,
         version=body.version,
         changes=changes,
+        deploy_unavailable=lifecycle.unavailable(state.services, "deploy"),
+        before=removed.check,
         extra=extra,
         check_typed=typed_text.check_typed(typed),
     )
-    return TicketResponse(ticket=ticket_detail(state.db, row))
+    return written(state, row, request, principal)
 
 
 @router.post("/tickets/{ref}/withdraw")
-def withdraw_wait(state: StateDep, ref: str, principal: PrincipalDep) -> TicketResponse:
+def withdraw_wait(
+    state: StateDep, ref: str, principal: PrincipalDep, request: Request
+) -> TicketResponse:
     """Take a question back (CL-134): the ticket waits on nobody. Only the one who asked, the
     project lead, an operator, an admin or the person asked (`domain/waits.py`)."""
     with write_tx(state.db, state.bus) as tx:
         row = waits.withdraw(tx, ref, principal.id)
-    return TicketResponse(ticket=ticket_detail(state.db, row))
+    return written(state, row, request, principal)
 
 
 @router.post("/tickets/{ref}/move")
@@ -416,18 +434,25 @@ def ready_for_deploy(
     ref: str,
     body: ReadyForDeployRequest,
     principal: PrincipalDep,
+    request: Request,
 ) -> TicketResponse:
     """CL-128: mark or unmark an In progress ticket for the next deploy (a person, or the project's
     lead)."""
     row = ready_service.set_ready(
-        state.db, state.bus, ref, actor_id=principal.id, version=body.version, ready=body.ready
+        state.db,
+        state.bus,
+        ref,
+        actor_id=principal.id,
+        version=body.version,
+        ready=body.ready,
+        deploy_unavailable=lifecycle.unavailable(state.services, "deploy"),
     )
-    return TicketResponse(ticket=ticket_detail(state.db, row))
+    return written(state, row, request, principal)
 
 
 @router.put("/tickets/{ref}/park")
 def park_ticket(
-    state: StateDep, ref: str, body: ParkRequest, principal: PrincipalDep
+    state: StateDep, ref: str, body: ParkRequest, principal: PrincipalDep, request: Request
 ) -> TicketResponse:
     """CL-159: park a Planned or In progress ticket (CL-766) until a time, with a reason: the
     watchdog's notices about it are silent until then. A person or a lead agent that is not the
@@ -441,16 +466,20 @@ def park_ticket(
         until=body.until,
         reason=body.reason,
     )
-    return TicketResponse(ticket=ticket_detail(state.db, row))
+    return written(state, row, request, principal)
 
 
 @router.delete("/tickets/{ref}/park")
 def unpark_ticket(
-    state: StateDep, ref: str, version: Annotated[int, Query()], principal: PrincipalDep
+    state: StateDep,
+    ref: str,
+    version: Annotated[int, Query()],
+    principal: PrincipalDep,
+    request: Request,
 ) -> TicketResponse:
     """CL-159: clear the park. The same people, and the assignee too."""
     row = park_service.unpark(state.db, state.bus, ref, actor_id=principal.id, version=version)
-    return TicketResponse(ticket=ticket_detail(state.db, row))
+    return written(state, row, request, principal)
 
 
 @router.put("/tickets/{ref}/checklists/{checklist_id}/items/{item_id}")
@@ -468,21 +497,25 @@ def tick_checklist_item(
     row = checklist_service.tick(
         state.db, state.bus, ref, checklist_id, item_id, actor_id=principal.id, done=body.done
     )
-    return TicketResponse(ticket=ticket_detail(state.db, row))
+    return TicketResponse(ticket=ticket_detail(state.db, row, principal))
 
 
 @router.get("/tickets/{ref}/body-revisions")
 def ticket_body_revisions(
     ref: str,
     state: StateDep,
-    principal: PrincipalDep,
+    shows: ShowsOutside,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> dict[str, Any]:
     """CL-319: the previous descriptions of a ticket, newest first (who replaced each, and when)."""
     from crewhub_loops.domain import body_revisions
 
     ticket = ticket_service.get_ticket(state.db, ref)
-    return {"revisions": body_revisions.list_revisions(state.db, str(ticket["id"]), limit)}
+    ident = str(ticket["id"])
+    marked = ident in outside.tickets(state.db, [ident])
+    revisions = body_revisions.list_revisions(state.db, ident, limit)
+    refuse_unmarked(shows, marked)
+    return {"revisions": revisions, "fromOutside": marked}
 
 
 @router.get("/tickets/{ref}/body-revisions/{revision_id}")
@@ -490,19 +523,24 @@ def ticket_body_revision(
     ref: str,
     revision_id: Annotated[int, Path(ge=1, le=2**63 - 1)],  # SQLite's integer range
     state: StateDep,
-    principal: PrincipalDep,
+    shows: ShowsOutside,
 ) -> dict[str, Any]:
     """CL-319: one previous description, whole (the envelope and its markdown)."""
     from crewhub_loops.domain import body_revisions
 
     ticket = ticket_service.get_ticket(state.db, ref)
-    return {"revision": body_revisions.get_revision(state.db, str(ticket["id"]), revision_id)}
+    ident = str(ticket["id"])
+    marked = ident in outside.tickets(state.db, [ident])
+    revision = body_revisions.get_revision(state.db, ident, revision_id)
+    refuse_unmarked(shows, marked)
+    return {"revision": revision, "fromOutside": marked}
 
 
 @router.get("/tickets/{ref}/history")
 def ticket_history(
     state: StateDep,
     principal: PrincipalDep,
+    shows: ShowsOutside,
     ref: str,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     cursor: str | None = None,
@@ -511,16 +549,21 @@ def ticket_history(
         state.db, ref, limit=limit, cursor=cursor, hide_answers=principal.reader or principal.viewer
     )
     lookup = Lookup(state.db)
+    names = NamesThen(state.db, {row["actor_id"] for row in rows})
     items = [
         HistoryItem(
-            actor=lookup.require_principal(row["actor_id"]),
+            actor=lookup.then(row["actor_id"], row["ts"], names),
             field=row["field"],
             old=old,
             new=new,
+            from_outside=marked,
             ts=row["ts"],
         )
-        for row, (old, new) in zip(rows, values, strict=True)
+        for row, (old, new), marked in zip(
+            rows, values, outside.changes(state.db, rows, values), strict=True
+        )
     ]
+    refuse_unmarked(shows, any(item.from_outside for item in items))
     return HistoryResponse(history=items, next_cursor=next_cursor)
 
 

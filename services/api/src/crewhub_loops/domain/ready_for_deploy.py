@@ -13,6 +13,7 @@ from typing import Any
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, version_conflict
 from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import lifecycle, role_asks
 from crewhub_loops.domain.common import Reader, is_project_lead, load_party
 from crewhub_loops.domain.features import DEPLOY, feature_enabled, require_feature
 from crewhub_loops.domain.labels import (
@@ -67,7 +68,14 @@ def ready_tickets(reader: Reader, project_id: str) -> list[sqlite3.Row]:
 
 
 def set_ready(
-    db: Database, bus: Bus | None, ref: str, *, actor_id: str, version: int, ready: bool
+    db: Database,
+    bus: Bus | None,
+    ref: str,
+    *,
+    actor_id: str,
+    version: int,
+    ready: bool,
+    deploy_unavailable: lifecycle.Blocked = False,
 ) -> sqlite3.Row:
     """Mark (`ready=True`) or unmark the ticket. A person or the project's lead; only an In progress
     ticket is marked (409 `not_in_progress`); the feature must be on (409 `feature_off`); a stale
@@ -80,29 +88,33 @@ def set_ready(
         party = load_party(tx, actor_id)
         if party is None or not (party.kind == "user" or is_project_lead(tx, ticket, actor_id)):
             raise ApiError(
-                "forbidden", "Only a person or the project's lead marks a ticket ready for deploy"
+                "forbidden", "Only a person or the project's lead marks a ticket ready to put live"
             )
         if int(ticket["version"]) != version:
             raise version_conflict(int(ticket["version"]))
         if ready and ticket["status"] != "in_progress":
             raise ApiError(
                 "not_in_progress",
-                "Only a ticket that is In progress can be ready for deploy",
+                "Only a ticket that is In progress can be ready to put live",
                 status=409,
             )
         ticket_id = str(ticket["id"])
         actions = ("ticket.mark_ready",)
         if ready:
+            if ticket_id in ready_ids(tx, [ticket_id]):
+                return ticket
+            role_asks.ask(tx, actor_id, "ticket.mark_ready", str(ticket["project_id"]))
+            lifecycle.require_available("deploy", deploy_unavailable)
             label = Entry(
                 "ticket_labels", "insert", ticket_id, key=AWAITING_DEPLOY_ID, actions=actions
             )
             with authorize(tx, actions, (label,)):
-                changed = set_awaiting_deploy(tx, ticket_id, actor_id)
+                set_awaiting_deploy(tx, ticket_id, actor_id)
         else:
             removal = ReadyRemoval(ticket_id, "unmark", actions) if tx.write_journal_on else None
-            changed = clear_awaiting_deploy(tx, ticket_id, actor_id, removal=removal)
-        if not changed:
-            return ticket
+            if not clear_awaiting_deploy(tx, ticket_id, actor_id, removal=removal):
+                return ticket
+            role_asks.ask(tx, actor_id, "ticket.mark_ready", str(ticket["project_id"]))
         bookkeeping = Entry(
             "tickets", "update", ticket_id, columns=frozenset({"bookkeeping"}), actions=actions
         )

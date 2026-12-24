@@ -57,6 +57,7 @@ from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import audit, lead_starts
 from crewhub_loops.domain import desktop_assistant as assistant
 from crewhub_loops.domain.tx import write_tx
+from crewhub_loops.fault_record import outside
 from crewhub_loops.settings import Settings
 
 log = logging.getLogger(__name__)
@@ -252,6 +253,7 @@ def dir_problem(info: os.stat_result, uid: int, last: bool, path: str = "") -> s
 def _open(argv: list[str]) -> int:
     """The ONE call of the system's `open` (the `_RUN` seam): a fixed argument list, no shell, a
     fixed environment. Returns its exit code (or 1 when it could not run)."""
+    outside()
     try:
         # noqa: S603 - a fixed argument list, no shell, the system's own `open`, a fixed environment
         done = _RUN(
@@ -314,6 +316,7 @@ def _trust_dir(settings: Settings, create: bool) -> int:
             except FileNotFoundError:
                 if not create:
                     raise
+                outside()
                 os.mkdir(part, 0o700, dir_fd=fd)
                 below = os.open(part, DIR_FLAGS, dir_fd=fd)
             os.close(fd)
@@ -342,6 +345,7 @@ def _sweep_fd(fd: int, now: float) -> int:
                 and info.st_uid == os.getuid()
                 and now - info.st_mtime > KEEP_SECONDS
             ):
+                outside()
                 os.unlink(name, dir_fd=fd)
                 removed += 1
         except OSError:
@@ -403,6 +407,7 @@ def _write_command(settings: Settings, folder: str, program: str) -> Made:
     """Make `<data>/runtime/trust/<16 hex>.command` (0700, `O_EXCL|O_NOFOLLOW`, relative to the
     judged folder) and say what it is."""
     body = _content(folder, program, _exec_word(program))
+    outside()
     fd = _trust_dir(settings, create=True)
     keep = False
     try:
@@ -467,6 +472,7 @@ def _remove(made: Made | None) -> None:
     folder it was made in (never through a path that may have changed). Best effort."""
     if made is None or not COMMAND_NAME.fullmatch(made.name):
         return
+    outside()
     try:
         os.unlink(made.name, dir_fd=made.dirfd)
     except OSError:

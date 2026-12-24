@@ -83,7 +83,7 @@ def test_describe_is_stable_and_the_observation_report_is_one_bounded_line(
         "version",
     ]
     assert [n["name"] for n in api["not_hooks"]] == ["route"]  # the one exception, said once
-    assert sorted(d.describe_installed()) == ["capabilities", "declared", "impls", "jobs", "routes"]
+    assert sorted(d.describe_installed()) == ["capabilities", "impls", "jobs", "routes"]
     assert api["job_limits"] == {"min": 60, "core_min": 20, "max": 86400}
     assert api["events"] == [
         {
@@ -109,9 +109,13 @@ def test_describe_is_stable_and_the_observation_report_is_one_bounded_line(
         "on_state_changed": "declared_only",
         "on_unload": "called",
         "plan_automations": "declared_only",
+        "plan_scheduled_slot": "declared_only",
+        "check_scheduled_task": "declared_only",
+        "plan_milestone": "declared_only",
+        "plan_release": "declared_only",
+        "plan_deploy": "declared_only",
     }
     assert [j["id"] for j in d.describe_installed()["jobs"]] == ["a", "b", "c"]  # rank, feature, id
-    assert d.describe_installed()["declared"] == []
     # the report: counts by hook, no names, one line
     unit: Any = type("U", (), {"enabled": lambda self, p: frozenset({"aa"})})()
     for project in ("pr_1", "pr_1", "pr_2"):

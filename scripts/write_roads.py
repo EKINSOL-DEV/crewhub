@@ -317,7 +317,7 @@ import of the writer or the maker is a reference. Everything else that writes a 
         """governed table -> the calls of this unit that write it (directly or through a trigger)."""
         out: dict[str, list[ast.AST]] = {}
         for call, table in unit.write_calls:
-            for t in ({table} & governed) | self.closure.get(table, set()):
+            for t in ({table} & governed) | ws.through(self.closure, unit, table, call):
                 out.setdefault(t, []).append(call)
         return out
 
@@ -461,14 +461,14 @@ import of the writer or the maker is a reference. Everything else that writes a 
             calls = self.hit(unit, governed)
             wanted = set(unit.writes)
             for t in unit.writes:
-                wanted |= self.closure.get(t, set())
+                wanted |= ws.through(self.closure, unit, t)
             wanted &= governed
             for t in sorted(wanted):
                 placed = {table for _call, table in unit.write_calls}
                 lost = {
                     x
                     for x in unit.unplaced | (unit.writes - placed)
-                    if t in ({x} & governed) | self.closure.get(x, set())
+                    if t in ({x} & governed) | ws.through(self.closure, unit, x)
                 }
                 if lost or unit.forwards:
                     refused[ident] = (
@@ -496,7 +496,7 @@ import of the writer or the maker is a reference. Everything else that writes a 
         out: set[str] = set()
         for unit in self.writers(governed).values():
             for t in unit.writes:
-                out |= ({t} & governed) | self.closure.get(t, set())
+                out |= ({t} & governed) | ws.through(self.closure, unit, t)
         return out
 
 
@@ -2121,6 +2121,153 @@ def trigger_bites() -> list[str]:
     )
     if cws.trigger_closure(q, frozenset({"tickets"})) != {"zz": {"tickets"}}:
         return ["a single-quoted trigger target hides the governed table it writes"]
+    off, seen = (f"tx.execute('UPDATE zz_known SET {x} = 1')" for x in ("off", "seen"))
+    for inside, outside, holds in ((off, seen, True), (seen, off, False)):
+        body = f"def f(tx, t):\n    with authorize(tx, (), ()):\n        {inside}\n    {outside}\n"
+        problems, _, _ = column_problems(body, OF_OFF, "w.py::f | tickets | - | -")
+        if bool(problems) == holds:
+            return [f"one write in the scope and one outside it, {outside}: {problems}"]
+    for label, body in TWICE.items():
+        if not column_problems(body, OF_OFF, u="COL = 'seen'\n", v="COL = 'off'\n")[0]:
+            return [f"a name with a second value, {label}: not seen"]
+    for when, counts in ((ON_DELETE, True), (ON_UPDATE, False)):
+        body = f"def f(tx, t):\n    if t:\n        sql = {_INSERT}\n    else:\n        sql = {_DELETE}\n    tx.execute(sql)\n"
+        if bool(column_problems(body, when)[0]) != counts:
+            return [f"a trigger {when}, one of two texts: {'not seen' if counts else 'counted'}"]
+    for label, text in NO_TABLE.items():
+        if not column_problems(f"def f(tx, t):\n    tx.execute({text})\n", OF_OFF)[0]:
+            return [f"a write without a readable table, {label}: not seen"]
+    return [p for case in (*COLUMN_CASES, *KIND_CASES) for p in run_columns(*case)]
+
+
+# A trigger that runs only for some columns or some kinds: does this writer count as a writer of the governed table?
+OF_OFF = "AFTER UPDATE OF off ON zz_known"
+COLUMN_CASES: tuple[tuple[str, str, str, bool], ...] = (
+    ("sets the column", "'UPDATE zz_known SET off = 1'", OF_OFF, True),
+    ("sets it beside another", "'UPDATE zz_known SET a = 1, \"off\" = 2 WHERE a = 0'", OF_OFF, True),
+    ("sets it in a row of columns", "'UPDATE zz_known SET (a, off) = (1, 2)'", OF_OFF, True),
+    ("sets another column", "'UPDATE zz_known SET seen = 1 WHERE off = 0'", OF_OFF, False),
+    ("a column chosen while it runs", "f'UPDATE zz_known SET {t} = 1'", OF_OFF, True),
+    ("a quoted column chosen while it runs", "f'UPDATE zz_known SET \"{t}\" = 1'", OF_OFF, True),
+    ("a value chosen while it runs, in the WHERE", "f'UPDATE zz_known SET a = 1 WHERE b IN ({t})'", OF_OFF, False),
+    ("an insert", "'INSERT INTO zz_known (off) VALUES (1)'", OF_OFF, False),
+    (
+        "DO UPDATE sets it",
+        "'INSERT INTO zz_known (a) VALUES (1) ON CONFLICT (a) DO UPDATE SET off = 1'",
+        OF_OFF,
+        True,
+    ),
+    (
+        "DO UPDATE sets another column",
+        "'INSERT INTO zz_known (a) VALUES (1) ON CONFLICT (a) DO UPDATE SET b = 1'",
+        OF_OFF,
+        False,
+    ),
+    ("the end of an insert chosen while it runs", "f'INSERT INTO zz_known (a) VALUES (1) {t}'", OF_OFF, True),
+    ("another trigger sets it", "'INSERT INTO zz_first VALUES (1)'", OF_OFF, True),
+    ("another trigger sets another column", "'INSERT INTO zz_second VALUES (1)'", OF_OFF, False),
+    ("a trigger without columns", "'UPDATE zz_known SET seen = 1'", "AFTER UPDATE ON zz_known", True),
+    (
+        "a trigger whose column cannot be read",
+        "'UPDATE zz_known SET seen = 1'",
+        'AFTER UPDATE OF "o f" ON zz_known',
+        True,
+    ),
+)
+
+
+# A trigger or a foreign-key action runs only for its own kind of write. `zz_first`, `zz_second` and `zz_third`
+# lead to `zz_known` by an INSERT, by a DELETE and by a foreign key that sets a column to NULL.
+ON_INSERT, ON_UPDATE, ON_DELETE = (f"AFTER {kind} ON zz_known" for kind in ("INSERT", "UPDATE", "DELETE"))
+_INSERT, _UPDATE = "'INSERT INTO zz_known (a) VALUES (1)'", "'UPDATE zz_known SET a = 1'"
+_DELETE, _UPSERT = "'DELETE FROM zz_known'", _INSERT[:-1] + " ON CONFLICT (a) DO UPDATE SET b = 1'"
+_REPLACE, _OR_REPLACE = "'REPLACE INTO zz_known (a) VALUES (1)'", "'INSERT OR REPLACE INTO zz_known (a) VALUES (1)'"
+KIND_CASES: tuple[tuple[str, str, str, bool], ...] = (
+    ("an insert", _INSERT, ON_INSERT, True),
+    ("an insert", _INSERT, ON_UPDATE, False),
+    ("an insert", _INSERT, ON_DELETE, False),
+    ("an update", _UPDATE, ON_INSERT, False),
+    ("an update", _UPDATE, ON_UPDATE, True),
+    ("an update", _UPDATE, ON_DELETE, False),
+    ("a delete", _DELETE, ON_INSERT, False),
+    ("a delete", _DELETE, ON_UPDATE, False),
+    ("a delete", _DELETE, ON_DELETE, True),
+    ("an upsert", _UPSERT, ON_INSERT, True),
+    ("an upsert", _UPSERT, ON_UPDATE, True),
+    ("an upsert", _UPSERT, ON_DELETE, False),
+    *(("a replace", x, on, True) for x in (_REPLACE, _OR_REPLACE) for on in (ON_INSERT, ON_UPDATE, ON_DELETE)),
+    ("a replace counts for every column", _REPLACE, OF_OFF, True),
+    ("an update that replaces", "'UPDATE OR REPLACE zz_known SET a = 1'", ON_DELETE, True),
+    ("DO UPDATE as a value", "'INSERT INTO zz_known (a) VALUES (\"DO UPDATE\")'", ON_UPDATE, False),
+    ("the end of an insert chosen while it runs", "f'INSERT INTO zz_known (a) VALUES (1) {t}'", ON_UPDATE, True),
+    ("the values of an insert chosen while it runs", "f'INSERT INTO zz_known (a) VALUES ({t})'", ON_UPDATE, False),
+    ("a trigger with a verb in its name", _DELETE, "AFTER INSERT ON zz_known", False),
+    ("another trigger deletes", "'DELETE FROM zz_second'", ON_DELETE, True),
+    ("another trigger only deletes", "'DELETE FROM zz_second'", ON_UPDATE, False),
+    ("another trigger for another kind", "'UPDATE zz_second SET a = 1'", ON_DELETE, False),
+    ("a replace goes on in the next trigger", "'REPLACE INTO zz_first (a) VALUES (1)'", ON_DELETE, True),
+    ("no replace, so the next trigger deletes nothing", "'INSERT INTO zz_first (a) VALUES (1)'", ON_DELETE, False),
+    ("a foreign key sets the column to NULL", "'DELETE FROM zz_third'", OF_OFF, True),
+    ("a foreign key sets a column to NULL, which deletes nothing", "'DELETE FROM zz_third'", ON_DELETE, False),
+    ("a foreign key for another kind", "'INSERT INTO zz_third (a) VALUES (1)'", OF_OFF, False),
+    ("a foreign key alone", "'DELETE FROM zz_fourth'", ON_INSERT, True),
+    ("a table that replaces by its own definition", "'INSERT INTO zz_fifth (a) VALUES (1)'", ON_INSERT, True),
+)
+NO_TABLE = {
+    "the word after OR": "f'UPDATE OR {t} zz_known SET a = 1'",
+    "the word after OR of an insert": "f'INSERT OR {t} zz_known (a) VALUES (1) ON CONFLICT (a) DO UPDATE SET b = 1'",
+    "the dot after the schema": "f'DELETE FROM main {t} zz_known'",
+    "the verb after a WITH": "f'WITH c AS (SELECT 1) {t} main.zz_known (a) SELECT 1'",
+}
+
+
+# A name whose second value is the column of the trigger, or can be: its first value says nothing.
+SET_COL = "tx.execute(f'UPDATE zz_known SET {COL} = 1')\n"
+TWICE = {
+    "in an if": "COL = 'seen'\nif len('x'):\n    COL = 'off'\ndef f(tx, t):\n    " + SET_COL,
+    "by an import": "COL = 'seen'\nfrom crewhub_loops.v import COL\ndef f(tx, t):\n    " + SET_COL,
+    "by a value after its import": "from crewhub_loops.u import COL\nCOL = 'off'\ndef f(tx, t):\n    " + SET_COL,
+    "by nonlocal": "def f(tx, t):\n    COL = 'seen'\n    def g():\n        nonlocal COL\n        COL = 'off'\n"
+    "    g()\n    " + SET_COL,
+    "in the class below it": "class A:\n    COL = 'seen'\n    def f(self, tx):\n        "
+    + SET_COL.replace("{COL}", "{self.COL}")
+    + "class C(A):\n    COL = 'off'\n",
+}
+
+
+def column_problems(body: str, when: str, *scoped: str, **more: str) -> tuple[list[str], ws.Scanner, dict[str, set[str]]]:
+    import sqlite3
+
+    import check_write_sites as cws
+
+    c = sqlite3.connect(":memory:")
+    c.executescript(
+        "CREATE TABLE zz_first (a); CREATE TABLE zz_second (a); CREATE TABLE zz_third (a UNIQUE);"
+        "CREATE TABLE zz_fourth (a UNIQUE); CREATE TABLE zz_fifth (a UNIQUE ON CONFLICT REPLACE);"
+        "CREATE TABLE tickets (status REFERENCES zz_fourth(a) ON DELETE CASCADE);"
+        'CREATE TABLE zz_known (a UNIQUE, b, seen, off REFERENCES zz_third(a) ON DELETE SET NULL, "o f");'
+        f"CREATE TRIGGER t {when} BEGIN UPDATE tickets SET status = 1; END;"
+        "CREATE TRIGGER t1 AFTER INSERT ON zz_first BEGIN UPDATE zz_known SET off = 1; END;"
+        "CREATE TRIGGER t2 AFTER INSERT ON zz_second BEGIN UPDATE zz_known SET seen = 1; END;"
+        'CREATE TRIGGER "after insert on" BEFORE DELETE ON zz_second BEGIN DELETE FROM zz_known; END;'
+        "CREATE TRIGGER t4 AFTER DELETE ON zz_fifth BEGIN UPDATE tickets SET status = 1; END;"
+    )
+    closure = cws.trigger_closure(c, GOVERNED_FX)
+    sc, sources = fixture_scan({"w": body + ANCHOR} | more)
+    known = KNOWN_FX | {"zz_first", "zz_second", "zz_third", "zz_fourth", "zz_fifth"}
+    lines = ["w.py::zz_move | tickets | - | -", *scoped]
+    return check(sc, sources, GOVERNED_FX, known, [], [], frozenset(), closure, lines), sc, closure
+
+
+def run_columns(label: str, text: str, when: str, counts: bool) -> list[str]:
+    import check_write_sites as cws
+
+    problems, sc, closure = column_problems(f"def f(tx, t):\n    tx.execute({text})\n", when)
+    seen = any("w.py::f | tickets" in p for p in problems)
+    if seen != counts or (problems and not seen):
+        return [f"a trigger {when}, {label}: {problems or 'not seen'}"]
+    if ("w.py::f" in cws.governed_sites(sc, GOVERNED_FX, closure)) != counts:
+        return [f"a trigger {when}, {label}: the write sites say something else"]
     return []
 
 

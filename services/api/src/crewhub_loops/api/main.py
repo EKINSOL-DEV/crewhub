@@ -15,7 +15,14 @@ from fastapi import APIRouter, FastAPI
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from crewhub_loops import __version__, backup_gate, desktop_proof, service_keys, service_provision
+from crewhub_loops import (
+    __version__,
+    backup_gate,
+    desktop_proof,
+    has_run,
+    service_keys,
+    service_provision,
+)
 from crewhub_loops.api import routers as routers_package
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.declare import router_modules
@@ -45,7 +52,7 @@ from crewhub_loops.api.security import (
 )
 from crewhub_loops.api.state import AppState
 from crewhub_loops.api.web_static import install_web
-from crewhub_loops.auth import setup_token
+from crewhub_loops.auth import role_counts, setup_token
 from crewhub_loops.auth.permission_catalogue import assert_permission_catalogue
 from crewhub_loops.auth.permission_observer import FILE_NAME as OBSERVER_FILE
 from crewhub_loops.auth.permission_observer import Observer
@@ -54,7 +61,9 @@ from crewhub_loops.auth.setup import setup as setup_auth
 from crewhub_loops.auth.write_boundary import assert_write_boundary_routes
 from crewhub_loops.auth.write_boundary_record import FILE_NAME as WRITE_BOUNDARY_FILE
 from crewhub_loops.auth.write_boundary_record import Recorder
+from crewhub_loops.database_file import LOOK_S, DatabaseFile
 from crewhub_loops.db.connection import Database
+from crewhub_loops.disk_room import DiskRoom
 from crewhub_loops.domain import agents as agents_service
 from crewhub_loops.domain import (
     audit,
@@ -62,6 +71,8 @@ from crewhub_loops.domain import (
     desktop_assistant,
     desktop_sharing,
     desktop_trust,
+    held_roles,
+    journal_days,
     owner_requests,
     pane_service,
     reader_log,
@@ -69,17 +80,22 @@ from crewhub_loops.domain import (
 )
 from crewhub_loops.domain import features as feature_service
 from crewhub_loops.domain.agent_validation import check_agent_home
+from crewhub_loops.domain.event_cleanup import EventCleanup
+from crewhub_loops.domain.intake_standstill import Standstill
+from crewhub_loops.fault_record import recording
 from crewhub_loops.links.service import setup as setup_links
 from crewhub_loops.plugins.loader import PluginLifecycle, start_plugin_timers
+from crewhub_loops.plugins.who_decides import last_lines, log_switches
 from crewhub_loops.seed.features import DEFAULT_FILE, seed_features
 from crewhub_loops.serve import close_sharing
 from crewhub_loops.settings import Settings
 from crewhub_loops.sharing_port import SharingPort
-from crewhub_loops.shutdown import ShutdownClock, run_daemon
-from crewhub_loops.uploads import install_upload_gate
+from crewhub_loops.shutdown import LAST_WRITE_S, ShutdownClock, run_daemon
+from crewhub_loops.uploads import install_upload_gate, intake_janitor
 from crewhub_loops.uploads import setup as setup_uploads
 from crewhub_loops.watchdog import Watchdog
-from crewhub_loops.watchdog.shadow_setup import end_shadow, make_shadow
+from crewhub_loops.watchdog.scheduled_setup import make_decider
+from crewhub_loops.watchdog.shadow_setup import end_shadow, make_shadow, wire_builtins
 
 logger = logging.getLogger(__name__)
 
@@ -93,13 +109,36 @@ def load_routers() -> list[APIRouter]:
     return routers
 
 
+def _home() -> list[Path]:
+    """The last place for a copy when the disk of the data went away: often another disk. In a
+    container it cannot be written, so nothing lands where it is lost with the container."""
+    try:
+        return [Path.home()]
+    except RuntimeError:
+        return []
+
+
 def build_state(settings: Settings) -> AppState:
-    db = Database(settings.db_path, busy_timeout_ms=settings.busy_timeout_ms)
+    db = has_run.open_database(settings)
+    file = DatabaseFile(db, Path(db.path).parent, settings.state_dir, *_home())
     # CL-444: a database that did not exist keeps no seeded account row; CL-536: the service
     # profile migrates only with a backup proof (the container road is unchanged)
     with db.exclusive("start-up: the gated migration, before the app serves") as conn:
+        # before the migration: only what others wrote since the last stop can differ
+        found = journal_days.look_back(db.path, conn)
+        event = role_counts.last_event(conn)
         backup_gate.migrate(conn, settings)
-    return AppState(settings=settings, db=db, bus=Bus())
+    state = AppState(settings=settings, db=db, bus=Bus())
+    state.services["database_file"] = file
+    beside = None if db.path == ":memory:" else Path(db.path)
+    state.services["disk_room"] = DiskRoom(beside, settings.uploads_dir)
+    state.services["role_watch"] = held_roles.RoleWatch(db)
+    days = journal_days.Watch(db, found)
+    days.begin()  # at once: a start that ends before it serves must not leave the old stop behind
+    state.services["journal_days"] = days
+    path = settings.state_dir / role_counts.FILE_NAME
+    state.services["role_counts"] = role_counts.RoleCounts(path, db, event)
+    return state
 
 
 async def _provision(state: AppState, work: service_provision.ProvisionWork | None = None) -> None:
@@ -193,13 +232,60 @@ PANE_SWEEP_S = 3.0
 async def _pane_sweeper(state: AppState) -> None:
     """CL-532 slice B: every few seconds the pane channel's own sweep (expiry, idle, a signed-out
     owner, a
-    disabled or revoked computer), so a snapshot never outlives its view because nobody called."""
+    disabled or revoked computer), so a snapshot never outlives its view because nobody called.
+    CL-856: on the same beat, whether Intake stands still (one word in memory; the admins hear), and
+    whether its last closing is written down beside the database (`intake_mark`: one row).
+    CL-963: and the sessions that were ended while the database could not write that, and the room
+    on the disks.
+    CL-965: and one small step of the clean-up of old lane-watch events."""
+    standstill = Standstill(state)
+    old_events = EventCleanup(state.db)
     while True:
         await asyncio.sleep(PANE_SWEEP_S)
         try:
             await state.db.workers.run_sync(pane_service.sweep, state)
         except Exception:  # noqa: BLE001 - the timer never stops
             logger.warning("the pane channel sweep failed", exc_info=True)
+        try:
+            await state.db.workers.run_sync(standstill.sweep)
+        except Exception:  # noqa: BLE001 - the timer never stops
+            logger.warning("the notice that Intake stands still failed", exc_info=True)
+        try:
+            if (mark := state.services.get("intake_mark")) is not None:
+                await state.db.workers.run_sync(mark.sweep)
+        except Exception:  # noqa: BLE001 - the timer never stops
+            logger.warning("the file about the last closing of Intake failed", exc_info=True)
+        try:
+            if (auth := state.services.get("auth")) is not None:
+                await state.db.workers.run_sync(auth.remove_ended_sessions)
+        except Exception:  # noqa: BLE001 - the timer never stops
+            logger.warning("the clean-up of ended sessions failed", exc_info=True)
+        try:
+            if (room := state.services.get("disk_room")) is not None:
+                await state.db.workers.run_sync(room.tick)
+        except Exception:  # noqa: BLE001 - the timer never stops
+            logger.warning("the look at the room on the disk failed", exc_info=True)
+        try:
+            await state.db.workers.run_sync(old_events.tick)
+        except Exception:  # noqa: BLE001 - the timer never stops
+            logger.warning("the clean-up of old lane-watch events failed", exc_info=True)
+        roles: held_roles.RoleWatch | None = state.services.get("role_watch")
+        if roles is not None:
+            await state.db.workers.run_sync(roles.tick)  # CL-853; a fault stays inside
+        days: journal_days.Watch | None = state.services.get("journal_days")
+        if days is not None:
+            await state.db.workers.run_sync(days.tick)  # CL-853; a fault stays inside
+
+
+async def _database_file_timer(state: AppState) -> None:
+    """CL-964: a timer of its own, because a copy can take a while."""
+    file: DatabaseFile = state.services["database_file"]
+    while True:
+        await asyncio.sleep(LOOK_S)
+        try:
+            await state.db.workers.run_sync(file.tick)
+        except Exception:  # noqa: BLE001 - the timer never stops
+            logger.warning("the look at the file of the database failed", exc_info=True)
 
 
 def assert_route_checks(app: FastAPI) -> None:
@@ -243,22 +329,40 @@ class _RequestWorkers:
                 )
                 await response(scope, receive, send)
                 return
-            await self.app(scope, receive, send)
+            with recording(scope):  # inside the sign-in check: that a key was used is no change
+                await self.app(scope, receive, send)
 
 
 def _finish_database(db: Database, clock: ShutdownClock, *, safe: bool) -> None:
+    _last_write(db, clock, safe=safe)
+    clock.hold_database = partial(_hold_for_exit, db)  # last: its lines are out
+
+
+def _hold_for_exit(db: Database, timeout: float) -> bool:
+    """`Database.hold_for_exit`. A write that ended just too late for the stop's last write kept the
+    read log out: with the database in hand it is written now, without SQLite's own wait."""
+    if not db.hold_for_exit(timeout):
+        return False
+    if reader_log.waiting() and not db.closed:  # closed: the last write failed and said so
+        db.pragma("busy_timeout = 0")
+        reader_log.flush(db, force=True)
+    return True
+
+
+def _last_write(db: Database, clock: ShutdownClock, *, safe: bool) -> None:
     # A cancelled request can still own the lock, even on this thread (the lock reenters).
-    if not safe or db.lock_held() or not db.lock.acquire(blocking=False):
+    # Another thread's short read is waited for, but only with the time the write can miss.
+    if db.lock_held() or not db.lock.acquire(timeout=max(0.0, clock.remaining() - LAST_WRITE_S)):
         reader_log.warn_unflushed()
         db.close_if_idle(workers_stopped=False)
         return
     try:
         # Two decisions: a job that can still run keeps the database open, but the free lock is
         # enough to write the log now. That job finds the connection's busy wait as it was.
-        idle = bool(db.workers.seal_if_idle())
+        idle = safe and bool(db.workers.seal_if_idle())
         # The flush can retry twice at 100 ms. Leave room for that and for the write, and
         # disable SQLite's own busy wait meanwhile.
-        if clock.remaining() > 0.45:
+        if clock.remaining() >= LAST_WRITE_S:
             busy_timeout = None if idle else db.pragma("busy_timeout")
             try:
                 db.pragma("busy_timeout = 0")
@@ -266,8 +370,10 @@ def _finish_database(db: Database, clock: ShutdownClock, *, safe: bool) -> None:
             finally:
                 if busy_timeout is not None:
                     db.pragma(f"busy_timeout = {busy_timeout}")
-        else:
-            reader_log.warn_unflushed()
+        reader_log.warn_unflushed()  # says nothing when everything is written
+        if idle and clock.after_last_write is not None and clock.remaining() >= LAST_WRITE_S:
+            db.pragma("busy_timeout = 0")  # a writer elsewhere costs the day, never the stop
+            clock.after_last_write(clock.remaining)
         db.close_if_idle(workers_stopped=idle)
     finally:
         db.lock.release()
@@ -281,6 +387,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         clock = shutdown or ShutdownClock()
+        log_switches(settings)  # CL-862: before anything a switch could stop
         state = build_state(settings)
         # CL-691: the three lists of owner-request operations are equal, or the start stops with
         # one sentence. HERE: the first point after the migrations (`build_state`), and before the
@@ -298,6 +405,12 @@ def create_app(
                 ", ".join(newer),
             )
         state.db.checkpoint_on_start()  # after schema checks, before any worker starts
+        days: journal_days.Watch | None = state.services.get("journal_days")
+        if days is not None:
+            clock.after_last_write = days.stop
+        counts: role_counts.RoleCounts | None = state.services.get("role_counts")
+        if counts is not None:
+            counts.start()  # CL-853: before the first write of this run that can ask the roles
         app.state.chl = state
         if feature_service.lane_wakes_forced_off():  # CL-467: a fixed sentence, no value
             logger.warning("lane wakes are forced off by the operator (the emergency brake is on)")
@@ -360,9 +473,17 @@ def create_app(
         seed_ticket_templates(state)
         repair_lanes_without_account(state)
         uploads = setup_uploads(state)  # directory, janitor; the decode worker starts on demand
+        # CL-856: an erase that an earlier run did not finish; after the plugins were verified
+        intake_janitor.start(state.db, uploads.root)
         shadow = make_shadow(state, settings)  # CL-859 W3e-2: None while the switch is off
         state.services["watchdog_shadow"] = shadow
-        watchdog = Watchdog(state.db, state.bus, settings, shadow)  # the stall watchdog (CL-27)
+        decider = make_decider(state, settings)  # CL-861: None while core judges alone
+        state.services["scheduled_decider"] = decider
+        # CL-859: a plugin that decides, and the report comparison; None while all are off
+        builtins = wire_builtins(state, settings)
+        state.services["report_input"] = None if builtins is None else builtins.report_input
+        # the stall watchdog (CL-27)
+        watchdog = Watchdog(state.db, state.bus, settings, shadow, decider, builtins)
         state.services["watchdog"] = watchdog
         watchdog.start()
         # CL-315: the would-refuse record's own worker and file, owned by the lifespan
@@ -376,6 +497,7 @@ def create_app(
         sweeper = asyncio.create_task(
             _pane_sweeper(state)
         )  # CL-532 B: ended views are dropped on time
+        file_timer = asyncio.create_task(_database_file_timer(state))
         try:
             # CL-615: the start's whole sequence of route checks on the final route lists, then both
             # routing collections of every router frozen, in one call; no `await` between them and
@@ -384,36 +506,44 @@ def create_app(
             freeze_routes(app, assert_route_checks)
             yield
         finally:
-            deadline = clock.begin()
-            sweeper.cancel()
-            # Cancelling the coroutine does not join a running provisioning tick.
-            provision_work.stop()
-            if provisioner is not None:
-                provisioner.cancel()
-            if sharing is not None:
-                await close_sharing(clock, sharing.shutdown)
-            recorder.stop(timeout=min(2.0, clock.remaining()))
-            observer.stop(timeout=min(2.0, clock.remaining()))
-            if shadow is not None:
-                # CL-859 W3e-2, ONLY with the shadow on: the producers of what it compares (the
-                # watchdog) stop first, then the shadow, inside ONE deadline, so that the line
-                # `lifecycle.close` prints carries its end state.
-                end_shadow(shadow, state, watchdog.close, cutoff=deadline)
+            deadline = clock.workers_deadline()  # begins the stop when no signal did
+            safe = False
             try:
-                await lifecycle.close(deadline=deadline)
-            finally:
-                watchdog_stopped = watchdog.close(deadline)
-                uploads_stopped = uploads.close(deadline)
-                safe = (
-                    watchdog_stopped
-                    and (shadow is None or not shadow.worker_alive())
-                    and provision_work.idle()
-                    and uploads_stopped
-                    and lifecycle.workers_stopped()
-                    and not clock.sharing_timed_out
-                    and all(t.done() for t in state.services.get("sharing_changes", ()))
-                )
+                sweeper.cancel()
+                file_timer.cancel()
+                # Cancelling the coroutine does not join a running provisioning tick.
+                provision_work.stop()
+                if provisioner is not None:
+                    provisioner.cancel()
+                if sharing is not None:
+                    await close_sharing(clock, sharing.shutdown)
+                recorder.stop(timeout=min(2.0, clock.for_workers()))
+                observer.stop(timeout=min(2.0, clock.for_workers()))
+                if shadow is not None:
+                    # CL-859 W3e-2, ONLY with the shadow on: the producers of what it compares (the
+                    # watchdog) stop first, then the shadow, inside ONE deadline, so that the line
+                    # `lifecycle.close` prints carries its end state.
+                    end_shadow(shadow, state, watchdog.close, cutoff=deadline)
+                try:
+                    await lifecycle.close(deadline=deadline)
+                finally:
+                    watchdog_stopped = watchdog.close(deadline)
+                    uploads_stopped = uploads.close(deadline)
+                    safe = (
+                        watchdog_stopped
+                        and (shadow is None or not shadow.worker_alive())
+                        and provision_work.idle()
+                        and uploads_stopped
+                        and lifecycle.workers_stopped()
+                        and not clock.sharing_timed_out
+                        and all(t.done() for t in state.services.get("sharing_changes", ()))
+                    )
+            finally:  # also when a step above fails: its error then ends the server with code 1
+                # after the workers: nothing asks the roles any more
+                if counts is not None:
+                    counts.stop(timeout=min(1.0, clock.for_workers()))
                 _finish_database(state.db, clock, safe=safe)
+                last_lines(state.services, state.db)  # CL-862: only the log, waits for nothing
 
     # No docs or schema routes: they sit outside `/api` guards' reach and list every route.
     app = FastAPI(

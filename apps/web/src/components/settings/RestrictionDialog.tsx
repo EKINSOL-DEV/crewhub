@@ -70,6 +70,7 @@ export function RestrictionDialog({ user, kind, onClose }: { user: UserOut; kind
   const action = t(kind === "marking" ? "restriction.go.marking" : "restriction.go.conversion");
   const title = plan ? t(kind === "marking" ? "restriction.title.marking" : "restriction.title.conversion", { name: plan.displayName }) : action;
   const ending = (plan?.projects ?? []).filter((p) => p.ending.length > 0);
+  const noFirstVersion = (plan?.projects ?? []).filter((p) => p.firstVersion === false);
   const out = plan?.outstanding;
   return (
     <dialog {...dialog} className="card-dialog" aria-labelledby={titleId} data-testid="restriction-dialog">
@@ -92,6 +93,7 @@ export function RestrictionDialog({ user, kind, onClose }: { user: UserOut; kind
                   </section>
                 ) : null}
                 {kind === "conversion" ? <p>{t(plan.disabled ? "restriction.visible.disabled" : "restriction.visible", { count: plan.projects.length })}</p> : null}
+                {noFirstVersion.length > 0 ? <p data-testid="restriction-no-first-version">{t("restriction.noFirstVersion", { projects: noFirstVersion.map((p) => p.name).join(", ") })}</p> : null}
                 {out && out.assigned.count + out.waitingOn.count > 0 ? (
                   <section data-testid="restriction-outstanding">
                     <h3 className="help-group-title">{t("restriction.outstanding")}</h3>

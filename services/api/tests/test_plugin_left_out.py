@@ -3,6 +3,7 @@ and touches nothing it owns. One of OUR plugins that does not fit still stops th
 
 import json
 import logging
+import shutil
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,16 +21,19 @@ from crewhub_loops.api.stream import EventFilter, fetch_events
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import feature_catalogue
+from crewhub_loops.domain import automation_decider, feature_catalogue
+from crewhub_loops.domain.feature_inventory import OUR_PLUGIN_IDS
 from crewhub_loops.domain.notifications import update_prefs
+from crewhub_loops.domain.tx import verified_storage
 from crewhub_loops.hooks.nudge_views import DECISION_HOOKS
 from crewhub_loops.hooks.spec import Kind
 from crewhub_loops.hooks.specs import SPECS
-from crewhub_loops.plugins import fit, loader, loader_state
+from crewhub_loops.plugins import bundled, check, fit, loader, loader_state
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.hook_load import HOOKS_SERVICE_KEY
 from crewhub_loops.plugins.loader import PluginRegistry, setup_plugins
 from crewhub_loops.settings import Settings
+from lifecycle_world import hand_over_row
 from world_db import migrated
 
 
@@ -74,7 +78,7 @@ def keep(db: Database, plugin_id: str) -> None:
 
 MISFITS: list[tuple[str, dict[str, Any], str]] = [
     ("deploy", {}, "reserved_id"),
-    ("intake", {}, "reserved_id"),  # a plugin of our own, not shipped yet
+    ("intake", {}, "reserved_id"),  # the name of our own, which is no plugin here yet
     ("notes-v2", {}, "prefix_overlap"),  # `notes` is kept here
     ("future", {"sdk": 2, "requires": {"hooks": ">=99.0.0"}}, "hook_version"),
     # what it asks for besides is for the server it was made for: the range is read first
@@ -90,6 +94,21 @@ MISFITS: list[tuple[str, dict[str, Any], str]] = [
         "hook_version",
     ),
     ("newer", {"sdk": 99}, "sdk_version"),
+    # nor does the project access it asks for stop the start (CL-854)
+    (
+        "future-access",
+        {
+            "sdk": 2,
+            "requires": {"hooks": ">=99.0.0"},
+            "access": {"permissions": [{"action": "new.action"}]},
+        },
+        "hook_version",
+    ),
+    (
+        "newer-access",
+        {"sdk": 99, "access": {"permissions": [{"action": "ticket.edit"}]}},
+        "sdk_version",
+    ),
 ]
 
 
@@ -109,7 +128,9 @@ def test_the_server_starts_without_a_plugin_that_no_longer_fits(
     assert registry.list() == [] and registry.timers == []
     assert [(p.id, p.reason) for p in registry.left_out] == [(plugin_id, reason)]
     # the exact line: a release check counts it
-    assert [r.getMessage() for r in caplog.records] == [f"plugin {plugin_id}: left out ({reason})"]
+    counted, *more = [r.getMessage() for r in caplog.records]
+    assert counted == f"plugin {plugin_id}: left out ({reason})"
+    assert len(more) == (plugin_id in fit.NOT_OURS_IS_LEFT_OUT)  # which folder, what does not run
     # it did not migrate, and what was kept is still there
     assert db.query("SELECT name FROM sqlite_master WHERE name GLOB 'p_*_notes'") == []
     assert [r[0] for r in db.query("SELECT plugin_id FROM plugin_schema")] == ["notes"]
@@ -207,6 +228,7 @@ def test_a_plugin_that_needs_a_left_out_one_is_left_out_with_the_chain() -> None
             manifest_of("hello", "deploy"),  # one of ours keeps running
         ],
         {},
+        foreign={"deploy"},
     )
     assert [(p.id, p.reason, p.chain) for p in out] == [
         ("aaa", "requires_left_out", ("middle", "deploy")),
@@ -230,12 +252,86 @@ def test_a_plugin_of_ours_that_does_not_fit_stops_the_start(tmp_path: Path, db: 
     assert db.query("SELECT 1 FROM events WHERE type = 'plugin.left_out'") == []
 
 
+@pytest.mark.parametrize("name", sorted(fit.NOT_OURS_IS_LEFT_OUT))
+def test_a_folder_with_one_of_our_names_that_is_not_ours_is_left_out(
+    tmp_path: Path, db: Database, name: str
+) -> None:
+    """The server starts and runs nothing of it. Our genuine package that does not fit still stops."""
+    add(tmp_path, name)  # its code fails loudly when anything imports it
+    registry = load(tmp_path, db)
+    assert [(p.id, p.reason) for p in registry.left_out] == [(name, "reserved_id")]
+    assert not registry.installed and not registry.builtins
+    rows = feature_catalogue.project_catalogue(db, registry, "no-project")
+    (row,) = [e for e in rows if e.kind == "switch" and e.id == name]
+    assert row.left_out == "reserved_id"  # and a person sees it beside the switch
+    assert db.query("SELECT 1 FROM plugin_schema") == []
+    too_new = fit.Misfit("hook_version", PluginError("too new", reason="hook_version", plugin=name))
+    with pytest.raises(PluginError, match="too new"):
+        fit.left_out([manifest_of(name)], {name: too_new}, genuine={name})
+
+
+def test_a_left_out_automations_folder_lets_the_server_start_when_the_plugin_decides(
+    tmp_path: Path, db: Database
+) -> None:
+    add(tmp_path, "automations")
+    state = state_for(tmp_path, db)
+    state.settings.automations_plugin = "on"
+    registry = setup_plugins(FastAPI(docs_url=None, redoc_url=None, openapi_url=None), state)
+    assert [p.id for p in registry.left_out] == ["automations"]
+    assert automation_decider.paused(db)  # the events wait, core does not take over
+    automation_decider.use(db, None)
+
+
+def test_an_automations_plugin_that_is_absent_or_removed_lets_the_server_start_and_the_events_wait(
+    tmp_path: Path, db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = state_for(tmp_path, db)
+    state.settings.automations_plugin = "on"
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    record = bundled.Removal("automations", "owner", "2026-01-01T00:00:00Z", "not wanted", 1)
+    for removals in ({}, {"automations": record}):
+        monkeypatch.setattr(bundled, "read_removals", lambda db, found=removals: found)
+        setup_plugins(app, state)
+        assert automation_decider.paused(db)  # the events wait, core does not take over
+        automation_decider.use(db, None)
+
+
 def test_our_own_plugins_are_the_folders_this_repository_ships() -> None:
     plugins = Path(__file__).resolve().parents[3] / "plugins"
     folders = {
         p.name for p in plugins.iterdir() if p.is_dir() and not p.name.startswith((".", "_"))
     }
-    assert folders == fit.SHIPPED_PLUGINS
+    assert folders == fit.SHIPPED_PLUGINS | OUR_PLUGIN_IDS
+
+
+@pytest.mark.parametrize("theirs", [None, "intake-other", "intake"])
+def test_the_server_starts_with_our_intake_and_leaves_out_another(
+    tmp_path: Path, db: Database, monkeypatch: pytest.MonkeyPatch, theirs: str | None
+) -> None:
+    """CL-855: ours is storage only, and off. A plugin of somebody else that would own its tables
+    is left out and nothing of it is touched; Intake then waits, and the server starts."""
+    monkeypatch.setattr(bundled, "program_plugins_dir", lambda: tmp_path)
+    if theirs != "intake":
+        shutil.copytree(
+            bundled.plugins_dir_for(Path(bundled.__file__)) / "intake", tmp_path / "intake"
+        )
+    if theirs:
+        add(tmp_path, theirs)
+    add(tmp_path, "notes")
+    (tmp_path / "notes" / "plugin.py").write_text("def register(ctx):\n    return None\n")
+    for _ in range(2):  # and at the next start
+        state = state_for(tmp_path, db)
+        app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+        registry = setup_plugins(app, state)
+        # CL-856: ours is installed only on verified storage
+        assert [i.manifest.id for i in registry.list()] == (
+            ["notes"] if theirs else ["intake", "notes"]
+        )
+        assert [p.id for p in registry.left_out] == ([theirs] if theirs else [])
+        assert state.services["intake_storage"] == ("unavailable" if theirs else "off")
+        tables = db.query("SELECT name FROM sqlite_schema WHERE name GLOB 'p_intake_*'")
+        assert bool(tables) is (theirs is None)
+        assert bool(verified_storage(db)) is (theirs is None)
 
 
 def test_the_rename_we_advise_works_for_a_plugin_with_tables(tmp_path: Path, db: Database) -> None:
@@ -341,3 +437,105 @@ def test_no_hook_open_to_other_plugins_can_refuse() -> None:
     opened = {s.name: s.kind for s in SPECS if s.name not in DECISION_HOOKS}
     assert opened.pop("on_unload") is Kind.COLLECT  # at shutdown; what it returns is ignored
     assert set(opened.values()) <= {Kind.ISOLATE, Kind.DEFERRED}
+
+
+@pytest.mark.parametrize("name", sorted(fit.NOT_OURS_IS_LEFT_OUT))
+@pytest.mark.parametrize(("needed", "ours"), [(False, True), (True, True), (True, False)])
+def test_a_folder_in_our_name_is_told_with_what_does_not_run(
+    tmp_path: Path,
+    db: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    name: str,
+    needed: bool,
+    ours: bool,
+) -> None:
+    if ours:  # else a server with a plugins folder of its own
+        monkeypatch.setattr(loader.bundled, "program_plugins_dir", lambda: tmp_path)
+    add(tmp_path, name)
+    state = state_for(tmp_path, db)
+    setting, value, stops = loader._NEEDED_BY[name]
+    if needed:
+        setattr(state.settings, setting, value)
+        if name in bundled.LIFECYCLES:  # these decide only once an earlier start handed them over
+            hand_over_row(db)
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    setup_plugins(app, state)
+    (said,) = [r.getMessage() for r in caplog.records if str(tmp_path / name) in r.getMessage()]
+    if not ours and name in loader._OPTIONAL_ELSEWHERE:
+        needed = False
+    assert said.endswith(f"needs it: {stops}" if needed else "so nothing else stops")
+
+
+_PUT_BACK = "put back the folder of this version"
+_OURS = "came with crewhub and holds what does not belong there: 'plugins/deploy/notes.txt'"
+
+
+@pytest.mark.parametrize(
+    ("wrong", "strange"),
+    [
+        ("a strange file", ("notes.txt",)),
+        ("a changed file", ()),
+        ("a missing file", ()),
+        ("another version", ()),
+        ("a strange and a changed file", ()),
+        ("a plugins folder elsewhere", ()),
+    ],
+)
+def test_each_thing_that_is_wrong_with_a_folder_in_our_name_has_one_sentence(
+    tmp_path: Path,
+    db: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    wrong: str,
+    strange: tuple[str, ...],
+) -> None:
+    """The page and the log agree: take out what is named, or put back the folder. Never both."""
+    program = tmp_path / "program"
+    monkeypatch.setattr(loader.bundled, "program_plugins_dir", lambda: program)
+    add(program, "deploy")
+    package = program / "deploy"
+    entry = {
+        "id": "deploy",
+        "version": "1.0.0",
+        "sdk": 2,
+        "package_sha256": bundled.package_sha256(package),
+        "files": ["migrations/001_init.sql", "plugin.json", "plugin.py"],
+    }
+    (program / "bundled.json").write_text(json.dumps({"format": 1, "plugins": [entry]}))
+    assert loader.discover_plugins(program).genuine == {"deploy"}  # nothing is wrong yet
+    directory = program
+    if "strange" in wrong:
+        (package / "notes.txt").write_text("mine")
+    if "changed" in wrong:
+        (package / "plugin.py").write_text("# mine")
+    if "missing" in wrong:
+        (package / "migrations" / "001_init.sql").unlink()
+    if "version" in wrong:
+        manifest = json.loads((package / "plugin.json").read_text())
+        (package / "plugin.json").write_text(json.dumps({**manifest, "version": "0.9.0"}))
+    if "elsewhere" in wrong:
+        directory = tmp_path / "own"
+        add(directory, "deploy")
+        (directory / "deploy" / "notes.txt").write_text("mine")
+
+    (left,) = load(directory, db).left_out
+    (line,) = [r.getMessage() for r in caplog.records if str(directory) in r.getMessage()]
+    assert left.strange == strange  # the page shows its own sentence for these names
+    assert [_OURS in said for said in (left.message, line)] == [bool(strange)] * 2
+    assert (_PUT_BACK in left.message) != bool(strange)
+    assert ("is not crewhub's own, unchanged package" in line) != bool(strange)
+
+
+def test_a_damaged_row_without_a_plugin_id_does_not_stop_the_server(
+    db: Database, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    keep(db, "notes")
+    with db.write() as w:
+        w.execute("INSERT INTO plugin_schema (plugin_id, version, checksum) VALUES (NULL, 7, 'x')")
+    add(tmp_path, "notes-v2")
+    assert [p.id for p in load(tmp_path, db).left_out] == ["notes-v2"]  # the good row still counts
+    assert "row 2 of plugin_schema has no plugin id (schema version 7)" in caplog.text
+    assert db.query_one("SELECT version FROM plugin_schema WHERE plugin_id IS NULL")["version"] == 7  # type: ignore[index]
+    with db.write() as w:
+        assert check.read_kept(w)[1] == ["notes"]  # the check before an update says the same

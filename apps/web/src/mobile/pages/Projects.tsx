@@ -15,6 +15,7 @@ import { useToast } from "../../components/Toast";
 import { useT } from "../../i18n";
 import { useAppBar } from "../appbar";
 import { CardSheet } from "../CardSheet";
+import { nameOrOff } from "../../components/leadName";
 import "../phone.css";
 import "./settings-phone.css";
 
@@ -43,7 +44,7 @@ export default function ProjectsPhone() {
       onError: (e) => (isConflict(e) ? toast(t("project.conflictTitle"), t("project.conflictText")) : toastError(e)),
     });
   }
-  const meta = (p: ProjectOut) => [p.key, p.lead.displayName, t("mobile.projects.tickets", { n: p.ticketTotal }), p.archivedAt !== null ? t("projects.archived") : null].filter(Boolean).join(" · ");
+  const meta = (p: ProjectOut) => [p.key, nameOrOff(t, p.lead.displayName, p.leadOff), t("mobile.projects.tickets", { n: p.ticketTotal }), p.archivedAt !== null ? t("projects.archived") : null].filter(Boolean).join(" · ");
   return (
     <AdminOnly>
       <div className="phone-page" data-testid="settings-projects">

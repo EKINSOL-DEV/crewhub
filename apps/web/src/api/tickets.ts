@@ -11,7 +11,7 @@ import type {
   CommentResponse, CommentsResponse, ReadMarkResponse, CreateCommentRequest, CreateTicketRequest, DetectLinksResponse, HistoryResponse,
   LinkResponse, MoveTicketRequest, MoveTicketResponse, PatchTicketRequest,
   GrillResponse, ProgressResponse, TicketResponse,
-  ArchiveTicketRequest, ParkRequest, ProgressItem, Ticket, TicketContextResponse, TicketsResponse,
+  ArchiveTicketRequest, ParkRequest, ProgressItem, Ticket, TicketContextResponse, TicketsResponse, TicketRequestOut,
 } from "./types";
 import { withQuery } from "./urls";
 import { filtersQuery, type TicketFilters } from "../components/board/filters";
@@ -218,6 +218,12 @@ export function useCreateTicket() {
    ticket refreshes it (an answer is a comment). */
 export function useGrill(ref: string, enabled: boolean) {
   return useQuery({ queryKey: tk.grill(ref), queryFn: () => api.get<GrillResponse>(`/api/tickets/${enc(ref)}/grill`), enabled, retry: shouldRetry });
+}
+
+/** What a person from outside asked, for a ticket that began as their request (CL-856). Read again each time: a file can be gone. */
+export function useTicketRequest(ref: string, enabled: boolean) {
+  return useQuery({ queryKey: ticketKeys.request(ref), queryFn: () => api.get<TicketRequestOut>(ticketPartPath(ref, "request")), enabled, staleTime: 0, retry: shouldRetry,
+    refetchInterval: (query) => query.state.data?.gone.traces ? 10_000 : false });
 }
 
 /** Saving an answer (a new one, or a change before it was sent) and sending the answers so far; both return the grill as it is now. */

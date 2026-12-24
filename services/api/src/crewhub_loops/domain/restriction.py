@@ -32,26 +32,46 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
-from crewhub_loops.auth.permission_roles import LEAD_AGENT, ORDINARY_ROLES
+from crewhub_loops.auth.write_catalogue import Approval
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit, project_access
+from crewhub_loops.domain import audit, delegations, held_roles, project_access
 from crewhub_loops.domain.agent_access import require_human_admin
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.project_access import is_restricted
 from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import (
+    INSERT,
+    OWN_STATE,
+    UPDATE,
+    Entry,
+    approval,
+    authorize,
+    names,
+    row_key,
+)
 from crewhub_loops.ids import new_id
 from crewhub_loops.timeutil import now_iso
 
-Kind = Literal["marking", "conversion"]
+log = logging.getLogger(__name__)
+USERS = approval("settings.users")  # for the write journal
+
+Kind = Literal["marking", "conversion", "compat", "save", "lead_triage", "definition"]
 INTAKE_ROLE = "intake"
-# the roles a conversion may give a person: the ordinary presets, not the lead agent's (agents only)
-CONVERSION_ROLES: tuple[str, ...] = tuple(r.id for r in ORDINARY_ROLES if r is not LEAD_AGENT)
+# The roles a conversion may give a person, written out: a new role is never in here by itself.
+CONVERSION_ROLES: tuple[str, ...] = (
+    "viewer",
+    "contributor",
+    "planner",
+    "reviewer",
+    "project_admin",
+)
 MARK_AUDIT = "restriction.mark"
 CONVERT_AUDIT = "restriction.convert"
 OUTSTANDING_CAP = 50  # tickets listed per kind of outstanding work (the count is always exact)
@@ -174,7 +194,7 @@ def preview_marking(
     person = _target(reader, principal_id, actor_id, owner_user_id)
     if is_restricted(reader, principal_id):
         raise ApiError("conflict", "This person is restricted already", status=409)
-    state = project_access.access_state(reader)
+    state = project_access.stored_state(reader)
     live = _live_rows(reader, principal_id)
     all_projects = _projects(reader)
     projects = [
@@ -214,12 +234,15 @@ def preview_conversion(
     person = _target(reader, principal_id, actor_id, owner_user_id)
     if not is_restricted(reader, principal_id):
         raise ApiError("conflict", "This person is not restricted", status=409)
-    state = project_access.access_state(reader)
+    state = project_access.stored_state(reader)
     projects = _projects(reader)
     # A conversion makes every project visible, even those without a grant. Only the seed
-    # or the project's creation can supply its first revision (migration 115).
+    # or the project's creation can supply its first revision (migration 115). An older version
+    # makes a project without one: nobody holds a role there, and the conversion writes none.
+    # A project with half a history is refused, as one with a wrong first revision is.
+    empty = project_access.without_history(reader)
     if state != "unseeded" and any(
-        p["initial_kind"] not in ("seed", "new_project") for p in projects
+        p["initial_kind"] not in ("seed", "new_project") and p["id"] not in empty for p in projects
     ):
         raise ApiError("conflict", "A project lacks an initial access revision", {"state": state})
     by_slug = {str(p["slug"]): p for p in projects}
@@ -240,6 +263,9 @@ def preview_conversion(
             "Project access is not seeded yet: a conversion writes no roles",
             {"state": state},
         )
+    for p in projects:
+        if p["id"] in chosen and p["id"] in empty:
+            raise project_access.no_first_version(str(p["slug"]))
     live = _live_rows(reader, principal_id)
     # A restriction blocks new ordinary roles. A surviving older grant must never silently
     # become effective when the restriction ends, even on a conversion with no chosen roles.
@@ -262,6 +288,7 @@ def preview_conversion(
                 ],
                 "granting": sorted(chosen.get(p["id"], ())),
                 "visible": True,
+                "firstVersion": None if state == "unseeded" else p["id"] not in empty,
             }
             for p in projects
         ],
@@ -278,10 +305,17 @@ def _revise(
     actor_id: str,
     ending: Sequence[tuple[str, str]],
     granting: Sequence[str],
+    given_as: str = "conversion",
+    note: str = "",
+    must_tell: bool = True,
+    *,
+    action: Approval,
 ) -> int:
     """One new revision of the project: the rows in `ending` end in it, `granting` are born in it.
     Called only for a project with rows to end or give, which exist only once seeded; the check is
-    the second lock (the database refuses a revision before the seed too)."""
+    the second lock (the database refuses a revision before the seed too). `must_tell=False`: a
+    fault in the event never stops it (taking a role away); the revision says who and when.
+    `action`: what the change is that brings this one, for the write journal. Its caller knows."""
     project_access.require_seeded(tx)
     row = tx.query_one(
         "SELECT max(revision) AS latest FROM project_access_revisions WHERE project_id = ?",
@@ -290,35 +324,269 @@ def _revise(
     if row is None or row["latest"] is None:
         raise ApiError("conflict", "A project lacks an initial access revision")
     revision = int(row["latest"]) + 1
-    tx.execute(
-        "INSERT INTO project_access_revisions (project_id, revision, operation_id, plan_kind,"
-        " saved_by, saved_at) VALUES (?, ?, ?, ?, ?, ?)",
-        (project_id, revision, operation_id, kind, actor_id, now_iso()),
-    )
-    for role, source in ending:
-        tx.execute(
-            "UPDATE project_roles SET to_rev = ? WHERE project_id = ? AND principal_id = ?"
-            " AND role = ? AND source = ? AND to_rev IS NULL",
-            (revision, project_id, principal_id, role, source),
+    named: tuple[Entry, ...] = ()
+    if (
+        tx.write_journal_on
+    ):  # each row by its whole key: the revision, what ends in it, what is born
+        named = names(
+            tx,
+            "roles of a project",
+            lambda: (
+                Entry("project_access_revisions", INSERT, project_id, str(revision), value=kind),
+                *(
+                    Entry(
+                        "project_roles",
+                        UPDATE,
+                        project_id,
+                        row_key(tx, "project_roles", **dict(r)),
+                        frozenset({"to_rev"}),
+                    )
+                    for r in tx.query(
+                        "SELECT principal_id, role, source, from_rev FROM project_roles"
+                        " WHERE project_id = ? AND principal_id = ? AND to_rev IS NULL",
+                        (project_id, principal_id),
+                    )
+                    if (r["role"], r["source"]) in ending
+                ),
+                *(
+                    Entry(
+                        "project_roles",
+                        INSERT,
+                        project_id,
+                        row_key(
+                            tx,
+                            "project_roles",
+                            principal_id=principal_id,
+                            role=role,
+                            source=given_as,
+                            from_rev=revision,
+                        ),
+                    )
+                    for role in granting
+                ),
+            ),
+            (),
         )
-    for role in granting:
+    own = action == OWN_STATE
+    with authorize(tx, () if own else action, named, own_state=own):
         tx.execute(
-            "INSERT INTO project_roles (project_id, principal_id, role, source, from_rev)"
-            " VALUES (?, ?, ?, 'conversion', ?)",
-            (project_id, principal_id, role, revision),
+            "INSERT INTO project_access_revisions (project_id, revision, operation_id, plan_kind,"
+            " saved_by, saved_at, note) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (project_id, revision, operation_id, kind, actor_id, now_iso(), note),
         )
-    tx.emit(
-        "project-access.revised",
-        actor_id=actor_id,
-        project_id=project_id,
-        payload={
-            "projectId": project_id,
-            "revision": revision,
-            "planKind": kind,
-            "operationId": operation_id,
-        },
-    )
+        for role, source in ending:
+            tx.execute(
+                "UPDATE project_roles SET to_rev = ? WHERE project_id = ? AND principal_id = ?"
+                " AND role = ? AND source = ? AND to_rev IS NULL",
+                (revision, project_id, principal_id, role, source),
+            )
+        for role in granting:
+            tx.execute(
+                "INSERT INTO project_roles (project_id, principal_id, role, source, from_rev)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (project_id, principal_id, role, given_as, revision),
+            )
+    # Not `delegations.emit`: for a confirmed request that also writes the request's audit row when
+    # there is none yet, and the change these roles follow writes its own, with what it changed.
+    try:
+        with tx.savepoint():
+            grant = delegations.attribution(tx, actor_id)
+            tx.emit(
+                "project-access.revised",
+                actor_id=actor_id,
+                project_id=project_id,
+                payload={
+                    "projectId": project_id,
+                    "revision": revision,
+                    "planKind": kind,
+                    "operationId": operation_id,
+                    **({"onBehalfOf": grant.user_id, "delegationId": grant.id} if grant else {}),
+                },
+            )
+    except Exception:
+        if must_tell or not tx.conn.in_transaction:
+            raise
+        log.exception("Revision %s of project %s could not be announced", revision, project_id)
     return revision
+
+
+def end_roles(
+    tx: Tx,
+    principal_id: str,
+    *,
+    actor_id: str,
+    action: Approval,
+    project_id: str | None = None,
+    note: str = "",
+) -> bool:
+    """The one way out when access is taken away: end every live role of the account, whatever
+    gave it and without any calculation, in the caller's transaction. One new revision per project
+    (archived ones too), or only in `project_id`; `note` is the reason. An ended row is never
+    revived.
+
+    A fault here never stops the taking away: that project keeps its rows, whole, and the answer
+    is False. The caller then makes sure that the rows give nothing: an account that is gone keeps
+    its name taken. Only when SQLite ended the whole transaction is the fault raised, because
+    going on would write outside it."""
+    operation_id = new_id("op_")
+    done = True
+    try:
+        rows = _live_rows(tx, principal_id)
+    except Exception:
+        log.exception("The live roles of %s could not be read", principal_id)
+        rows, done = {}, False
+    for found, ending in rows.items():
+        if project_id not in (None, found):
+            continue
+        try:
+            with tx.savepoint():
+                _revise(
+                    tx,
+                    found,
+                    principal_id,
+                    operation_id,
+                    "compat",
+                    actor_id,
+                    ending,
+                    (),
+                    note=note,
+                    action=action,
+                )
+        except Exception:
+            if not tx.conn.in_transaction:
+                raise
+            log.exception("The roles of %s in project %s could not be ended", principal_id, found)
+            done = False
+    # "No fault" is not "ended": look at what is really left, a skipped update included.
+    try:
+        left = _live_rows(tx, principal_id)
+    except Exception:
+        log.exception("The live roles of %s could not be read", principal_id)
+        left, done = {}, False
+    if not tx.conn.in_transaction:
+        raise RuntimeError("The transaction has ended")
+    if project_id in left if project_id is not None else left:
+        log.error("The roles of %s are still there after they were ended", principal_id)
+        return False
+    return done
+
+
+def _follow_standing(
+    tx: Tx, principal_id: str, project_id: str, actor_id: str, action: Approval
+) -> None:
+    """Bring the stored roles of one account in one project in line with what it is there NOW: end
+    each row that no longer counts, give what the mapping gives. Nothing to change writes nothing.
+    A project without a first revision has no roles yet, so nothing is written there either."""
+    if not project_access.writes_access_rows(tx) or not tx.query_one(
+        "SELECT 1 FROM project_access_revisions WHERE project_id = ?", (project_id,)
+    ):
+        return
+    now = held_roles.here(tx, principal_id, project_id)
+    if now is None:
+        raise ApiError("conflict", "The project roles of this account are unavailable")
+    live = _live_rows(tx, principal_id).get(project_id, [])
+    ending = [(role, source) for role, source in live if role not in now.carried[source]]
+    granting = sorted(now.mapped - {role for role, source in live if source == now.source})
+    if ending or granting:
+        _revise(
+            tx,
+            project_id,
+            principal_id,
+            new_id("op_"),
+            "compat",
+            actor_id,
+            ending,
+            granting,
+            now.source,
+            action=action,
+        )
+
+
+def roles_settled(
+    tx: Tx, principal_id: str, project_id: str, *, actor_id: str, action: Approval
+) -> None:
+    """BEFORE a change that gives access: end what is left of an earlier one that could not be
+    ended. Such a row counts for nothing now, but the new standing would carry it again, a role
+    given by hand included. A fault is raised, as in `roles_given`. Mostly there is nothing."""
+    _follow_standing(tx, principal_id, project_id, actor_id, action)
+
+
+def roles_given(
+    tx: Tx, principal_id: str, project_id: str, *, actor_id: str, action: Approval
+) -> None:
+    """After a change that GIVES access (a new lead, a new member), in the same transaction. A fault
+    is raised, so the change does not go through without its roles."""
+    _follow_standing(tx, principal_id, project_id, actor_id, action)
+
+
+def roles_taken(
+    tx: Tx, principal_id: str, project_id: str, *, actor_id: str, action: Approval
+) -> bool:
+    """After a change that TAKES access (no longer the lead, an ended membership), in the same
+    transaction. A fault never stops the change: then every role of the account here ends
+    (`end_roles`), and when even that fails `held_roles` counts none of the rows that are left
+    without a reason."""
+    try:
+        with tx.savepoint():
+            _follow_standing(tx, principal_id, project_id, actor_id, action)
+        return True
+    except Exception:
+        if not tx.conn.in_transaction:
+            raise
+        log.exception("The roles of %s in project %s: all of them end", principal_id, project_id)
+        return end_roles(tx, principal_id, actor_id=actor_id, project_id=project_id, action=action)
+
+
+def _where(tx: Tx, project_id: str | None) -> list[str]:
+    """That project, or every project (archived ones too) for a standing not bound to one."""
+    if project_id is not None:
+        return [project_id]
+    if not project_access.writes_access_rows(tx):
+        return []
+    return [str(row["id"]) for row in tx.query("SELECT id FROM projects ORDER BY id")]
+
+
+def standing_settled(tx: Tx, principal_id: str, *, actor_id: str, action: Approval) -> None:
+    """`roles_settled` in every project, before a standing that carries roles given by hand."""
+    for found in _where(tx, None):
+        roles_settled(tx, principal_id, found, actor_id=actor_id, action=action)
+
+
+def standing_given(
+    tx: Tx,
+    principal_id: str,
+    *,
+    actor_id: str,
+    action: Approval,
+    project_id: str | None = None,
+) -> None:
+    """`roles_given` after a change of standing: a new account, an operator, a right to
+    administer, a new admin. In every project, or in the one project of the right."""
+    for found in _where(tx, project_id):
+        roles_given(tx, principal_id, found, actor_id=actor_id, action=action)
+
+
+def standing_taken(
+    tx: Tx,
+    principal_id: str,
+    *,
+    actor_id: str,
+    action: Approval,
+    project_id: str | None = None,
+) -> bool:
+    """`roles_taken` after a standing was taken away. No fault stops it: when even the projects
+    cannot be read, nothing is written and `held_roles` counts by the standing itself."""
+    try:
+        where = _where(tx, project_id)
+    except Exception:
+        if not tx.conn.in_transaction:
+            raise
+        log.exception("The projects of %s could not be read", principal_id)
+        return False
+    # a list first: each project is tried, also after one that failed
+    return all(
+        [roles_taken(tx, principal_id, found, actor_id=actor_id, action=action) for found in where]
+    )
 
 
 def _confirmed(preview: dict[str, Any], expected_hash: str) -> None:
@@ -354,6 +622,7 @@ def mark(
                 actor_id,
                 [(e["role"], e["source"]) for e in p["ending"]],
                 (),
+                action=USERS,
             )
             for p in preview["projects"]
         }
@@ -408,6 +677,7 @@ def convert(
                 actor_id,
                 [(e["role"], e["source"]) for e in p["ending"]],
                 p["granting"],
+                action=USERS,
             )
             for p in preview["projects"]
             if p["ending"] or p["granting"]

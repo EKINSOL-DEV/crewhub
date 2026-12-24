@@ -3,12 +3,13 @@
 import re
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import AwareDatetime
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.routers.tickets import FilterDep
 from crewhub_loops.api.serializers import TicketBatch, ticket_detail
+from crewhub_loops.api.shows_outside import written
 from crewhub_loops.api.state import StateDep
 from crewhub_loops.auth.deps import Principal, PrincipalDep, require_human, require_user
 from crewhub_loops.auth.write_boundary import write_boundary
@@ -113,7 +114,7 @@ def archive_ticket(
     row = archive_service.archive_one(
         state.db, state.bus, ref, actor_id=principal.id, version=body.version
     )
-    return TicketResponse(ticket=ticket_detail(state.db, row))
+    return TicketResponse(ticket=ticket_detail(state.db, row, principal))
 
 
 def require_human_or_lead(principal: PrincipalDep) -> Principal:
@@ -129,9 +130,10 @@ def unarchive_ticket(
     body: ArchiveTicketRequest,
     principal: Annotated[Principal, Depends(require_human_or_lead)],
     state: StateDep,
+    request: Request,
 ) -> TicketResponse:
     """A person, or the lead agent of the ticket's project."""
     row = archive_service.unarchive(
         state.db, state.bus, ref, actor_id=principal.id, version=body.version
     )
-    return TicketResponse(ticket=ticket_detail(state.db, row))
+    return written(state, row, request, principal)

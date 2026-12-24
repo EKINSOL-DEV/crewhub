@@ -10,6 +10,7 @@ import { formatUntil, notifyTypesFor, inOneHour, tomorrowMorning, useDndUntil } 
 import { currentPlatform, useTestNotification, type Platform, type TestTrouble } from "../components/settings/testNotification";
 import { useToast } from "../components/Toast";
 import { useT } from "../i18n";
+import { useDirectory } from "../intake/Directory";
 import { askApp, appState, subscribeApp } from "../state/appBridge";
 import { useSession } from "../state/session";
 import { DEVICE_EVENT, deviceSwitchedOff, devicePermission, enableDevice, setDeviceSwitch, type DevicePermission } from "../state/notifier";
@@ -227,6 +228,7 @@ export function SettingsTroubleshootingPage() {
 export function SettingsAlertsPage() {
   const { t } = useT();
   const { isDesktop, isOwner, isAdmin } = useSession();
+  const hasIntake = (useDirectory()?.projects.length ?? 0) > 0;
   const { toastError } = useToast();
   const prefs = useNotificationPrefs();
   const patch = usePatchNotifications();
@@ -247,7 +249,7 @@ export function SettingsAlertsPage() {
           <p className="hint">{t(isDesktop ? "notify.types.hintApp" : "notify.types.hint")}</p>
           <LoadError query={prefs} what={t("notify.loadError")} />
           <ul className="notify-types" data-testid="notify-types">
-            {notifyTypesFor(isOwner, isAdmin).map((type) => (
+            {notifyTypesFor(isOwner, isAdmin, hasIntake).map((type) => (
               <li key={type}>
                 <Field
                   control="checkbox"

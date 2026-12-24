@@ -39,9 +39,14 @@ from crewhub_loops.hooks.nudge_views import (
     Composition,
     Decline,
     DeliveryAnswer,
+    DeployDecision,
     Eligibility,
+    MilestoneDecision,
     ObservationAnswer,
+    ReleaseDecision,
     ReleaseReportComposition,
+    ScheduledDecision,
+    ScheduledTaskCheck,
 )
 from crewhub_loops.hooks.spec import HookSpec, Kind
 from crewhub_loops.hooks.specs import SPECS
@@ -60,9 +65,19 @@ OWNERS = {
     "compose_nudge": OWNER,
     REPORT_HOOK: REPORT,
     "plan_automations": "automations",
+    "plan_scheduled_slot": "scheduled-tasks",
+    "check_scheduled_task": "scheduled-tasks",
+    "plan_milestone": "milestones",
+    "plan_release": "releases",
+    "plan_deploy": "deploy",
 }
 ANSWERS: dict[str, Callable[[], object]] = {
     "plan_automations": lambda: AutomationDecision(rules=()),
+    "plan_milestone": lambda: MilestoneDecision(action="active"),
+    "plan_release": lambda: ReleaseDecision(action="withdraw"),
+    "plan_deploy": lambda: DeployDecision(state="running"),
+    "plan_scheduled_slot": lambda: ScheduledDecision(skip=None),
+    "check_scheduled_task": lambda: ScheduledTaskCheck(broken=()),
     "on_observation": lambda: Decline(reason="x"),
     "on_planned_scan": lambda: Eligibility(items=()),
     "delivery_check": lambda: Allow(),
@@ -77,7 +92,15 @@ SCOPE_ARGS = {s.name: s.args for s in SPECS}
 def test_each_decision_has_exactly_one_bundled_owner():
     assert (
         DECISION_OWNERS
-        == {"automations", "watchdog-nudge", "release-report"}
+        == {
+            "automations",
+            "deploy",
+            "milestones",
+            "release-report",
+            "releases",
+            "scheduled-tasks",
+            "watchdog-nudge",
+        }
         == bundled.BUNDLED_BUILT_INS
     )
     assert DECISION_HOOKS == frozenset(ANSWERS) == frozenset(OWNERS)
@@ -92,6 +115,7 @@ def manifest_of(plugin_id: str) -> PluginManifest:
             "title": "T",
             "sdk": 2,
             "requires": {"hooks": ">=2.0.0 <3.0.0"},
+            "listens": True,  # one of them uses after_event
         }
     )
 
@@ -237,7 +261,17 @@ def kwargs_of(hook: str) -> dict[str, Any]:
 def run(session: Any, hook: str, feature: str = OWNER, **more: Any) -> Targeted:
     project = (
         {"project_id": "p1"}
-        if hook in ("on_observation", "delivery_check", REPORT_HOOK, "plan_automations")
+        if hook
+        in (
+            "on_observation",
+            "delivery_check",
+            REPORT_HOOK,
+            "plan_automations",
+            "plan_scheduled_slot",
+            "plan_deploy",
+            "plan_release",
+            "plan_milestone",
+        )
         else {}
     )
     return session.run_targeted(hook, feature, **{**project, **more, **kwargs_of(hook)})
@@ -521,7 +555,6 @@ def test_an_unreadable_removal_table_is_told_from_an_empty_one():
     from test_bundled_builtins import BrokenDb
 
     assert bundled.read_removals(BrokenDb()) is None  # type: ignore[arg-type]
-    assert bundled.live_removals(BrokenDb()) == {}  # type: ignore[arg-type]  # R1a's start is unchanged
 
 
 @pytest.fixture

@@ -70,6 +70,7 @@ class ReportCommentOut(Response):
     created_at: str
     edited_at: str | None = None
     deleted_at: str | None = None
+    can_delete: bool = False  # CL-966: the caller may delete it now
 
 
 class ReportCommentsResponse(Page):

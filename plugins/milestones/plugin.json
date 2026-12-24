@@ -1,0 +1,9 @@
+{
+  "id": "milestones",
+  "version": "0.1.0",
+  "title": "Milestones",
+  "sdk": 2,
+  "requires": {"hooks": ">=2.8.0 <3.0.0"},
+  "commands": [],
+  "contributes": {}
+}

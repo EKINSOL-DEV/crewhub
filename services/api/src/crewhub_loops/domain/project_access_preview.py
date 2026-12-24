@@ -7,12 +7,15 @@ paper rights separately from existing actions. The owner report is advisory.
 Before activation, compare catalogue ceilings to the proposed roles. After activation,
 compare stored to proposed roles. An omitted proposal uses the seed mapping before seeding
 and the stored union thereafter. An explicitly empty proposal removes all project roles.
+
+What a role contains and the status rules are the project's own (`role_contents`), today's and
+the proposed ones apart. The rules of today count only once the roles are active.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from typing import TYPE_CHECKING, Literal
 
@@ -21,6 +24,7 @@ from crewhub_loops.auth import permission_check as check
 from crewhub_loops.auth import permission_roles as roles
 from crewhub_loops.auth import permission_transitions as transitions
 from crewhub_loops.domain import project_access as access
+from crewhub_loops.domain import role_contents
 from crewhub_loops.domain.project_access_triage import is_triage_lead
 
 if TYPE_CHECKING:
@@ -52,6 +56,8 @@ class Project:
     standings: tuple[Standing, ...]
     live_roles: tuple[access.RoleRow, ...] | None
     proposal: tuple[Grant, ...] | None = None
+    contents: role_contents.Contents = role_contents.STANDARD
+    proposed_contents: role_contents.Contents | None = None  # None: they stay as they are
 
 
 _RANK = {"deny": 0, "conditional": 1, "allow": 2}
@@ -65,6 +71,8 @@ class Comparison:
     proposed: check.Outcome
     planned: bool
     rule_key: str | None = None
+    # A road with no old rule to compare with: the project roles decide it from its first day
+    new: bool = False
 
     @property
     def delta(self) -> Literal["gain", "loss", "same"]:
@@ -88,6 +96,33 @@ class PrincipalPreview:
     retained_actions: tuple[str, ...] = ()
 
 
+# Two ways to put a ticket straight into a status ask one right of their own, and not the right of
+# the move there. A rule of the project for that move is asked beside it (`status_rules`).
+BESIDE: dict[str, tuple[str, str]] = {
+    "intake:admit_planned": ("intake.admit", "move:backlog>planned:open"),
+    "create:done": ("ticket.create_done", "move:backlog>done:plain"),
+}
+
+
+def status_changes(who: PrincipalPreview) -> dict[str, tuple[check.Outcome, check.Outcome]]:
+    """Per status change that can have a rule: what this account may do now and after. Several
+    requests make the same change; the one that gets furthest counts. And each way of `BESIDE` whose
+    own right does not say it all."""
+    own = {row.id: (row.current, row.proposed) for row in who.actions}
+    found: dict[str, tuple[check.Outcome, check.Outcome]] = {}
+    for row in who.transitions:
+        key = row.rule_key
+        if key in BESIDE and (row.current, row.proposed) != own[BESIDE[key][0]]:
+            found[key] = (row.current, row.proposed)
+        if key is not None and key in role_contents.CHANGES:
+            now, after = found.get(key, ("deny", "deny"))
+            found[key] = (
+                max(now, row.current, key=_RANK.__getitem__),
+                max(after, row.proposed, key=_RANK.__getitem__),
+            )
+    return found
+
+
 @dataclass(frozen=True)
 class ProjectPreview:
     project_id: str
@@ -97,12 +132,13 @@ class ProjectPreview:
     principals: tuple[PrincipalPreview, ...]
 
 
-_ROLES = {r.id: r for r in roles.ROLES}
+_ROLES = {r.id for r in roles.ROLES}
 _EXPLICIT = {r.id for r in roles.EXPLICIT_ONLY_ROLES}
 _OWNER_ACTIONS = {
     "project.image",
     "project.members_add",
     "project.links",
+    "project.first_roles",
     "deploy.manage",
     "settings.global_feature",
     "settings.assistant",
@@ -148,7 +184,10 @@ def mapped_grants(actor: Standing, kinds: tuple[str, ...]) -> tuple[Grant, ...]:
 
 
 def _held(
-    grants: tuple[Grant, ...], kinds: tuple[str, ...], actor: Standing
+    grants: tuple[Grant, ...],
+    kinds: tuple[str, ...],
+    actor: Standing,
+    contents: role_contents.Contents,
 ) -> tuple[roles.Role, ...]:
     """Union live sources once, retaining the individual sources on the preview."""
     for grant in grants:
@@ -164,7 +203,8 @@ def _held(
             raise ValueError("An explicit-only role has no explicit source")
         if "intake_person" in kinds and grant.role != roles.INTAKE.id:
             raise ValueError("A restricted person can only hold Intake")
-    return tuple(_ROLES[name] for name in sorted({g.role for g in grants}))
+    own = {role.id: role for role in contents.roles}
+    return tuple(own[name] for name in sorted({g.role for g in grants}))
 
 
 def _blocked(actor: Standing, action: catalogue.Action, project: Project, *, owner: bool) -> bool:
@@ -188,28 +228,34 @@ def _blocked(actor: Standing, action: catalogue.Action, project: Project, *, own
             or p.agent_role != "lead"
             or not (actor.member or p.id == project.lead_id)
         )
-    # A project admin right may be global or project-specific. Delegation is a
-    # separate route and still depends on the individual request.
-    if (
-        action.id in _ADMIN_RIGHT
-        and p.kind == "agent"
-        and p.key_scope == "agent"
-        and not actor.installation_lead
-    ):
-        return not actor.admin_right
+    # A project admin right may be global or project-specific. It does nothing for the installation
+    # lead: its ordinary key is always refused here, and its admin key needs a confirmed request.
+    if action.id in _ADMIN_RIGHT and p.kind == "agent" and p.key_scope == "agent":
+        return actor.installation_lead or not actor.admin_right
     return False
 
 
-def _edges(rows: dict[str, Comparison], *, human: bool) -> tuple[Comparison, ...]:
+def _edges(
+    rows: dict[str, Comparison],
+    before: dict[str, check.Outcome],
+    after: dict[str, check.Outcome],
+    *,
+    human: bool,
+) -> tuple[Comparison, ...]:
+    """`before` and `after`: the outcome of each change that has a rule of its own."""
+
     def edge(key: str, actions: tuple[str, ...], rule: str, blocked: bool = False) -> Comparison:
         required = [rows[a] for a in actions]
+        current = min((r.current for r in required), key=_RANK.__getitem__)
+        proposed = min((r.proposed for r in required), key=_RANK.__getitem__)
         return Comparison(
             key,
             actions,
-            "deny" if blocked else min((r.current for r in required), key=_RANK.__getitem__),
-            "deny" if blocked else min((r.proposed for r in required), key=_RANK.__getitem__),
+            "deny" if blocked else before.get(rule, current),
+            "deny" if blocked else after.get(rule, proposed),
             any(r.planned for r in required),
             rule,
+            any(r.new for r in required),
         )
 
     # board.move_ticket requires a person to enter or reorder Done or undo a rejection.
@@ -222,13 +268,23 @@ def _edges(rows: dict[str, Comparison], *, human: bool) -> tuple[Comparison, ...
         )
         for e in transitions.EDGE_TABLE
     )
+
+    def beside(key: str, actions: tuple[str, ...]) -> Comparison:
+        row = edge(key, actions, key)
+        if key not in BESIDE:
+            return row
+        rule = BESIDE[key][1]
+        return replace(
+            row,
+            current=min(row.current, before.get(rule, row.current), key=_RANK.__getitem__),
+            proposed=min(row.proposed, after.get(rule, row.proposed), key=_RANK.__getitem__),
+        )
+
     return (
         *moves,
         edge("ready", transitions.READY, "ready"),
-        *(
-            edge(f"intake:{name}", actions, f"intake:{name}")
-            for name, actions in transitions.INTAKE.items()
-        ),
+        *(beside(f"intake:{name}", actions) for name, actions in transitions.INTAKE.items()),
+        beside("create:done", transitions.CREATIONS["done"]),
     )
 
 
@@ -243,6 +299,8 @@ class _Inputs:
     human: bool
     retain: bool
     blocked: frozenset[str]
+    live_rules: tuple[tuple[str, str], ...]
+    candidate_rules: tuple[tuple[str, str], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,6 +308,19 @@ class _Decisions:
     actions: tuple[Comparison, ...]
     transitions: tuple[Comparison, ...]
     retained: tuple[str, ...]
+
+
+def _ruled(
+    inputs: _Inputs, rules: tuple[tuple[str, str], ...], held: tuple[roles.Role, ...]
+) -> dict[str, check.Outcome]:
+    """Per change with a rule of its own, what this account may do."""
+    named = dict(rules)
+    return {
+        change: "deny"
+        if {needs, role_contents.CHANGES[change]} & inputs.blocked
+        else role_contents.decide_change(change, named, inputs.kinds, lambda _: held).outcome
+        for change, needs in rules
+    }
 
 
 def _decisions(inputs: _Inputs) -> _Decisions:
@@ -272,7 +343,7 @@ def _decisions(inputs: _Inputs) -> _Decisions:
             if (
                 retained_roles != candidate
                 and action.id in _WORK
-                and action.status != "planned"
+                and action.status == "existing"
                 and action.scope == catalogue.PROJECT
                 and action.id not in roles.EXPLICIT_ONLY_ACTIONS
             ):
@@ -283,9 +354,20 @@ def _decisions(inputs: _Inputs) -> _Decisions:
                     retained.append(action.id)
                     proposed = alternative
         rows[action.id] = Comparison(
-            action.id, (action.id,), current, proposed, action.status == "planned"
+            action.id,
+            (action.id,),
+            current,
+            proposed,
+            action.status == "planned",
+            new=action.status == "by_roles",
         )
-    return _Decisions(tuple(rows.values()), _edges(rows, human=inputs.human), tuple(retained))
+    edges = _edges(
+        rows,
+        _ruled(inputs, inputs.live_rules, live) if inputs.active else {},
+        _ruled(inputs, inputs.candidate_rules, retained_roles),
+        human=inputs.human,
+    )
+    return _Decisions(tuple(rows.values()), edges, tuple(retained))
 
 
 def _principal(
@@ -320,13 +402,19 @@ def _principal(
     kinds = check.caller_kinds(p, designated_lead=p.id == project.lead_id)
     if proposal is None:
         proposal = mapped_grants(actor, kinds) if state == "unseeded" else stored
-    live = _held(stored, kinds, actor)
-    candidate = _held(proposal, kinds, actor)
+    after = project.contents if project.proposed_contents is None else project.proposed_contents
+    live = _held(stored, kinds, actor, project.contents)
+    candidate = _held(proposal, kinds, actor, after)
     # Simulate the named work only for an ordinary mapping, including an exact
     # first revision checked offline. Explicit proposals and stored grants stay unchanged.
     working_agent = bool(set(kinds) & {"router", "designated_lead", "operator"}) or (
         kinds == ("agent",) and actor.member
     )
+    # Before the first roles exist, an account that is off and an archived project count as if they
+    # were on: what they would miss when they come back is a loss too, and must show now.
+    awake, open_ = actor, project
+    if state == "unseeded":
+        awake, open_ = replace(actor, enabled=True), replace(project, archived=False)
     comparisons = evaluate(
         _Inputs(
             kinds,
@@ -335,7 +423,9 @@ def _principal(
             state == "active",
             p.kind == "user",
             retain_agent_work and working_agent,
-            frozenset(a.id for a in catalogue.ACTIONS if _blocked(actor, a, project, owner=owner)),
+            frozenset(a.id for a in catalogue.ACTIONS if _blocked(awake, a, open_, owner=owner)),
+            project.contents.rules,
+            after.rules,
         )
     )
     return PrincipalPreview(

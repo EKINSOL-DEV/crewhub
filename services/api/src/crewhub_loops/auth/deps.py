@@ -204,7 +204,7 @@ def _principal_from_key(request: Request, service: AuthService, header: str) -> 
         limiter.record_failure()
         raise ApiError("invalid_api_key", "Invalid API key")
     if identity.disabled:
-        raise ApiError("agent_disabled", "This agent is disabled")
+        raise ApiError("agent_disabled", "This agent is switched off")
     if identity.reader or identity.viewer:
         pace_reader(request, service, identity)
     service.keys.touch(identity)
@@ -626,9 +626,13 @@ async def bound_principal(
     It is async on purpose: a context variable set here reaches the endpoint (a sync endpoint runs
     in a copy of this context) and the background tasks it starts, so every write transaction of
     the request is checked right before COMMIT. A refused write of a GET is dropped silently."""
+    from crewhub_loops.auth import caller
     from crewhub_loops.auth.agents import frozen_guard
     from crewhub_loops.db.connection import commit_guard
 
+    caller.current.set(principal)  # CL-853: for who has only the id, not the key
+    request.state.seen = caller.Seen()
+    caller.seen.set(request.state.seen)
     commit_guard.set(
         frozen_guard(
             principal.id,

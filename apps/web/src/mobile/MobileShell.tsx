@@ -19,6 +19,7 @@ import { countLabel, useWaitingCount } from "../api/dashboard";
 import { useT } from "../i18n";
 import { useSession } from "../state/session";
 import { usePhoneChatOpen } from "./chatState";
+import { useHeldBars } from "./heldBars";
 import { buildLists } from "../state/sidebarOrder";
 import { useAppBarSpec } from "./appbar";
 import { useBrand } from "../state/brand";
@@ -120,6 +121,8 @@ export function MobileBottom() {
   const waiting = useWaitingCount();
   const [sheet, setSheet] = useState<Sheet>(null);
   const opener = useRef<HTMLElement | null>(null);
+  const bar = useRef<HTMLElement>(null);
+  useHeldBars(bar);
   const path = location.pathname;
 
   const projects = useProjects();
@@ -157,7 +160,7 @@ export function MobileBottom() {
   );
   return (
     <>
-      <nav className="menu-bar" aria-label={t("nav.app")} data-chat={chatOpen ? "" : undefined}>
+      <nav ref={bar} className="menu-bar" aria-label={t("nav.app")} data-chat={chatOpen ? "" : undefined}>
         {dest("/", "home", t("mobile.home"), waiting)}
         <button type="button" className="menu-bar-item" aria-haspopup="menu" aria-expanded={sheet !== null} aria-current={here(path.startsWith("/p/"))} onClick={openProjects}><Icon name="folder" />{t("nav.projects")}</button>
         {chatOn ? <button type="button" className="menu-bar-item" data-chat-item="" aria-current={chatOpen ? "page" : undefined} onClick={() => openChat(chatAgent.id)}><Icon name="inbox" />{t("mobile.chat")}</button> : null}

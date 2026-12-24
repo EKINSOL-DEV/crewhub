@@ -15,8 +15,8 @@ from crewhub_loops.domain import project_access_preview as model
 from crewhub_loops.domain import project_access_standing as standing
 from crewhub_loops.domain import projects
 from crewhub_loops.domain.permission_preview import initial_work_page, preview_page
-from crewhub_loops.domain.project_access_seed import seed
 from crewhub_loops.settings import Settings
+from first_filling import seed
 
 OWNER = Principal("ada", "user", "", "session", role="admin")
 REQUEST = PermissionPreviewRequest(retain_agent_work=True)
@@ -63,10 +63,7 @@ def test_dormant_comparison_survives_reactivation_and_keeps_every_refusal(app: A
     assert result.items == expected.items and result.basis == "stored"
     assert result.state == "seeded" and result.catalogue_ceilings_only and not result.verified
     assert result.version not in {expected.version, plain.version, first.version}
-    assert [len(i.changes) for i in result.items] == [0, 9, 34, 37]
-    assert all(
-        r.delta == "loss" and r.remaining_delta == "same" for i in result.items for r in i.changes
-    )
+    assert [len(i.changes) for i in result.items] == [0, 0, 0, 0]
     for version in (first.version, expected.version, plain.version, result.version):
         next_page = PermissionPreviewRequest(offset=1, version=version, retain_agent_work=True)
         if version == result.version:

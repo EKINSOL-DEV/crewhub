@@ -14,9 +14,11 @@ from fastapi.responses import StreamingResponse
 from python_multipart.multipart import parse_options_header
 
 from crewhub_loops.api.errors import ApiError
-from crewhub_loops.api.state import get_state
+from crewhub_loops.api.shows_outside import ShowsOutside, refuse_unmarked
+from crewhub_loops.api.state import StateDep, get_state
 from crewhub_loops.auth.deps import PrincipalDep
 from crewhub_loops.contracts.attachments import AttachmentOut, AttachmentResponse
+from crewhub_loops.domain import outside
 from crewhub_loops.ids import TICKET_ID_RE, TICKET_KEY_RE
 from crewhub_loops.uploads import store
 from crewhub_loops.uploads.gate import CHARGED_MARK, GATE_MARK
@@ -102,13 +104,22 @@ def _disposition(kind: str, filename: str) -> str:
 
 @router.get("/attachments/{attachment_id}/raw")
 async def read_attachment(
-    attachment_id: str, principal: PrincipalDep, service: UploadsDep
+    attachment_id: str, principal: PrincipalDep, service: UploadsDep, shows: ShowsOutside
 ) -> StreamingResponse:
     if not _ID.fullmatch(attachment_id):
         raise ApiError("not_found", "Attachment not found")
-    row = service.get_visible(attachment_id, principal)
+    response = file_response(service, service.get_visible(attachment_id, principal))
+    refuse_unmarked(shows, "X-Crewhub-From-Outside" in response.headers)
+    return response
+
+
+def file_response(
+    service: UploadService, row: AttachmentRow, *, download: bool = False
+) -> StreamingResponse:
+    """The bytes of a file the caller may read: the route decided that before. Only a picture
+    opens in the browser, everything else is a download; with `download` a picture too."""
     service.ensure_readable(row)
-    inline = row.mime in IMAGE_MIMES
+    inline = row.mime in IMAGE_MIMES and not download
     return StreamingResponse(
         service.read_chunks(row),
         media_type=row.mime,
@@ -118,15 +129,17 @@ async def read_attachment(
             "X-Content-Type-Options": "nosniff",
             "Content-Security-Policy": CSP,
             "Cache-Control": "private, no-store",
+            # CL-856: a requester sent it; the bytes stay as they are
+            **({"X-Crewhub-From-Outside": "1"} if outside.file(service.db, row.id) else {}),
         },
     )
 
 
 @router.delete("/attachments/{attachment_id}", status_code=204)
 async def delete_attachment(
-    attachment_id: str, principal: PrincipalDep, service: UploadsDep
+    attachment_id: str, principal: PrincipalDep, service: UploadsDep, state: StateDep
 ) -> Response:
     if not _ID.fullmatch(attachment_id):
         raise ApiError("not_found", "Attachment not found")
-    service.delete(attachment_id, principal)
+    service.delete(attachment_id, principal, state.bus)
     return Response(status_code=204)

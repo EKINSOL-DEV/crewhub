@@ -1,13 +1,14 @@
 /* Dashboard "Stalled" card (admins): stalled and needs-attention tickets from GET /api/watchdog, and one line when the watchdog
-   cannot see (probe quiet, stopped, off, last tick failed). Each row is a navigation link to the ticket. */
+   cannot see (probe quiet, stopped, off, last tick failed) or the write journal went off by a fault, the project roles cannot be read, or a project has no first version of them. Each row is a navigation link to the ticket. */
 import { Link } from "react-router-dom";
 import { useT } from "../../i18n";
 import { Avatar } from "../Avatar";
 import { useProjectsAuthed } from "../board/queries";
-import { useWatchdog } from "../../api/dashboard";
+import { useNoFirstVersion, useRolesUnreadable, useWatchdog, useWriteJournal } from "../../api/dashboard";
 import { Card, Chip } from "../primitives";
+import { NoFirstVersion } from "./NoFirstVersion";
 import { quietMinutes, useMinuteNow } from "./format";
-import { formatDuration } from "../../lib/time";
+import { formatDuration, formatLongDay, formatMomentSentence } from "../../lib/time";
 
 export type MonitoringProblem = "off" | "stopped" | "unavailable" | "partial" | "error";
 
@@ -21,9 +22,45 @@ export function monitoringProblem(w: { monitoring: string; stopped: boolean; mod
   return null;
 }
 
+const ROLES = { on: "watchdog.card.rolesOn", log: "watchdog.card.rolesLog", unreadable: "watchdog.card.rolesUnreadable" } as const;
+
+/* For the switch of the roles (admins, until it is on): the days that count, and why the count stopped. It shows; people decide. */
+function JournalDays({ journal: { days, unknown } }: { journal: NonNullable<ReturnType<typeof useWriteJournal>["data"]> }) {
+  const { t, lang } = useT();
+  const day = (value: string) => formatLongDay(value, lang);
+  return (
+    <>
+      {days?.differs ? <Card.State role="status">{t("watchdog.days.differs", { day: day(days.differs) })}</Card.State> : null}
+      {days?.tooSlow ? <Card.State role="status">{t("watchdog.days.tooSlow")}</Card.State> : null}
+      {days ? (
+        <Card.State data-testid="journal-days">
+          {[
+            [
+              t("watchdog.days.count", { good: days.good, needed: days.needed }),
+              days.good < days.needed ? t("watchdog.days.needed", { n: days.needed - days.good }) : "",
+              t("watchdog.days.uncovered", { n: days.uncovered }),
+            ],
+            [t("watchdog.days.rule")],
+            [
+              unknown?.length ? t("watchdog.days.word") : "",
+              t("watchdog.days.setup", { n: days.setup }),
+              days.stopped ? t("watchdog.days.stopped", { day: day(days.stopped), why: t(`watchdog.days.why.${days.why ?? "unreadable"}`) }) : "",
+              t("watchdog.days.honest"),
+              t("watchdog.days.replaced"),
+            ],
+          ].map((line, n) => <div key={n}>{line.filter(Boolean).join(" ")}</div>)}
+        </Card.State>
+      ) : null}
+    </>
+  );
+}
+
 export function StalledList({ enabled }: { enabled: boolean }) {
-  const { t } = useT();
+  const { t, lang } = useT();
   const q = useWatchdog(enabled);
+  const journal = useWriteJournal(enabled).data;
+  const roles = useRolesUnreadable(enabled).data;
+  const unversioned = useNoFirstVersion(enabled).data;
   const projects = useProjectsAuthed().data?.projects ?? [];
   const now = useMinuteNow();
   if (!enabled) return null;
@@ -49,7 +86,25 @@ export function StalledList({ enabled }: { enabled: boolean }) {
           {problem === "error" ? t("watchdog.card.error", { error: w?.lastError ?? "" }) : null}
         </Card.State>
       ) : null}
-      {q.isSuccess && open.length === 0 ? <Card.State>{t("watchdog.card.empty")}</Card.State> : null}
+      {journal?.state === "failed" ? (
+        <Card.State role="status" data-testid="journal-failed">
+          {t(journal.shape ? "watchdog.card.journalShape" : journal.table ? "watchdog.card.journalTable" : "watchdog.card.journal", { since: formatMomentSentence(t, journal.since ?? "", { lang }), table: journal.table ?? "" })}
+        </Card.State>
+      ) : null}
+      {roles ? (
+        <Card.State role="status" data-testid="roles-unreadable">
+          {t(ROLES[roles.position], { time: formatMomentSentence(t, roles.since, { lang }) })}
+        </Card.State>
+      ) : null}
+      {journal?.state === "on" && journal.unwatched ? (
+        <Card.State role="status" data-testid="journal-unwatched">{t(journal.unwatched === 1 ? "watchdog.card.journalUnwatched.one" : "watchdog.card.journalUnwatched.other", { n: journal.unwatched })}</Card.State>
+      ) : null}
+      {journal?.unknown?.length ? (
+        <Card.State role="status" data-testid="journal-unknown">{t("watchdog.card.journalUnknown", { names: journal.unknown.join(", ") })}</Card.State>
+      ) : null}
+      {journal ? <JournalDays journal={journal} /> : null}
+      {unversioned ? <NoFirstVersion found={unversioned} /> : null}
+      {q.isSuccess && open.length === 0 && journal?.state !== "failed" && !roles && !unversioned ? <Card.State>{t("watchdog.card.empty")}</Card.State> : null}
       <ul className="list" data-testid="stalled-list">
         {open.map(({ ticket: k, stall }) => (
           <li key={k.id}>

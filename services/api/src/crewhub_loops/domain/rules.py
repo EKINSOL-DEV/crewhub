@@ -22,7 +22,7 @@ from typing import Any, Literal
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit, settings_store
+from crewhub_loops.domain import audit, role_asks, settings_store
 from crewhub_loops.domain.agent_access import is_human_admin
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.projects import get_project, require_active_project
@@ -272,6 +272,8 @@ def set_rules(
                     "revision": new_revision,
                 },
             )
+        if checked:  # after the revisions, like every other question
+            role_asks.ask(tx, actor_id, "project.rules", project_id)
         return list_rules(tx, project_id)
 
 
@@ -401,6 +403,7 @@ def set_ticket_overrides(
         require_active_project(tx, str(ticket["project_id"]))  # an archived project is read-only
         if ticket["archived_at"] is not None:
             raise ApiError("ticket_archived", "The ticket is archived")
+        role_asks.ask(tx, actor_id, "ticket.override_rules", str(ticket["project_id"]))
         _write_overrides(tx, actor_id, str(ticket["id"]), checked, expected=revision, notify=True)
         return ticket
 

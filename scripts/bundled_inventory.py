@@ -1,7 +1,7 @@
 """Make or check `plugins/bundled.json` (CL-859 W3d): the reviewed inventory of the built-ins.
 
-Each entry is `{id, version, sdk, package_sha256}`. The hash is `bundled.package_sha256` over the package as it is
-TRACKED: the blobs of `git ls-files -s`, written into a temporary folder, never the working tree. The script
+Each entry is `{id, version, sdk, package_sha256, files}`. The hash is `bundled.package_sha256` over the package as it
+is TRACKED: the blobs of `git ls-files -s`, written into a temporary folder, never the working tree. The script
 refuses (exit 2) unless the working tree IS those blobs: `git status --porcelain --ignored --untracked-files=all`
 names nothing under `plugins/<id>`, every tracked file is a plain file (no symlink, no submodule) whose bytes equal
 its blob (a CRLF copy that git calls clean is refused), and no other file is there. So the digest it writes is the
@@ -124,6 +124,7 @@ def entries() -> list[dict[str, object]]:
                 "version": manifest["version"],
                 "sdk": manifest["sdk"],
                 "package_sha256": digest,
+                "files": sorted(str(t.path) for t in tracked),  # so a refusal can name what is too much
             }
         )
     return out

@@ -7,8 +7,8 @@ import { dmKeys } from "./dm";
 import { keys, agentKeys } from "./keys";
 import { useAuthed } from "./session";
 import { isLiveLead } from "./types";
-import type {
-  AgentProfilesResponse, AgentSummaryResponse, AgentsDetailResponse, GrantRightRequest, LaneAccountRequest, LaneModelRequest, LanePermissionModeRequest, PatchAgentRequest,
+import type { AgentPatchedResponse,
+  PrincipalKind, AgentProfilesResponse, AgentSummaryResponse, AgentsDetailResponse, GrantRightRequest, LaneAccountRequest, LaneModelRequest, LanePermissionModeRequest, PatchAgentRequest,
   ProfileModelRequest, ReaderReadsResponse, RoleFlagRequest,
 } from "./types";
 
@@ -95,17 +95,17 @@ export function useAgentProfiles(enabled = true) {
    and path are fixed here and its body is the generated request type. A function returns an `AgentWrite` that only `useAgentWrite` can send, so a screen cannot choose a method,
    a path or a body itself. Each request is what the screen sent before, byte for byte: `api.post` without a body sends `{}`; the membership PUT has no body type (the route reads
    none), and its two screens keep what they sent (the projects dialog no body, the members card `{}`). */
-export interface AgentWrite { readonly what: string }
+export interface AgentWrite<T = unknown> { readonly what: string; readonly answers?: T }
 const sends = new WeakMap<AgentWrite, () => Promise<unknown>>();
-function agentWrite(what: string, send: () => Promise<unknown>): AgentWrite {
-  const write: AgentWrite = { what };
+function agentWrite<T>(what: string, send: () => Promise<T>): AgentWrite<T> {
+  const write: AgentWrite<T> = { what };
   sends.set(write, send);
   return write;
 }
 
 export const addAgentToProjectWrite = (id: string, slug: string, body?: Record<string, never>) => agentWrite("membership.add", () => api.put<unknown>(agentProjectPath(id, slug), body));
 export const removeAgentFromProjectWrite = (id: string, slug: string) => agentWrite("membership.remove", () => api.del<unknown>(agentProjectPath(id, slug)));
-export const patchAgentWrite = (id: string, body: PatchAgentRequest) => agentWrite("agent.patch", () => api.patch<unknown>(agentPath(id), body));
+export const patchAgentWrite = (id: string, body: PatchAgentRequest) => agentWrite("agent.patch", () => api.patch<AgentPatchedResponse>(agentPath(id), body));
 export const setAgentOperatorWrite = (id: string, body: RoleFlagRequest) => agentWrite("agent.operator", () => api.put<unknown>(agentOperatorPath(id), body));
 export const setAgentProtectedWrite = (id: string, body: RoleFlagRequest) => agentWrite("agent.protected", () => api.put<unknown>(agentProtectedPath(id), body));
 export const revokeAgentKeyWrite = (id: string, fingerprint: string) => agentWrite("key.revoke", () => api.post<unknown>(agentKeyRevokePath(id, fingerprint)));
@@ -118,20 +118,20 @@ export const setProfileModelWrite = (id: string, body: ProfileModelRequest) => a
 
 /** The one mutation of a screen's agent writes (as `useAgentControl` was: its pending and error state are shared by that screen's writes), and after each the inventory, the
    change lines and the role profiles (CL-605) are read again. It sends only an `AgentWrite` made above. */
-export function useAgentWrite() {
+export function useAgentWrite<T = unknown>() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (write: AgentWrite) => {
+    mutationFn: (write: AgentWrite<T>) => {
       const send = sends.get(write);
       if (send === undefined) throw new Error("not an agent write of api/agents.ts");
-      return send();
+      return send() as Promise<T>;
     },
     onSettled: () => { void qc.invalidateQueries({ queryKey: agentKeys.inventory }); void qc.invalidateQueries({ queryKey: agentKeys.changesAll }); void qc.invalidateQueries({ queryKey: agentKeys.profiles }); },
   });
 }
 
 /** CL-337: one change of an agent's project memberships or coordinator / operator flags, as the audit trail says it (who, when, what; nothing else). */
-export interface AgentChange { id: number; at: string; actorId: string; actorName: string; action: string; outcome: string; project: string | null }
+export interface AgentChange { id: number; at: string; actorId: string; actorName: string; actorKind: PrincipalKind; actorNow: string | null; action: string; outcome: string; project: string | null }
 
 /** The last change(s) of ONE agent (a human admin reads them; newest first). */
 export function useAgentChanges(agentId: string, limit = 1) {

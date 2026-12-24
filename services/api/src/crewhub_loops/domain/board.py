@@ -16,7 +16,7 @@ from crewhub_loops.api.errors import ApiError, version_conflict
 from crewhub_loops.auth.permission_transitions import actions_for_move, what_it_does
 from crewhub_loops.contracts.common import STATUSES
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import waits
+from crewhub_loops.domain import role_asks, status_rules, waits
 from crewhub_loops.domain.common import (
     Reader,
     auto_assign_lead,
@@ -157,7 +157,10 @@ def move_ticket(
                 "waitingOnId",
             )
             if before["waiting_on_id"] != waiting_on_id:
+                on = ("ticket", str(before["id"]))
+                role_asks.ask(tx, actor_id, "ticket.set_wait", str(before["project_id"]), on=on)
                 record = waits.check_agent_wait_change(tx, actor_id, before, waiting_on_id)
+        stood = get_ticket(tx, ref)
         ticket, _ = move_ticket_in_tx(
             tx,
             ref,
@@ -168,6 +171,7 @@ def move_ticket(
             resolution=resolution,
             reason=reason,
         )
+        status_rules.require_move(tx, actor_id, stood, ticket)
         if waiting_on_id != KEEP_WAIT:
             ticket = waits.set_wait(tx, ticket, actor_id, waiting_on_id, record, explicit_move=True)
         return ticket
@@ -185,6 +189,7 @@ def move_ticket_in_tx(
     extra: Mapping[str, Any] | None = None,
     resolution: str | None = KEEP_RESOLUTION,
     reason: str | None = None,
+    place: float | None = None,
 ) -> tuple[sqlite3.Row, int]:
     """`move_ticket` inside the caller's transaction: the moved ticket and the seq of its
     `ticket.moved` event.
@@ -192,6 +197,9 @@ def move_ticket_in_tx(
     `route=False` writes no deliveries (the caller adds its own, e.g. a milestone hand-off) and
     `extra` joins the event's payload (`code`, ids). Rows, history and the event are those of
     `move_ticket`; a caller that raises rolls all of them back with its own writes.
+
+    `place` is the position itself, for a caller that moves many tickets in one write and chose
+    free places for all of them first: `after_id` is then not looked at and nothing is renumbered.
     """
     require_human_for_done(tx, actor_id, status)
     ticket = get_ticket(tx, ref)
@@ -215,7 +223,9 @@ def move_ticket_in_tx(
         require_room_to_reopen(tx, ticket)  # a reopened subtask is open work: the limit holds
     renumbered = False
     renumber_after: str | None = None
-    if after_id is None:
+    if place is not None:
+        position = place
+    elif after_id is None:
         position = top_position(tx, project_id, status, parent_id)
         # the ticket itself may be the current top: it then stays where it is
         if ticket["status"] == status:
@@ -290,6 +300,9 @@ def move_ticket_in_tx(
                 resolution=result,
                 removal=removal,
             )
+    from crewhub_loops.domain import intake_notices  # noqa: PLC0415 - import cycle
+
+    intake_notices.turned(tx, ticket, resolution, actor_id)
     if changed:  # a reorder inside a column does not claim the ticket
         # A successful lead claim uses the same checked move and no second version bump.
         assignment = Assignment(

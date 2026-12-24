@@ -19,6 +19,7 @@ import pytest
 from crewhub_loops.db.connection import Database
 from crewhub_loops.db.reading import ReadWindowError
 from db_fingerprint import PINS, compare, explain, fingerprints, read_sources
+from repo_files import files_in
 
 API = Path(__file__).resolve().parent.parent
 NAME = "_shared_conn"
@@ -166,6 +167,7 @@ REVIEWED = {
     (CONNECTION, "Database", "reading"): "HANDS OUT a ReadTx (no connection) for one block, under the lock",
     (CONNECTION, "Database", "exclusive"): "HANDS OUT the raw handle for one block, under the lock: the named door",
     (CONNECTION, "Database", "authorizer_open"): "only the id() of the object: no statement",
+    (CONNECTION, "Database", "hold_for_exit"): "asks if a write is open and keeps the lock for the exit: hands nothing out",
     (CONNECTION, "Database", "lock_held"): "asks the lock's owner only: hands nothing out",
     (CONNECTION, "Database", "owns"): "an identity comparison: no statement",
     (CONNECTION, "Database", "authorizing"): "an alias taken just before `with self.lock:`; its uses are inside",
@@ -181,10 +183,14 @@ REVIEWED = {
 # matches exactly one site of `db/connection.py`.
 PINNED = {  # (class, method) -> [(number of the `with self.lock` block, statement text)], IN ORDER
     ("Database", "__init__"): [
-        (0, 'self._shared_conn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None, timeout=busy_timeout_ms / 1000)'),
+        (0, "self._shared_conn = sqlite3.connect(f'{Path(self.path).resolve().as_uri()}?mode=rw' if must_exist else self.path, check_same_thread=False, isolation_level=None, timeout=busy_timeout_ms / 1000, **{'uri': True} if must_exist else {})"),
         (0, 'self._shared_conn.row_factory = sqlite3.Row'),
         (0, "self._shared_conn.execute(f'PRAGMA busy_timeout = {int(busy_timeout_ms)}')"),
         (0, "self._shared_conn.execute('PRAGMA foreign_keys = ON')"),
+        (0, "self._shared_conn.execute('PRAGMA secure_delete = ON')"),
+        (0, "self._shared_conn.execute('PRAGMA temp.journal_mode = MEMORY')"),
+        (0, "self._shared_conn.execute('PRAGMA temp.cache_size = 8000')"),
+        (0, "self._shared_conn.execute('PRAGMA temp.max_page_count = 4000')"),
         (0, 'check_opened(self._shared_conn)'),
         (0, 'self._shared_conn.close()'),
         (0, "_retry_locked(lambda: self._shared_conn.execute('PRAGMA journal_mode = WAL'), 20)"),
@@ -192,6 +198,11 @@ PINNED = {  # (class, method) -> [(number of the `with self.lock` block, stateme
     ],
     ("Database", "close"): [
         (1, 'self._shared_conn.close()'),
+    ],
+    ("Database", "hold_for_exit"): [
+        (0, 'writing = not self.closed and self._shared_conn.in_transaction'),
+        (0, 'writing'),
+        (0, 'return not writing'),
     ],
     ("Database", "pragma"): [
         (1, "row = self._shared_conn.execute(f'PRAGMA {name}').fetchone()"),
@@ -233,6 +244,7 @@ PINNED = {  # (class, method) -> [(number of the `with self.lock` block, stateme
         (1, 'pending.finish(self._shared_conn, state)'),
         (1, 'guard(self._shared_conn)'),
         (1, "self._shared_conn.execute('COMMIT')"),
+        (1, 'fault_record.is_full(exc) and (not self._shared_conn.in_transaction)'),
         (1, 'self._shared_conn.in_transaction'),
         (1, "self._shared_conn.execute('ROLLBACK')"),
         (1, 'self._shared_conn.in_transaction'),
@@ -305,8 +317,9 @@ def door_misuse(text: str, rel: str) -> list[str]:
     receiver) may appear ONLY as the direct manager of a `with` (`with self.lock:`, `with
     self.exclusive(..) as c:`). An argument, an assignment, a return, a lambda, a comprehension, a
     module function, a bare name or a string naming one is refused, so a lock-holding handle cannot be
-    made anywhere but in a `with` that a reviewed method pins. Two uses of the real file are named:
-    the creation of the lock in `__init__` and the owner test of `lock_held`."""
+    made anywhere but in a `with` that a reviewed method pins. Three uses of the real file are named:
+    the creation of the lock in `__init__`, the owner test of `lock_held`, and the two calls of
+    `hold_for_exit`, which keeps the lock until the process is gone (CL-917)."""
     tree = ast.parse(text)
     allowed: set[int] = set()
     parent: dict[int, ast.AST] = {}
@@ -332,7 +345,7 @@ def door_misuse(text: str, rel: str) -> list[str]:
                 break
         return cls, fn
 
-    def named_use(n: ast.AST) -> bool:  # the two uses of the real file
+    def named_use(n: ast.AST) -> bool:  # the three uses of the real file
         if not (isinstance(n, ast.Attribute) and n.attr == "lock"):
             return False
         up = parent.get(id(n))
@@ -344,9 +357,12 @@ def door_misuse(text: str, rel: str) -> list[str]:
                 and ast.unparse(up)
                 == "self.lock = _DatabaseLock(threading.RLock(), self._write_block)"
             )
+        call = parent.get(id(up)) if isinstance(up, ast.Attribute) else None
+        said = ast.unparse(call) if isinstance(call, ast.Call) else ""
         if rel == CONNECTION and where == ("Database", "lock_held"):  # that exact call
-            call = parent.get(id(up)) if isinstance(up, ast.Attribute) else None
-            return isinstance(call, ast.Call) and ast.unparse(call) == "self.lock._is_owned()"
+            return said == "self.lock._is_owned()"
+        if rel == CONNECTION and where == ("Database", "hold_for_exit"):  # those exact two
+            return said in ("self.lock.acquire(timeout=max(0.0, timeout))", "self.lock.release()")
         return False
 
     found: list[str] = []
@@ -577,6 +593,23 @@ def test_inside_db_only_reviewed_methods_name_the_shared_connection_as_pinned() 
     assert reading_sites((base / READING).read_text(encoding="utf-8")) == READ_PINNED
 
 
+def test_only_hold_for_exit_may_take_the_lock_by_hand() -> None:
+    take, give = "self.lock.acquire(timeout=max(0.0, timeout))", "self.lock.release()"
+
+    def misused(call: str, method: str = "hold_for_exit", cls: str = "Database") -> bool:
+        text = f"class {cls}:\n    def {method}(self, timeout):\n        {call}\n"
+        return bool(door_misuse(text, CONNECTION))
+
+    for call in (take, give):
+        assert not misused(call)
+        assert misused(call, method="query") and misused(call, cls="Other")
+        assert door_misuse(f"def hold_for_exit(self, timeout):\n    {call}\n", CONNECTION)
+        assert door_misuse(
+            f"class Database:\n    def hold_for_exit(self, timeout):\n        {call}\n", READING
+        )
+    assert misused("self.lock.acquire()") and misused("keep = self.lock")
+
+
 def test_the_guard_of_the_lock_refuses_every_way_a_handle_can_get_out_of_a_reviewed_method() -> (
     None
 ):
@@ -674,7 +707,15 @@ def test_the_guard_of_the_lock_refuses_a_moved_or_changed_pinned_statement_and_a
         "                    if guard is not None:\n"
         "                        guard(self._shared_conn)  # raises: the whole transaction rolls back below\n"
     )
-    commit = '                    self._shared_conn.execute("COMMIT")\n'
+    commit = real[
+        real.index(
+            '                    try:\n                        self._shared_conn.execute("COMMIT")\n'
+        ) :
+    ]
+    commit = (
+        commit[: commit.index("                        raise\n")]
+        + "                        raise\n"
+    )
     assert _refused(mutated(guard + commit, commit + guard))
     # a pinned unlocked statement changed, a new method, a nested folder, another class, a module function
     assert _refused(
@@ -747,7 +788,7 @@ def test_no_module_outside_the_database_package_names_the_shared_connection() ->
     db_dir = str(API / "src" / "crewhub_loops" / "db") + "/"
     found = []
     for root in (API / "src", API / "tests"):
-        for p in root.rglob("*.py"):
+        for p in files_in(root):
             path = str(p)
             if path.startswith(db_dir):
                 continue  # the inside of `db/` has its own rule above

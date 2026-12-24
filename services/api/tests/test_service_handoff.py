@@ -263,7 +263,7 @@ def test_unloaded_agents_reach_the_existing_migration_path(candidate, monkeypatc
         return candidate.version
 
     candidate.gone_at = {f"gui/{os.getuid()}/dev.crewhub.{job}": 0 for job in JOBS}
-    monkeypatch.setattr(serve, "Database", MemoryDatabase)
+    monkeypatch.setattr(serve.has_run, "Database", MemoryDatabase)
     monkeypatch.setattr(serve.backup_gate, "migrate", migrate)
     monkeypatch.setattr(serve, "migrate_only", candidate.migrate_only)
     serve.main()

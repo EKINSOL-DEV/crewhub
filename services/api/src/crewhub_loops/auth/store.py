@@ -4,7 +4,11 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from crewhub_loops.auth import ended_sessions
+from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.db.connection import Database
+from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import INSERT, UPDATE, authorize, one_row
 from crewhub_loops.ids import OWNER_UNSET
 from crewhub_loops.timeutil import now_iso
 
@@ -88,6 +92,80 @@ def _purge_sessions(conn: sqlite3.Connection, user_id: str, keep: str | None) ->
         conn.execute("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?", (user_id, keep))
 
 
+def add_principal(tx: Tx, name: str, kind: str, display_name: str, now: str) -> None:
+    with authorize(tx, IDENTITY, one_row("principals", INSERT, name)):
+        tx.execute(
+            "INSERT INTO principals (id, kind, display_name, created_at) VALUES (?, ?, ?, ?)",
+            (name, kind, display_name, now),
+        )
+
+
+def rename_principal(tx: Tx, name: str, display_name: str) -> None:
+    with authorize(tx, IDENTITY, one_row("principals", UPDATE, name, "display_name")):
+        tx.execute("UPDATE principals SET display_name = ? WHERE id = ?", (display_name, name))
+
+
+def add_account(tx: Tx, user_id: str, role: str, password_hash: str | None, now: str) -> None:
+    with authorize(tx, IDENTITY, one_row("users", INSERT, user_id)):
+        tx.execute(
+            "INSERT INTO users (principal_id, role, password_hash, updated_at) VALUES (?, ?, ?, ?)",
+            (user_id, role, password_hash, now),
+        )
+
+
+def _change_account(
+    tx: Tx, user_id: str, *, role: str | None, disabled: bool | None, password_hash: str | None
+) -> None:
+    """Only what is given changes. A new password or a switch on or off ends the old credentials."""
+    if role is not None:
+        with authorize(tx, IDENTITY, one_row("users", UPDATE, user_id, "role")):
+            tx.execute("UPDATE users SET role = ? WHERE principal_id = ?", (role, user_id))
+    if disabled is not None:
+        with authorize(tx, IDENTITY, one_row("users", UPDATE, user_id, "disabled")):
+            tx.execute(
+                "UPDATE users SET disabled = ? WHERE principal_id = ?", (int(disabled), user_id)
+            )
+    if password_hash is not None:
+        _store_rehash(tx, user_id, password_hash)
+    ended = password_hash is not None or disabled is not None
+    columns = ("updated_at", "cred_version") if ended else ("updated_at",)
+    with authorize(tx, IDENTITY, one_row("users", UPDATE, user_id, *columns)):
+        tx.execute(
+            "UPDATE users SET updated_at = ?, cred_version = cred_version + ?"
+            " WHERE principal_id = ?",
+            (now_iso(), int(ended), user_id),
+        )
+
+
+def _store_theme(tx: Tx, user_id: str, theme: str) -> None:
+    with authorize(
+        tx, (), one_row("users", UPDATE, user_id, "theme", "updated_at"), own_state=True
+    ):
+        tx.execute(
+            "UPDATE users SET theme = ?, updated_at = ? WHERE principal_id = ?",
+            (theme, now_iso(), user_id),
+        )
+
+
+def _store_rehash(tx: Tx, user_id: str, password_hash: str) -> None:
+    with authorize(tx, IDENTITY, one_row("users", UPDATE, user_id, "password_hash")):
+        tx.execute(
+            "UPDATE users SET password_hash = ? WHERE principal_id = ?", (password_hash, user_id)
+        )
+
+
+def _set_first_password(tx: Tx, user_id: str, password_hash: str) -> bool:
+    columns = ("password_hash", "cred_version", "updated_at")
+    with authorize(tx, IDENTITY, one_row("users", UPDATE, user_id, *columns)):
+        done = tx.execute(
+            "UPDATE users SET password_hash = ?, cred_version = cred_version + 1,"
+            " updated_at = ? WHERE principal_id = ? AND password_hash IS NULL"
+            " AND NOT EXISTS (SELECT 1 FROM users WHERE password_hash IS NOT NULL)",
+            (password_hash, now_iso(), user_id),
+        )
+    return done.rowcount == 1
+
+
 class AuthStore:
     def __init__(self, db: Database) -> None:
         self.db = db
@@ -116,31 +194,24 @@ class AuthStore:
         role: str,
         password_hash: str | None = None,
         *,
-        guard: Callable[[sqlite3.Connection], None] | None = None,
-        audit: Callable[[sqlite3.Connection, UserRow], None] | None = None,
+        guard: Callable[[Tx], None] | None = None,
+        audit: Callable[[Tx, UserRow], None] | None = None,
     ) -> UserRow:
         """`guard` runs first and `audit` last, inside the same write transaction (CL-91): a
         refusal writes nothing, and a change is never without its audit row."""
         now = now_iso()
-        with self.db.write() as conn:
+        with write_tx(self.db) as tx:
+            conn = tx.conn
             if guard is not None:
-                guard(conn)
+                guard(tx)
             if conn.execute("SELECT 1 FROM principals WHERE id = ?", (user_id,)).fetchone():
                 raise UserExistsError(user_id)
-            conn.execute(
-                "INSERT INTO principals (id, kind, display_name, created_at)"
-                " VALUES (?, 'user', ?, ?)",
-                (user_id, display_name, now),
-            )
-            conn.execute(
-                "INSERT INTO users (principal_id, role, password_hash, updated_at)"
-                " VALUES (?, ?, ?, ?)",
-                (user_id, role, password_hash, now),
-            )
+            add_principal(tx, user_id, "user", display_name, now)
+            add_account(tx, user_id, role, password_hash, now)
             created = _get_user(conn, user_id)
             assert created is not None
             if audit is not None:
-                audit(conn, created)
+                audit(tx, created)
         return created
 
     def complete_setup(
@@ -161,7 +232,8 @@ class AuthStore:
         the completion and open the session. Any refusal writes nothing."""
         from crewhub_loops.auth import setup_token as st
 
-        with self.db.write() as conn:
+        with write_tx(self.db) as tx:
+            conn = tx.conn
             now = now_iso()  # inside the lock: a token that expired while we waited is expired
             if not st.is_open(conn) or st.has_user(conn):
                 raise SetupClosedError
@@ -173,16 +245,8 @@ class AuthStore:
                 raise SetupTokenError(expired=True)
             if conn.execute("SELECT 1 FROM principals WHERE id = ?", (user_id,)).fetchone():
                 raise UserExistsError
-            conn.execute(
-                "INSERT INTO principals (id, kind, display_name, created_at)"
-                " VALUES (?, 'user', ?, ?)",
-                (user_id, display_name, now),
-            )
-            conn.execute(
-                "INSERT INTO users (principal_id, role, password_hash, updated_at)"
-                " VALUES (?, 'admin', ?, ?)",
-                (user_id, password_hash, now),
-            )
+            add_principal(tx, user_id, "user", display_name, now)
+            add_account(tx, user_id, "admin", password_hash, now)
             st.delete(conn, st.DIGEST)
             st.delete(conn, st.EXPIRES)
             st.put(conn, st.STATE, "closed")
@@ -195,12 +259,11 @@ class AuthStore:
             )
             from crewhub_loops.domain.agent_validation import validate_new_name
             from crewhub_loops.domain.audit import record
-            from crewhub_loops.domain.tx import Tx
 
             if judge_id:  # CL-681: where the audit below refuses it today
                 validate_new_name(user_id, field="id")
             record(
-                Tx(conn),
+                tx,
                 actor_id="system",
                 action="users.create",
                 target_id=user_id,
@@ -221,22 +284,20 @@ class AuthStore:
         *,
         theme: str | None,
         display_name: str | None,
-        audit: Callable[[sqlite3.Connection, UserRow, UserRow], None] | None = None,
+        audit: Callable[[Tx, UserRow, UserRow], None] | None = None,
     ) -> UserRow | None:
-        with self.db.write() as conn:
+        with write_tx(self.db) as tx:
+            conn = tx.conn
             before = _get_user(conn, user_id)
+            if before is None:
+                return None
             if theme is not None:
-                conn.execute(
-                    "UPDATE users SET theme = ?, updated_at = ? WHERE principal_id = ?",
-                    (theme, now_iso(), user_id),
-                )
+                _store_theme(tx, user_id, theme)
             if display_name is not None:
-                conn.execute(
-                    "UPDATE principals SET display_name = ? WHERE id = ?", (display_name, user_id)
-                )
+                rename_principal(tx, user_id, display_name)
             after = _get_user(conn, user_id)
-            if audit is not None and before is not None and after is not None:
-                audit(conn, before, after)
+            if audit is not None and after is not None:
+                audit(tx, before, after)
             return after
 
     def update_user(
@@ -251,8 +312,8 @@ class AuthStore:
         new_session: tuple[str, str, str | None] | None = None,
         expected_cred_version: int | None = None,
         require_session: str | None = None,
-        guard: Callable[[sqlite3.Connection, UserRow], None] | None = None,
-        audit: Callable[[sqlite3.Connection, UserRow, UserRow], None] | None = None,
+        guard: Callable[[Tx, UserRow], None] | None = None,
+        audit: Callable[[Tx, UserRow, UserRow], None] | None = None,
     ) -> UserRow | None:
         """Change an account and, for a new password or a disable, purge its sessions (all but
         `keep_session`) in the same transaction, optionally opening `new_session` there too.
@@ -261,15 +322,16 @@ class AuthStore:
         `require_session` (the caller's own session) no longer exists. Raises `LastAdminError`
         when it would leave no enabled admin.
         """
-        with self.db.write() as conn:
+        with write_tx(self.db) as tx:
+            conn = tx.conn
             row = _get_user(conn, user_id)
             if row is None:
                 return None
             if expected_cred_version is not None and row.cred_version != expected_cred_version:
                 return None
-            if (
-                require_session is not None
-                and conn.execute(
+            if require_session is not None and (
+                ended_sessions.is_ended(require_session)
+                or conn.execute(
                     "SELECT 1 FROM sessions WHERE token_hash = ? AND user_id = ?",
                     (require_session, user_id),
                 ).fetchone()
@@ -277,7 +339,7 @@ class AuthStore:
             ):
                 return None
             if guard is not None:
-                guard(conn, row)  # the row just read under the write lock (CL-91)
+                guard(tx, row)  # the row just read under the write lock (CL-91)
             loses_admin = (role is not None and role != "admin") or bool(disabled)
             if loses_admin and row.role == "admin" and not row.disabled:
                 others = conn.execute(
@@ -288,26 +350,17 @@ class AuthStore:
                 if others == 0:
                     raise LastAdminError(user_id)
             if display_name is not None:
-                conn.execute(
-                    "UPDATE principals SET display_name = ? WHERE id = ?", (display_name, user_id)
-                )
-            sets = ["updated_at = ?"]
-            params: list[object] = [now_iso()]
-            if role is not None:
-                sets.append("role = ?")
-                params.append(role)
-            if disabled is not None:
-                sets.append("disabled = ?")
-                params.append(int(disabled))
-            if password_hash is not None:
-                sets.append("password_hash = ?")
-                params.append(password_hash)
-            if password_hash is not None or disabled is not None:
-                sets.append("cred_version = cred_version + 1")
-            conn.execute(
-                f"UPDATE users SET {', '.join(sets)} WHERE principal_id = ?",  # noqa: S608
-                (*params, user_id),
+                rename_principal(tx, user_id, display_name)
+            _change_account(tx, user_id, role=role, disabled=disabled, password_hash=password_hash)
+            changed = _get_user(conn, user_id)
+            was, may = (
+                account is not None and account.role == "admin" and not account.disabled
+                for account in (row, changed)
             )
+            if was != may:  # only an admin's own requests count, so both ways end them
+                from crewhub_loops.domain.request_ends import account_switched
+
+                account_switched(tx, user_id, on=may)
             if password_hash is not None or disabled:
                 _purge_sessions(conn, user_id, keep_session)
             if new_session is not None:  # (token_hash, expires_at, user_agent)
@@ -319,22 +372,20 @@ class AuthStore:
                 )
             changed = _get_user(conn, user_id)
             if audit is not None and changed is not None:
-                audit(conn, row, changed)
+                audit(tx, row, changed)
             return changed
 
     def apply_initial_password(self, user_id: str, password_hash: str) -> bool:
         """Compare-and-set: only while NO user has a password yet."""
-        with self.db.write() as conn:
-            cur = conn.execute(
-                "UPDATE users SET password_hash = ?, cred_version = cred_version + 1,"
-                " updated_at = ? WHERE principal_id = ? AND password_hash IS NULL"
-                " AND NOT EXISTS (SELECT 1 FROM users WHERE password_hash IS NOT NULL)",
-                (password_hash, now_iso(), user_id),
-            )
-            return cur.rowcount == 1
+        with write_tx(self.db) as tx:
+            if _get_user(tx.conn, user_id) is None:
+                return False
+            return _set_first_password(tx, user_id, password_hash)
 
     # -- sessions --------------------------------------------------------------------
     def get_session(self, token_hash: str) -> SessionRow | None:
+        if ended_sessions.is_ended(token_hash):
+            return None
         row = self.db.query_one(
             "SELECT token_hash, user_id, last_seen_at, expires_at FROM sessions"
             " WHERE token_hash = ?",
@@ -357,14 +408,13 @@ class AuthStore:
         """Open a session only if the account is still enabled at the credential version that
         was verified: a reset or disable that landed during the slow Argon2 check wins."""
         now = now_iso()
-        with self.db.write() as conn:
+        with write_tx(self.db) as tx:
+            conn = tx.conn
             row = _get_user(conn, user_id)
             if row is None or row.disabled or row.cred_version != expected_cred_version:
                 return False
             if rehash is not None:
-                conn.execute(
-                    "UPDATE users SET password_hash = ? WHERE principal_id = ?", (rehash, user_id)
-                )
+                _store_rehash(tx, user_id, rehash)
             conn.execute(
                 "INSERT INTO sessions (token_hash, user_id, created_at, last_seen_at, expires_at,"
                 " user_agent) VALUES (?, ?, ?, ?, ?, ?)",
@@ -382,6 +432,20 @@ class AuthStore:
     def delete_session(self, token_hash: str) -> None:
         with self.db.write() as conn:
             conn.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+
+    def remove_ended(self, *now: str) -> bool:
+        """The sessions that were ended while this could not be written, and the ones ended `now`.
+        False: the write was dropped, so they still wait."""
+        ended = [*ended_sessions.waiting(), *now]
+        outcome: dict[str, bool] = {}
+        with self.db.write(outcome) as conn:
+            conn.executemany(
+                "DELETE FROM sessions WHERE token_hash = ?", [(token_hash,) for token_hash in ended]
+            )
+        if outcome.get("dropped"):
+            return False
+        ended_sessions.removed(ended)
+        return True
 
     def purge_expired(self) -> None:
         with self.db.write() as conn:

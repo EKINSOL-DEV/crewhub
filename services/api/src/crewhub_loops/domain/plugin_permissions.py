@@ -5,6 +5,7 @@ to one project. Neither a plugin nor a client supplies an approval, check or pri
 A decision here grants no role, changes no switch and records no implicit consent.
 """
 
+import asyncio
 import logging
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -15,11 +16,17 @@ from typing import TYPE_CHECKING
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
 from crewhub_loops.auth import permission_catalogue as catalogue
-from crewhub_loops.auth import permission_check, permission_roles
+from crewhub_loops.auth import permission_check
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.common import STATUSES, Status
 from crewhub_loops.contracts.plugins import Channel
-from crewhub_loops.domain import agent_access, feature_enablement, project_access
+from crewhub_loops.domain import (
+    agent_access,
+    feature_enablement,
+    held_roles,
+    plugin_checks,
+    project_access,
+)
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.projects import require_active_project
 from crewhub_loops.domain.tx import Tx, write_tx
@@ -32,6 +39,9 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
+PROJECT_ACTIONS = frozenset(a.id for a in catalogue.actions(scope=catalogue.PROJECT))
+
+
 @dataclass(frozen=True, slots=True)
 class Permission:
     """An action at one status. None means a status-independent operation, never a wildcard."""
@@ -42,7 +52,7 @@ class Permission:
     required: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
-        if not any(a.id == self.action for a in catalogue.actions(scope=catalogue.PROJECT)):
+        if self.action not in PROJECT_ACTIONS:
             raise ValueError("A plugin must request a known project action")
         if self.status is not None and self.status not in STATUSES:
             raise ValueError("Unknown ticket status")
@@ -69,6 +79,22 @@ class AccessRequest:
         if len({(p.action, p.status) for p in self.permissions}) != len(self.permissions):
             raise ValueError("An operation cannot have two guard policies")
 
+    @classmethod
+    def declared(cls, project_id: str, plugin: ReviewedManifest) -> "AccessRequest":
+        access = plugin.access
+        if access is None:
+            raise ValueError("No project access declaration")
+        if plugin.hosts or plugin.secrets or plugin.installation_wide:
+            raise ValueError("Project permissions cannot grant installation-wide access")
+        if plugin.commands or plugin.host_tasks:
+            # Those helpers lack a verified actor and project at dispatch.
+            raise ValueError("Project permissions cannot yet mix with legacy commands")
+        permissions = tuple(
+            Permission(rule.action, rule.status, frozenset(rule.guards), frozenset(rule.required))
+            for rule in access.permissions
+        )
+        return cls(project_id, plugin, permissions, access.before_disable)
+
     @property
     def guard_names(self) -> frozenset[str]:
         names = frozenset(name for p in self.permissions for name in p.guards)
@@ -85,12 +111,18 @@ class AccessRequest:
         # A new veto increases control. Dropping this mandatory check weakens protection.
         if self.before_disable != current.before_disable:
             return False
+        if new.listens and not old.listens:
+            return False
         if not (
             set(new.commands) <= set(old.commands)
             and set(new.host_tasks) <= set(old.host_tasks)
             and set(new.hosts) <= set(old.hosts)
             and set(new.installation_wide) <= set(old.installation_wide)
             and set(new.secrets) <= set(old.secrets)
+        ):
+            return False
+        if old.hooks_range is not None and (
+            new.hooks_range is None or not includes_range(old.hooks_range, new.hooks_range)
         ):
             return False
         prerequisites = dict(new.prerequisites)
@@ -177,6 +209,7 @@ class Change:
 
 
 type Checks = Mapping[tuple[str, str], Callable[[Change], bool]]
+type GuardDispatch = Callable[[Callable[[Change], bool], Change], bool]
 
 
 def require_ready(
@@ -190,30 +223,64 @@ def require_ready(
     disabling: bool = False,
 ) -> None:
     """For both enablement review and the check in the proposed write transaction."""
+    _verify(
+        app,
+        reader,
+        request,
+        admin=(approval.admin_id, approval.request)
+        if isinstance(approval, Approval) and approval.app is app
+        else None,
+        owner=(consent.owner_id, consent.request)
+        if isinstance(consent, GuardConsent) and consent.app is app
+        else None,
+        checks=checks,
+        disabling=disabling,
+    )
+
+
+def _switch_off_help(channel: Channel) -> str:
+    return (
+        f'. In Settings > Plugins for this project ({channel}), an admin can choose "Revoke access"'
+        ' or the owner can choose "Withdraw blocking checks". Then retry switch-off.'
+    )
+
+
+def _verify(
+    app: AppState,
+    reader: Reader,
+    request: AccessRequest,
+    *,
+    admin: tuple[str, AccessRequest] | None,
+    owner: tuple[str, AccessRequest] | None,
+    checks: Checks,
+    disabling: bool,
+) -> None:
     plugin = request.plugin.id
-    if (
-        not isinstance(approval, Approval)
-        or approval.app is not app
-        or not approval.request.covers(request)
-    ):
+    if admin is None or not admin[1].covers(request):
         raise ApiError("forbidden", f"Plugin {plugin} needs admin approval")
-    agent_access.require_human_admin(reader, approval.admin_id)
+    agent_access.require_human_admin(reader, admin[0])
     require_active_project(reader, request.project_id)
     guards = request.guard_names
     if disabling:
+        # A check for an unrelated write cannot trap an operator during recovery.
         guards = frozenset({request.before_disable}) if request.before_disable else frozenset()
-    elif plugin == "intake" and not any(p.required for p in request.permissions):
+    elif (
+        plugin == "intake"
+        and _installed(app, plugin).reserved_intake
+        and not any(p.required for p in request.permissions)
+    ):
         raise ApiError("conflict", "Plugin intake needs its refusing checks")
     if guards:
-        if (
-            not isinstance(consent, GuardConsent)
-            or consent.app is not app
-            or not consent.request.covers(request)
-        ):
+        if owner is None or not owner[1].covers(request):
             raise ApiError("forbidden", f"Plugin {plugin} needs owner opt-in")
-        agent_access.require_owner(reader, consent.owner_id, app.settings.owner_user_id)
+        agent_access.require_owner(reader, owner[0], app.settings.owner_user_id)
         if any(not callable(checks.get((plugin, name))) for name in guards):
-            raise ApiError("conflict", f"Plugin {plugin} is missing a check")
+            hint = (
+                _switch_off_help(request.plugin.channel)
+                if disabling and request.plugin.access is not None
+                else ""
+            )
+            raise ApiError("conflict", f"Plugin {plugin} is missing a check{hint}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -235,10 +302,45 @@ class PluginPolicy:
         object.__setattr__(self, "checks", MappingProxyType(dict(self.checks)))
         object.__setattr__(self, "decisions", MappingProxyType(dict(self.decisions)))
 
+    @classmethod
+    def declared(cls, plugin: ReviewedManifest, checks: Checks) -> "PluginPolicy":
+        declaration = AccessRequest.declared("manifest", plugin)
+        return cls(plugin, declaration.permissions, checks, {}, declaration.before_disable)
+
     def review(
-        self, app: AppState, tx: Tx, project_id: str, *, disabling: bool = False
+        self, app: AppState, tx: Reader, project_id: str, *, disabling: bool = False
     ) -> AccessRequest:
         request = AccessRequest(project_id, self.plugin, self.permissions, self.before_disable)
+        if self.plugin.access is not None:
+            from crewhub_loops.domain import plugin_receipts
+
+            item = _installed(app, self.plugin.id)
+            if request.guard_names and not item.may_veto:
+                raise ApiError("forbidden", f"Plugin {self.plugin.id} cannot register a veto")
+            if request != AccessRequest.declared(project_id, self.plugin):
+                raise ApiError("conflict", f"Plugin {self.plugin.id} needs a current review")
+            stored = plugin_receipts.read(tx, project_id, self.plugin.id, self.plugin.channel)
+
+            def claim(receipt: plugin_receipts.Receipt | None) -> tuple[str, AccessRequest] | None:
+                if receipt is None:
+                    return None
+                return receipt.actor_id, AccessRequest.declared(project_id, receipt.plugin)
+
+            _verify(
+                app,
+                tx,
+                request,
+                admin=claim(stored.approval),
+                owner=claim(stored.consent),
+                checks=self.checks,
+                disabling=disabling,
+            )
+            if request.guard_names and item.guard_dispatch is None:
+                hint = _switch_off_help(self.plugin.channel) if disabling else ""
+                raise ApiError(
+                    "conflict", f"Plugin {self.plugin.id} needs a bounded check runner{hint}"
+                )
+            return request
         decision = self.decisions.get(project_id)
         require_ready(
             app,
@@ -260,9 +362,69 @@ def _installed(app: AppState, plugin: str) -> "Installed":
     return item
 
 
-def _policy(app: AppState, plugin: str) -> tuple["Installed", PluginPolicy | None]:
+# A person said yes to what a plugin without project access hears, in the request that switched it
+# on: the audit line of the switch AS IT STANDS NOW says so. Every other switch has no such word.
+_SAID_YES = (
+    "SELECT s.updated_by FROM project_plugins s"
+    " JOIN projects p ON p.id = s.project_id AND p.archived_at IS NULL"
+    " JOIN audit_entries a ON a.target_id = s.project_id AND a.action = 'plugins.enable'"
+    " AND a.actor_id = s.updated_by"
+    " AND json_extract(a.evidence, '$.plugin') = s.plugin_id"
+    " AND json_extract(a.evidence, '$.revision') = s.revision"
+    " AND json_type(a.evidence, '$.listens') = 'true'"
+    " WHERE s.project_id = ? AND s.plugin_id = ? AND s.enabled = 1 LIMIT 1"
+)
+
+
+def asks_to_listen(item: "Installed | None") -> bool:
+    """Its project switch asks a person. With project access the approval does."""
+    reviewed = item.current_review() if item is not None else None
+    return reviewed is not None and reviewed.listens and reviewed.access is None
+
+
+def may_listen(item: "Installed | None", reader: Reader, project_id: str) -> bool:
+    """Next to its switch and approval, which the caller reads. Read each time, never kept."""
+    if item is None or not asks_to_listen(item):
+        reviewed = item.current_review() if item is not None else None
+        # `covers` compared the approval with a version that listens
+        return reviewed is not None and reviewed.listens and reviewed.access is not None
+    row = reader.query_one(_SAID_YES, (project_id, item.manifest.id))
+    # as for an approval: it ends when that person is no enabled admin any more
+    return row is not None and agent_access.is_human_admin(reader, str(row["updated_by"]))
+
+
+def reviewed_before(reader: Reader, project: str, plugin: str) -> bool:
+    # Revocation must never turn a scoped package into an unrestricted legacy plugin.
+    return (
+        reader.query_one(
+            "SELECT 1 FROM plugin_permission_receipts WHERE project_id=? AND plugin_id=? LIMIT 1",
+            (project, plugin),
+        )
+        is not None
+    )
+
+
+class MissingAccessError(ApiError):
+    """A previously reviewed plugin now lacks a project declaration."""
+
+
+class UnavailableRequirementError(ApiError):
+    """The plugin cannot run with its current project prerequisites."""
+
+
+def _policy(
+    app: AppState, reader: Reader, project_id: str, plugin: str
+) -> tuple["Installed", PluginPolicy | None]:
     item = _installed(app, plugin)
-    policy = item.permission_policy
+    policy: PluginPolicy | None = item.permission_policy
+    if policy is None and (
+        item.manifest.access is not None or reviewed_before(reader, project_id, plugin)
+    ):
+        failure = MissingAccessError if item.manifest.access is None else ApiError
+        raise failure(
+            "conflict",
+            f"Plugin {plugin} is missing its declared checks. Restore a version with checks",
+        )
     if policy is not None and (
         item.current_review() != policy.plugin or policy.plugin.id != plugin
     ):
@@ -270,14 +432,27 @@ def _policy(app: AppState, plugin: str) -> tuple["Installed", PluginPolicy | Non
     return item, policy
 
 
+def _check(
+    item: "Installed", policy: PluginPolicy, name: str, change: Change, until: float
+) -> bool:
+    check = policy.checks[change.plugin_id, name]
+    if policy.plugin.access is None:
+        # The in-memory host policy has no SDK registration.
+        return plugin_checks.bounded(lambda: check(change), until)
+    dispatch = item.guard_dispatch
+    if not item.may_veto or dispatch is None:
+        return False
+    return plugin_checks.bounded(lambda: dispatch(check, change), until)
+
+
 def check_switch(
     app: AppState, tx: Tx, project_id: str, plugin: str, *, enabling: bool, disabling: bool
 ) -> None:
     """After compare, before either adapter writes. Existing plugins keep their switches."""
     if enabling:
-        _, policy = _policy(app, plugin)
+        item, policy = _policy(app, tx, project_id, plugin)
         if policy is None:
-            if plugin == "intake":
+            if item.reserved_intake:
                 raise ApiError("forbidden", "Plugin intake needs its checks and owner opt-in")
             return
         if project_access.access_state(tx) != "active":
@@ -288,16 +463,34 @@ def check_switch(
     if not disabling:
         return
     policy = item.permission_policy
-    if policy is None or policy.before_disable is None:
+    if (policy is None or policy.plugin.access is not None) and not item.may_veto:
         return
+    current = item.current_review()
     # A stale review has no authority to run code or veto removal of access.
     # An authorized, current veto still has to answer explicitly.
     if (
-        item.current_review() != policy.plugin
-        or policy.plugin.id != plugin
-        or project_access.access_state(tx) != "active"
+        current is None
+        or current.id != plugin
+        or (policy is not None and current != policy.plugin)
+        or not project_access.surely_on(tx)
     ):
         log.warning("Plugin %s inactive check skipped during switch-off", plugin)
+        return
+    if policy is None or policy.plugin.access is not None:
+        from crewhub_loops.domain import plugin_receipts
+
+        try:
+            stored = plugin_receipts.read(tx, project_id, plugin, current.channel)
+        except ApiError as exc:
+            if exc.code != "conflict":
+                raise
+            log.warning("Plugin %s invalid approval skipped during switch-off", plugin)
+            return
+        guard = stored.active_switch_guard(app, tx)
+        if guard is not None and (policy is None or policy.before_disable != guard):
+            hint = _switch_off_help(current.channel)
+            raise ApiError("conflict", f"Plugin {plugin} is missing its switch-off check{hint}")
+    if policy is None or policy.before_disable is None:
         return
     try:
         policy.review(app, tx, project_id, disabling=True)
@@ -306,11 +499,19 @@ def check_switch(
             raise
         log.warning("Plugin %s expired approval skipped during switch-off", plugin)
         return
-    # Only a still-authorized guard is mandatory. Review checks that it is callable.
-    check = policy.checks[plugin, policy.before_disable]
     change = Change(plugin, policy.plugin.channel, project_id, "plugin.switch", None)
     try:
-        accepted = check(change)
+        accepted = _check(item, policy, policy.before_disable, change, plugin_checks.deadline())
+    except TimeoutError:
+        hint = (
+            _switch_off_help(policy.plugin.channel)
+            if policy.plugin.access is not None
+            else ". Withdraw its authority before switch-off"
+        )
+        raise ApiError("conflict", f"Plugin {plugin} check timed out{hint}") from None
+    except asyncio.CancelledError:
+        log.warning("Plugin %s check cancelled during switch-off", plugin)
+        return
     except Exception as exc:
         if not item.guard_refused(exc):
             # The sole exception to fail-closed is the feature's own crash on switch-off.
@@ -319,6 +520,18 @@ def check_switch(
         accepted = False
     if accepted is not True:
         raise ApiError("conflict", f"Plugin {plugin} refused switch-off")
+
+
+def require_route_access(app: AppState, reader: Reader, project_id: str, plugin: str) -> None:
+    """A saved on-switch alone must not survive revocation or a changed declaration."""
+    item, policy = _policy(app, reader, project_id, plugin)
+    if item.reserved_intake and policy is None:
+        raise ApiError("forbidden", "Plugin intake needs its checks and owner opt-in")
+    if policy is not None:
+        if project_access.access_state(reader) != "active":
+            raise ApiError("forbidden", f"Plugin {plugin} needs active project access")
+        request = policy.review(app, reader, project_id)
+        _check_enabled(app, reader, request)
 
 
 def _authorize(tx: Tx, actor: Principal, project_id: str, action: str) -> None:
@@ -331,12 +544,9 @@ def _authorize(tx: Tx, actor: Principal, project_id: str, action: str) -> None:
     )
     if row is None or row["role"] != actor.role or project_access.access_state(tx) != "active":
         raise ApiError("forbidden", "Current project access is required")
-    held = {
-        grant.role
-        for grant in project_access.live_roles(tx, project_id)
-        if grant.principal_id == actor.id
-    }
-    roles = tuple(role for role in permission_roles.ROLES if role.id in held)
+    # Only people pass here, so the kinds need no project. A later check for agents must take the
+    # kinds (is it the lead HERE?) and the roles from the same reading in `held_roles`.
+    roles = held_roles.held_roles(tx, actor.id, project_id)
     decision = permission_check.decide_by_roles(
         action, permission_check.caller_kinds(actor), lambda _: roles
     )
@@ -344,16 +554,24 @@ def _authorize(tx: Tx, actor: Principal, project_id: str, action: str) -> None:
         raise ApiError("forbidden", "This change needs permission in this project")
 
 
-def _check_enabled(app: AppState, tx: Tx, request: AccessRequest) -> None:
-    """Use the loader's snapshot and the same effective switch as the hook dispatcher."""
+def _check_enabled(app: AppState, tx: Reader, request: AccessRequest) -> None:
+    """The original switch decides. A clean mirror can drift after verification."""
     plugin = request.plugin.id
+    switch = app.feature_states.plugin_switch(tx, request.project_id, plugin)
+    if switch is None or not switch.enabled:
+        raise ApiError("conflict", f"Plugin {plugin} is unavailable in this project")
     graph = app.services["plugins"].enablement_graph
     if not isinstance(
         graph, feature_enablement.Graph
     ) or plugin not in feature_enablement.effective_ids(
-        tx, app.feature_states, request.project_id, graph
+        tx, app.feature_states, request.project_id, graph, original=True
     ):
-        raise ApiError("conflict", f"Plugin {plugin} is unavailable in this project")
+        failure = (
+            UnavailableRequirementError
+            if isinstance(graph, feature_enablement.Graph) and graph.requires.get(plugin)
+            else ApiError
+        )
+        raise failure("conflict", f"Plugin {plugin} is unavailable in this project")
 
 
 @contextmanager
@@ -377,12 +595,12 @@ def checked_write(
         if notify is not None:
             try:
                 notify(change)
-            except Exception:
+            except (Exception, asyncio.CancelledError):
                 log.warning("Plugin %s notification failed", plugin)
 
     with write_tx(app.db, app.bus, after_commit=committed) as tx:
         _authorize(tx, actor, project_id, action)
-        item, policy = _policy(app, plugin)
+        item, policy = _policy(app, tx, project_id, plugin)
         if policy is None:
             raise ApiError("forbidden", f"Plugin {plugin} has no approved policy")
         request = policy.review(app, tx, project_id)
@@ -393,14 +611,19 @@ def checked_write(
             raise ApiError("forbidden", f"Plugin {plugin} did not declare this change")
         _check_enabled(app, tx, request)
         yield tx
-        for name in sorted(rule.guards):
-            try:
-                accepted = policy.checks[plugin, name](change)
-            except Exception as exc:
-                if not item.guard_refused(exc):
-                    raise ApiError(
-                        "conflict", f"Plugin {plugin} could not check this change"
-                    ) from None
-                accepted = False
-            if accepted is not True:
-                raise ApiError("conflict", f"Plugin {plugin} refused this change")
+        run_guards(item, policy, rule, change)
+
+
+def run_guards(item: "Installed", policy: PluginPolicy, rule: Permission, change: Change) -> None:
+    """Host only. No plugin receives a transaction or chooses its own check list."""
+    plugin = change.plugin_id
+    until = plugin_checks.deadline()
+    for name in sorted(rule.guards):
+        try:
+            accepted = _check(item, policy, name, change, until)
+        except (Exception, asyncio.CancelledError) as exc:
+            if isinstance(exc, asyncio.CancelledError) or not item.guard_refused(exc):
+                raise ApiError("conflict", f"Plugin {plugin} could not check this change") from None
+            accepted = False
+        if accepted is not True:
+            raise ApiError("conflict", f"Plugin {plugin} refused this change")

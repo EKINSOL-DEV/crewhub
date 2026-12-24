@@ -25,13 +25,14 @@ No secret is in an asserted expression."""
 
 import os
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from crewhub_loops.api import security
-from crewhub_loops.domain import claude_install, desktop_trust
+from crewhub_loops.domain import claude_install, desktop_trust, project_access
 from door_checks import (
     Route,
     check_route,
@@ -42,8 +43,10 @@ from door_checks import (
     half_door,
 )
 from owner_id import OWNER_ID
+from test_real_door_roles_off import _switch
 
 DOOR_CONFIG = "generic"  # a fresh install: it owns its lanes from the start (`lanes_authority = db`), so the lead card has no problem
+RUN = claude_install._run  # as it is, before `_nothing_reaches_outside_work` refuses it
 HOLD = "0" * 64  # a digest that is never the offered one
 
 
@@ -294,3 +297,28 @@ def test_a_plain_server_tells_every_person_404_not_desktop(real_door, name) -> N
     denied(send, classes, 403, {})
     denied(send, {"terminal login": door.login(owner)}, 403, {})
     denied(send, {**people, "owner": owner}, 404, "not_desktop")
+
+
+def test_the_offered_install_starts_once_and_says_how_it_ended(
+    real_door, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:  # type: ignore[no-untyped-def]
+    """CL-853: the good answer, with the project roles on. The computer is a Mac here and the installer itself is not run: only its start, its end and what is written."""
+    env = replace(claude_install.Env(), system="darwin", machine="arm64", home=tmp_path)
+    monkeypatch.setattr(claude_install, "Env", lambda: env)
+    ran = []
+    monkeypatch.setattr(claude_install, "_run", RUN)
+    monkeypatch.setattr(claude_install, "install", lambda *a: ran.append(a) or "ok")
+    monkeypatch.setattr(real_door.db.workers, "start_daemon", lambda name, work: work())
+    owner, o = real_door.session(OWNER_ID), {"origin": real_door.origin}
+    _switch(real_door.db, "true")
+    assert project_access.position(real_door.db) == "on"
+    url = "/api/desktop/claude-install"
+    offer = owner.get(url).json()["offer"]
+    began = owner.post(url, json={"digest": offer["digest"]}, headers=o)
+    assert (began.status_code, began.json()["run"]["state"]) == (202, "running")
+    run = owner.get(url).json()["run"]
+    assert (run["state"], run["answer"], len(ran)) == ("finished", "ok", 1)
+    lines = real_door.db.query(
+        "SELECT outcome, actor_id FROM audit_entries WHERE action = 'desktop.claude_install'"
+    )
+    assert [tuple(r) for r in lines] == [("started", OWNER_ID), ("finished", OWNER_ID)]

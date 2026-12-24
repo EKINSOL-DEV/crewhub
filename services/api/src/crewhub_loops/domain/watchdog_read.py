@@ -32,7 +32,7 @@ def stall_summary(watch: sqlite3.Row) -> StallSummary:
 def stall_detail(watch: sqlite3.Row, now: datetime | None = None) -> StallDetail:
     """The whole stall. `escalation_outcome` is the notification's real outcome (`pending` until a
     drain has closed it); null when there is no notification, e.g. a nudge that ended `uncertain`
-    already told the coordinator through the delivery."""
+    already told the coordinator through the delivery, and when it was withdrawn unsent."""
     quiet = str(watch["quiet_since"])
     minutes = max(0, int(((now or utcnow()) - parse_iso(quiet)).total_seconds() // 60))
     outcome: Literal["pending", "sent", "uncertain"] | None = None
@@ -60,7 +60,9 @@ def watch_rows(reader: Reader, ticket_ids: list[str]) -> dict[str, sqlite3.Row]:
     return {
         str(r["ticket_id"]): r
         for r in reader.query(
-            "SELECT w.*, n.id IS NOT NULL AS escalation_found, n.outcome AS escalation_outcome"  # noqa: S608
+            "SELECT w.*, n.id IS NOT NULL AND"  # noqa: S608
+            " (n.sent_at IS NULL OR n.outcome IS NOT NULL) AS escalation_found,"
+            " n.outcome AS escalation_outcome"
             " FROM ticket_watch w LEFT JOIN notifications n ON n.id = w.escalation_notification_id"
             f" WHERE w.state IS NOT NULL AND w.ticket_id IN ({marks})",
             tuple(ticket_ids),

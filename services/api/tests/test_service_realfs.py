@@ -83,3 +83,18 @@ def test_a_refused_release_goes_completely_and_can_be_staged_again(tmp_path: Pat
         fs.rmtree(release)
         assert not release.exists()
     assert python.read_text() == (shared / "note").read_text() == "not ours"
+
+
+def test_a_finished_release_is_read_only_and_can_still_be_moved_aside(tmp_path: Path) -> None:
+    fs = service_fs.RealFs(tmp_path)
+    release, aside = tmp_path / "releases/v2", tmp_path / "releases/v2-aside-1"
+    (release / ".venv").mkdir(parents=True)
+    (release / ".venv/lib64").symlink_to("lib")
+    release.chmod(0o555)
+    try:
+        service_fs.d_move(fs, release, aside)
+    finally:
+        for folder in (release, aside):
+            if folder.exists():
+                folder.chmod(0o755)
+    assert not release.exists() and (aside / ".venv/lib64").is_symlink()

@@ -16,6 +16,7 @@ failure answers the same sentence.
 
 import hashlib
 import hmac
+import logging
 import re
 import secrets
 import sqlite3
@@ -24,6 +25,7 @@ from datetime import timedelta
 from typing import Any
 
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth import ended_sessions
 from crewhub_loops.auth.agents import fingerprint_of, key_digest
 from crewhub_loops.auth.token_shapes import TOKEN_BODY, TOKEN_PREFIXES
 from crewhub_loops.db.connection import Database
@@ -46,6 +48,8 @@ FAILURE_WINDOW_MIN = 10
 FAILURE_BUDGET = 30
 LAST_USED_TOUCH_S = 60.0
 GENERIC = "That code is not valid. Make a new one in Settings."
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -85,6 +89,8 @@ def normalise_code(text: str) -> str | None:
 def session_alive(conn: sqlite3.Connection, session_id: str, user_id: str) -> sqlite3.Row | None:
     """The session row if it exists, is the user's and has not expired. READ-ONLY on purpose: the
     login must not renew the browser session it hangs on (`AuthService.resolve_session` does)."""
+    if ended_sessions.is_ended(session_id):
+        return None
     row = conn.execute(
         "SELECT token_hash, user_id, expires_at FROM sessions WHERE token_hash = ?", (session_id,)
     ).fetchone()
@@ -370,7 +376,8 @@ class CliLogins:
         )  # fmt: skip
 
     def touch(self, login: LoginIdentity) -> None:
-        """`last_used_at`, at most once a minute. Bookkeeping only: it never moves the expiry."""
+        """`last_used_at`, at most once a minute. Bookkeeping only: it never moves the expiry, and a
+        database that cannot write it never refuses the request."""
         import time
 
         now = time.monotonic()
@@ -378,11 +385,14 @@ class CliLogins:
         if last is not None and now - last < LAST_USED_TOUCH_S:
             return
         self._touched[login.id] = now
-        with self.db.write() as conn:
-            conn.execute(
-                "UPDATE cli_logins SET last_used_at = ? WHERE id = ? AND revoked_at IS NULL",
-                (now_iso(), login.id),
-            )
+        try:
+            with self.db.write() as conn:
+                conn.execute(
+                    "UPDATE cli_logins SET last_used_at = ? WHERE id = ? AND revoked_at IS NULL",
+                    (now_iso(), login.id),
+                )
+        except sqlite3.Error:
+            log.exception("cli logins: the last use of a login could not be written")
 
     # -- Settings (the owner's browser) ----------------------------------------------------------
     def list_logins(self, user_id: str) -> list[dict[str, Any]]:

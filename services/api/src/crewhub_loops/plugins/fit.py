@@ -4,9 +4,10 @@ An update must not stop a server over a plugin of somebody else that was fine be
 is left out, and the server starts, for four reasons only: its id is one the server now
 uses itself, its table prefix overlaps tables kept here, its hook API range excludes this server, or
 its SDK is not one this server speaks. A plugin that needs a left-out plugin is left out with it,
-with the chain in the reason. Everything else stops the start as before: a plugin this program ships
-(`SHIPPED_PLUGINS`) that does not fit, a changed built-in, an invalid `plugin.json`, two installed
-plugins that overlap, a failing import, `register` or migration.
+with the chain in the reason. A changed or damaged package of `NOT_OURS_IS_LEFT_OUT` is left out
+too. Everything else stops the start as before: a genuine plugin of this program
+(`SHIPPED_PLUGINS`) that does not fit, a changed one outside `NOT_OURS_IS_LEFT_OUT`, an invalid
+`plugin.json`, two installed plugins that overlap, a failing import, `register` or migration.
 
 Decided before any plugin migrates or is imported: a left-out plugin runs no code and no migration,
 and has no route, timer or hook. Its tables, secrets and project switches stay as they are. Pure:
@@ -14,18 +15,32 @@ nothing here reads a file or the database."""
 
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 
 from crewhub_loops.contracts.plugins import LeftOutReason, PluginManifest
-from crewhub_loops.domain.feature_inventory import refuse_reserved_ids
+from crewhub_loops.domain.feature_inventory import OUR_PLUGIN_IDS, refuse_reserved_ids
 from crewhub_loops.plugins import migrations
 from crewhub_loops.plugins.errors import PluginError
 
 # The plugins this program ships (the folders of `plugins/`; a test holds the two equal). One of
-# these that does not fit is our own mistake, so it stops the start. Decided by the id alone: a
-# folder with one of these names counts as ours, whoever wrote it, which only makes it stop.
+# these that does not fit is our own mistake, so it stops the start. Decided by the id alone, with
+# one exception: `NOT_OURS_IS_LEFT_OUT`.
 SHIPPED_PLUGINS = frozenset(
-    {"automations", "bitbucket", "git", "hello", "release-report", "watchdog-nudge"}
+    {
+        "automations",
+        "bitbucket",
+        "deploy",
+        "git",
+        "hello",
+        "milestones",
+        "release-report",
+        "releases",
+        "scheduled-tasks",
+        "watchdog-nudge",
+    }
 )
+
+_NONE: Mapping[str, tuple[str, ...]] = MappingProxyType({})
 
 ISSUES = "https://github.com/EKINSOL-DEV/crewhub/issues"
 
@@ -66,16 +81,52 @@ class LeftOut:
     reason: LeftOutReason
     message: str
     chain: tuple[str, ...] = ()
+    strange: tuple[str, ...] = ()  # what to take out of a folder of ours; the rest of it is right
 
 
-def refuse_reserved(ids: Iterable[str]) -> None:
+# Our genuine package (`plugins/bundled.py`) that does not FIT this server stops the start: that is
+# our own mistake. A folder with one of these names that is not that package is left out and the
+# server starts, in any plugins folder: somebody else's plugin, and ours when it was changed or
+# damaged. Where such a package decides, new work waits and the Features table says so.
+NOT_OURS_IS_LEFT_OUT = frozenset(
+    {
+        "automations",
+        "deploy",
+        "milestones",
+        "release-report",
+        "releases",
+        "scheduled-tasks",
+        "watchdog-nudge",
+    }
+)
+
+
+def what_is_strange(plugin_id: str, names: tuple[str, ...]) -> str:
+    shown = ", ".join(repr(f"plugins/{plugin_id}/{name}") for name in names[:5])
+    more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+    return f"came with crewhub and holds what does not belong there: {shown}{more}"
+
+
+def _take_out(plugin_id: str, names: tuple[str, ...]) -> str:
+    return (
+        f"plugin {plugin_id}: its folder {what_is_strange(plugin_id, names)}."
+        " Take that out of the folder and start crewhub again"
+    )
+
+
+def refuse_reserved(ids: Iterable[str], strange: Mapping[str, tuple[str, ...]] = _NONE) -> None:
     """CL-848: an ID the feature catalogue already uses (a built-in feature, a setting) is not a
     plugin's: two entries of one scope would share it. Nor is the name of a plugin of our own."""
     taken = refuse_reserved_ids(list(ids))
     if taken is not None:
+        if names := strange.get(taken, ()):
+            raise PluginError(_take_out(taken, names), reason="reserved_id", plugin=taken)
+        # ours, changed or damaged: a new name is no way out for that one
+        ours = "if this folder came with crewhub, put back the folder of this version; if not, "
         raise PluginError(
             f"plugin {taken}: its id is one crewhub uses itself, for a feature, a setting"
-            f" or a plugin of its own: {_rename(taken)}, not to a name that begins with"
+            f" or a plugin of its own: {ours if taken in NOT_OURS_IS_LEFT_OUT else ''}"
+            f"{_rename(taken)}, not to a name that begins with"
             f" {taken}- when it has tables here{_NEW_NAME}",
             reason="reserved_id",
             plugin=taken,
@@ -100,6 +151,9 @@ def refuse_recorded_overlap(
             if migrations.prefixes_overlap(a, r):
                 pa, pr = migrations.prefix_of(a), migrations.prefix_of(r)
                 advice = f": {_rename(a)}{_NEW_NAME}"
+                whose = "a plugin that was installed here before and keeps its tables"
+                if r in OUR_PLUGIN_IDS:
+                    whose = "a plugin of crewhub itself"
                 if a in SHIPPED_PLUGINS:  # nobody can rename one of ours
                     advice = (
                         f". crewhub ships {a} itself, so a new name is no way out:"
@@ -108,7 +162,7 @@ def refuse_recorded_overlap(
                     )
                 raise PluginError(
                     f"plugin {a}: its table names ({pa}...) overlap those of {r} ({pr}...),"
-                    f" a plugin that was installed here before and keeps its tables{advice}",
+                    f" {whose}{advice}",
                     reason="prefix_overlap",
                     plugin=a,
                 )
@@ -121,26 +175,36 @@ def left_out(
     genuine: Collection[str] = (),
     recorded: Collection[str] = (),
     without_migrations: Collection[str] = (),
+    foreign: Collection[str] = (),
+    strange: Mapping[str, tuple[str, ...]] = _NONE,
 ) -> tuple[LeftOut, ...]:
     """The plugins to leave out, in ID order; a `PluginError` when one of OURS does not fit.
     `misfits`: what reading the manifests found (the hook API and SDK versions); `genuine`: the
     bundled built-ins the start approved (their id is the feature's); `recorded`: the ids with a
-    `plugin_schema` row."""
+    `plugin_schema` row; `foreign`: those of `NOT_OURS_IS_LEFT_OUT` that are not genuine;
+    `strange`: per id, what does not belong in a folder of ours (`bundled.strange_files`)."""
     names: dict[str, Misfit] = {}
     for m in manifests:
         try:
             if m.id not in genuine:
-                refuse_reserved([m.id])
+                refuse_reserved([m.id], strange)
             refuse_recorded_overlap([m.id], recorded, without_migrations)
         except PluginError as exc:
             reserved = exc.reason == "reserved_id"
             names[m.id] = Misfit("reserved_id" if reserved else "prefix_overlap", exc)
     found = {**misfits, **names}  # a name to change is said first: no newer version solves that
     for plugin_id in sorted(found):
-        if plugin_id in SHIPPED_PLUGINS:
+        if plugin_id in SHIPPED_PLUGINS and plugin_id not in foreign:
             raise found[plugin_id].error
     out = {
-        m.id: LeftOut(m.id, m.title, m.version, found[m.id].reason, str(found[m.id].error))
+        m.id: LeftOut(
+            m.id,
+            m.title,
+            m.version,
+            found[m.id].reason,
+            str(found[m.id].error),
+            strange=strange.get(m.id, ()) if found[m.id].reason == "reserved_id" else (),
+        )
         for m in manifests
         if m.id in found
     }

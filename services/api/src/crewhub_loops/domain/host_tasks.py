@@ -56,9 +56,11 @@ def sweep(tx: Tx) -> None:
     )
 
 
-def expire(db: Database, bus: Bus | None) -> None:
+def expire(db: Database, bus: Bus | None, *, plugin: str | None = None) -> None:
     """The sweep in its OWN transaction, first: a refusal later in a request must not undo it."""
     with write_tx(db, bus) as tx:
+        if plugin is not None:
+            _require_unscoped(tx, plugin)
         sweep(tx)
 
 
@@ -137,6 +139,31 @@ def view(row: Any) -> dict[str, Any]:
     }
 
 
+class UnscopedHostTaskError(PluginError, ApiError):
+    """A refused plugin task is also a normal HTTP refusal when called from a route."""
+
+    def __init__(self, plugin: str) -> None:
+        ApiError.__init__(
+            self,
+            "forbidden",
+            "A plugin with prior project access cannot request unscoped host tasks"
+            " or read their results.",
+        )
+        self.reason, self.plugin = "refused", plugin
+
+
+def _require_unscoped(reader: Reader, plugin: str) -> None:
+    # A host task belongs to the installation. It has no project against which to
+    # check a narrower decision, even if a later release omits its declaration.
+    if (
+        reader.query_one(
+            "SELECT 1 FROM plugin_permission_receipts WHERE plugin_id=? LIMIT 1", (plugin,)
+        )
+        is not None
+    ):
+        raise UnscopedHostTaskError(plugin)
+
+
 def plugin_ask_host(
     reader: Reader,
     *,
@@ -158,6 +185,7 @@ def plugin_ask_host(
         )
     if not is_human:
         raise ApiError("forbidden", "A person asks for a host task")
+    _require_unscoped(reader, plugin)
     found = working_host(reader) if host is None else host
     if found is None:
         raise ApiError("not_found", "No such host")
@@ -173,6 +201,8 @@ def ask_tx(
     if definition is None:
         raise ApiError("validation_error", "The core knows no such task")
     checked = definition.check_values(values)
+    if plugin != CORE_PLUGIN:
+        _require_unscoped(tx, plugin)
     sweep(tx)
     # CL-768 (one device): a task goes to THIS install's working host only (never the folders-only
     # key, never another host); anything else is the same `not_found` as an unknown host
@@ -231,7 +261,7 @@ def ask(
     if definition is None:
         raise ApiError("validation_error", "The core knows no such task")
     definition.check_values(values)  # refused before anything is written
-    expire(db, bus)
+    expire(db, bus, plugin=plugin)
     with write_tx(db, bus) as tx:
         return ask_tx(
             tx, plugin=plugin, task=task, values=values, host_id=host_id, asked_by=asked_by
@@ -240,22 +270,32 @@ def ask(
 
 def result_of(db: Database, plugin: str, task_id: str) -> dict[str, Any] | None:
     """A task of THIS plugin as it stands now (another plugin's is None, as an unknown one is)."""
-    expire(db, None)
-    row = db.query_one("SELECT * FROM host_tasks WHERE id = ? AND plugin = ?", (task_id, plugin))
+    expire(db, None, plugin=plugin)
+    with db.reading() as reader:
+        _require_unscoped(reader, plugin)
+        row = reader.query_one(
+            "SELECT * FROM host_tasks WHERE id = ? AND plugin = ?", (task_id, plugin)
+        )
     return None if row is None else view(row)
 
 
-def claim_for_host(db: Database, host_id: str) -> list[dict[str, Any]]:
+def claim_for_host(
+    db: Database, host_id: str, left_out: Collection[str] = ()
+) -> list[dict[str, Any]]:
     """The tasks assigned to `host_id` that were open: they become claimed and are handed out
-    ONCE. Only `id`, `task` and `values` leave."""
+    ONCE. Only `id`, `task` and `values` leave. A plugin that is `left_out` (installed, but it does
+    not fit this version) may have asked before the update: its task is never handed out and
+    closes as `expired` like any other that nobody answered."""
+    silent = json.dumps(sorted(set(left_out) - {CORE_PLUGIN}))
     expire(db, None)
     with write_tx(db, None) as tx:
         if is_folders_only(tx, host_id):
             raise ApiError("forbidden", "This host key reports the folder checks only", status=403)
         rows = tx.query(
             "SELECT id, task, task_values FROM host_tasks"
-            " WHERE host_id = ? AND state = 'open' ORDER BY rowid LIMIT ?",
-            (host_id, MAX_PER_READ),
+            " WHERE host_id = ? AND state = 'open'"
+            " AND plugin NOT IN (SELECT value FROM json_each(?)) ORDER BY rowid LIMIT ?",
+            (host_id, silent, MAX_PER_READ),
         )
         handed: list[dict[str, Any]] = []
         for row in rows:

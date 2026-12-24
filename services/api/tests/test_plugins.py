@@ -7,6 +7,7 @@ import json
 import shutil
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -15,6 +16,7 @@ from fastapi.testclient import TestClient
 from comment_notices import has_mention
 from crewhub_loops.api.main import create_app
 from crewhub_loops.auth.deps import Principal, current_principal
+from crewhub_loops.domain import held_roles, project_access, role_asks
 from crewhub_loops.plugins import migrations
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.plugins.loader import discover_plugins
@@ -197,6 +199,34 @@ def test_only_a_human_admin_switches_a_plugin(client: TestClient) -> None:
     client.app.dependency_overrides[current_principal] = lambda: LEAD  # type: ignore[attr-defined]
     r = client.put(f"/api/projects/{A}/plugins/demo", json={"enabled": True, "revision": 0})
     assert r.status_code in (401, 403)
+
+
+@pytest.mark.usefixtures("private_home")
+def test_say_hello_asks_the_roles_for_its_own_right(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CL-853: without it nothing is written."""
+    switch(client, A, "hello", True)
+    made = client.post("/api/tickets", json={"project": A, "title": "T", "kind": "task"})
+    url = f"/api/tickets/{made.json()['ticket']['key']}"
+    say = url.replace("/api/tickets", "/api/plugins/hello/tickets") + "/say-hello"
+    asked: list[str] = []
+    ask = role_asks.ask
+
+    def listen(tx: Any, who: str, action: str, project: str, **more: Any) -> None:
+        asked.append(action)
+        ask(tx, who, action, project, **more)
+
+    monkeypatch.setattr(role_asks, "ask", listen)
+    monkeypatch.setattr(held_roles, "kinds", lambda *_: ())
+    monkeypatch.setattr(project_access, "position", lambda _: "log")
+    assert client.post(say).status_code == 201
+    monkeypatch.setattr(project_access, "position", lambda _: "on")
+    refused = client.post(say)
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["error"]["detail"]["action"] == "plugin.hello.say_hello"
+    assert asked == ["plugin.hello.say_hello"] * 2
+    assert len(client.get(f"{url}/comments").json()["comments"]) == 1
 
 
 @pytest.mark.usefixtures(

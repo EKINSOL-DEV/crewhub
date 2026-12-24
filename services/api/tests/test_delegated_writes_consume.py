@@ -28,11 +28,13 @@ from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.events import ProjectAccessRevisedPayload
 from crewhub_loops.contracts.permission_preview import PermissionPreviewRequest
 from crewhub_loops.db.connection import Database, delegated_in_flight
-from crewhub_loops.domain import delegations, project_access, project_access_seed, projects
+from crewhub_loops.domain import delegations, project_access, projects
 from crewhub_loops.domain.permission_preview import preview_page
+from crewhub_loops.domain.request_cards import FIELDS, WORDS
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import now_iso
+from first_filling import seed
 from owner_id import OWNER_ID
 from world_db import migrated
 
@@ -416,7 +418,7 @@ def test_delegated_project_and_first_access_revision_share_one_confirmation() ->
     with closing(world()) as db:
         app = AppState(Settings.model_construct(owner_user_id=OWNER), db, Bus())
         page = preview_page(app, OWNER_P, PermissionPreviewRequest())
-        project_access_seed.seed(app, OWNER_P, expected_version=page.version)
+        seed(app, OWNER_P, expected_version=page.version)
         kwargs = RECIPES["projects.create"](db)
 
         def create() -> sqlite3.Row:
@@ -517,7 +519,9 @@ def throwaway(consume: bool, bare: bool = False) -> Callable[..., Any]:
 
 def attempt(function: Callable[..., Any], db: Database) -> None:
     call = standard(function, db, ASK, "ops-lead", name="x")
-    with pytest.raises(ApiError) as waiting:
+    with pytest.raises(ApiError) as waiting, pytest.MonkeyPatch.context() as words:
+        words.setitem(WORDS, "test.throwaway", lambda *_: [("Change", "A test.")])
+        words.setitem(FIELDS, "test.throwaway", ("name",))
         function(**call)
     with write_tx(db, None) as tx:
         delegations.confirm(tx, waiting.value.detail["delegationId"], OWNER_P, OWNER)  # type: ignore[index]

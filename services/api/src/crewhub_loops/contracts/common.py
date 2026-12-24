@@ -56,6 +56,7 @@ HistoryField = Literal[
     "link.added",
     "link.removed",
     "attachment.added",
+    "attachment.removed",
     "archived",
     "release",
     "milestone",
@@ -102,6 +103,13 @@ class PrincipalRef(Response):
     display_name: str
 
 
+class HistoryRef(PrincipalRef):
+    """Who did it, in a line of a history. The `display_name` of an agent is the one of then, or its
+    `id` when that one is not known; `now` is its id of today when it got another one."""
+
+    now: str | None = None
+
+
 class ProjectRef(Response):
     slug: str
     key: str
@@ -111,6 +119,7 @@ class TicketRef(Response):
     id: str
     key: str
     title: str
+    from_outside: bool = False  # CL-856: the title is a requester's
 
 
 class ActorRef(Response):

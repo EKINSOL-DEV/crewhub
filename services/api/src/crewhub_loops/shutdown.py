@@ -4,7 +4,7 @@ import asyncio
 import threading
 import time
 from collections.abc import Awaitable, Callable, Iterator
-from concurrent.futures import Executor, Future
+from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
@@ -13,20 +13,60 @@ from weakref import WeakSet
 
 import anyio
 
+from crewhub_loops import fault_record
+
+# What the stop keeps for its last write (`reader_log`): two tries 100 ms apart, and the write.
+LAST_WRITE_S = 0.45
+# The workers stop a little earlier, so that the database lock can be waited for as well.
+WORKERS_MARGIN_S = 0.5
+# From the first stop signal through lifespan.
+STOP_S = 4.0
+
 
 @dataclass
 class ShutdownClock:
     now: Callable[[], float] = time.monotonic
     deadline: float | None = None
     sharing_timed_out: bool = False
+    # Set when the stop has written the read log and said what becomes of the database: from then
+    # on the process may end itself, with the database held (`serve.end_itself`).
+    hold_database: Callable[[float], bool] | None = None
+    # What still wants to look at the database after the last write, when nobody writes any more. It
+    # gets `remaining` and keeps to it.
+    after_last_write: Callable[[Callable[[], float]], None] | None = None
 
     def begin(self) -> float:
         if self.deadline is None:
-            self.deadline = self.now() + 4.0
+            self.deadline = self.now() + STOP_S
         return self.deadline
 
     def remaining(self) -> float:
         return max(0.0, self.begin() - self.now())
+
+    def workers_deadline(self) -> float:
+        """The end for everything that must stop before the last write. A worker that does not
+        listen uses up its own time, never the time of that write."""
+        return self.begin() - WORKERS_MARGIN_S
+
+    def for_workers(self) -> float:
+        return max(0.0, self.workers_deadline() - self.now())
+
+
+_pools: list[ThreadPoolExecutor] = []
+
+
+def process_pool(max_workers: int, name: str) -> ThreadPoolExecutor:
+    """A pool that lives as long as the process. Its idle threads are not jobs, but Python cannot
+    tell them apart: `close_process_pools` sends them home before anyone counts."""
+    pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix=name)
+    _pools.append(pool)
+    return pool
+
+
+def close_process_pools() -> None:
+    """At the end of the process only: these pools take no work afterwards."""
+    for pool in _pools:
+        pool.shutdown(wait=False)
 
 
 class WorkersClosedError(RuntimeError):
@@ -129,7 +169,7 @@ class DatabaseWorkers:
             return claim.result()
 
         try:
-            job = pool.submit(guarded)
+            job = pool.submit(fault_record.carried(guarded))
         except BaseException:
             # A thread pool can enqueue the work before starting another thread fails.
             # Disarm it, or let the caller follow a job an existing worker already took.
@@ -150,9 +190,6 @@ class DatabaseWorkers:
         from starlette.concurrency import run_in_threadpool
 
         return await self._run(run_in_threadpool, partial(fn, *args, **kwargs))
-
-    async def offload[T, **P](self, fn: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
-        return await self._run(run_daemon, partial(fn, *args, **kwargs))
 
     async def _run[T](
         self, launch: Callable[[Callable[[], T]], Awaitable[T]], fn: Callable[[], T]

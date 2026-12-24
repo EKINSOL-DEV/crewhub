@@ -32,6 +32,7 @@ from crewhub_loops.hooks import (
 from crewhub_loops.hooks.dispatch import Outcome, Session
 from crewhub_loops.hooks.errors import HookError, HookRegistrationError
 from crewhub_loops.hooks.registry import Route
+from repo_files import files_in
 
 GUARD = HookSpec("guard", Kind.VETO, args=("log",))
 FIRST = HookSpec("first", Kind.VETO, args=("log",), result=str, firstresult=True)
@@ -245,7 +246,6 @@ def test_the_rank_comes_from_the_caller_and_routes_are_plain_data() -> None:
         ]
     )
     installed = registry.describe_installed()
-    assert installed["declared"] == []
     assert installed["routes"] == [
         {"feature": "b", "method": method, "path": "/x"} for method in ("GET", "GET", "POST")
     ]
@@ -667,7 +667,11 @@ SHADOW_SETUP = "services/api/src/crewhub_loops/watchdog/shadow_setup.py"
 # the exact imports of each of these files.
 BUNDLED_BUILT_IN_FILES = {
     "plugins/automations/plugin.py",
+    "plugins/milestones/plugin.py",
+    "plugins/releases/plugin.py",
+    "plugins/deploy/plugin.py",
     "plugins/release-report/plugin.py",
+    "plugins/scheduled-tasks/plugin.py",
     "plugins/watchdog-nudge/plugin.py",
     "plugins/watchdog-nudge/decide.py",
 }
@@ -793,7 +797,7 @@ def test_only_the_plugin_loaders_helpers_import_the_hooks_package() -> None:
     helper_importers: set[str] = set()
     keyed: set[str] = set()
     for top in (SRC, root / "plugins", root / "clients"):
-        for path in top.rglob("*.py"):
+        for path in files_in(top):
             if HOOKS in path.parents:
                 continue
             data = path.read_bytes()
@@ -830,11 +834,21 @@ def test_only_the_plugin_loaders_helpers_import_the_hooks_package() -> None:
         "nudge_views.AutomationDecision",
     }
     assert not _dispatches(source) and b"run_targeted" not in source
-    assert callers == LOADER_HELPERS | BUNDLED_BUILT_IN_FILES | {SHADOW_SETUP, projector}
+    assert callers == LOADER_HELPERS | BUNDLED_BUILT_IN_FILES | {
+        SHADOW_SETUP,
+        projector,
+        f"{SERVER_PLUGINS}/automation_host.py",
+        f"{SERVER_PLUGINS}/lifecycle_setup.py",
+        "services/api/src/crewhub_loops/watchdog/scheduled_setup.py",
+    }
     # `hook_load.py` is imported by `loader.py` alone
     assert helper_importers == {f"{SERVER_PLUGINS}/loader.py"}
     # the dispatcher sits in `state.services`: only the helpers name the key, by any object
-    assert keyed <= LOADER_HELPERS | {SHADOW_SETUP}
+    assert keyed <= LOADER_HELPERS | {
+        SHADOW_SETUP,
+        f"{SERVER_PLUGINS}/lifecycle_setup.py",
+        "services/api/src/crewhub_loops/watchdog/scheduled_setup.py",
+    }
     # and nothing in the three files opens a session or calls a hook: no request path dispatches
     for file in ("hook_load.py", "contributions.py", "loader.py"):
         assert _dispatches((SRC / "plugins" / file).read_bytes()) == [], file

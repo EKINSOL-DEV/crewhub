@@ -47,6 +47,7 @@ a.agent-row-name:focus-visible { outline: 0; box-shadow: var(--focus-ring); bord
 
 /* CL-59: the card dialog of the agent's own administration (rights, projects, keys, disable). */
 .agent-control-dialog .field { margin-block: var(--space-3); }
+.agent-control-dialog .card-body > p + :is(.btn, .notice-actions) { margin-top: var(--space-3); }
 
 /* T75: the owner's feature switches, a Card of Field checkboxes (switch role) with their explanation below. */
 .feature-switches { margin-bottom: var(--space-4); min-width: 0; }

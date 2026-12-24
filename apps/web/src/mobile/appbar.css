@@ -1,3 +1,5 @@
 /* CL-474 slice 2: the search that takes over the app bar on Home. */
 .appbar-search { display: flex; align-items: center; gap: var(--space-1); flex: 1; min-width: 0; }
 .appbar-search .menu-search { flex: 1; min-width: 0; }
+/* The second line of a title is a block of its own, so it needs its own dots when it is too long. */
+.appbar-title small { overflow: hidden; text-overflow: ellipsis; }

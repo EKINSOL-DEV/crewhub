@@ -18,6 +18,8 @@ import re
 import sys
 from pathlib import Path
 
+from files_in import files_in
+
 SDK = "@crewhub/plugin-sdk"
 EXTENSIONS = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".css"}
 BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
@@ -46,8 +48,7 @@ def why(plugin_dir: Path, file: Path, target: str) -> str | None:
 def scan(root: Path) -> list[str]:
     found: list[str] = []
     plugins = root / "plugins"
-    if not plugins.is_dir():
-        return found
+    files_in(plugins, "*/**/*")  # refuses a folder without a plugin
     for current, folders, files in os.walk(plugins):
         folders[:] = [d for d in folders if d != "__pycache__"]
         for name in [*folders, *files]:

@@ -17,7 +17,11 @@ Runs as `postman` (CREWHUB_AGENT=postman) on the client library `clients/crewhub
     (herdr reports a lane that finished its turn as `done`; it is as ready for a prompt as `idle`)
     (5 s debounce). It never prompts twice for the same due deliveries: a wake-up whose line may not
     have been submitted is uncertain, and an automatic second prompt could type over it; it waits until
-    they are consumed (no longer due) or something new is due, and the probe's unsent-input report and
+    they are consumed (no longer due), something new is due, or the last wake-up worked: postman looked at one or
+    more of the deliveries it was for (delivered, seen, given up, or put off because the recipient was in the way)
+    while others are still due. One run takes five, so the rest gets a next wake-up: at once when something was
+    finished or something due was never looked at, else at most one in five minutes; a postman that does nothing
+    gets none. The probe's unsent-input report and
     The coordinator's notice cover a stuck line. While postman is working or herdr does not answer it retries
     every 30 s while anything is due.
 
@@ -55,6 +59,8 @@ DEBOUNCE = 5.0
 BUSY_RETRY = 30.0
 PERIODIC = 60.0
 FAIL_BACKOFF = 5.0
+LOOK_AGAIN = 300.0  # a recipient that is in the way is looked at once in 5 minutes (the server's rule)
+PUT_OFF = ("input_obstructed", "agent_blocked", "session_down", "agent_missing", "recipient_busy")  # `lastError` of a look that typed nothing
 DM_POLL = 3.0  # how often a due DM is looked for (the event stream does not carry DMs to the postman)
 LANE_POLL = 2.0  # how often a due lane wake is looked for: a poll plus one run stays inside 3 s
 DM_RUN_TIMEOUT = 300.0  # one `deliver next --reason dm`: five rows, several herdr calls each
@@ -122,32 +128,42 @@ def state_path() -> Path:
     return receipts.expanduser().parent / "watch-state.json"
 
 
-def load_prompted(path: Path) -> frozenset[str] | None:
-    """The due ids of the last attempted wake-up, `None` when there is none (or the file is unusable:
-    an unreadable state means a fresh start, which can only cost one prompt)."""
+def load_prompted(path: Path) -> dict[str, str] | None:
+    """The due deliveries of the last attempted wake-up, each with its `updatedAt` at that moment (empty: written by an older watcher), `None`
+    when there is none (or the file is unusable: an unreadable state means a fresh start, which can only cost one prompt)."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        ids = data["ids"]
+        ids, marks = data["ids"], data.get("marks")
         if isinstance(ids, list) and ids and all(isinstance(i, str) for i in ids):
-            return frozenset(ids)
-    except (OSError, ValueError, KeyError, TypeError):
+            return {i: str(marks.get(i) or "") if isinstance(marks, dict) else "" for i in ids}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
     return None
 
 
-def save_prompted(path: Path, ids: frozenset[str] | None) -> None:
+def save_prompted(path: Path, prompted: dict[str, str] | None) -> None:
     """Write the attempted wake-up down (atomic, fsync'd) BEFORE the prompt is typed, or clear it."""
-    if ids is None:
+    if prompted is None:
         path.unlink(missing_ok=True)
         return
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump({"ids": sorted(ids), "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, handle)
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        json.dump({"ids": sorted(prompted), "marks": prompted, "at": at}, handle)
         handle.flush()
         os.fsync(handle.fileno())
     os.replace(tmp, path)
+
+
+def never_looked_at(due: dict[str, dict[str, Any]]) -> set[str]:
+    """The due deliveries that came after the last look at their recipient that found it in the way (one look is for all that waits there)."""
+    looked: dict[str, str] = {}
+    for d in due.values():
+        if d["lastError"] in PUT_OFF:
+            looked[d["recipientId"]] = max(looked.get(d["recipientId"], ""), d["updatedAt"])
+    return {i for i, d in due.items() if d["lastError"] not in PUT_OFF and d["createdAt"] > looked.get(d["recipientId"], "")}
 
 
 def log(message: str) -> None:
@@ -179,12 +195,14 @@ class Nudger:
         self.flight = threading.Lock()
         self.last_prompt: float | None = None
         self.state = state_path()
-        # the due ids the last attempted wake-up was for; remembered across a restart, so a wake-up
+        # the due deliveries the last attempted wake-up was for; remembered across a restart, so a wake-up
         # whose line may not have been submitted is not repeated by a fresh process either
-        self.prompted: frozenset[str] | None = load_prompted(self.state)
+        self.prompted: dict[str, str] | None = load_prompted(self.state)
+        self.own_hold_until: float | None = None  # our own look for a chat message found a recipient in the way
         self.retry_at: float | None = None
         self.backoff = FAIL_BACKOFF
         self.said_waiting = False
+        self.said_field = False  # one line for as long as the field is not free
         self.dm_hold_until: float | None = None
         self.lane_hold_until: float | None = None
         self.down = False  # the last check could not reach the API: it backs off, the DM poll waits with it
@@ -198,9 +216,9 @@ class Nudger:
         self.retry_at = now + self.backoff
         self.backoff = min(self.backoff * 2, PERIODIC)
 
-    def due_ids(self) -> frozenset[str]:
+    def due(self) -> dict[str, dict[str, Any]]:
         data = self.api.request("GET", "/api/deliveries?due=1&limit=20")
-        return frozenset(str(d["id"]) for d in data["deliveries"])
+        return {str(d["id"]): d for d in data["deliveries"]}
 
     def run_dm_delivery(self, reason: str | None = "dm") -> list[dict[str, str]] | None:
         """One `deliver next` run, waited for (see `_run_delivery`). In direct mode all callers share one lock: single-flight."""
@@ -253,6 +271,8 @@ class Nudger:
         started = time.monotonic()
         for _ in range(DM_ROUNDS):
             results = self.run_dm_delivery()
+            if any(r.get("outcome") == "retry-later" for r in results or []):
+                self.own_hold_until = now + (time.monotonic() - started) + LOOK_AGAIN
             if not results:  # failed, or nothing claimable although something is due
                 self.dm_hold_until = now + (time.monotonic() - started) + BUSY_RETRY
                 return
@@ -281,11 +301,45 @@ class Nudger:
             if len(results) < self.client.MAX_DELIVER_LIMIT or time.monotonic() - started > DM_PASS_MAX:
                 return
 
+    def last_wake_up(self, due: dict[str, dict[str, Any]]) -> str:
+        """What the postman did since its last wake-up with the deliveries that was for: `busy` while one is in somebody's hands, `finished` when
+        one is delivered, seen or given up, `looked` when it found a recipient in the way and put one off, else `nothing`. One that is not
+        due is asked by its id: the due list stops at 20, so not being in it says nothing. Put off is read from the row that was looked at:
+        our own look for a chat message holds its recipient too, but it changes no other row, so it never counts as the postman's."""
+        did = {"nothing"}
+        for delivery, mark in (self.prompted or {}).items():
+            row = due.get(delivery)
+            if row is None:
+                try:
+                    row = self.api.request("GET", f"/api/deliveries/{delivery}")
+                except self.client.CliError as exc:
+                    if exc.status != 404:
+                        raise
+                    continue
+                if row["state"] == "claimed":
+                    did.add("busy")
+            if row["state"] not in ("pending", "claimed"):
+                did.add("finished")
+            elif row["state"] == "pending" and mark and row["updatedAt"] != mark and row["lastError"] in PUT_OFF:
+                did.add("looked")
+        return next(d for d in ("busy", "finished", "looked", "nothing") if d in did)
+
     def status(self) -> str | None:
         try:
             return self.client.herdr_agent_status(self.session, POSTMAN)
         except self.client.HerdrDown:
             return "down"
+
+    def field_free(self) -> bool:
+        """Is there nothing in the postman's own input field? Text of a person there is never typed over, and a field nobody can read counts as taken.
+        Our own wake-up that was not submitted is no person's text: the next one may follow it, as before."""
+        try:
+            box = self.client.read_box(self.session, POSTMAN)
+        except self.client.BoxUnreadable:
+            return False
+        if box is None:
+            return False
+        return box.state in ("empty", "ghost") or (box.state == "typed" and not box.text.replace(PROMPT, "").strip())
 
     def prompt(self, now: float) -> None:
         try:
@@ -337,9 +391,10 @@ class Nudger:
             return False
 
     def recover_receipts(self, now: float) -> None:
-        """Direct mode: while a receipt is left in the receipts directory (a send whose confirmation did not reach the API), keep trying to
+        """While a receipt is left in the receipts directory (a send whose confirmation did not reach the API), keep trying to
         confirm it, with its own backoff (5 s doubling to 60 s), whether or not anything is due. A row that is already `started` or
-        `uncertain` is never due, so without this a receipt could wait for the next restart. The run flushes receipts before it claims."""
+        `uncertain` is never due, so without this a receipt could wait for the next restart. The run flushes receipts before it claims. In lane mode it is the run for chat
+        messages, which this watcher makes itself anyway: the other notices stay the postman's."""
         if not self.receipts_waiting():
             self.receipt_retry_at, self.receipt_backoff = None, FAIL_BACKOFF
             return
@@ -347,7 +402,7 @@ class Nudger:
             self.soon(self.receipt_retry_at)
             return
         started = time.monotonic()
-        self.run_dm_delivery(None)
+        self.run_dm_delivery(None if self.mode == MODE_DIRECT else "dm")
         finished = now + (time.monotonic() - started)  # the lock wait and the run took time: the pause starts when they end
         if self.receipts_waiting():
             self.receipt_retry_at = finished + self.receipt_backoff
@@ -359,11 +414,11 @@ class Nudger:
     def tick(self, now: float) -> None:
         """One decision. Called on every check and when a timer (`deadline`) fires."""
         self.retry_at = None
-        due = self.due_ids()
+        due = self.due()
         self.backoff = FAIL_BACKOFF  # the API answered
         self.down = False
+        self.recover_receipts(now)
         if self.mode == MODE_DIRECT:
-            self.recover_receipts(now)
             if not due:
                 self.said_waiting = False
             elif self.direct_hold_until is not None and now < self.direct_hold_until:
@@ -372,7 +427,8 @@ class Nudger:
                 self.forward_direct(now)
             return
         if not due:
-            if self.prompted is not None:
+            held = self.own_hold_until is not None and now < self.own_hold_until  # by us: the postman did nothing with them
+            if self.prompted is not None and not held:
                 self.prompted = None  # consumed (or deferred): the next due delivery gets a fresh wake-up
                 save_prompted(self.state, None)
             self.said_waiting = False
@@ -381,19 +437,39 @@ class Nudger:
         if status not in ("idle", "done"):  # working, blocked, missing or herdr down: try again later
             self.retry_at = now + BUSY_RETRY
             return
-        if self.prompted is not None and due <= self.prompted:
-            # Nothing new since the last wake-up and postman is idle again: the line may not have been
+        did = self.last_wake_up(due)
+        if did == "busy":  # its last round is not over
+            self.retry_at = now + BUSY_RETRY
+            return
+        new = due.keys() - (self.prompted or {}).keys()
+        if did == "nothing" and not new:
+            # Nothing new since the last wake-up, nothing of it looked at and postman is idle again: the line may not have been
             # submitted. That is uncertain, and it is not ours to send again; keep watching.
             if not self.said_waiting:
-                log("the wake-up was sent but the deliveries are still due: not prompting again")
+                log("the wake-up was sent but none of its deliveries was looked at: not prompting again until one is, or something new is due")
                 self.said_waiting = True
             self.retry_at = now + PERIODIC
             return
-        if self.last_prompt is not None and now - self.last_prompt < DEBOUNCE:
+        fresh = never_looked_at(due)
+        if did != "finished" and not (fresh if did == "looked" else fresh & new):
+            # Everything was looked at and nothing was delivered: one wake-up in five minutes. By a clock that never goes back and that a
+            # restart forgets, so this never stays closed.
+            wait = None if self.last_prompt is None else self.last_prompt + LOOK_AGAIN - now
+            if wait is not None and 0 < wait <= LOOK_AGAIN:
+                self.soon(now + wait)
+                return
+        if self.last_prompt is not None and 0 <= now - self.last_prompt < DEBOUNCE:
             self.retry_at = self.last_prompt + DEBOUNCE
             return
-        save_prompted(self.state, due)  # first: a crash or a restart after this must not prompt again
-        self.prompted = due
+        if not self.field_free():  # looked at last, right before the typing
+            if not self.said_field:
+                log("the postman's field holds text or cannot be read: no wake-up is typed until it is empty")
+                self.said_field = True
+            self.retry_at = now + BUSY_RETRY
+            return
+        self.said_field = False
+        self.prompted = {i: str(d["updatedAt"]) for i, d in due.items()}
+        save_prompted(self.state, self.prompted)  # first: a crash or a restart after this must not prompt again
         self.prompt(now)
         self.said_waiting = False
         self.retry_at = now + PERIODIC

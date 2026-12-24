@@ -1,9 +1,8 @@
 """CL-859 R1a: the bundled built-ins, and the one exemption the loader makes for them.
 
-Automations, release reports and watchdog nudges already have catalogued built-in
-features (`domain/feature_inventory.py`), so the loader refuses any plugin carrying one
-(`reserved_id`). The packages shipped under those ids are the ONE exception, and it is a
-closed list, not a pattern:
+The built-in features are catalogued already (`domain/feature_inventory.py`), so the loader refuses
+any plugin carrying the id of one (`reserved_id`). The packages shipped under those ids are the ONE
+exception, and it is a closed list, not a pattern:
 
 - the id is one of the names of `BUNDLED_BUILT_INS` (exact strings: no prefix, no other
   catalogue id);
@@ -33,24 +32,56 @@ import logging
 import sys
 from collections.abc import Collection
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.db.connection import Database
+from crewhub_loops.domain.common import strip_control
 from crewhub_loops.plugins.errors import PluginError
 
 log = logging.getLogger(__name__)
 
-BUNDLED_BUILT_INS: frozenset[str] = frozenset({"automations", "release-report", "watchdog-nudge"})
+BUNDLED_BUILT_INS: frozenset[str] = frozenset(
+    {
+        "automations",
+        "deploy",
+        "milestones",
+        "release-report",
+        "releases",
+        "scheduled-tasks",
+        "watchdog-nudge",
+    }
+)
 # The built-ins whose package the loader REQUIRES (§1.3, L5: absent without a removal record is a
 # broken release and stops the start). No bundled decision is enforced during observation.
 ENFORCED_BUNDLED: frozenset[str] = frozenset()
 # The built-ins this program SHIPS (CL-859 W3d): each one says at every start, in one line, whether
 # it is there and genuine (`report_shipped`). The operator's smoke reads these lines, so their texts
 # are pinned by a test. A closed list: it grows with the package that ships.
-SHIPPED_BUNDLED: frozenset[str] = frozenset({"automations", "release-report", "watchdog-nudge"})
+SHIPPED_BUNDLED: frozenset[str] = frozenset(
+    {
+        "automations",
+        "deploy",
+        "milestones",
+        "release-report",
+        "releases",
+        "scheduled-tasks",
+        "watchdog-nudge",
+    }
+)
+# CL-862: the lifecycles whose NEW work pauses while their own package is missing or did not start.
+# What is under way, the history and the ways back do not ask (`domain/lifecycle.py`).
+LIFECYCLES: frozenset[str] = frozenset(
+    {
+        "deploy",
+        "releases",
+        "milestones",
+    }
+)
 INVENTORY_FILE = "bundled.json"
+# What Finder leaves in a folder that somebody opens on a Mac. This exact name, no pattern.
+FINDER_FILE = ".DS_Store"
 MAX_INVENTORY_BYTES = 64 * 1024
 MAX_PACKAGE_FILES = 200
 MAX_PACKAGE_BYTES = 4 * 1024 * 1024
@@ -135,19 +166,53 @@ def inventory(root: Path) -> dict[str, dict[str, Any]]:
             or not isinstance(entry.get("version"), str)
             or entry.get("sdk") != 2
             or not isinstance(entry.get("package_sha256"), str)
+            or not _names(entry.get("files", []))
         ):
             return {}  # one bad, unknown, duplicate or incomplete entry: the file is not trusted
         found[plugin_id] = entry
     return found
 
 
-def package_sha256(folder: Path) -> str | None:
+def _names(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(name, str) for name in value)
+
+
+def strange_files(folder: Path, manifest: PluginManifest) -> tuple[str, ...]:
+    """What does not belong in a package of ours, when nothing else is wrong with it: without it
+    the package is exactly the reviewed one. A whole strange folder is one name, with a `/` at the
+    end. Empty for every other folder. `files` in the inventory is only for NAMING what is too much,
+    never for trusting: `package_sha256` alone says whether a package is ours."""
+    root = trusted_root()
+    if root is None or not same_folder(folder, root / manifest.id):
+        return ()
+    entry = inventory(root).get(manifest.id)
+    if entry is None or not entry.get("files"):
+        return ()
+    try:
+        here = {p.relative_to(folder).as_posix() for p in folder.rglob("*") if not p.is_dir()}
+    except OSError:
+        return ()
+    strange = {name for name in here - set(entry["files"]) if Path(name).name != FINDER_FILE}
+    whole = strange and package_sha256(folder, but=strange) == entry["package_sha256"]
+    if not whole:
+        return ()
+    ours = {parent for name in entry["files"] for parent in PurePosixPath(name).parents}
+
+    def shown(name: str) -> str:
+        above = [p for p in PurePosixPath(name).parents if p not in ours]
+        return f"{above[-1]}/" if above else name
+
+    return tuple(sorted({strip_control(shown(name)) for name in strange}))
+
+
+def package_sha256(folder: Path, *, but: Collection[str] = ()) -> str | None:
     """The SHA-256 of a package's whole content: for every regular file under the folder, in path
     order, its relative path and the hash of its bytes. `__pycache__` and `.pyc` files COUNT: the
     reviewed inventory is made from a clean tree, so a package with a cached file in it (which could
-    be stale) is simply not genuine and gets no exemption. None when the package holds a symlink or
+    be stale) is simply not genuine and gets no exemption. One file does not count: `FINDER_FILE`,
+    which nothing loads or serves. None when the package holds a symlink or
     anything that is not a plain file or folder, is over the size limits, or cannot be read: such a
-    package is never genuine."""
+    package is never genuine. `but`: names to leave out, for `strange_files` alone."""
     digest = hashlib.sha256()
     total = 0
     try:
@@ -157,7 +222,7 @@ def package_sha256(folder: Path) -> str | None:
             rel = path.relative_to(folder)
             if path.is_symlink() or not (path.is_file() or path.is_dir()):
                 return None
-            if path.is_dir():
+            if path.is_dir() or path.name == FINDER_FILE or rel.as_posix() in but:
                 continue
             data = path.read_bytes()
             count += 1
@@ -276,17 +341,12 @@ class Removal:
     revision: int
 
 
-def live_removals(db: Database) -> dict[str, Removal]:
-    """`read_removals`, with an unreadable table as no removal (R1a's fail-closed start)."""
-    return read_removals(db) or {}
-
-
 def read_removals(db: Database) -> dict[str, Removal] | None:
-    """None when the table could not be read (`live_removals` turns that into "none removed"); a
-    dict (possibly empty) when it was. The live records of `bundled_removals`, by plugin id. FAILS
-    CLOSED: a table that cannot be read removes nothing (a present package then loads, an absent
-    one is fatal); a read failure never removes a built-in. Read BEFORE the package checks (the
-    migrations ran before the plugins load)."""
+    """None when the table could not be read; a dict (possibly empty) when it was.
+    The live records of `bundled_removals`, by plugin id. FAILS CLOSED: a table that cannot be read
+    removes nothing (a present package then loads, an absent one is fatal); a read failure never
+    removes a built-in. Read BEFORE the package checks (the migrations ran before the plugins
+    load)."""
     try:
         rows = db.query(
             "SELECT plugin_id, removed_by, removed_at, reason, revision FROM bundled_removals"
@@ -367,6 +427,14 @@ def builtin_states(
     return states
 
 
+def missing_lifecycles(directory: Path, genuine: Collection[str]) -> frozenset[str]:
+    """The lifecycle packages this program ships that are not there. An operator's own plugins
+    folder without them is no fault: the server keeps deciding by itself."""
+    if same_folder(directory, program_plugins_dir()):
+        return LIFECYCLES.difference(genuine)
+    return frozenset()
+
+
 def report_shipped(
     directory: Path,
     genuine: Collection[str],
@@ -379,7 +447,8 @@ def report_shipped(
     `built-in plugin <id>: removed (kind=removed)` when an admin removed it. The id and a fixed kind
     word only, no plugin text. Said only when the plugins folder IS the program's own: a test app or
     an operator's override folder is not the shipped release and stays quiet. (A package that is
-    present but not genuine never gets here: it stopped the start with its own loader line.)"""
+    present but not genuine stopped the start, or was left out with its own loader line: then it is
+    `missing` here.)"""
     if not same_folder(directory, program_plugins_dir()):
         return
     for plugin_id in sorted(SHIPPED_BUNDLED):

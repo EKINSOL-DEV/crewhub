@@ -23,6 +23,7 @@ import stat
 from pathlib import Path
 
 from crewhub_loops.contracts.desktop import CommandOut
+from crewhub_loops.fault_record import outside
 
 MARK = "crewhub-service wrapper"
 MAX_BYTES = 4096
@@ -151,6 +152,7 @@ def replace_dead_wrapper(home: Path, xd: Path, fingerprint: str) -> CommandOut:
     path = wrapper_path(home)
     folder = path.parent
     temp = folder / f".crewhub.{secrets.token_hex(6)}.tmp"
+    outside()
     try:
         fd = os.open(
             temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o755

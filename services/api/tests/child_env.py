@@ -13,6 +13,7 @@ needs a real folder sets the variable itself, after the fixture. `test_child_env
 `Settings` has its variable here (a new one fails that test until it is covered)."""
 
 import errno
+import functools
 from pathlib import Path
 
 import pytest
@@ -59,6 +60,7 @@ UNSET = {
     "CHL_JOBS_STATUS_FILE": "empty = not the desktop app; a path turns the desktop routes on",
     "CHL_COMMAND_STATUS_FILE": "empty = not the desktop app",
     "CHL_COMMAND_TOOL": "empty = not the desktop app; a path makes its parent folders the app's data folder",
+    "CHL_HAS_RUN_FILE": "empty = no note that crewhub ran here; a path makes a start write one",
     "CHL_BACKUP_PROOF_FILE": "empty = no proof given; the service profile refuses a migration without one",
     "CHL_SERVICE_DIR": "empty = not the service profile",
     "CHL_SERVICE_CONFIG_DIR": "empty = not the service profile (its keys live under it)",
@@ -83,6 +85,7 @@ PATH_SETTINGS = (
     "state_dir",
     "db_path",
     "uploads_dir",
+    "has_run_file",
     "config_dir",
     "plugin_secrets_key_file",
     "plugins_dir",
@@ -148,6 +151,15 @@ def unwritable_root(base: Path) -> Path:
     )
 
 
+@functools.lru_cache(maxsize=1)
+def _safe_values(root: Path, paths: tuple[tuple[str, str], ...]) -> tuple[tuple[str, str], ...]:
+    """CL-923: the value of every name under this root, as text. Only the last root is kept: nearly every test asks for its worker's never-made folder."""
+    return (
+        *((name, str(root / relative)) for name, relative in paths),
+        ("HOME", str(private_home(root))),
+    )
+
+
 def set_safe_defaults(
     monkeypatch: pytest.MonkeyPatch, root: Path, *, make_home: bool = True
 ) -> dict[str, str]:
@@ -155,11 +167,9 @@ def set_safe_defaults(
     folder strictly under it, so a missing one is a different answer), and remove the mode switches; returns what was set. Everything that is relative to HOME (the backup
     client's config and state, the Claude and Codex configuration and skill installs, the host client's `~/.local` folders, `lane-watch`'s `~` spool) follows it.
     `make_home=False` (CL-836: the autouse defaults under `unwritable_root`) points HOME at the same place and makes nothing."""
-    set_to = {name: str(root / relative) for name, relative in SAFE_PATHS.items()}
-    home = private_home(root)
+    set_to = dict(_safe_values(root, tuple(SAFE_PATHS.items())))
     if make_home:
-        home.mkdir(exist_ok=True)
-    set_to["HOME"] = str(home)
+        private_home(root).mkdir(exist_ok=True)
     for name, value in set_to.items():
         monkeypatch.setenv(name, value)
     for name in (*MODE_SWITCHES, *UNSET):

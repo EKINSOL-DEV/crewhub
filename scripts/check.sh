@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# The check: lint, typecheck, the web build and the repo-wide guards. Exit 1 if any step failed.
+# The check: lint, typecheck, the web build and the repo-wide guards. Exit 1 if any step failed; exit 3 and CHECK NOT COMPLETE if none failed but a step could not run: that is not green.
 #
 # "A fresh start" (the owner, 6/10): every test was removed from the repo and tests come back from zero under new rules.
-# The test steps are the API's in-memory pytest set (services/api/tests, 4 xdist workers from 6 cores up, else 3, whole files per worker: CL-635, CL-680) and the web's vitest (CL-328); there is no
+# The test steps are the API's in-memory pytest set (services/api/tests, 8, 4 or 3 xdist workers, whole files per worker: CL-635, CL-680, CL-923) and the web's vitest (CL-328); there is no
 # Playwright or smoke step.
 #
 # Usage: scripts/check.sh
@@ -48,6 +48,20 @@ mark() { { printf '%s\n' "$1" >>"$failed_file"; } 2>/dev/null || mark_lost=1; }
 # the call is { ( fn <folder> ) >/dev/null || rc=$?; } 2>/dev/null, so a failing command or a killed subshell says nothing (no path, no "line N: PID Killed") and `set -e` cannot end the check. Only the fixed sentences of say_fail come out.
 say_fail() { echo "guard self-test failed: $1"; mark "$2"; }
 run() { local name=$1; shift; step "$name"; "$@" || mark "$name"; }
+# A step that compares with something only a setting can name. Exit 3 of its script = without the setting there is nothing to compare with: not good and not failed, so it is kept by name and
+# the check ends as CHECK NOT COMPLETE. Every other exit is as for `run`. The names are kept in this shell, not in a file: nothing a step does can lose them.
+not_run=
+run_compared() {
+  local name=$1 rc=0; shift; step "$name"; "$@" || rc=$?
+  case $rc in 0) ;; 3) not_run+="  - $name"$'\n' ;; *) mark "$name" ;; esac
+}
+# Said at the start, before the long steps: which setting is missing here, and what that means. The scripts themselves decide; their lines come at their own step.
+missing_setting() {
+  local setting=$1 meaning=$2 rc=0; shift 2; "$@" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 3 ] || printf '\033[33mMISSING SETTING\033[0m: %s is not set. %s That step will stand as NOT RUN, and this check cannot end green.\n' "$setting" "$meaning"
+}
+missing_setting PLUGIN_API_BASE "The plugin API cannot be compared with its last release: develop does not give that release here (name the commit that holds it)." python3 -I scripts/check_plugin_api_compat.py
+missing_setting CHL_BASELINE_ADDITIONS_WORDED_FILE "This branch adds lines to the lists that may only shrink, and only the word of the coordinator allows them." python3 scripts/check_baseline_growth.py
 
 # -- web --------------------------------------------------------------------------------------
 # npm ci only when the installed tree is not the lockfile's (it takes the longest of the web steps)
@@ -73,36 +87,63 @@ run "plugins: typecheck (mypy strict, untyped decorators allowed)" bash -c "cd $
 # the tests (the owner, 6/10: few, in memory, under 30 s; one per bug he saw on prod): none yet outside services/api/tests. CL-635 (the coordinator): pytest-xdist workers, one
 # test FILE at a time per worker (`--dist loadfile`, so a module's shared fixtures live in one process). The nightly's serial reversed and seeded runs are separate
 # (`pytest -p no:xdist` run directly, not through this script): they catch the order bugs that parallel workers can hide.
-# The worker count comes from the core count (CL-680, then route 1 of the coordinator, 18/12): 4 workers from 6 cores (`nproc`) up, else 3. Quiet medians on a 32-core
-# host: 30.77 s with 3, 24.87 s with 4; on a 4-vCPU CI runner 4 workers were slower than 3 (79 s against 69 s). The step's name shows the count and the core count.
+# The worker count (CL-680, CL-923) comes from what the machine has when the tests start: 8 workers from 16 real cores up with 10 GB of memory available, else 4, and 3 below 6 threads (`nproc`).
+# Quiet medians on 16 real cores (32 threads): 48 s with 4 and 28 s with 8, which use up to 7.3 GB. On a 4-vCPU CI runner 4 workers were slower than 3 (79 s against 69 s). Threads are not
+# cores: 8 cores with 16 threads were never measured, so they keep 4. What cannot be read (macOS has no lscpu and no /proc) also gives 4. One line says how many it became and why.
 # The only override is CHL_API_TEST_WORKERS: unset by default, a positive integer only (anything else fails the step), and named in the step when used.
 # Never read from PYTEST_WORKERS (ekinsol-gate-slot exports 5 for its heavy pool: 6 slots x 5 workers is too much memory) and never `-n auto`.
-# Match tests/public_copy.py and show pytest's reasons for the public copy's skips.
+# pytest's reasons for its skips are always shown: the end of this script reads whether the box test was one of them (CL-857).
 is_private_copy() { [ -f scripts/lead/merge.sh ]; }
-pytest_report=
-if ! is_private_copy; then pytest_report=-rfEs; fi
+pytest_report=-rfEs
 # Keep the glob and git scans unchanged. Only report omissions in the public copy.
 report_public_skip() {
   if ! is_private_copy && [ ! -e "$1" ]; then
     echo "skipped $2 because the public copy omits $1"
   fi
 }
-api_cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 0)
-case $api_cores in '' | *[!0-9]*) api_cores=0 ;; esac
-if [ "$api_cores" -ge 6 ]; then api_workers=4; else api_workers=3; fi
-api_workers_note="of nproc $api_cores"
+# choose_api_workers THREADS REAL_CORES AVAILABLE_KB: sets api_workers and api_workers_why. What is not a plain number counts as not known. scripts/test_check_workers.py tries it with made-up numbers.
+choose_api_workers() {
+  local threads=$1 cores=$2 available=$3 gb
+  case $threads in '' | 0* | *[!0-9]*) threads=0 ;; esac
+  case $cores in '' | 0* | *[!0-9]*) cores=0 ;; esac
+  case $available in '' | 0* | *[!0-9]*) available=0 ;; esac
+  gb="$((available / 1048576)).$((available % 1048576 * 10 / 1048576)) GB of memory available"
+  api_workers=4
+  if [ "$threads" -lt 6 ]; then
+    api_workers=3 api_workers_why="fewer than 6 threads"
+  elif [ "$cores" -eq 0 ]; then
+    api_workers_why="the number of real cores could not be read"
+  elif [ "$cores" -lt 16 ]; then
+    api_workers_why="$cores real cores; 8 workers need 16"
+  elif [ "$threads" -lt 16 ]; then
+    api_workers_why="only $threads threads are for this run; 8 workers need 16"
+  elif [ "$available" -eq 0 ]; then
+    api_workers_why="the available memory could not be read"
+  elif [ "$available" -lt 10485760 ]; then
+    api_workers_why="$gb; 8 workers need 10"
+  else
+    api_workers=8 api_workers_why="$cores real cores, $gb"
+  fi
+}
+api_threads=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null) || api_threads=
+api_real_cores=$({ lscpu -p=Core,Socket | grep -v '^#' | sort -u | wc -l | tr -d ' '; } 2>/dev/null) || api_real_cores=
+api_available=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo 2>/dev/null) || api_available=
+choose_api_workers "$api_threads" "$api_real_cores" "$api_available"
 api_workers_ok=1
 if [ -n "${CHL_API_TEST_WORKERS+set}" ]; then
   case $CHL_API_TEST_WORKERS in
     '' | 0* | *[!0-9]*) api_workers_ok=0 ;;
-    *) api_workers=$CHL_API_TEST_WORKERS; api_workers_note="$api_workers_note, override CHL_API_TEST_WORKERS=$CHL_API_TEST_WORKERS" ;;
+    *) api_workers=$CHL_API_TEST_WORKERS api_workers_why="CHL_API_TEST_WORKERS is set" ;;
   esac
 fi
+# CL-923: pytest's output is also kept in a file, for the time line at the end. pipefail: the step still fails when pytest does.
+api_out=$TMPDIR/api-tests.out
 if [ "$api_workers_ok" -eq 1 ]; then
-  run "api: tests (in memory, $api_workers workers $api_workers_note, loadfile)" bash -c "cd $API && $UV run pytest -q $pytest_report -p no:cacheprovider -o write_journal_strict=full -o \"write_sites_seen=\$TMPDIR/write-sites-seen.json\" -n $api_workers --dist loadfile tests"
+  echo "API test workers: $api_workers ($api_workers_why)"
+  run "api: tests (in memory, $api_workers workers, loadfile)" bash -c "set -o pipefail; cd $API && $UV run pytest -q $pytest_report -p no:cacheprovider -o write_journal_strict=full -o \"write_sites_seen=\$TMPDIR/write-sites-seen.json\" -n $api_workers --dist loadfile tests | tee \"\$TMPDIR/api-tests.out\""
 else
   step "api: tests (in memory, loadfile)"
-  echo "refused: CHL_API_TEST_WORKERS must be a positive integer (unset it to pick the workers from the core count)"
+  echo "refused: CHL_API_TEST_WORKERS must be a positive integer (unset it to let the check choose)"
   mark "api: tests (CHL_API_TEST_WORKERS is not a positive integer)"
 fi
 # CL-610.7: every GENERATED file goes through one step: its generator renders it again and `gen_lib.emit` diffs that with the committed file (a short diff and the
@@ -118,6 +159,8 @@ gen_design_mirror|design: design/{tokens,kit}.css are byte-identical to apps/web
 gen_schemas|schemas: docs/host-report.schema.json, docs/team.schema.json and docs/team-inputs.schema.json are what the models give
 gen_plugin_docs|plugin docs: docs/plugin-api/ is what the hook API and the manifest model give, and holds only public text
 GENERATORS
+# A built-in plugin whose files changed without its hash is left out or stops the start. Many tests then turn red; this line names the cause.
+run "built-in plugins: plugins/bundled.json holds the hash of every package as it is now (scripts/bundled_inventory.py --check)" bash -c "cd $API && $UV run python ../../scripts/bundled_inventory.py --check"
 # CL-864 G3: the plugin API keeps the owner's promise (CL-852 Q1): additions only within one major version, a removal only after a
 # deprecation that shipped in a full release; compared with the committed baseline of the last release (docs/plugin-api/released/).
 # It runs only when the plugin docs step above passed (its patterns and ledger cleared every published text of the folder) and the record
@@ -125,7 +168,7 @@ GENERATORS
 docs_step_rc=0
 grep -qF 'scripts/gen_plugin_docs.py --check' "$failed_file" 2>/dev/null || docs_step_rc=$?  # 1 = not failed; 0 = failed, 2 = unreadable
 if [ "$mark_lost" -eq 0 ] && [ "$docs_step_rc" -eq 1 ]; then
-  run "plugin API: 2.x promise against the released baseline (scripts/check_plugin_api_compat.py)" python3 -I scripts/check_plugin_api_compat.py
+  run_compared "plugin API: 2.x promise against the released baseline (scripts/check_plugin_api_compat.py)" python3 -I scripts/check_plugin_api_compat.py
 else
   step "plugin API: 2.x promise against the released baseline (scripts/check_plugin_api_compat.py)"
   echo "not run: the plugin docs step above did not pass, so the folder's text is not cleared to be compared or printed"
@@ -431,8 +474,11 @@ case $mods_rc in
 esac
 
 run "write road: GOVERNED_TABLES, WRITE_INVENTORY and their bites (scripts/check_write_inventory.py)" bash -c "cd $API && $UV run python ../../scripts/check_write_inventory.py"
+run "role readers: only the listed places read the project roles (scripts/check_role_readers.py)" python3 scripts/check_role_readers.py
+run "standing writers: every place that changes a lead, a member or an account's standing is listed (scripts/check_standing_writers.py)" python3 scripts/check_standing_writers.py
 run "write sites: every governed write site is reached by the API test run (scripts/check_write_sites.py, CL-853 B2b)" bash -c "cd $API && $UV run python ../../scripts/check_write_sites.py \"\$TMPDIR/write-sites-seen.json\""
-run "write baselines only shrink: no added line against the merge base of origin/develop (scripts/check_baseline_growth.py, CL-853 B1)" python3 scripts/check_baseline_growth.py
+run_compared "write baselines only shrink: no added line against the merge base of origin/develop (scripts/check_baseline_growth.py, CL-853 B1)" python3 scripts/check_baseline_growth.py
+run "how many API test workers, and the limit of their time" python3 -m unittest discover -s scripts -p test_check_workers.py
 run "migration review: inventory and classifier cases" python3 -m unittest discover -s scripts -p test_check_migrations.py
 run "migration review: new core and plugin SQL against origin/develop (CL-893)" python3 scripts/check_migrations.py
 
@@ -500,6 +546,28 @@ report_public_skip infra/release-job/Dockerfile "release job base image pin chec
 python3 scripts/check_dockerfile_pins.py || mark "images: a base image is not pinned by digest"
 
 printf '\ndone in %ss (tests: only the in-memory API set, a fresh start 6/10)\n' "$(( $(date +%s) - t_start ))"
+# CL-923: how long the API tests took, by pytest's own count, beside the project's limit. A warning only: it never makes the check red. The limit is judged with the check's own
+# choice of 4 or 8 workers; with another count, or in CI (a slower machine), the line gives the numbers alone.
+api_limit=30
+api_line=$({ grep -oE '[0-9]+ passed.* in [0-9]+(\.[0-9]+)?s' "$api_out" | tail -n 1; } 2>/dev/null) || api_line=
+api_count=${api_line%% passed*}
+api_time=${api_line##* in }
+api_time=${api_time%%s*}
+if [ -z "$api_line" ]; then
+  echo "API tests: the time could not be read"
+elif { [ "$api_workers" != 4 ] && [ "$api_workers" != 8 ]; } || [ -n "${CHL_API_TEST_WORKERS+set}" ] || [ -n "${CI:-}" ]; then
+  echo "API tests: $api_count passed in $api_time s with $api_workers workers (the limit of $api_limit s is for the check's own 4 or 8 workers outside CI)"
+elif [ "${api_time%%.*}" -ge "$api_limit" ]; then
+  printf '\033[33mWARNING\033[0m: API tests: %s passed in %s s; the limit is under %s s. Other work on this machine also makes them slower. This does not fail the check.\n' "$api_count" "$api_time" "$api_limit"
+else
+  echo "API tests: $api_count passed in $api_time s (limit $api_limit s)"
+fi
+# CL-857: the one test that shows that the box of `crewhub intake advise` is closed needs bubblewrap and a systemd of this user. Without them it is skipped: said here, never red.
+box_test=tests/test_client_intake_box.py
+if [ ! -f "$API/$box_test" ] || grep -q "^SKIPPED.* $box_test" "$api_out" 2>/dev/null; then
+  printf '\033[33mWARNING\033[0m: the test of the closed box (%s) did NOT run here: it needs Linux with bubblewrap and a systemd of this user. So this check does not show that the box is closed. This does not fail the check.\n' "$box_test"
+fi
+[ -z "$not_run" ] || printf '\nNOT RUN (a setting is missing, see the start of this check):\n%s' "$not_run"
 if [ -s "$failed_file" ] || [ "$mark_lost" -ne 0 ]; then
   printf '\nfailed steps:\n'
   { sed 's/^/  - /' "$failed_file"; } 2>/dev/null || echo "  - the list of failed steps could not be read"
@@ -507,6 +575,10 @@ if [ -s "$failed_file" ] || [ "$mark_lost" -ne 0 ]; then
   { rm -f "$failed_file"; } 2>/dev/null || true
   printf '\n\033[31mCHECK FAILED\033[0m\n'
   exit 1
+fi
+if [ -n "$not_run" ]; then
+  printf '\n\033[33mCHECK NOT COMPLETE\033[0m (no step failed, but not every step ran: this is not a green check)\n'
+  exit 3
 fi
 { rm -rf -- "$GATE_TMP"; } 2>/dev/null || true  # green: nothing to debug; a failed run keeps .tmp/ until the next one
 printf '\n\033[32mCHECK OK\033[0m (lint, typecheck, build, guards and the in-memory API tests)\n'

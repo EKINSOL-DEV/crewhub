@@ -29,6 +29,7 @@ from crewhub_loops.api.errors import ApiError, revision_conflict
 from crewhub_loops.auth.agents import fingerprint_of
 from crewhub_loops.auth.cli_logins import _owner_ok, session_alive
 from crewhub_loops.auth.deps import Principal
+from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.contracts.common import Request
 from crewhub_loops.contracts.owner_requests import (
     RETIRED_OPERATIONS,
@@ -49,6 +50,7 @@ from crewhub_loops.domain import (
     delegations,
     host_tasks,
     inventory,
+    removal_rest,
 )
 from crewhub_loops.domain.agent_admin import create_agent_rows
 from crewhub_loops.domain.agents import (
@@ -56,6 +58,8 @@ from crewhub_loops.domain.agents import (
     PROGRAM_DIR_KIND_CHANGE,
     PROGRAM_DIR_NARROW_ROAD,
     check_agent_removable,
+    ending_memberships,
+    ending_rules,
     register_first_key_in_tx,
     remove_agent_in_tx,
     resolve_account,
@@ -458,8 +462,20 @@ def _lead_new_run(tx: Tx, request: sqlite3.Row, owner_id: str) -> dict[str, Any]
 # lead.key ---------------------------------------------------------------------------------------
 
 
+def _is_off(tx: Tx, name: str) -> bool:
+    row = tx.query_one("SELECT disabled FROM agents WHERE principal_id = ?", (name,))
+    return row is not None and bool(row["disabled"])
+
+
+def _need_on(tx: Tx, name: str) -> None:
+    """An agent that is off gets no key and no lane, as in the chat."""
+    if _is_off(tx, name):
+        raise ApiError("conflict", "The agent is switched off. Switch it on first", status=409)
+
+
 def _lead_key_prepare(tx: Tx, wanted: LeadKeyPayload) -> tuple[str, dict[str, Any], dict[str, Any]]:
     _need_plain(tx, wanted.name)
+    _need_on(tx, wanted.name)
     if tx.query_one("SELECT 1 FROM agent_keys WHERE agent_id = ?", (wanted.name,)):
         raise ApiError("conflict", "This agent has or had a key", status=409)
     expect = {"agentStamp": _stamp(tx, wanted.name), "everKeyed": False}
@@ -483,10 +499,19 @@ def _agent_stale(tx: Tx, request: sqlite3.Row) -> bool:
     expect = json.loads(request["expect"])
     if _stamp(tx, request["target"]) != expect["agentStamp"] or _account_changed(tx, expect):
         return True
+    if "archive" not in expect and _is_off(tx, request["target"]):
+        return True  # only a removal goes on: off first and then remove is the ordinary order
     if "archive" in expect and [
         (str(p["id"]), int(p["revision"])) for p in _led_live_projects(tx, request["target"])
     ] != [(a["id"], a["revision"]) for a in expect["archive"]]:
         return True  # CL-550: a live project it leads was added, archived or changed: void
+    # Only a removal's card: it names where a membership ends (one that does not, names none)
+    if "archive" in expect and ending_memberships(tx, request["target"]) != expect.get(
+        "memberships", []
+    ):
+        return True
+    if "archive" in expect and ending_rules(tx, request["target"]) != expect.get("rules", []):
+        return True  # and what goes off (CL-952)
     if "liveKeys" in expect:
         counted = tx.query_one(
             "SELECT COUNT(*) AS n FROM agent_keys WHERE agent_id = ? AND revoked_at IS NULL",
@@ -539,6 +564,7 @@ def _lane_set_prepare(tx: Tx, wanted: LaneSetPayload) -> tuple[str, dict[str, An
                 "only a plain lead agent, or a fresh install's first lane, may be written",
                 status=403,
             )
+    _need_on(tx, wanted.name)
     if wanted.session != agent["herdr_session"]:
         raise ApiError("conflict", "the session is not this agent's herdr session", status=409)
     account = _resolve_account(tx, wanted.kind, wanted.account_dir, wanted.account_id)
@@ -631,15 +657,54 @@ def _led_line(name: str, slugs: list[str]) -> str:
     return f"{name} leads {len(slugs)} live project{plural}: {', '.join(slugs)}"
 
 
+def _rules_line(ending: list[list[str]]) -> str:
+    """Numbers and projects only: an agent can choose the name of a task or an automation."""
+    kinds = [kind for kind, _name, _slug in ending]
+    counted = " and ".join(
+        f"{kinds.count(kind)} {kind}{'' if kinds.count(kind) == 1 else 's'}"
+        for kind in ("scheduled task", "automation")
+        if kind in kinds
+    )
+    where = ", ".join(sorted({slug for _kind, _name, slug in ending}))
+    return f"Goes off, until somebody chooses who takes it over: {counted}, in {where}."
+
+
+def _agent_finish_prepare(tx: Tx, name: str) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    """The card of a removal that left roles behind (CL-945)."""
+    ending = ending_rules(tx, name)
+    expect = {
+        "finish": True, "archive": [], "memberships": [], "liveKeys": 0,
+        "rules": ending,
+        "agentStamp": _stamp(tx, name), "laneId": None, "laneRevision": None,
+    }  # fmt: skip
+    card = {
+        "title": f"Finish the removal of the agent {name}",
+        "target": {"agent": name},
+        "fields": [{"name": "agent", "value": name}],
+        "before": {"lane": None},
+        "after": None,
+        "warnings": [
+            "The agent is gone already, but its roles could not all be ended then. They end now,"
+            " and its name is free again when nothing else points at it."
+        ]
+        + ([_rules_line(ending)] if ending else []),
+    }
+    return name, expect, card
+
+
 def _agent_remove_prepare(
     tx: Tx, wanted: AgentRemovePayload
 ) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    if removal_rest.unfinished(tx, wanted.name):
+        return _agent_finish_prepare(tx, wanted.name)
     _refuse_external_removal(tx, wanted.name)
     _need_plain(tx, wanted.name)
     lane = _lane(tx, wanted.name)
     led = _led_live_projects(tx, wanted.name)
+    memberships = ending_memberships(tx, wanted.name)
+    ending = ending_rules(tx, wanted.name)
     # CL-539: every refusal of the removal is said NOW, before the card exists and before any click
-    # (a running agent, a project it leads or belongs to, a protected one, one with history: the
+    # (a running agent, a live project it belongs to, a protected one, one with history: the
     # deletes are tried in a savepoint and rolled back); only the live keys do
     # not refuse: this very confirmation revokes them. Nothing is changed here.
     owner = Principal(id="owner", kind="user", display_name="owner", via="session", role="admin")
@@ -651,7 +716,7 @@ def _agent_remove_prepare(
         for project in led:
             row = get_project(tx, str(project["slug"]))
             check_archivable(tx, row)
-            archive_in_tx(tx, row, wanted.name, emit=False)
+            archive_in_tx(tx, row, wanted.name, action=IDENTITY, emit=False)
         _lane_row, live = check_agent_removable(
             tx, actor=owner, name=wanted.name, revoke_keys=True, trial=True
         )
@@ -663,6 +728,8 @@ def _agent_remove_prepare(
             {"id": str(p["id"]), "slug": str(p["slug"]), "revision": int(p["revision"])}
             for p in led
         ],  # the plan: a project added or changed since voids the confirm
+        "memberships": memberships,
+        "rules": ending,
         "agentStamp": _stamp(tx, wanted.name),
         "laneId": None if lane is None else str(lane["id"]),
         "laneRevision": None if lane is None else int(lane["revision"]),
@@ -690,14 +757,25 @@ def _agent_remove_prepare(
             if led
             else []
         )
+        + (
+            [
+                f"Its membership of the project{'' if len(memberships) == 1 else 's'}"
+                f" {', '.join(memberships)} ends too, and does not come back when a project is"
+                " opened again."
+            ]
+            if memberships
+            else []
+        )
+        + ([_rules_line(ending)] if ending else [])
         + [f"{keys} History keeps it from going."],
     }
     return wanted.name, expect, card
 
 
 def _agent_remove_run(tx: Tx, request: sqlite3.Row, owner_id: str) -> dict[str, Any]:
-    _refuse_external_removal(tx, request["target"])
-    _need_plain(tx, request["target"])  # still plain at the moment of the removal
+    if not json.loads(request["expect"]).get("finish"):
+        _refuse_external_removal(tx, request["target"])
+        _need_plain(tx, request["target"])  # still plain at the moment of the removal
     owner = Principal(id=owner_id, kind="user", display_name=owner_id, via="session", role="admin")
     # CL-550: the live projects it leads are archived FIRST, by the rules of the archive (a refusal
     # rolls the whole confirmation back: nothing archived, nothing removed), then the agent goes.
@@ -705,7 +783,7 @@ def _agent_remove_run(tx: Tx, request: sqlite3.Row, owner_id: str) -> dict[str, 
     for item in json.loads(request["expect"]).get("archive", []):
         row = get_project(tx, item["slug"])
         check_archivable(tx, row, revision=item["revision"])
-        archive_in_tx(tx, row, owner_id)
+        archive_in_tx(tx, row, owner_id, action=IDENTITY)
         audit.record(
             tx,
             actor_id=owner_id,
@@ -925,14 +1003,8 @@ def view(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def _sweep(tx: Tx) -> None:
-    """Close what lapsed, and say so: one `owner_request.expired` audit row per request."""
-    lapsed = tx.query(
-        "SELECT id, login_id, user_id, operation FROM owner_requests"
-        " WHERE state IN ('pending', 'approved') AND expires_at <= ?",
-        (now_iso(),),
-    )
-    for row in lapsed:
+def _expire(tx: Tx, rows: list[sqlite3.Row]) -> None:
+    for row in rows:
         tx.execute(
             "UPDATE owner_requests SET state = 'expired' WHERE id = ?"
             " AND state IN ('pending', 'approved')",
@@ -944,6 +1016,62 @@ def _sweep(tx: Tx) -> None:
             evidence={"requestId": row["id"], "loginId": row["login_id"],
                       "operation": row["operation"]},
         )  # fmt: skip
+
+
+def _lapse(tx: Tx, about: str, *values: str | bool) -> None:
+    """End the open requests of a terminal login that `about` names, and the owner's page drops the
+    card. Not the request that is carried out now."""
+    running = approval_context.current(tx)
+    rows = tx.query(
+        "SELECT id, login_id, user_id, operation FROM owner_requests"  # noqa: S608 - fixed text
+        f" WHERE state IN ('pending', 'approved') AND id IS NOT ? AND ({about})",
+        (None if running is None else running.request_id, *values),
+    )
+    _expire(tx, rows)
+    for row in rows:
+        _announce(tx, str(row["user_id"]), str(row["id"]), "expired")
+
+
+def lapse_for_agent(tx: Tx, name: str, *, removal: bool = True) -> None:
+    """An agent that is removed (CL-938), or switched off or on (`request_ends.agent_switched`): the
+    requests about it end. Not `lead.new`: that one makes an agent and waits for none.
+
+    `removal` False: a request to remove it stays. It only takes away, and an agent is switched off
+    first and removed then."""
+    _lapse(
+        tx,
+        "(operation IN ('lead.key', 'lane.set') AND target = ?)"
+        " OR (operation = 'project.lead' AND json_extract(payload, '$.leadId') = ?)"
+        " OR (operation = 'agent.remove' AND target = ? AND ?)",
+        name,
+        name,
+        name,
+        removal,
+    )
+    tx.execute(
+        "UPDATE owner_requests SET pane_state = 'void' WHERE pane_state = 'open' AND target = ?",
+        (name,),
+    )
+
+
+def lapse_for_archived_project(tx: Tx, project: str) -> None:
+    """A project that is archived, or opened again: the requests about it end."""
+    _lapse(
+        tx,
+        "operation IN ('project.lead', 'project.checkout')"
+        " AND target = (SELECT slug FROM projects WHERE id = ?)",
+        project,
+    )
+
+
+def _sweep(tx: Tx) -> None:
+    """Close what lapsed, and say so: one `owner_request.expired` audit row per request."""
+    lapsed = tx.query(
+        "SELECT id, login_id, user_id, operation FROM owner_requests"
+        " WHERE state IN ('pending', 'approved') AND expires_at <= ?",
+        (now_iso(),),
+    )
+    _expire(tx, lapsed)
     tx.execute(
         "UPDATE owner_requests SET pane_state = 'void' WHERE pane_state = 'open'"
         " AND pane_expires_at <= ?",

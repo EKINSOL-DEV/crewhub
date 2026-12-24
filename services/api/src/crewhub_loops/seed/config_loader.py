@@ -35,13 +35,16 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth.store import add_account, add_principal
+from crewhub_loops.auth.write_catalogue import IDENTITY, Approval
 from crewhub_loops.contracts.releases import AppNoteMode, ReleaseRepo, ReleaseScheme
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import delegations, inventory
+from crewhub_loops.domain import delegations, inventory, removed_agents, restriction
 from crewhub_loops.domain.features import RELEASES
 from crewhub_loops.domain.project_rules import validate_project_key, validate_slug
 from crewhub_loops.domain.repos import insert_repo, report_backfill, split_full_name
 from crewhub_loops.domain.tx import DISPATCH_KEY, Tx, write_tx
+from crewhub_loops.domain.write_journal import INSERT, SETUP, authorize, one_row
 from crewhub_loops.ids import OWNER_UNSET, PREFIXES, PRINCIPAL_ID_RE, new_id
 from crewhub_loops.settings import LEAD_NAME_PATTERN, LEAD_SESSION_PATTERN, Settings
 from crewhub_loops.timeutil import now_iso
@@ -314,52 +317,49 @@ def _write_marker(conn: sqlite3.Connection, now: str) -> None:
     )
 
 
-def insert_users(conn: sqlite3.Connection, users: list[UserSeed], now: str) -> int:
+def insert_users(tx: Tx, users: list[UserSeed], now: str, *, action: Approval) -> int:
     added = 0
     for user in users:
-        if conn.execute("SELECT 1 FROM principals WHERE id = ?", (user.id,)).fetchone():
+        if tx.execute("SELECT 1 FROM principals WHERE id = ?", (user.id,)).fetchone():
             continue
-        conn.execute(
-            "INSERT INTO principals (id, kind, display_name, created_at) VALUES (?, 'user', ?, ?)",
-            (user.id, user.display_name, now),
-        )
-        conn.execute(
-            "INSERT INTO users (principal_id, role, updated_at) VALUES (?, ?, ?)",
-            (user.id, user.role, now),
-        )
+        add_principal(tx, user.id, "user", user.display_name, now)
+        add_account(tx, user.id, user.role, None, now)
+        restriction.standing_given(tx, user.id, actor_id="system", action=action)
         added += 1
     return added
 
 
-def insert_agent(conn: sqlite3.Connection, agent: AgentSeed, now: str) -> bool:
+def insert_agent(tx: Tx, agent: AgentSeed, now: str, *, action: Approval) -> bool:
     """Insert a missing agent; an existing agent is left exactly as it is (role, session, disabled).
     A name that is already a person or the system is a `ConfigError`."""
-    existing = conn.execute("SELECT kind FROM principals WHERE id = ?", (agent.name,)).fetchone()
+    existing = tx.execute("SELECT kind FROM principals WHERE id = ?", (agent.name,)).fetchone()
     if existing is not None:
         if existing["kind"] != "agent":
             raise ConfigError(f"agent {agent.name!r} collides with a {existing['kind']}")
         return False
-    conn.execute(
-        "INSERT INTO principals (id, kind, display_name, created_at) VALUES (?, 'agent', ?, ?)",
-        (agent.name, agent.name, now),
-    )
-    conn.execute(
-        "INSERT INTO agents (principal_id, herdr_session, role, is_coordinator, is_operator,"
-        " is_builder_reader, is_crewhub_lead) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (
-            agent.name,
-            agent.session,
-            agent.role,
-            int(agent.coordinator),
-            int(agent.operator),
-            int(agent.builder_read),
-            int(agent.crewhub_lead),
-        ),
-    )
+    add_principal(tx, agent.name, "agent", agent.name, now)
+    with authorize(tx, IDENTITY, one_row("agents", INSERT, agent.name)):
+        tx.execute(
+            "INSERT INTO agents (principal_id, herdr_session, role, is_coordinator, is_operator,"
+            " is_builder_reader, is_crewhub_lead) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                agent.name,
+                agent.session,
+                agent.role,
+                int(agent.coordinator),
+                int(agent.operator),
+                int(agent.builder_read),
+                int(agent.crewhub_lead),
+            ),
+        )
+    restriction.standing_given(tx, agent.name, actor_id="system", action=action)
+    removed_agents.new_name(tx, agent.name, actor_id="system")
     return True
 
 
-def insert_project(tx: Tx, project: ProjectSeed, now: str, *, actor_id: str = "system") -> None:
+def insert_project(
+    tx: Tx, project: ProjectSeed, now: str, *, action: Approval, actor_id: str = "system"
+) -> None:
     """Insert a project at the end of the admin order, with its release settings if it has any."""
     from crewhub_loops.domain import project_access_seed
 
@@ -382,7 +382,7 @@ def insert_project(tx: Tx, project: ProjectSeed, now: str, *, actor_id: str = "s
     )
     if project.release is not None:
         _seed_release(tx.conn, project_id, project.release, now)
-    project_access_seed.new_project(tx, project_id, actor_id=actor_id, saved=now)
+    project_access_seed.new_project(tx, project_id, actor_id=actor_id, saved=now, action=action)
 
 
 # A database is only "fresh" enough to be gated when none of these holds a row (a database of an
@@ -585,7 +585,7 @@ def seed_all(
     with write_tx(db) as tx:
         conn = tx.conn
         if conn.execute("SELECT 1 FROM meta WHERE key = ?", (ADOPTED_KEY,)).fetchone() is not None:
-            insert_users(conn, users, now)
+            insert_users(tx, users, now, action=SETUP)
             _note_lead_env(conn, settings, chosen_name, chosen_session)
             return SeedOutcome("marked")
         held = conn.execute(
@@ -593,7 +593,7 @@ def seed_all(
         ).fetchone()
         pristine = held["n"] == 0 and _holds_nothing(conn)  # before the bootstrap inserts anything
         if held["n"] != 0:
-            insert_users(conn, users, now)
+            insert_users(tx, users, now, action=SETUP)
             _write_marker(conn, now)
             outcome = SeedOutcome("adopted")
         else:
@@ -610,10 +610,10 @@ def seed_all(
                 if deferred
                 else with_chosen_lead(config, chosen_name, chosen_session, fresh=pristine)
             )
-            insert_users(conn, config.users, now)
-            agents = sum(insert_agent(conn, a, now) for a in config.agents)
+            insert_users(tx, config.users, now, action=SETUP)
+            agents = sum(insert_agent(tx, a, now, action=SETUP) for a in config.agents)
             for project in config.projects:
-                insert_project(tx, project, now)
+                insert_project(tx, project, now, action=SETUP)
             _write_marker(conn, now)
             if deferred:
                 conn.execute(

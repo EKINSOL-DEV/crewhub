@@ -1,0 +1,18 @@
+# Every place that writes who leads or belongs to a project, or what an account is
+# (scripts/check_standing_writers.py). The project roles follow in the same transaction.
+# place | table: what is written | roles
+auth/agents.py::set_disabled_in_tx | agents: disabled | its callers write the lead's triage role in the same transaction; no other role changes, the account itself is refused
+auth/store.py::_change_account | users: disabled, role | written by AuthService.update_user, in its audit step
+auth/store.py::add_account | users: new | written by AuthService.create_user, in its audit step, and by insert_users; none for the first admin
+domain/agent_admin.py::- | agents: is_operator | written by set_agent_flag for the operator, the other flags carry no role
+domain/agent_admin.py::_make_lead | agents: is_crewhub_lead | written by set_lead, for the new and the old installation lead
+domain/agent_admin.py::create_agent_rows | agents: new | written here
+domain/agents.py::_delete_agent_rows | agents: gone | ended by remove_agent_in_tx
+domain/agents.py::_delete_agent_rows | agent_projects: gone | ended by remove_agent_in_tx
+domain/agents.py::set_membership | agent_projects: gone, new | written here
+domain/projects.py::apply_project_update | projects: ? | written here, for the new and the old lead
+domain/projects.py::create_project_tx | projects: new | written here, the first roles of the project
+domain/rights.py::grant_right | agent_rights: new | written here
+domain/rights.py::revoke_right | agent_rights: revoked_at, revoked_by | written here
+seed/config_loader.py::insert_agent | agents: new | written here
+seed/config_loader.py::insert_project | projects: new | written here, the first roles of the project

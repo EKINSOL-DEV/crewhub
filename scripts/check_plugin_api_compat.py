@@ -14,6 +14,10 @@ never reads as a first release. THE TRUSTED PREVIOUS RELEASE is the BASE's relea
 base with origin/develop); a base that cannot be read refuses. One exception: in CI (GITHUB_ACTIONS=true), whose checkout holds only
 the head, an unreadable base is said loudly and the head's own released/ is used; the local merge check before every merge reads
 the base and fails closed.
+NOT COMPARED (exit 3, never 0): without PLUGIN_API_BASE this check cannot know the trusted release when the base cannot be read, or when
+an earlier commit of this branch promoted a release that develop does not hold yet. The current files are still held against that
+earlier release, and a break is refused. Any other released/ that is not the base's stays refused, and so does everything once
+PLUGIN_API_BASE is set: the check before a merge always sets it.
 Once the base holds a release, the head may not go back to the marker, and the head's released/ may only be that release unchanged
 or exactly the head's current files (a promotion in this branch); the current files are compared with the BASE's release.
 A release replaces the baseline with `gen_plugin_docs.py --promote`, which checks the exact candidate bytes
@@ -29,9 +33,10 @@ What the check refuses, comparing the current files (kept current by gen_plugin_
 - an existing hook changed its kind, scope, result, firstresult or order, lost an argument, or went from called to declared only;
 - an existing event changed where it shows or its payload;
 - a job limit narrowed (a higher minimum, a lower maximum);
-- the manifest got a new required field, an existing field's schema changed (also when it accepts more, such as a new command:
-  widening it takes a deliberate change of this check), or an object's own rules changed (only the
+- the manifest got a new required field, an existing field's schema changed, or an object's own rules changed (only the
   `description` and `title` KEYWORDS are prose; a field that is named "title" is compared like any other);
+  TWO changes of an existing field are additions and pass (CL-942, `_only_wider`): a list of allowed values that kept every value and
+  got longer, and a maximum that went up or away. Every other change of a field stays refused, also one that accepts more;
 - a deprecation list that is not a list of {"what", "name", "since"} entries with a known `what` and a valid `since`.
 A higher major version (3.0.0) ends the 2.x promise: the check says so and passes; that change is a review decision.
 
@@ -67,6 +72,8 @@ SPEC_FIXED = ("kind", "scope", "result", "firstresult", "reverse")
 EVENT_FIXED = ("in_admin_list", "in_feed", "payload")
 WHAT = ("hook", "event", "command", "ctx", "manifest_field", "view", "view_field")
 ANNOTATIONS = frozenset({"description", "title"})  # schema KEYWORDS that are prose
+MAXIMA = frozenset({"maximum", "exclusiveMaximum", "maxLength", "maxItems", "maxProperties"})
+TURNED = frozenset({"not", "if", "then", "else", "oneOf", "contains", "dependentSchemas"})  # under these, accepting more can refuse more
 NAME_MAPS = frozenset({"properties", "patternProperties", "$defs", "definitions"})  # their keys are names, not keywords
 _VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 PROMOTE = "run `cd services/api && uv run python ../../scripts/gen_plugin_docs.py --promote` and commit released/"
@@ -222,6 +229,56 @@ def _strip(node: Any, *, names: bool = False) -> Any:
     if isinstance(node, list):
         return [_strip(value) for value in node]
     return node
+
+
+def _same(old: Any, new: Any) -> bool:
+    return json.dumps(old, sort_keys=True) == json.dumps(new, sort_keys=True)  # for `==` True is 1
+
+
+def _number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _only_wider(old: Any, new: Any, *, names: bool = False) -> bool:
+    """CL-942: is every difference between these two (stripped) schemas one of exactly two: a list of allowed values that kept all it
+    had and got longer, or a maximum that went up or away? Anything this function does not know is a no.
+    ONLY for what a plugin DELIVERS (plugin.json): what was good stays good. In what a plugin RECEIVES (a view that core builds, the
+    payload of an event) a new value is one that an older plugin does not know, so there a longer list stays refused."""
+    if _same(old, new):
+        return True
+    if not isinstance(old, dict) or not isinstance(new, dict):
+        return False
+    if names:
+        return set(old) == set(new) and all(_only_wider(old[key], new[key]) for key in old)
+    if TURNED & (set(old) | set(new)):
+        return False
+    for key in set(old) | set(new):
+        o, n = old.get(key), new.get(key)
+        if key in old and key in new and _same(o, n):
+            continue
+        if key == "enum" and isinstance(o, list) and isinstance(n, list):
+            before, after = {json.dumps(v, sort_keys=True) for v in o}, {json.dumps(v, sort_keys=True) for v in n}
+            wider = before < after and len(after) == len(n)
+        elif key in MAXIMA:
+            wider = _number(o) and (key not in new or (_number(n) and n > o))
+        elif key in ("properties", "patternProperties"):
+            wider = _only_wider(o, n, names=True)
+        elif key in ("items", "additionalProperties"):
+            wider = _only_wider(o, n)
+        elif key in ("anyOf", "allOf") and isinstance(o, list) and isinstance(n, list):
+            wider = len(o) == len(n) and all(_only_wider(a, b) for a, b in zip(o, n, strict=True))
+        else:
+            wider = False
+        if not wider:
+            return False
+    return True
+
+
+def _turned_refs(node: Any, *, turned: bool = False) -> bool:
+    """Is a `$defs` object used in a place where accepting more can refuse more? Then none of its fields may get wider."""
+    if isinstance(node, dict):
+        return (turned and "$ref" in node) or any(_turned_refs(v, turned=turned or k in TURNED) for k, v in node.items())
+    return isinstance(node, list) and any(_turned_refs(v, turned=turned) for v in node)
 
 
 def deprecation_issues(entries: Any, own: tuple[int, int, int], label: str) -> list[str]:
@@ -386,6 +443,7 @@ def compare(old: dict[str, Any], new: dict[str, Any]) -> tuple[list[str], str]:
         breaks.append("job limit 'max' was lowered")
 
     old_schema, new_schema = old["plugin-manifest.schema.json"], new["plugin-manifest.schema.json"]
+    turned = _turned_refs(old_schema) or _turned_refs(new_schema)
     # a field's name in deprecations.json: `title` at the top level, `Requires.hooks` inside a `$defs` object
     for prefix, where, o_obj, n_obj in [("", "plugin.json", old_schema, new_schema)] + [
         (f"{d}.", f"plugin.json $defs {_n(d)}", old_schema["$defs"][d], new_schema.get("$defs", {}).get(d, {}))
@@ -394,7 +452,8 @@ def compare(old: dict[str, Any], new: dict[str, Any]) -> tuple[list[str], str]:
         o_props, n_props = o_obj.get("properties", {}), n_obj.get("properties", {})
         removed("manifest_field", {prefix + p for p in set(o_props) - set(n_props)})
         for prop in sorted(set(o_props) & set(n_props)):
-            if _strip(o_props[prop]) != _strip(n_props[prop]):
+            o_field, n_field = _strip(o_props[prop]), _strip(n_props[prop])
+            if o_field != n_field and ((prefix and turned) or not _only_wider(o_field, n_field)):
                 breaks.append(f"{where}: the field {_n(prop)} changed what it accepts")
         for prop in sorted(set(n_obj.get("required", [])) - set(o_obj.get("required", []))):
             breaks.append(f"{where}: the field {_n(prop)} became required")
@@ -492,6 +551,9 @@ def load_baseline(folder: Path) -> dict[str, Any] | None:
     return _released(sorted(p.name for p in folder.iterdir()), lambda n: read_json(folder / n, f"released/{n}"), "released/")
 
 
+NOT_COMPARED = 3  # neither good nor refused: check.sh says the step did not run, and the whole check is not green
+
+
 class BaseUnreadable(Refused):  # noqa: N818
     """The base commit or its released/ cannot be read from git."""
 
@@ -517,6 +579,20 @@ def base_entries(ref: str | None = None) -> dict[str, bytes] | None:
     return entries or None
 
 
+def promoted_before(head: Mapping[str, Any]) -> str | None:
+    """The commit of this branch (after the merge base with origin/develop) that made released/ as the head has it, when it was a real
+    promotion there: exactly the current files of that commit. None: this branch never promoted what the head holds."""
+    here = "docs/plugin-api"
+    log = _git("log", "--first-parent", "-1", "--format=%H", "origin/develop..HEAD", "--", f"{here}/released").decode().strip()
+    if not log:
+        return None
+    for name in FILES:
+        current = _git("cat-file", "blob", f"{log}:{here}/{name}")
+        if _git("cat-file", "blob", f"{log}:{here}/released/{name}") != current or strict_loads(current, "a promoted file") != head[name]:
+            return None
+    return log
+
+
 def _git(*args: str) -> bytes:
     try:
         done = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, check=False, timeout=30)  # noqa: S603, S607 (fixed git reads)
@@ -534,6 +610,7 @@ def check(
     ci: bool | None = None,
     *,
     release: bool = False,
+    promoted: Callable[[Mapping[str, Any]], str | None] = promoted_before,
 ) -> tuple[int, list[str]]:
     """(exit code, lines). Every line is a fixed sentence, a hash, a count or a validated version.
 
@@ -545,13 +622,16 @@ def check(
     if found:
         return 1, [f"plugin API compatibility: refused: {len(found)} symlinks in docs/plugin-api/ (none is followed)"]
     ci = os.environ.get("GITHUB_ACTIONS") == "true" if ci is None else ci
+    named = "PLUGIN_API_BASE" in os.environ
     said: list[str] = []
     try:
         try:
             entries = base()
         except BaseUnreadable:
-            if not ci:
+            if not ci and named:
                 raise
+            if not ci:
+                return NOT_COMPARED, ["plugin API compatibility: not compared: the base cannot be read (fetch origin/develop, or set PLUGIN_API_BASE)"]
             said = ["plugin API compatibility: NOTE: the base is not readable in CI (a one-commit checkout); compared with the head's"
                     " own released/ only. The local merge check before the merge compares with the base and fails closed."]
             entries = None
@@ -566,6 +646,13 @@ def check(
         if trusted is not None and head is None:
             return 1, [*said, "plugin API compatibility: refused: released/ went back to the bootstrap marker after a release", END]
         if head is not None and head != trusted and head != now:
+            made = None if named or ci or release else _made_before(promoted, head)
+            if made is not None:
+                breaks, _note = compare(head, now)
+                if breaks:
+                    return 1, [*said, *breaks, END]
+                return NOT_COMPARED, [*said, f"plugin API compatibility: not compared: commit {made[:12]} of this branch promoted a release that"
+                                      f" develop does not hold yet; set PLUGIN_API_BASE={made[:12]} when that is the release to compare with"]
             refusal = "plugin API compatibility: refused: released/ is neither the base's release nor the current files promoted"
             return 1, [*said, refusal, END]
         if release:
@@ -620,6 +707,9 @@ def fixture() -> dict[str, Any]:
             "properties": {
                 "zzid": {"type": "string", "maxLength": 40, "description": "zz"},
                 "zzopt": {"type": "string"},
+                "zzpick": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "string", "enum": ["zzone", "zztwo"]}},
+                "zznumber": {"enum": [1, 2]},
+                "zzcode": {"type": "string", "maxLength": 8, "pattern": "^zz", "not": {"enum": ["zzbad"]}},
                 "zznest": {"type": "object", "properties": {"title": {"type": "string", "maxLength": 10}}},
             },
             "$defs": {"ZzReq": {"type": "object", "properties": {"zzhooks": {"type": "string", "maxLength": 20}}}},
@@ -664,6 +754,20 @@ def _cases() -> list[tuple[str, Change, str | None]]:
 
     removed = "was removed without a deprecation"
     accepts = "changed what it accepts"
+
+    def field(d: dict[str, Any], name: str) -> dict[str, Any]:
+        return man(d)["properties"][name]
+
+    def fact(d: dict[str, Any], kind: str) -> None:
+        """A field of a view that core builds and a plugin reads."""
+        vw(d)["ZzFact"]["fields"]["zzb"].update(type=kind)
+
+    def payload(d: dict[str, Any]) -> dict[str, Any]:
+        """A field in the payload of an event, with a list of allowed values and a maximum."""
+        one = {"type": "string", "enum": ["zzone", "zztwo"], "maxLength": 40}
+        api(d)["events"][0]["payload"] = {"type": "object", "properties": {"zzstate": one}}
+        return one
+
     return [
         ("a hook removed", lambda o, n: api(n)["specs"].pop(0), removed),
         ("a deprecated hook removed", lambda o, n: (deps(o, "hook", "zzhook1"), api(n)["specs"].pop(0)), None),
@@ -689,6 +793,43 @@ def _cases() -> list[tuple[str, Change, str | None]]:
         ("a manifest field removed", lambda o, n: man(n)["properties"].pop("zzopt"), "manifest_field <sha256:"),
         ("a $defs field removed", lambda o, n: man(n)["$defs"]["ZzReq"]["properties"].pop("zzhooks"), "manifest_field <sha256:"),
         ("a $defs field narrowed", lambda o, n: man(n)["$defs"]["ZzReq"]["properties"]["zzhooks"].update(maxLength=5), accepts),
+        # CL-942: exactly two changes of a field pass, wherever in the field they stand
+        ("one allowed value more", lambda o, n: field(n, "zzpick")["items"]["enum"].insert(0, "zznew"), None),
+        ("a maximum went up", lambda o, n: field(n, "zzid").update(maxLength=41), None),
+        ("a maximum went away", lambda o, n: field(n, "zzpick").pop("maxItems"), None),
+        ("a maximum of a nested field went up", lambda o, n: field(n, "zznest")["properties"]["title"].update(maxLength=11), None),
+        ("a maximum of a $defs field went up", lambda o, n: man(n)["$defs"]["ZzReq"]["properties"]["zzhooks"].update(maxLength=21), None),
+        ("both at once", lambda o, n: (field(n, "zzpick").update(maxItems=9), field(n, "zzpick")["items"]["enum"].append("zznew")), None),
+        # but only in what a plugin delivers: the same longer list in what it receives stays refused
+        ("one allowed value more in a view that core builds", lambda o, n: (fact(o, "Literal['x', 'y']"), fact(n, "Literal['x', 'y', 'z']")),
+         "the type of a field changed"),
+        ("one allowed value more in an event", lambda o, n: (payload(o), payload(n)["enum"].append("zznew")), "its payload changed"),
+        ("a maximum in an event went up", lambda o, n: (payload(o), payload(n).update(maxLength=41)), "its payload changed"),
+        ("a maximum in an event went away", lambda o, n: (payload(o), payload(n).pop("maxLength")), "its payload changed"),
+        ("one allowed value more on both sides at once", lambda o, n: (
+            fact(o, "Literal['x', 'y']"), fact(n, "Literal['x', 'y', 'z']"), field(n, "zzpick")["items"]["enum"].append("zznew")),
+         "the type of a field changed"),
+        # and everything beside them stays refused
+        ("an allowed value went", lambda o, n: field(n, "zzpick")["items"]["enum"].pop(), accepts),
+        ("one allowed value for another, and one more", lambda o, n: field(n, "zzpick")["items"].update(enum=["zzone", "zznew", "zzmore"]), accepts),
+        ("the list of allowed values went", lambda o, n: field(n, "zzpick")["items"].pop("enum"), accepts),
+        ("a list of allowed values came", lambda o, n: field(n, "zzopt").update(enum=["zzone"]), accepts),
+        ("the same allowed value twice", lambda o, n: field(n, "zzpick")["items"]["enum"].append("zzone"), accepts),
+        ("an allowed number became a yes", lambda o, n: field(n, "zznumber").update(enum=[True, 2, 3]), accepts),
+        ("a maximum came", lambda o, n: field(n, "zzopt").update(maxLength=99), accepts),
+        ("a maximum became no number", lambda o, n: field(n, "zzid").update(maxLength=None), accepts),
+        ("a minimum went down", lambda o, n: field(n, "zzpick").update(minItems=0), accepts),
+        ("a minimum went away", lambda o, n: field(n, "zzpick").pop("minItems"), accepts),
+        ("a pattern went away", lambda o, n: field(n, "zzcode").pop("pattern"), accepts),
+        ("one more type", lambda o, n: field(n, "zzopt").update(type=["string", "null"]), accepts),
+        ("a wider maximum beside a narrower list", lambda o, n: (field(n, "zzpick").update(maxItems=9), field(n, "zzpick")["items"]["enum"].pop()), accepts),
+        ("a longer list inside a `not`", lambda o, n: field(n, "zzcode")["not"]["enum"].append("zznew"), accepts),
+        ("a higher maximum beside a `not`", lambda o, n: field(n, "zzcode").update(maxLength=9), accepts),
+        ("a new field inside a field", lambda o, n: field(n, "zznest")["properties"].update(zznew={"type": "string"}), accepts),
+        ("a higher maximum in a $defs object that an `if` uses", lambda o, n: (
+            [d.update(allOf=[{"if": {"$ref": "#/$defs/ZzReq"}, "then": {"required": ["zzopt"]}}]) for d in (man(o), man(n))],
+            man(n)["$defs"]["ZzReq"]["properties"]["zzhooks"].update(maxLength=21)), accepts),
+        ("an object's own maximum went up", lambda o, n: (man(o).update(maxProperties=9), man(n).update(maxProperties=10)), "its own rules changed"),
         ("a field's type changed", lambda o, n: man(n)["properties"]["zzopt"].update(type="integer"), accepts),
         ("a nested field named title narrowed",
          lambda o, n: man(n)["properties"]["zznest"]["properties"]["title"].update(maxLength=5), accepts),
@@ -815,7 +956,51 @@ def self_test() -> list[str]:
         failures.append("self-test: a duplicate nested key was read")
     except Refused:
         pass
-    return failures + _self_test_files() + _self_test_env()
+    setting = os.environ.pop("PLUGIN_API_BASE", None)  # the check before a merge sets it: the self-test says itself when it is there
+    try:
+        return failures + _self_test_files() + _self_test_env() + _self_test_promoted()
+    finally:
+        if setting is not None:
+            os.environ["PLUGIN_API_BASE"] = setting
+
+
+def _made_before(promoted: Callable[[Mapping[str, Any]], str | None], head: Mapping[str, Any]) -> str | None:
+    try:
+        return promoted(head)
+    except BaseUnreadable:  # a file the commit does not hold, or history that is not here: no proof, so it stays refused
+        return None
+
+
+def _self_test_promoted() -> list[str]:
+    """Without PLUGIN_API_BASE: a release this branch promoted earlier is not compared (never good), a break against it is refused, and a
+    released/ nobody promoted is refused. With PLUGIN_API_BASE all of them are refused."""
+    failures = []
+    marker = {BOOTSTRAP: json.dumps(BOOTSTRAP_DATA).encode()}
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp)
+            older, newer, broken = fixture(), fixture(), fixture()
+            newer["hook-api.json"]["version"] = broken["hook-api.json"]["version"] = "2.99.0"
+            newer["hook-api.json"]["commands"].append("zzcommand.two")
+            broken["hook-api.json"]["commands"].clear()
+            for name, now, made, setting, want in (
+                ("promoted earlier in this branch", newer, "a" * 40, None, NOT_COMPARED),
+                ("a break against that release", broken, "a" * 40, None, 1),
+                ("a released/ nobody promoted", newer, None, None, 1),
+                ("promoted earlier, with the setting", newer, "a" * 40, "a" * 40, 1),
+            ):
+                cur = top / sha(name)
+                _write(cur, now)
+                _write(cur / "released", older)
+                os.environ.pop("PLUGIN_API_BASE", None)
+                if setting:
+                    os.environ["PLUGIN_API_BASE"] = setting
+                got = check(cur, top, lambda: marker, False, promoted=lambda _head, made=made: made)[0]
+                if got != want:
+                    failures.append(f"self-test: {name}: exit {got}, expected {want}")
+    finally:
+        os.environ.pop("PLUGIN_API_BASE", None)
+    return failures
 
 
 def _self_test_env() -> list[str]:
@@ -832,12 +1017,17 @@ def _self_test_env() -> list[str]:
             def gone() -> dict[str, bytes] | None:
                 raise BaseUnreadable("the base commit cannot be read")
 
-            for value, rc in (("true", 0), ("1", 1), ("TRUE", 1), ("", 1), (None, 1)):
+            for value, rc in (("true", 0), ("1", 3), ("TRUE", 3), ("", 3), (None, 3)):  # 3: not compared, never good
                 os.environ.pop("GITHUB_ACTIONS", None)
+                os.environ.pop("PLUGIN_API_BASE", None)
                 if value is not None:
                     os.environ["GITHUB_ACTIONS"] = value
                 if check(cur, top, gone)[0] != rc:
                     failures.append(f"self-test: GITHUB_ACTIONS={value!r}: expected exit {rc} for an unreadable base")
+            os.environ.pop("GITHUB_ACTIONS", None)
+            os.environ["PLUGIN_API_BASE"] = "a" * 40
+            if check(cur, top, gone)[0] != 1:
+                failures.append("self-test: a PLUGIN_API_BASE that cannot be read was not refused")
             os.environ["GITHUB_ACTIONS"] = "true"
             os.environ["PLUGIN_API_BASE"] = ""
             if check(cur, top)[0] != 1:
@@ -935,8 +1125,8 @@ def _self_test_files() -> list[str]:
         _write(rel, fixture())
         expect("a released/ that is neither the base's release nor the current files", 1)
         _write(cur, fixture())
-        # an unreadable base: locally a hard failure; in CI only the comparison with the base is skipped, every other rule holds
-        expect("an unreadable base, locally", 1, gone=True)
+        # an unreadable base: locally not compared, never good (refused with PLUGIN_API_BASE: `_self_test_env`); in CI only the comparison with the base is skipped, every other rule holds
+        expect("an unreadable base, locally", NOT_COMPARED, gone=True)
         expect("an unreadable base in CI, the head's own release kept", 0, gone=True, ci=True)
         _write(cur, breaking)
         expect("an unreadable base in CI, a break against the head's own release", 1, gone=True, ci=True)

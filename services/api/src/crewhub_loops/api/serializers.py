@@ -5,9 +5,17 @@ import sqlite3
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.attachments import AttachmentOut
 from crewhub_loops.contracts.comments import CommentOut
-from crewhub_loops.contracts.common import STATUSES, ActorRef, PrincipalRef, ProjectRef, TicketRef
+from crewhub_loops.contracts.common import (
+    STATUSES,
+    ActorRef,
+    HistoryRef,
+    PrincipalRef,
+    ProjectRef,
+    TicketRef,
+)
 from crewhub_loops.contracts.deliveries import DeliveryOut
 from crewhub_loops.contracts.events import Envelope
 from crewhub_loops.contracts.images import image_url
@@ -31,19 +39,22 @@ from crewhub_loops.contracts.tickets import (
     TicketCard,
     TicketSummary,
 )
-from crewhub_loops.domain import ticket_kind
+from crewhub_loops.domain import outside, ticket_kind
 from crewhub_loops.domain.cards import CardExtras, card_extras
-from crewhub_loops.domain.common import Reader
-from crewhub_loops.domain.event_visibility import sent_payload
+from crewhub_loops.domain.comments import may_delete
+from crewhub_loops.domain.common import Reader, is_off
+from crewhub_loops.domain.event_visibility import reads_history, sent_payload
 from crewhub_loops.domain.folders import extra_folders_of
+from crewhub_loops.domain.history_names import NamesThen
 from crewhub_loops.domain.milestones import milestone_key
 from crewhub_loops.domain.park import PARK_STATUSES, is_parked
 from crewhub_loops.domain.projects import release_target, ticket_counts
 from crewhub_loops.domain.ready_for_deploy import is_ready
-from crewhub_loops.domain.relations import blockers_of, blocking_of
+from crewhub_loops.domain.relations import Related, blockers_of, blocking_of
 from crewhub_loops.domain.repos import Repo, release_targets, repo_counts
 from crewhub_loops.domain.watchdog_read import shown, stall_detail, stall_summary
 from crewhub_loops.richtext.markdown_out import doc_to_markdown
+from crewhub_loops.uploads import removal
 
 
 def _marks(values: Iterable[object]) -> str:
@@ -68,6 +79,7 @@ class Lookup:
         self.reader = reader
         self.principals: dict[str, PrincipalRef] = {}
         self.projects: dict[str, ProjectRef] = {}
+        self._off: dict[str, bool] = {}
         if extras is not None:
             for pid, row in extras.principals.items():
                 self.principals[pid] = PrincipalRef(
@@ -94,6 +106,22 @@ class Lookup:
         ref = self.principal(principal_id)
         assert ref is not None, principal_id
         return ref
+
+    def off(self, principal_id: str | None) -> bool:
+        """The account is switched off."""
+        if principal_id is None:
+            return False
+        if principal_id not in self._off:
+            self._off[principal_id] = is_off(self.reader, principal_id)
+        return self._off[principal_id]
+
+    def then(self, principal_id: str, ts: str, names: NamesThen) -> HistoryRef:
+        """Who did it, for a line of a history of `ts`."""
+        ref = self.require_principal(principal_id)
+        name = names.at(principal_id, ts)
+        if name is None:
+            return HistoryRef(id=ref.id, kind=ref.kind, display_name=ref.display_name)
+        return HistoryRef(id=ref.id, kind=ref.kind, display_name=name.shown, now=name.now)
 
     def project(self, project_id: str) -> ProjectRef:
         if project_id not in self.projects:
@@ -226,6 +254,7 @@ def project_out(
         key=row["key"],
         name=row["name"],
         lead=lookup.require_principal(lead_id),
+        lead_off=lookup.off(lead_id),
         herdr_session=row["herdr_session"],
         counts=counts if counts is not None else ticket_counts(reader, project_id),  # type: ignore[arg-type]
         assignee_counts=(
@@ -253,7 +282,12 @@ def project_out(
     )
 
 
-def attachments_out(rows: Iterable[sqlite3.Row]) -> list[AttachmentOut]:
+def attachments_out(
+    rows: Iterable[sqlite3.Row],
+    from_outside: frozenset[str] = frozenset(),
+    facts: Mapping[str, removal.FileFacts] | None = None,
+) -> list[AttachmentOut]:
+    known = facts or {}
     return [
         AttachmentOut(
             id=r["id"],
@@ -263,8 +297,13 @@ def attachments_out(rows: Iterable[sqlite3.Row]) -> list[AttachmentOut]:
             width=r["width"],
             height=r["height"],
             url=f"/api/attachments/{r['id']}/raw",
+            from_outside=str(r["id"]) in from_outside,
+            can_remove=fact.can_remove,
+            deleted_comment=fact.deleted_comment,
+            used_in=fact.used_in,
         )
         for r in rows
+        for fact in [known.get(str(r["id"]), removal.FileFacts())]
     ]
 
 
@@ -328,6 +367,7 @@ class TicketBatch:
             "milestone": self._milestone(row),
             "held": row["held_at"] is not None,
             "blocked": tid in self.extras.blocked,
+            "from_outside": tid in self.extras.outside,
             "has_rule_overrides": tid in self.extras.overridden,
             "open_questions": self.extras.open_questions.get(tid, 0),
             "unread": tid in self.extras.unread,
@@ -471,7 +511,12 @@ def checklists_out(reader: Reader, lookup: Lookup, ticket_id: str) -> list[Check
     return out
 
 
-def ticket_detail(reader: Reader, row: sqlite3.Row) -> Ticket:
+def _relations(reader: Reader, related: list[Related]) -> list[RelationRef]:
+    marked = outside.tickets(reader, (r.id for r in related))
+    return [RelationRef(**r.__dict__, from_outside=r.id in marked) for r in related]
+
+
+def ticket_detail(reader: Reader, row: sqlite3.Row, principal: Principal | None = None) -> Ticket:
     # CL-312 S4: a write's response shows the COMMITTED ticket, including what the automations
     # did in the same transaction after the caller's row was read (version, assignee, wait,
     # labels): one place for every route that answers with a ticket
@@ -515,21 +560,64 @@ def ticket_detail(reader: Reader, row: sqlite3.Row) -> Ticket:
         closed_at=row["closed_at"],
         body=envelope,  # type: ignore[arg-type]
         body_markdown=markdown,
-        attachments=attachments_out(attachments),
+        attachments=attachments_out(
+            attachments,
+            outside.written(
+                reader, ((a["id"], tid, a["uploader_id"], a["created_at"]) for a in attachments)
+            ),
+            removal.facts(reader, attachments, _who(principal)),
+        ),
         stall_detail=batch.stall_detail(row),
         created_by=batch.lookup.require_principal(row["created_by"]),
         seed_id=row["seed_id"],
         archived_at=row["archived_at"],
         ready_for_deploy=is_ready(reader, row),
         release=release_refs(reader, [tid]).get(tid),
-        blocked_by=[RelationRef(**r.__dict__) for r in blockers_of(reader, tid)],
-        blocking=[RelationRef(**r.__dict__) for r in blocking_of(reader, row)],
+        blocked_by=_relations(reader, blockers_of(reader, tid)),
+        blocking=_relations(reader, blocking_of(reader, row)),
         rule_overrides=rule_overrides_out(reader, tid),
     )
 
 
-def comments_out(reader: Reader, rows: list[sqlite3.Row]) -> list[CommentOut]:
+def _who(principal: Principal | None) -> removal.Who | None:
+    return None if principal is None else removal.who_of(principal)
+
+
+def _in_archived_projects(reader: Reader, ticket_ids: set[str]) -> set[str]:
+    if not ticket_ids:
+        return set()
+    ids = sorted(ticket_ids)
+    rows = reader.query(
+        "SELECT t.id FROM tickets t JOIN projects p ON p.id = t.project_id"  # noqa: S608
+        f" WHERE p.archived_at IS NOT NULL AND t.id IN ({_marks(ids)})",
+        tuple(ids),
+    )
+    return {str(r["id"]) for r in rows}
+
+
+def _of_a_question_card(reader: Reader, comment_ids: list[str]) -> set[str]:
+    """A question, an answer, or the comment crewhub makes of both. The card and these comments
+    repeat each other's words, so deleting one would not take the words away: the page has no
+    button for it (CL-966). The route has no such rule."""
+    if not comment_ids:
+        return set()
+    marks = _marks(comment_ids)
+    rows = reader.query(
+        f"SELECT question_comment_id AS id FROM ticket_grill WHERE question_comment_id IN ({marks})"  # noqa: S608
+        f" UNION SELECT answer_comment_id FROM ticket_grill WHERE answer_comment_id IN ({marks})"
+        f" UNION SELECT comment_id FROM grill_summaries WHERE comment_id IN ({marks})",
+        (*comment_ids, *comment_ids, *comment_ids),
+    )
+    return {str(r["id"]) for r in rows}
+
+
+def comments_out(
+    reader: Reader, rows: list[sqlite3.Row], principal: Principal | None = None
+) -> list[CommentOut]:
     lookup = Lookup(reader)
+    who = _who(principal)
+    archived = _in_archived_projects(reader, {str(r["ticket_id"]) for r in rows})
+    of_a_card = _of_a_question_card(reader, [str(r["id"]) for r in rows])
     by_comment: dict[str, list[sqlite3.Row]] = {}
     if rows:
         ids = [str(r["id"]) for r in rows]
@@ -539,6 +627,22 @@ def comments_out(reader: Reader, rows: list[sqlite3.Row]) -> list[CommentOut]:
             tuple(ids),
         ):
             by_comment.setdefault(str(att["comment_id"]), []).append(att)
+    texts = outside.written(
+        reader,
+        (
+            (r["id"], r["ticket_id"], r["author_id"], r["edited_at"] or r["created_at"])
+            for r in rows
+        ),
+    )
+    files = outside.written(
+        reader,
+        (
+            (a["id"], r["ticket_id"], a["uploader_id"], a["created_at"])
+            for r in rows
+            for a in by_comment.get(str(r["id"]), [])
+        ),
+    )
+    facts = removal.facts(reader, [a for r in by_comment.values() for a in r], who)
     out: list[CommentOut] = []
     for row in rows:
         body: dict[str, Any] | None = None
@@ -559,18 +663,27 @@ def comments_out(reader: Reader, rows: list[sqlite3.Row]) -> list[CommentOut]:
                 delivery_id=row["delivery_id"],
                 body=body,  # type: ignore[arg-type]
                 body_markdown=markdown,
-                attachments=attachments_out(by_comment.get(str(row["id"]), [])),
+                from_outside=str(row["id"]) in texts,
+                attachments=attachments_out(by_comment.get(str(row["id"]), []), files, facts),
                 created_at=row["created_at"],
                 edited_at=row["edited_at"],
                 deleted_at=row["deleted_at"],
                 seq=row["seq"] if "seq" in row.keys() else None,  # noqa: SIM118 (a sqlite3.Row)
+                can_delete=who is not None
+                and row["deleted_at"] is None
+                and str(row["ticket_id"]) not in archived
+                and str(row["id"]) not in of_a_card
+                and may_delete(row, who.id, who.is_admin),
             )
         )
     return out
 
 
-def envelopes(reader: Reader, rows: Iterable[sqlite3.Row], public_url: str) -> list[Envelope]:
-    """`events` rows to wire envelopes; recipients come from the event's deliveries."""
+def envelopes(
+    reader: Reader, rows: Iterable[sqlite3.Row], public_url: str, *, viewer_id: str
+) -> list[Envelope]:
+    """`events` rows to wire envelopes, as this reader gets them; recipients come from the event's
+    deliveries."""
     rows = list(rows)
     lookup = Lookup(reader)
     recipients: dict[int, list[str]] = {}
@@ -592,9 +705,11 @@ def envelopes(reader: Reader, rows: Iterable[sqlite3.Row], public_url: str) -> l
                 tuple(ticket_ids),
             )
         }
+    marked = outside.tickets(reader, ticket_ids)
+    history = reads_history(reader, viewer_id)
     out: list[Envelope] = []
     for row in rows:
-        payload = sent_payload(row)
+        payload = sent_payload(row, history=history)
         ticket = tickets.get(str(row["ticket_id"])) if row["ticket_id"] is not None else None
         if ticket is not None and "commentId" in payload:
             payload["url"] = f"{public_url.rstrip('/')}/t/{ticket['key']}#c-{payload['commentId']}"
@@ -607,7 +722,12 @@ def envelopes(reader: Reader, rows: Iterable[sqlite3.Row], public_url: str) -> l
                 project=None if row["project_id"] is None else lookup.project(row["project_id"]),
                 ticket=None
                 if ticket is None
-                else TicketRef(id=ticket["id"], key=ticket["key"], title=ticket["title"]),
+                else TicketRef(
+                    id=ticket["id"],
+                    key=ticket["key"],
+                    title=ticket["title"],
+                    from_outside=str(ticket["id"]) in marked,
+                ),
                 actor=ActorRef(id=actor.id, kind=actor.kind),
                 recipient_ids=recipients.get(int(row["seq"]), []),
                 payload=payload,

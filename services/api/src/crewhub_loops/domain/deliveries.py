@@ -18,15 +18,24 @@ import json
 import logging
 import sqlite3
 import time
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import comments as comments_service
-from crewhub_loops.domain import dm, identity_migration, lane_marks, needs_login, shadow_tap
+from crewhub_loops.domain import (
+    delivery_wait,
+    dm,
+    identity_migration,
+    lane_marks,
+    needs_login,
+    plugin_answers,
+    shadow_tap,
+)
 from crewhub_loops.domain.common import (
     Reader,
     clip,
@@ -58,7 +67,7 @@ __all__ = ["MAX_DELIVERY_LINE", "WORKFLOW_SENTENCE", "one_line"]
 logger = logging.getLogger(__name__)
 
 LEASE_SECONDS = 120
-RETRY_DELAY_SECONDS = 300
+RETRY_DELAY_SECONDS = 300  # these two: scheduled runs only; for the others see `delivery_wait`
 MAX_ATTEMPTS = 3
 NOTIFICATION_LEASE_SECONDS = 120
 OPEN_QUEUE_STATES = ("pending", "claimed", "uncertain", "forwarded")
@@ -92,10 +101,25 @@ def get_delivery(reader: Reader, delivery_id: str, *, viewer_id: str | None = No
     return row
 
 
+# CL-925: who has a delivery in somebody's hands now, until its lease ends. Nothing else for them is
+# claimed, so a second client cannot type the next line before this one. A lease that ends later
+# than a hold can (the clock was set back) keeps nobody waiting: see `_LEASE_OVER_SQL`. Scheduled
+# runs are not part of it: they can go to another lane than the recipient's.
+_IN_HAND_SQL = (
+    "(SELECT recipient_id FROM deliveries WHERE state = 'claimed' AND lease_until >= :now"
+    " AND lease_until <= :hold_end AND reason != 'scheduled')"
+)
+
+
+# A lease is over when its time has passed, and also when it ends later than any lease can: then the
+# clock was wrong when it was made, and nobody may wait until that moment comes (CL-932).
+_LEASE_OVER_SQL = "(lease_until < :now OR lease_until > :hold_end)"
+
+
 def _due_sql() -> str:
     return (
         "((state = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= :now))"
-        " OR (state = 'claimed' AND lease_until < :now AND attempt_started_at IS NULL))"
+        f" OR (state = 'claimed' AND {_LEASE_OVER_SQL} AND attempt_started_at IS NULL))"
     )
 
 
@@ -117,16 +141,18 @@ def list_deliveries(
     transport: bool = False,
     reason: str | None = None,
     skip_lane: bool = False,
+    newest_first: bool = False,
 ) -> list[sqlite3.Row]:
-    """Oldest first. `due` = claimable now (retry time passed, or a claim nobody started), and then
-    in turn: the first of every recipient before the second of anybody, and among those who was
-    tried longest ago (CL-925: hundreds for one never keep another one's waiting).
-    Such a list that is full ends with the newest of all: the watcher wakes the postman when it
-    sees one it did not see before, also when hundreds wait and the last wake-up was ignored.
+    """Oldest first, or `newest_first` (not with `due`, which has its own order). `due` =
+    claimable now (retry time passed, or a claim nobody started), and then in turn: the first of
+    every recipient before the second of anybody, and among those who was tried longest ago
+    (CL-925: hundreds for one never keep another one's waiting). Such a list that is full ends
+    with the newest of all: the watcher wakes the postman when it sees one it did not see
+    before, also when hundreds wait and the last wake-up was ignored.
     `reason` keeps only one kind (the postman's fast path asks for `dm`)."""
     clauses: list[str] = [] if transport else [dm.delivery_visibility_sql()]
     params: dict[str, object] = {
-        "now": to_iso(now or utcnow()),
+        **delivery_wait.hold_params(now or utcnow()),
         "limit": limit,
         "viewer": viewer_id,
     }
@@ -143,7 +169,10 @@ def list_deliveries(
         # CL-329: an agent whose login expired takes nothing: its deliveries wait in order
         clauses.append(needs_login.HOLD_SQL)
     if due:
+        clauses.append(delivery_wait.HOLD_SQL)  # CL-925: its field is full: one look for all
         clauses.append(_due_sql())
+    if due and transport:  # a claim, or the question whether one would find something
+        clauses.append(f"(reason = 'scheduled' OR recipient_id NOT IN {_IN_HAND_SQL})")
     where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
     if due:
         rows = reader.query(
@@ -169,7 +198,8 @@ def list_deliveries(
                 rows[-1:] = newest
         return rows
     return reader.query(
-        f"SELECT * FROM deliveries{where} ORDER BY rowid LIMIT :limit",  # noqa: S608
+        f"SELECT * FROM deliveries{where} ORDER BY rowid{' DESC' if newest_first else ''}"  # noqa: S608
+        " LIMIT :limit",
         params,
     )
 
@@ -314,6 +344,7 @@ def _handoff_milestone(reader: Reader, row: sqlite3.Row) -> str | None:
 
 
 REPORT_GONE = "report_gone"
+INTAKE_OVER = "intake_over"  # `intake_notices.wake_over`
 
 
 def report_comment_gone(reader: Reader, row: sqlite3.Row) -> str | None:
@@ -325,19 +356,6 @@ def report_comment_gone(reader: Reader, row: sqlite3.Row) -> str | None:
         (row["report_id"], row["report_comment_id"]),
     )
     return None if found is not None else REPORT_GONE
-
-
-def handoff_send_check(reader: Reader, row: sqlite3.Row) -> str | None:
-    """Pre-send revalidation of a hand-off's delivery (PLAN-milestones §4.4), against the CURRENT
-    state: the `last_error` code that ends it as `obsolete`, or `None` when it may go out (also for
-    a delivery no hand-off made).
-
-    `handoff_withdrawn`: a person undid the hand-off. `handoff_stale`: the ticket left the
-    milestone, is no longer Planned or no longer the recipient's, the project was archived or the
-    milestones feature was switched off. The recipient's own eligibility is T50's rule
-    (`recipient_ineligible`), asked after this one. Only a not-yet-started attempt is asked.
-    The kind of the delivery says what is asked (CL-592.4): `generic_send_check` is a ticket's."""
-    return _kind(row).send_check(reader, row)
 
 
 def generic_send_check(reader: Reader, row: sqlite3.Row) -> str | None:
@@ -423,7 +441,12 @@ STALL_DEFER_SECONDS = 120
 
 
 def stall_send_check(
-    reader: Reader, row: sqlite3.Row, now: datetime, cfg: "WatchdogConfig | None" = None
+    reader: Reader,
+    row: sqlite3.Row,
+    now: datetime,
+    cfg: "WatchdogConfig | None" = None,
+    *,
+    ask: bool = True,
 ) -> Literal["ok", "obsolete", "defer"]:
     """Revalidate a `stalled` delivery against the CURRENT state, not the tick that made it (§2.4).
 
@@ -437,7 +460,10 @@ def stall_send_check(
 
     Before all of that: nudging must still be on. The tick decided under the switches of its time; a
     nudge queued before `CHL_WATCHDOG_MODE` left `nudge` or before the project's `watchdog_nudge`
-    flag went off is `obsolete` at claim and at `/started` (no `cfg` = fail closed)."""
+    flag went off is `obsolete` at claim and at `/started` (no `cfg` = fail closed).
+
+    `ask` False: by what the server itself knows. The plugin that decides is not asked, and what it
+    could still refuse stays `ok`."""
     from crewhub_loops.domain.watchdog import (
         WatchdogConfig,
         children_attend,
@@ -450,13 +476,13 @@ def stall_send_check(
     # A grouped delivery (CL-76) carries several tickets. It goes out while at least one of them
     # still has a reason (`ok`), waits while the rest can only be told later (`defer`) and is
     # obsolete when none is left. For one ticket this is the old rule.
-    quiet = [
-        m
+    members = [
+        (m, may_nudge(reader, str(m["id"]), cfg, ask=ask))
         for m in stall_live_members(reader, row, now, cfg)
-        if nudging_allowed(reader, str(m["id"]), cfg)
     ]
+    quiet = [m for m, may in members if may == "yes"]
     if not quiet:
-        return "obsolete"
+        return "defer" if any(may == "later" for _, may in members) else "obsolete"
     group = observe_groups(reader, [lead], now=now, cfg=cfg or WatchdogConfig())[lead]
     keys = open_ticket_keys(reader, [lead])[lead]
     now_cfg = cfg or WatchdogConfig()
@@ -493,35 +519,128 @@ def _shadow_delivery(
 def nudging_allowed(
     reader: Reader, ticket_id: str, cfg: "WatchdogConfig | None", reason: str = "stalled"
 ) -> bool:
+    """`may_nudge` where only a yes counts."""
+    return may_nudge(reader, ticket_id, cfg, reason) == "yes"
+
+
+def may_nudge(
+    reader: Reader,
+    ticket_id: str,
+    cfg: "WatchdogConfig | None",
+    reason: str = "stalled",
+    *,
+    ask: bool = True,
+) -> Literal["yes", "no", "later"]:
     """The server runs in mode `nudge` AND the ticket's project switched `watchdog_nudge` on.
     Without a config the answer is no: an unconfigured caller must never send.
 
-    `reason`: what is being revalidated (a delivery reason or notification code), for the shadow."""
+    `reason`: what is being revalidated (a delivery reason or notification code), for the shadow.
+    `later`: the plugin that decides gave no usable answer, so what is queued stays queued.
+    `ask` False: neither that plugin nor the shadow is asked."""
     from crewhub_loops.domain.nudge_switch import intervenes
 
     mode = None if cfg is None else cfg.mode  # read ONCE: the branch and the shadow's copy
     if mode != "nudge":
-        if shadow_tap.armed():
+        if ask and shadow_tap.armed():
             _shadow_delivery(reader, ticket_id, reason, mode, False)
-        return False
+        return "no"
     ticket = reader.query_one("SELECT project_id FROM tickets WHERE id = ?", (ticket_id,))
     allowed = ticket is not None and intervenes(reader, str(ticket["project_id"]))
     # a project that switched it off is core's own refusal: the built-in is not asked
-    if allowed and shadow_tap.armed():
+    if ask and allowed and shadow_tap.armed():
         _shadow_delivery(reader, ticket_id, reason, mode, True)
-    return allowed
+    if ask and allowed and plugin_answers.decides(plugin_answers.NUDGES):  # CL-859
+
+        def question() -> ShadowDelivery:
+            found = reader.query_one(
+                "SELECT key, project_id FROM tickets WHERE id = ?", (ticket_id,)
+            )
+            assert found is not None
+            key, project_id = str(found["key"]), str(found["project_id"])
+            return ShadowDelivery(reason, key, project_id, utcnow(), "nudge", True)
+
+        answer = plugin_answers.ask(plugin_answers.NUDGES, question, reader)
+        return "later" if answer is None else "yes" if answer else "no"
+    return "yes" if allowed else "no"
 
 
 WATCHDOG_ALERT_CODES = frozenset({"attention", "stalled_unanswered"})
 PLANNED_CODES = frozenset({"planned_stale", "planned_stale_late"})  # CL-102: their own claim check
 
 
-def _is_nudge_notification(row: sqlite3.Row) -> bool:
+def _is_nudge_notification(row: sqlite3.Row | Mapping[str, Any]) -> bool:
     """A notification that exists because the watchdog nudges: its attention and escalation
     notices, and the uncertain/unroutable alerts of a nudge's own delivery. (Unsent-input reports
     are not: they do not depend on nudging.)"""
     return str(row["code"]) in WATCHDOG_ALERT_CODES or (
         str(row["code"]) in ("uncertain", "unroutable") and row["delivery_reason"] == "stalled"
+    )
+
+
+WAITED_LONG = timedelta(minutes=10)  # after this a nudge goes alone: one a minute
+
+
+def _waited_long(row: sqlite3.Row | Mapping[str, Any], now: datetime) -> bool:
+    return (
+        plugin_answers.decides(plugin_answers.NUDGES)
+        and parse_iso(str(row["created_at"])) <= now - WAITED_LONG
+    )
+
+
+def goes_last(row: sqlite3.Row | Mapping[str, Any], now: datetime) -> bool:
+    """A notice of the watchdog that waited long for the plugin: what is new goes before it."""
+    nudge = _is_nudge_notification(row) or str(row["code"]) in PLANNED_CODES
+    return nudge and _waited_long(row, now)
+
+
+def _others_first(reader: Reader, row: sqlite3.Row, now: datetime) -> bool:
+    """A nudge that waited long lets everything else that is due for its agent go first."""
+    return (
+        _waited_long(row, now)
+        and reader.query_one(
+            "SELECT 1 FROM deliveries WHERE recipient_id = :recipient AND id != :id"  # noqa: S608
+            " AND reason != 'lane' AND (reason != 'stalled' OR created_at > :long)"
+            f" AND {_due_sql()}",
+            {
+                "recipient": row["recipient_id"],
+                "id": row["id"],
+                "long": to_iso(now - WAITED_LONG),
+                **delivery_wait.hold_params(now),
+            },
+        )
+        is not None
+    )
+
+
+def _another_just_went(reader: Reader, row: sqlite3.Row, now: datetime) -> bool:
+    """What waited long for the plugin that decides goes one a minute, not all at once."""
+    if not _waited_long(row, now):
+        return False
+    codes = json.dumps(sorted(WATCHDOG_ALERT_CODES | PLANNED_CODES))
+    return (
+        reader.query_one(
+            "SELECT 1 FROM ticket_watch w JOIN deliveries d ON d.id = w.delivery_id"
+            " WHERE d.state IN ('claimed', 'forwarded') AND d.updated_at > :since"
+            " UNION ALL SELECT 1 FROM notifications WHERE claimed_at > :since"
+            " AND code IN (SELECT value FROM json_each(:codes)) LIMIT 1",
+            {"since": to_iso(now - timedelta(minutes=1)), "codes": codes},
+        )
+        is not None
+    )
+
+
+def _about_nothing_open(reader: Reader, row: sqlite3.Row) -> bool:
+    """No ticket of this alert is still open: finished while the alert waited for the plugin."""
+    return (
+        plugin_answers.decides(plugin_answers.NUDGES)
+        and str(row["code"]) in WATCHDOG_ALERT_CODES
+        and reader.query_one(
+            "SELECT 1 FROM ticket_watch w JOIN tickets t ON t.id = w.ticket_id"
+            " WHERE (w.escalation_notification_id = ? OR w.ticket_id = ?) AND w.state IS NOT NULL"
+            " AND t.status = 'in_progress' AND t.archived_at IS NULL LIMIT 1",
+            (row["id"], row["ticket_id"]),
+        )
+        is None
     )
 
 
@@ -666,7 +785,8 @@ def _lane_seen_fresh(reader: Reader, seen: sqlite3.Row, now: datetime) -> bool:
 
 # not typed yet: pending, or claimed whose lease ran out before /started (a crashed postman)
 _UNSTARTED_SQL = (
-    "(d.state = 'pending' OR (d.state = 'claimed' AND d.lease_until < :now"
+    "(d.state = 'pending' OR (d.state = 'claimed'"
+    " AND (d.lease_until < :now OR d.lease_until > :hold_end)"
     " AND d.attempt_started_at IS NULL))"
 )
 
@@ -689,8 +809,11 @@ _ELIGIBLE_LANE_SQL = (
     " AND ra.external = 0 AND a.external = 0"
     # CL-329: a lead whose login expired is typed nothing, a wake included
     " AND d.recipient_id NOT IN (SELECT agent_id FROM agent_login_state WHERE cleared_at IS NULL)"
+    f" AND a.principal_id NOT IN {delivery_wait.HELD_SQL}"  # CL-925, by the name it goes to
+    f" AND a.principal_id NOT IN {_IN_HAND_SQL}"
     " AND ((d.state = 'pending' AND (d.next_attempt_at IS NULL"
-    " OR d.next_attempt_at <= :now)) OR (d.state = 'claimed' AND d.lease_until < :now"
+    " OR d.next_attempt_at <= :now)) OR (d.state = 'claimed'"
+    " AND (d.lease_until < :now OR d.lease_until > :hold_end)"
     " AND d.attempt_started_at IS NULL))"
     " AND d.created_at >= :stale"
     # the CURRENT rules (mode, lane allowlist, lead list): a wake they no longer allow is never due
@@ -710,7 +833,11 @@ _ELIGIBLE_LANE_SQL = (
     "  json_each(h.sessions) j WHERE h.host = o.host"
     "  AND json_extract(j.value, '$.name') = o.session AND json_extract(j.value, '$.ok') = 1"
     "  AND json_extract(j.value, '$.at') >= :fresh))"
-    " ORDER BY d.rowid LIMIT 1"
+    # in turn, as the other deliveries: first the lead whose wake was tried longest ago (CL-932)
+    " ORDER BY (SELECT max(t.updated_at) FROM deliveries t"
+    "  WHERE t.recipient_id = d.recipient_id AND t.reason = 'lane'"
+    "  AND t.updated_at > t.created_at AND t.updated_at <= :now), d.rowid"
+    " LIMIT 1"
 )
 
 
@@ -720,7 +847,7 @@ def _eligible_lane_row(reader: Reader, now: datetime) -> sqlite3.Row | None:
         {
             **_nudge_params(),
             "nudge": int(_mode_is_nudge(reader)),
-            "now": to_iso(now),
+            **delivery_wait.hold_params(now),
             "stale": to_iso(now - timedelta(seconds=LANE_STALE_SECONDS)),
             "fresh": to_iso(now - timedelta(seconds=LANE_OBS_FRESH_SECONDS)),
         },
@@ -769,13 +896,6 @@ def _alias_retarget(tx: Tx, row: sqlite3.Row) -> sqlite3.Row:
         (target, now_iso(), row["id"]),
     )
     return get_delivery(tx, str(row["id"]))
-
-
-def _scheduled_lane(reader: Reader, row: sqlite3.Row) -> str | None:
-    """CL-497 S5c: the worker lane a scheduled delivery's run goes to (None for a lead run)."""
-    from crewhub_loops.domain import scheduled_tasks
-
-    return scheduled_tasks.run_lane(reader, row["scheduled_run_id"])
 
 
 def _pointer_project(reader: Reader, row: sqlite3.Row, columns: str) -> sqlite3.Row | None:
@@ -859,19 +979,15 @@ def claim(
             if not rows:
                 return None
             row = _alias_retarget(tx, rows[0])
+            if row["recipient_id"] != rows[0]["recipient_id"]:
+                continue  # moved to its new name: picked again if nothing keeps that one waiting
             if _is_external(tx, str(row["recipient_id"])):
                 # CL-314: never claimed, whatever picked it (the list excludes them; this is the
                 # claim's own refusal). Not now, and not by this claim again.
                 _defer(tx, row, moment)
                 continue
             kind = _kind(row)
-            # the kind's own reason first (a deleted draft, a stall that is over, a ticket blocked
-            # again), then the send-time check every kind has (hand-off undone, comment gone)
-            verdict = kind.pre_claim(tx, row, moment, watchdog_cfg)
-            if verdict is None:
-                code = kind.send_check(tx, row)
-                if code is not None:
-                    verdict = ClaimVerdict("settle", code)
+            verdict = _before_send(tx, row, moment, watchdog_cfg)
             if verdict is not None and verdict.action == "defer":
                 _defer(tx, row, moment)  # not now: nothing is sent, the queue moves on
                 continue
@@ -882,7 +998,7 @@ def claim(
                 claimed = tx.execute(
                     "UPDATE deliveries SET state = 'claimed', updated_at = :now"  # noqa: S608
                     f" WHERE id = :id AND {_due_sql()}",
-                    {"now": to_iso(moment), "id": row["id"]},
+                    {**delivery_wait.hold_params(moment), "id": row["id"]},
                 )
                 if claimed.rowcount == 1:
                     _settle_withdrawn(tx, row, actor_id, verdict.code)
@@ -894,7 +1010,7 @@ def claim(
                 claimed = tx.execute(
                     "UPDATE deliveries SET state = 'claimed', updated_at = :now"  # noqa: S608
                     f" WHERE id = :id AND {_due_sql()}",
-                    {"now": to_iso(moment), "id": row["id"]},
+                    {**delivery_wait.hold_params(moment), "id": row["id"]},
                 )
                 if claimed.rowcount == 1:
                     _finish(
@@ -913,7 +1029,7 @@ def claim(
                 claimed = tx.execute(
                     "UPDATE deliveries SET state = 'claimed', updated_at = :now"  # noqa: S608
                     f" WHERE id = :id AND {_due_sql()}",
-                    {"now": to_iso(moment), "id": row["id"]},
+                    {**delivery_wait.hold_params(moment), "id": row["id"]},
                 )
                 if claimed.rowcount == 1:
                     _finish(
@@ -928,23 +1044,32 @@ def claim(
                 continue
             attempt_id = new_id("ax_")
             lease_until = iso_after(LEASE_SECONDS, base=moment)
-            cur = tx.execute(
-                "UPDATE deliveries SET state = 'claimed', attempt_id = :attempt,"  # noqa: S608
-                f" lease_until = :lease, attempt_started_at = NULL, attempted_session = :session,"
-                f" updated_at = :now"
-                f" WHERE id = :id AND {_due_sql()}",
-                {
-                    "attempt": attempt_id,
-                    "lease": lease_until,
-                    "session": session,
-                    "now": to_iso(moment),
-                    "id": row["id"],
-                },
-            )
-            if cur.rowcount != 1:
-                return None
-            _emit_updated(tx, row, "claimed", actor_id)
-            message = _route_message(tx, row, public_url, moment, watchdog_cfg)
+            from crewhub_loops.domain import delivery_summary  # noqa: PLC0415 - import cycle
+
+            summary = delivery_summary.line(tx, row, attempt_id, session, moment, watchdog_cfg)
+            try:
+                with tx.savepoint():
+                    cur = tx.execute(
+                        "UPDATE deliveries SET state = 'claimed', attempt_id = :attempt,"  # noqa: S608
+                        f" lease_until = :lease, attempt_started_at = NULL,"
+                        f" attempted_session = :session,"
+                        f" updated_at = :now"
+                        f" WHERE id = :id AND {_due_sql()}",
+                        {
+                            "attempt": attempt_id,
+                            "lease": lease_until,
+                            "session": session,
+                            **delivery_wait.hold_params(moment),
+                            "id": row["id"],
+                        },
+                    )
+                    if cur.rowcount != 1:
+                        return None
+                    _emit_updated(tx, row, "claimed", actor_id)
+                    message = summary or _route_message(tx, row, public_url, moment, watchdog_cfg)
+            except plugin_answers.NotYetError:
+                _defer(tx, row, moment)  # this nudge has no words now: only this one waits
+                continue
             fresh = get_delivery(tx, str(row["id"]))
             return {
                 "delivery": fresh,
@@ -957,6 +1082,30 @@ def claim(
                     "message": message,
                 },
             }
+
+
+def _before_send(
+    tx: Tx, row: sqlite3.Row, now: datetime, cfg: "WatchdogConfig | None"
+) -> ClaimVerdict | None:
+    """Is there still something to say? The kind's own reason first (a deleted draft, a stall that
+    is over, a ticket blocked again), then the send-time check every kind has (hand-off undone,
+    comment gone)."""
+    verdict = _kind(row).pre_claim(tx, row, now, cfg)
+    if verdict is not None:
+        return verdict
+    code = _kind(row).send_check(tx, row)
+    return None if code is None else ClaimVerdict("settle", code)
+
+
+def may_go(
+    tx: Tx, row: sqlite3.Row, session: str, now: datetime, cfg: "WatchdogConfig | None"
+) -> bool:
+    """Would the claim hand this one out too, to the same session?"""
+    return (
+        _before_send(tx, row, now, cfg) is None
+        and recipient_ineligible(tx, row) is None
+        and _session(tx, row) == session
+    )
 
 
 RELEASE_WITHDRAWN = "release_deleted"
@@ -1110,7 +1259,7 @@ def _finish(
         " WHERE id = ?",
         (state, code, now_iso(), row["id"]),
     )
-    _emit_updated(tx, row, state, actor_id, SETTLED if code == SETTLED else None)
+    _emit_updated(tx, row, state, actor_id, code if code in (SETTLED, READ) else None)
     if system_code is not None and row["ticket_id"] is not None:  # a ticket's thread only
         comments_service.add_system_comment(tx, row, system_code, code)
     return _write_notice(tx, row, state, code or row["last_error"]) if notify else False
@@ -1165,6 +1314,8 @@ def started(
                 outcome = (
                     "The report comment this delivery was about is gone"
                     if stale == REPORT_GONE
+                    else "This message about a request in Intake is not for this lead any more"
+                    if stale == INTAKE_OVER
                     else "The hand-off this delivery was about no longer stands"
                 )
                 reason = stale
@@ -1224,6 +1375,8 @@ def started(
                     "UPDATE deliveries SET attempt_started_at = ?, updated_at = ? WHERE id = ?",
                     (now_iso(), now_iso(), delivery_id),
                 )
+                if row["reason"] != "scheduled":
+                    delivery_wait.free(tx, str(row["recipient_id"]), moment)
     if outcome:  # raised after the commit: the settlement (or deferral) itself must stay
         raise ApiError("stale_attempt", outcome, None if reason is None else {"reason": reason})
 
@@ -1246,16 +1399,19 @@ def forwarded(
                 " AND sent_at IS NULL AND claimed_at IS NULL",
                 (delivery_id,),
             )
-        _finish(
-            tx,
-            row,
-            state="forwarded",
-            code=None,
-            actor_id=actor_id,
-            system_code="forwarded",
-            notify=False,
-        )
-        _kind(row).on_forwarded(tx, row, actor_id)
+        from crewhub_loops.domain import delivery_summary  # noqa: PLC0415 - import cycle
+
+        for each in (row, *delivery_summary.typed(tx, row)):  # and what its line covered (CL-929)
+            _finish(
+                tx,
+                each,
+                state="forwarded",
+                code=None,
+                actor_id=actor_id,
+                system_code="forwarded",
+                notify=False,
+            )
+            _kind(each).on_forwarded(tx, each, actor_id)
 
 
 def _lane_delivered(tx: Tx, row: sqlite3.Row, actor_id: str) -> None:
@@ -1301,17 +1457,17 @@ def retry_later(
     actor_id: str,
     now: datetime | None = None,
 ) -> tuple[str, bool]:
-    """`pending` again in 300 s, attempts+1; the third attempt becomes `unroutable`."""
+    """Not now. A busy recipient: again in 10 s. A full field, an open question or a herdr that does
+    not answer: the RECIPIENT is held (`delivery_wait`), as long as it takes. A scheduled run keeps
+    its own rule: again in 300 s, and the third try is the last. A send that started is never put
+    back, whatever the reason: it may have been typed."""
     moment = now or utcnow()
     with write_tx(db, bus) as tx:
         row = _current(tx, delivery_id, attempt_id)
         if row["state"] != "claimed":
             raise ApiError("stale_attempt", "This attempt is no longer claimed")
+        _not_started(row)
         if code in BUSY_CODES:
-            if row["attempt_started_at"] is not None:
-                raise ApiError(
-                    "stale_attempt", "This attempt already started: it cannot be deferred"
-                )
             # A busy lead (`lead_busy`, lane wakes only) or a recipient another process is typing
             # to (`recipient_busy`) is a deferral, not a failed attempt: attempts stay as they are.
             kind = _kind(row)
@@ -1321,11 +1477,18 @@ def retry_later(
                     "lead_busy is for lane wakes and scheduled runs",
                     {"field": "code"},
                 )
-            # a busy lead is held by its own lane state; a lane wake behind another typer's lock is
-            # due at once too (the lock lasts one send); other kinds look again in 10 s
-            _defer_busy(tx, row, moment, 0 if kind.retry_at_once else LANE_BUSY_SECONDS)
+            # Again in 10 s, a lane wake too (CL-925): the other typer may look for that long, and a
+            # wake that is due at once would be claimed again before anybody else's
+            _defer_busy(tx, row, moment)
             tx.execute("UPDATE deliveries SET last_error = ? WHERE id = ?", (code, delivery_id))
+            if row["reason"] != "scheduled":
+                delivery_wait.seen(tx, str(row["recipient_id"]), moment)
             _emit_updated(tx, row, "pending", actor_id)
+            return "pending", False
+        if row["reason"] != "scheduled":
+            _not_expired(row, moment)
+            delivery_wait.hold(tx, str(row["recipient_id"]), code, moment)
+            _put_back(tx, row, code, actor_id, moment)
             return "pending", False
         attempts = int(row["attempts"]) + 1
         if attempts >= MAX_ATTEMPTS:
@@ -1358,6 +1521,73 @@ def retry_later(
         return "pending", False
 
 
+def _not_started(row: sqlite3.Row) -> None:
+    if row["attempt_started_at"] is not None:
+        raise ApiError("stale_attempt", "This attempt already started: it cannot be deferred")
+
+
+def _not_expired(row: sqlite3.Row, now: datetime) -> None:
+    """What an attempt saw says nothing about the recipient once its time is over."""
+    if row["lease_until"] is None or str(row["lease_until"]) < to_iso(now):
+        raise ApiError("stale_attempt", "This attempt took too long")
+
+
+def _put_back(tx: Tx, row: sqlite3.Row, code: str, actor_id: str, now: datetime) -> None:
+    """`pending` again, as due as it was: its recipient is held, not the row. `attempts` counts no
+    waits, and `next_attempt_at` stays: it can say when the row was requeued."""
+    tx.execute(
+        "UPDATE deliveries SET state = 'pending', attempt_id = NULL, lease_until = NULL,"
+        " last_error = ?, updated_at = ? WHERE id = ?",
+        (code, to_iso(now), row["id"]),
+    )
+    _emit_updated(tx, row, "pending", actor_id)
+    if row["ticket_id"] is not None:
+        comments_service.add_system_comment(tx, row, "retrying", code)
+
+
+def give_up(
+    tx: Tx,
+    rows: list[sqlite3.Row],
+    code: str,
+    actor_id: str,
+    now: datetime,
+    cfg: "WatchdogConfig | None" = None,
+) -> bool:
+    """End unsent deliveries as `unroutable`, each visibly at its own place (its ticket, its chat
+    message). The coordinator gets one line per recipient, however many there are, and the log too.
+    One that has nothing to say any more ends silently, as at a claim."""
+    recipients: dict[str, list[sqlite3.Row]] = {}
+    for row in rows:
+        verdict = _before_send(tx, row, now, cfg)
+        if verdict is not None and verdict.action == "settle":
+            _settle_withdrawn(tx, row, actor_id, verdict.code)
+            continue
+        recipients.setdefault(str(row["recipient_id"]), []).append(row)
+    noticed = False
+    for recipient, theirs in recipients.items():
+        for_coordinator = [r for r in theirs if r["reason"] != "dm"]
+        for row in theirs:
+            noticed |= _finish(
+                tx,
+                row,
+                state="unroutable",
+                code=code,
+                actor_id=actor_id,
+                system_code="unroutable",
+                notify=row["reason"] == "dm" or len(for_coordinator) == 1,
+            )
+        if for_coordinator:
+            line = delivery_wait.given_up_line(recipient, len(for_coordinator), code)
+            tx.warnings.append(line)
+        if len(for_coordinator) > 1:
+            key = f"given_up:{for_coordinator[0]['id']}:{now_iso()}"
+            told = notify_coordinator(
+                tx, code=delivery_wait.GIVEN_UP_CODE, dedupe_key=key, subject=line
+            )
+            noticed |= told is not None
+    return noticed
+
+
 def uncertain(
     db: Database, bus: Bus | None, delivery_id: str, attempt_id: str, code: str, actor_id: str
 ) -> bool:
@@ -1380,23 +1610,40 @@ def uncertain(
 
 
 def unroutable(
-    db: Database, bus: Bus | None, delivery_id: str, attempt_id: str, code: str, actor_id: str
-) -> bool:
+    db: Database,
+    bus: Bus | None,
+    delivery_id: str,
+    attempt_id: str,
+    code: str,
+    actor_id: str,
+    now: datetime | None = None,
+    watchdog_cfg: "WatchdogConfig | None" = None,
+) -> tuple[str, bool]:
+    """`route_refused`: the client cannot use this address; only this delivery ends, at once.
+    `agent_missing`: herdr does not know the lane. A lane that restarts is gone for a moment, so
+    the recipient is held first; when it was missing at every look for ten minutes, everything that
+    waited that long for it ends at once. (the state now, was a notice written)."""
+    moment = now or utcnow()
     with write_tx(db, bus) as tx:
         row = _current(tx, delivery_id, attempt_id)
         if row["state"] == "unroutable":
-            return False
+            return "unroutable", False
         if row["state"] != "claimed":
             raise ApiError("stale_attempt", "This attempt is no longer claimed")
-        return _finish(
-            tx,
-            row,
-            state="unroutable",
-            code=code,
-            actor_id=actor_id,
-            system_code="unroutable",
-            notify=True,
-        )
+        _not_started(row)
+        rows = [row]
+        if row["reason"] != "scheduled" and code == "agent_missing":
+            _not_expired(row, moment)
+            recipient, session = str(row["recipient_id"]), str(row["attempted_session"])
+            gone = delivery_wait.hold(tx, recipient, code, moment, session)
+            rows = delivery_wait.waiting_of(tx, recipient, moment, delivery_id) if gone else []
+            # only what would go, asked now, to the session where it was looked for
+            rows = [r for r in rows if _session(tx, r) == session]
+        notified = give_up(tx, rows, code, actor_id, moment, watchdog_cfg)
+        if any(r["id"] == row["id"] for r in rows):
+            return str(get_delivery(tx, delivery_id)["state"]), notified
+        _put_back(tx, row, code, actor_id, moment)
+        return "pending", notified
 
 
 def settle_dead_lane_wakes(tx: Tx, now: datetime, actor_id: str = "system") -> None:
@@ -1408,7 +1655,7 @@ def settle_dead_lane_wakes(tx: Tx, now: datetime, actor_id: str = "system") -> N
         "SELECT d.* FROM deliveries d JOIN agents a ON a.principal_id = d.recipient_id"  # noqa: S608
         " WHERE d.reason = 'lane' AND " + _UNSTARTED_SQL + " AND a.disabled = 1"
         " AND a.successor_id IS NOT NULL ORDER BY d.rowid LIMIT 200",
-        {"now": to_iso(now)},
+        {**delivery_wait.hold_params(now)},
     ):
         _alias_retarget(tx, row)
     cutoff = to_iso(now - timedelta(seconds=LANE_STALE_SECONDS))
@@ -1418,9 +1665,11 @@ def settle_dead_lane_wakes(tx: Tx, now: datetime, actor_id: str = "system") -> N
         " WHERE d.reason = 'lane' AND " + _UNSTARTED_SQL + ""
         " AND (la.id IS NULL OR la.state != 'open' OR d.created_at < :cutoff)"
         " ORDER BY d.rowid LIMIT 200",
-        {"now": to_iso(now), "cutoff": cutoff},
+        {**delivery_wait.hold_params(now), "cutoff": cutoff},
     ):
         gone = row["alert_state"] != "open"
+        if not gone:  # CL-925: too old because its recipient is in the way: that is said now
+            delivery_wait.tell_too_old(tx, str(row["recipient_id"]), now)
         _settle_withdrawn(tx, row, actor_id, LANE_RESOLVED if gone else LANE_STALE)
     for code, mark_sql in (
         (LANE_ACKED, lane_marks.ACKED_SQL),
@@ -1430,7 +1679,7 @@ def settle_dead_lane_wakes(tx: Tx, now: datetime, actor_id: str = "system") -> N
             "SELECT d.* FROM deliveries d JOIN lane_alerts la ON la.id = d.lane_alert_id"  # noqa: S608
             " WHERE d.reason = 'lane' AND " + _UNSTARTED_SQL + " AND la.kind = 'quiet'"
             " AND la.state = 'open' AND " + mark_sql + " ORDER BY d.rowid LIMIT 200",
-            {"now": to_iso(now)},
+            {**delivery_wait.hold_params(now)},
         ):
             _settle_withdrawn(tx, row, actor_id, code)
     # a wake the CURRENT mode, lane allowlist or lead list no longer allows ends here too, so it is
@@ -1446,8 +1695,8 @@ def settle_dead_lane_wakes(tx: Tx, now: datetime, actor_id: str = "system") -> N
         " OR (:all_leads = 1 AND la.lead_id NOT IN (" + LEAD_AGENT_SQL + ")))"
         " ORDER BY d.rowid LIMIT 200"
     )
-    params = {
-        "now": to_iso(now),
+    params: dict[str, object] = {
+        **delivery_wait.hold_params(now),
         "nudge": int(_mode_is_nudge(tx)),
         **_nudge_params(),
     }
@@ -1479,18 +1728,55 @@ def settle_unpicked_external(tx: Tx, moment: datetime) -> int:
     return len(rows)
 
 
-def sweep(db: Database, bus: Bus | None, now: datetime | None = None) -> list[str]:
+def stalls_over(reader: Reader, now: datetime, cfg: "WatchdogConfig | None") -> list[sqlite3.Row]:
+    """CL-925: the waiting `stalled` reminders that are over, by the test a claim asks
+    (`stall_send_check`), so that is not first found when the postman takes them. A read, asked
+    every few seconds: so no plugin is asked, only the claim does that.
+
+    In doubt none: no config, all delivery paused, or a group that cannot be told (`defer`). One to
+    the old name of a renamed agent is judged for the new one, as the claim does."""
+    if cfg is None or identity_migration.dispatch_paused(reader):
+        return []
+    over = []
+    for row in reader.query(
+        "SELECT * FROM deliveries d WHERE d.reason = 'stalled' AND "  # noqa: S608 - constants
+        + _UNSTARTED_SQL
+        + f" AND {NOT_EXTERNAL} ORDER BY d.rowid",
+        {**delivery_wait.hold_params(now)},
+    ):
+        name = str(row["recipient_id"])
+        to = identity_migration.resolve_alias(reader, name) or name
+        asked = cast(sqlite3.Row, {**dict(row), "recipient_id": to})
+        if stall_send_check(reader, asked, now, cfg, ask=False) == "obsolete":
+            over.append(row)
+    return over
+
+
+def sweep(
+    db: Database,
+    bus: Bus | None,
+    now: datetime | None = None,
+    watchdog_cfg: "WatchdogConfig | None" = None,
+) -> list[str]:
     """`claimed` + expired lease + started -> `uncertain` (the send may have happened)."""
     moment = now or utcnow()
     swept: list[str] = []
     with write_tx(db, bus) as tx:
         settle_dead_lane_wakes(tx, moment)
+        for row in stalls_over(tx, moment, watchdog_cfg):
+            _settle_withdrawn(tx, row, "system", STALL_OBSOLETE)
         settle_unpicked_external(tx, moment)
         settle_seen(tx)  # marked before this version knew what it means
+        # nothing is put off longer than a hold: the clock was wrong then, and it is due (CL-932)
+        tx.execute(
+            "UPDATE deliveries SET next_attempt_at = :now"
+            " WHERE state = 'pending' AND next_attempt_at > :hold_end",
+            {**delivery_wait.hold_params(moment)},
+        )
         rows = tx.query(
-            "SELECT * FROM deliveries WHERE state = 'claimed' AND lease_until < ?"
+            f"SELECT * FROM deliveries WHERE state = 'claimed' AND {_LEASE_OVER_SQL}"  # noqa: S608
             " AND attempt_started_at IS NOT NULL ORDER BY rowid",
-            (to_iso(moment),),
+            {**delivery_wait.hold_params(moment)},
         )
         for row in rows:
             _finish(
@@ -1504,17 +1790,24 @@ def sweep(db: Database, bus: Bus | None, now: datetime | None = None) -> list[st
             )
             swept.append(str(row["id"]))
         # a claimed notification whose `/sent` never came: it may have been sent, never resend
-        # (a Planned notice that was not surely said forgets its tickets: they are reported again)
+        # (a Planned notice that was not surely said forgets its tickets: they are reported again).
+        # One that was claimed in the future is over too: the clock was wrong then (CL-932)
+        over = "claimed_at IS NOT NULL AND (claimed_at < :limit OR claimed_at > :hold_end)"
+        times: dict[str, object] = {
+            **delivery_wait.hold_params(moment),
+            "limit": iso_after(-NOTIFICATION_LEASE_SECONDS, base=moment),
+        }
         tx.execute(
-            "DELETE FROM planned_notice WHERE notification_id IN (SELECT id FROM notifications"
-            " WHERE sent_at IS NULL AND claimed_at IS NOT NULL AND claimed_at < ?"
-            " AND code IN (?, ?))",
-            (iso_after(-NOTIFICATION_LEASE_SECONDS, base=moment), *sorted(PLANNED_CODES)),
+            "DELETE FROM planned_notice"  # noqa: S608 - a constant
+            " WHERE notification_id IN (SELECT id FROM notifications"
+            f" WHERE sent_at IS NULL AND {over}"
+            " AND code IN (:one, :other))",
+            {**times, **dict(zip(("one", "other"), sorted(PLANNED_CODES), strict=True))},
         )
         tx.execute(
-            "UPDATE notifications SET sent_at = ?, outcome = 'uncertain'"
-            " WHERE sent_at IS NULL AND claimed_at IS NOT NULL AND claimed_at < ?",
-            (to_iso(moment), iso_after(-NOTIFICATION_LEASE_SECONDS, base=moment)),
+            "UPDATE notifications SET sent_at = :now, outcome = 'uncertain'"  # noqa: S608
+            f" WHERE sent_at IS NULL AND {over}",
+            times,
         )
     return swept
 
@@ -1554,9 +1847,9 @@ def requeue(db: Database, bus: Bus | None, delivery_id: str, actor_id: str) -> N
             )
         tx.execute(
             "UPDATE deliveries SET state = 'pending', attempts = 0, attempt_id = NULL,"
-            " attempt_started_at = NULL, lease_until = NULL, next_attempt_at = NULL,"
+            " attempt_started_at = NULL, lease_until = NULL, next_attempt_at = ?,"
             " last_error = NULL, updated_at = ? WHERE id = ?",
-            (now_iso(), delivery_id),
+            (now_iso(), now_iso(), delivery_id),  # its wait starts now (`delivery_wait`)
         )
         _emit_updated(tx, row, "pending", actor_id)
 
@@ -1564,6 +1857,7 @@ def requeue(db: Database, bus: Bus | None, delivery_id: str, actor_id: str) -> N
 # CL-925: an operator ends waiting comment notices of one agent unsent. The code is what every
 # reader of the row and of its event sees: the notice was never delivered.
 SETTLED = "settled_without_delivery"
+READ = "read_by_recipient"  # its agent declared it as read: the event says who, nobody can check it
 SETTLE_LIMIT = 500
 _SETTLE_REASONS = ("comment", "mention")
 
@@ -1597,28 +1891,49 @@ def _card_thread(reader: Reader, root_id: str, ticket_id: str) -> bool:
     )
 
 
-def find_settlement(reader: Reader, recipient_id: str, before: datetime) -> Settlement:
-    """Reads only. The rule is: in doubt a notice stays, for a wrongly settled one is lost. Never
-    chosen: every other reason; an answer; a comment in the thread of a question card; a comment an
-    automation made (it asks for work); anything on a ticket that now waits on this agent; a notice
-    the postman has claimed (it may be typed right now); anything made at or after `before`.
+def _read_up_to(
+    reader: Reader, ticket_id: str, comment_id: str
+) -> Callable[[sqlite3.Row, str | None], str | None]:
+    """The exceptions of an agent that declares ONE ticket read up to and including one comment. It
+    gets what `find_settlement` says of a notice and gives why that stays, or None. Later means a
+    higher event number, never the clock: a new reply in an old thread is later. A comment that was
+    edited after the named one was written stays: the agent may have read the old text. So does the
+    notice of a new ticket whose title or description changed since (a file is added that way)."""
+    named = reader.query_one(
+        "SELECT e.seq FROM comments c JOIN events e ON e.ticket_id = c.ticket_id"
+        " AND e.type = 'comment.created' AND json_extract(e.payload, '$.commentId') = c.id"
+        " WHERE c.id = ? AND c.ticket_id = ? AND c.kind = 'normal' AND c.deleted_at IS NULL",
+        (comment_id, ticket_id),
+    )
+    if named is None:
+        raise ApiError("not_found", "No such ticket, or no such comment on it")
+    edits = reader.query(
+        "SELECT coalesce(json_extract(payload, '$.commentId'), 'new_ticket') AS id FROM events"
+        " WHERE ticket_id = ? AND seq > ? AND (type = 'comment.updated' OR EXISTS ("
+        "SELECT 1 FROM json_each(payload, '$.changed') WHERE events.type = 'ticket.updated'"
+        " AND value IN ('title', 'body')))",
+        (ticket_id, named["seq"]),
+    )
+    edited = {row["id"] for row in edits}
 
-    An answer is what the SERVER took as one: the comment cleared the wait, whatever kind of
-    question had set it. It says so in the event right after the comment's own, in the same write
-    (`comments._in_progress_reply` and `_review_reply`). A question can also set no wait (the ticket
-    waited on somebody else), and an answer can have a second part: so whatever a person writes on a
-    ticket after this agent asked a question there stays too."""
-    if before > utcnow():
-        raise ApiError("validation_error", "`before` is in the future", {"field": "before"})
-    if before.year < 2020:  # a typing mistake; and a year below 1000 would compare wrongly as text
-        raise ApiError("validation_error", "`before` is before 2020", {"field": "before"})
-    principal = get_principal(reader, recipient_id)
-    if principal is None or principal["kind"] != "agent":
-        raise ApiError("not_found", "No such agent")
-    require_not_renamed(reader, recipient_id, "recipientId")
-    limit = to_iso(before)
-    chosen: list[sqlite3.Row] = []
-    left: dict[str, int] = {}
+    def stays(row: sqlite3.Row, kept: str | None) -> str | None:
+        if kept not in (None, "waits_on_agent", "after_question", "new_ticket"):
+            return kept
+        if row["state"] == "claimed":
+            return "being_delivered"
+        if row["event_seq"] > named["seq"]:
+            return "newer"
+        return "edited" if (row["comment_id"] or row["reason"]) in edited else None
+
+    return stays
+
+
+def sort_out(
+    reader: Reader, recipient_id: str, limit: str | None = None, ticket_id: str | None = None
+) -> Iterator[tuple[sqlite3.Row, str | None]]:
+    """The waiting ticket notices of one agent, oldest first, each with why it is NOT an ordinary
+    comment or mention from before `limit` (None: it is one). The rule is told in
+    `find_settlement`."""
     card_threads: dict[str, bool] = {}  # each thread is looked at once
     for row in reader.query(
         "SELECT d.*, c.root_id, c.edited_at AS comment_edited_at,"
@@ -1637,15 +1952,16 @@ def find_settlement(reader: Reader, recipient_id: str, before: datetime) -> Sett
         " LEFT JOIN principals writer ON writer.id = c.author_id"
         " LEFT JOIN events made ON made.seq = d.event_seq"
         " LEFT JOIN events after ON after.seq = d.event_seq + 1"
-        " WHERE d.recipient_id = ? AND d.ticket_id IS NOT NULL"
+        " WHERE d.recipient_id = ? AND d.ticket_id = coalesce(?, d.ticket_id)"
         " AND d.state IN ('pending', 'claimed') ORDER BY d.rowid",
-        (recipient_id,),
+        (recipient_id, ticket_id),
     ):
+        kept: str | None = None
         if row["reason"] not in _SETTLE_REASONS or row["root_id"] is None:
             kept = str(row["reason"])
         elif row["state"] == "claimed":
             kept = "being_delivered"
-        elif str(row["created_at"]) >= limit:
+        elif limit is not None and str(row["created_at"]) >= limit:
             kept = "newer"
         elif row["automated"]:
             kept = "automation"
@@ -1661,10 +1977,46 @@ def find_settlement(reader: Reader, recipient_id: str, before: datetime) -> Sett
                 kept = "waits_on_agent"
             elif row["after_question"]:
                 kept = "after_question"
-            else:
-                chosen.append(row)
-                continue
-        left[kept] = left.get(kept, 0) + 1
+        yield row, kept
+
+
+def find_settlement(
+    reader: Reader, recipient_id: str, before: datetime, read: tuple[str, str] | None = None
+) -> Settlement:
+    """Reads only. The rule is: in doubt a notice stays, for a wrongly settled one is lost. Never
+    chosen: every other reason; an answer; a comment in the thread of a question card; a comment an
+    automation made (it asks for work); anything on a ticket that now waits on this agent; a notice
+    the postman has claimed (it may be typed right now); anything made at or after `before`.
+
+    An answer is what the SERVER took as one: the comment cleared the wait, whatever kind of
+    question had set it. It says so in the event right after the comment's own, in the same write
+    (`comments._wait_answered` and `_review_reply`). A question can also set no wait (the ticket
+    waited on somebody else), and an answer can have a second part: so whatever a person writes on a
+    ticket after this agent asked a question there stays too.
+
+    `read` (a ticket and a comment on it): this agent declares that it has read that ticket up to
+    there; then only that ticket counts, with the exceptions of `_read_up_to`."""
+    stays = _read_up_to(reader, *read) if read else None
+    if before > utcnow():
+        raise ApiError("validation_error", "`before` is in the future", {"field": "before"})
+    if before.year < 2020:  # a typing mistake; and a year below 1000 would compare wrongly as text
+        raise ApiError("validation_error", "`before` is before 2020", {"field": "before"})
+    principal = get_principal(reader, recipient_id)
+    if principal is None or principal["kind"] != "agent":
+        raise ApiError("not_found", "No such agent")
+    require_not_renamed(reader, recipient_id, "recipientId")
+    limit = to_iso(before)
+    chosen: list[sqlite3.Row] = []
+    left: dict[str, int] = {}
+    for row, kept in sort_out(
+        reader, recipient_id, None if read else limit, read[0] if read else None
+    ):
+        if stays:
+            kept = stays(row, kept)
+        if kept is None:
+            chosen.append(row)
+        else:
+            left[kept] = left.get(kept, 0) + 1
     old_names = {
         str(row["recipient_id"]): int(row["n"])
         for row in reader.query(
@@ -1678,7 +2030,9 @@ def find_settlement(reader: Reader, recipient_id: str, before: datetime) -> Sett
     # with the state of each: a comment that was edited since, or a notice that was claimed and came
     # back, is no longer what was counted
     parts = ("id", "updated_at", "attempts", "comment_edited_at")
-    named = json.dumps([recipient_id, limit, [[row[part] for part in parts] for row in chosen]])
+    named = json.dumps(
+        [recipient_id, read or limit, [[row[part] for part in parts] for row in chosen]]
+    )
     code = hashlib.sha256(named.encode()).hexdigest()[:16]
     return Settlement(chosen, left, old_names, code)
 
@@ -1691,35 +2045,30 @@ def settle_comment_notices(
     count: int,
     code: str,
     actor_id: str,
+    read: tuple[str, str] | None = None,
 ) -> Settlement:
-    """End what `find_settlement` finds, unsent: `obsolete` with `last_error = SETTLED` and one
+    """End what `find_settlement` finds, unsent: `obsolete` with `SETTLED` (or `READ`) and one
     event each, no comment, no alert. It cannot be undone. The set is found again inside the write:
     another count or another `code` is a 409 and nothing changes."""
     with write_tx(db, bus) as tx:
-        found = find_settlement(tx, recipient_id, before)
+        found = find_settlement(tx, recipient_id, before, read)
         n = len(found.chosen)
         if (count, code) != (n, found.code):
             raise ApiError(
                 "conflict",
-                f"The count is {n} now, not {count}: nothing was settled"
+                f"The count is {n} now, not {count}: nothing was changed now."
+                " Run it again without --confirm"
                 if count != n
                 else f"The count is still {n}, but the notices are not the same, or changed"
-                " since: nothing was settled",
+                " since: nothing was changed now. Run it again without --confirm",
                 {"count": n},
             )
         if n > SETTLE_LIMIT:
             raise ApiError(
-                "conflict", f"More than {SETTLE_LIMIT} at once: choose an earlier `before`"
-            )
-        if needs_login.came_back(tx, recipient_id):
-            # the web says "N held messages were delivered" for these minutes, with N fixed at login
-            raise ApiError(
-                "conflict",
-                "The login of this agent came back less than"
-                f" {needs_login.BACK_WINDOW_S // 60} minutes ago: settle after that",
+                "conflict", f"More than {SETTLE_LIMIT} at once: choose an earlier moment"
             )
         for row in found.chosen:
-            _settle_withdrawn(tx, row, actor_id, SETTLED)
+            _settle_withdrawn(tx, row, actor_id, READ if read else SETTLED)
             tx.execute(  # an alert of an earlier try: there is nothing left to look at
                 "DELETE FROM notifications WHERE delivery_id = ?"
                 " AND sent_at IS NULL AND claimed_at IS NULL",
@@ -1806,7 +2155,7 @@ def _note_pending_without_coordinator(reader: Reader) -> None:
 
 
 def list_notifications(
-    reader: Reader, *, due: bool = True, limit: int = 50, kinds: str = "deliveries"
+    reader: Reader, *, due: bool = True, limit: int | None = None, kinds: str = "deliveries"
 ) -> list[dict[str, Any]]:
     """Notifications plus what the CLI needs for its line without further calls: `ticket_key`,
     the delivery `state` and `last_error` (the reason code, kept after `forwarded`) and the
@@ -1818,7 +2167,9 @@ def list_notifications(
 
     A notice addressed to the coordinator (`to_coordinator`) is resolved here, at drain time, to the
     CURRENT coordinator: `recipient_id` of the row returned is that agent. With no coordinator the
-    notice stays pending and unlisted (never closed), and the journal says so."""
+    notice stays pending and unlisted (never closed), and the journal says so.
+
+    ONE read in ONE order, never by pages: a place in this order changes with every notice."""
     coordinator = coordinator_id(reader)
     where = ["n.delivery_id IS NOT NULL"] if kinds != "all" else []
     if due:
@@ -1838,13 +2189,14 @@ def list_notifications(
             " row_number() OVER (PARTITION BY n.recipient_id ORDER BY n.rowid), n.rowid"
         )
     rows = reader.query(
-        "SELECT n.*, t.key AS ticket_key, d.state AS state, d.last_error AS last_error,"  # noqa: S608
+        "SELECT n.*, t.key AS ticket_key, d.state AS state,"  # noqa: S608
+        " d.last_error AS last_error,"
         " d.recipient_id AS delivery_recipient_id, d.reason AS delivery_reason, d.dm_message_id,"
         " d.lane_alert_id"
         " FROM notifications n LEFT JOIN deliveries d ON d.id = n.delivery_id"
         f" LEFT JOIN tickets t ON t.id = COALESCE(d.ticket_id, n.ticket_id){clause}"
         f" ORDER BY {order} LIMIT ?",
-        (limit,),
+        (-1 if limit is None else limit,),
     )
     out: list[dict[str, Any]] = []
     for r in rows:
@@ -1886,6 +2238,17 @@ def _lane_blocked_still_due(reader: Reader, row: sqlite3.Row) -> bool:
     return reminder_still_due(reader, str(row["subject"]))
 
 
+def _withdraw(tx: Tx, notification_id: str) -> None:
+    """A notice that will not be sent goes. One that a ticket's watch still points at is closed
+    instead: `sent_at` without an `outcome`, so it waits nowhere and never counts as sent."""
+    tx.execute(
+        "UPDATE notifications SET sent_at = ?2 WHERE id = ?1"
+        " AND EXISTS (SELECT 1 FROM ticket_watch WHERE escalation_notification_id = ?1)",
+        (notification_id, now_iso()),
+    )
+    tx.execute("DELETE FROM notifications WHERE id = ? AND sent_at IS NULL", (notification_id,))
+
+
 def claim_notification(
     db: Database, notification_id: str, watchdog_cfg: "WatchdogConfig | None" = None
 ) -> str:
@@ -1893,8 +2256,8 @@ def claim_notification(
     409.
 
     A notification that only exists because the watchdog nudges is checked again here: when the
-    mode is no longer `nudge` or the project's `watchdog_nudge` flag is off, the unsent row is
-    deleted and the claim is refused (409), so the drain prompts nobody."""
+    mode is no longer `nudge` or the project's `watchdog_nudge` flag is off, the unsent row goes
+    (`_withdraw`) and the claim is refused (409), so the drain prompts nobody."""
     # ONE write transaction (BEGIN IMMEDIATE): the flag/mode check and the claim cannot be split
     # by an admin switching the flag off: they see it on and claim, or off and withdraw.
     outcome = ""
@@ -1918,16 +2281,24 @@ def claim_notification(
             (row["recipient_id"],),
         ):
             outcome = "alias"  # addressed to the old name of a renamed agent: never claimable
+        elif row["sent_at"] is None and row["claimed_at"] is None and _about_nothing_open(tx, row):
+            _withdraw(tx, notification_id)
+            outcome = "finished"
         elif (
             row["sent_at"] is None
             and row["claimed_at"] is None
             and _is_nudge_notification(row)
-            and not (
-                row["tid"] and nudging_allowed(tx, str(row["tid"]), watchdog_cfg, str(row["code"]))
+            and (
+                may := may_nudge(tx, str(row["tid"]), watchdog_cfg, str(row["code"]))
+                if row["tid"]
+                else "no"
             )
+            != "yes"
         ):
-            tx.execute("DELETE FROM notifications WHERE id = ?", (notification_id,))
-            outcome = "withdrawn"
+            outcome = "no_answer"  # it stays pending
+            if may == "no":
+                _withdraw(tx, notification_id)
+                outcome = "withdrawn"
         elif (
             row["sent_at"] is None
             and row["claimed_at"] is None
@@ -1954,8 +2325,15 @@ def claim_notification(
         ):
             # CL-853 S3 (§2.5): a queued notice to a person marked restricted since is dropped at
             # send (read in this transaction, so a marking that commits first is seen)
-            tx.execute("DELETE FROM notifications WHERE id = ?", (notification_id,))
+            _withdraw(tx, notification_id)
             outcome = "restricted_withdrawn"
+        elif (
+            row["sent_at"] is None
+            and row["claimed_at"] is None
+            and (_is_nudge_notification(row) or str(row["code"]) in PLANNED_CODES)
+            and _another_just_went(tx, row, utcnow())
+        ):
+            outcome = "next_minute"  # it stays pending
         else:
             cur = tx.execute(
                 "UPDATE notifications SET claimed_at = ?, claim_id = ?,"
@@ -1976,8 +2354,16 @@ def claim_notification(
         raise ApiError(
             "agent_renamed", "This notification is addressed to a renamed agent", status=409
         )
+    if outcome == "no_answer":
+        raise ApiError("conflict", "The nudge has no text now")
+    if outcome == "next_minute":
+        raise ApiError("conflict", "Another nudge just went: this one follows")
     if outcome == "withdrawn":  # raised after the commit: the deletion must stay
         raise ApiError("conflict", "Nudging is off for this project: notification withdrawn")
+    if outcome == "finished":  # the same: after the commit
+        raise ApiError(
+            "conflict", "This ticket is no longer in progress, so this nudge is not needed any more"
+        )
     if outcome == "lane_withdrawn":  # the same: after the commit
         raise ApiError("conflict", "The lane no longer waits, or lane wakes are off: withdrawn")
     if outcome == "restricted_withdrawn":  # the same: after the commit

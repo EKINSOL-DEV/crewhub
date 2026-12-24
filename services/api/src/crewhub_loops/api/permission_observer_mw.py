@@ -8,10 +8,15 @@ the principal and the path's slug and ticket reference, each capped in length, k
 and validated by the worker before any lookup; no lookup, no regex, no database here) and cannot
 raise from its `finally`: the observer never changes a result, a status or the time a request
 takes.
+
+CL-853: at the same place it looks back whether a write asked the roles (`role_asks.look_back`).
+That only writes a log line, but in the tests a forgotten question is an error.
 """
 
 from __future__ import annotations
 
+import contextlib
+import logging
 import time
 from collections.abc import Callable
 from typing import Any
@@ -20,6 +25,9 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from crewhub_loops.api.refusals import WRITES
 from crewhub_loops.auth.permission_observer import MAX_SEGMENT, Event, Observer, who_of
+from crewhub_loops.domain import role_asks
+
+log = logging.getLogger(__name__)
 
 
 class PermissionObserver:
@@ -43,6 +51,22 @@ class PermissionObserver:
             await self.app(scope, receive, watch)
         finally:
             self._observe(scope, status)
+        self._look_back(scope, status)
+
+    def _look_back(self, scope: Scope, status: int) -> None:
+        """The change is saved and answered: whatever goes wrong here, the request stays good."""
+        try:
+            role_asks.look_back(
+                str(scope["method"]),
+                str(getattr(scope.get("route"), "path", "")),
+                status,
+                (scope.get("state") or {}).get("seen"),
+            )
+        except Exception:
+            if role_asks.strict:
+                raise
+            with contextlib.suppress(Exception):
+                log.exception("It could not be looked back whether a write asked the roles")
 
     def _observe(self, scope: Scope, status: int) -> None:
         try:

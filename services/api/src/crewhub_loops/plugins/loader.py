@@ -23,9 +23,10 @@ import threading
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
-from types import MappingProxyType
-from typing import TYPE_CHECKING, Annotated, Any
+from types import MappingProxyType, ModuleType
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, FastAPI, Request, params
 from fastapi.routing import APIRoute
@@ -33,6 +34,7 @@ from pydantic import ValidationError
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
+from crewhub_loops.auth import permission_catalogue as catalogue
 from crewhub_loops.auth.deps import Principal, require_human
 from crewhub_loops.contracts.plugins import (
     HOOK_API_VERSION,
@@ -40,11 +42,24 @@ from crewhub_loops.contracts.plugins import (
     SUPPORTED_SDKS,
     PluginManifest,
 )
-from crewhub_loops.domain.feature_inventory import default_of
+from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import intake_mark, lifecycle, plugin_answers, plugin_permissions
+from crewhub_loops.domain.feature_inventory import AUTOMATIONS_ID, default_of
 from crewhub_loops.domain.plugins import tell_admins_left_out
 from crewhub_loops.domain.projects import get_project
 from crewhub_loops.domain.tickets import get_ticket
-from crewhub_loops.plugins import bundled, fit, hook_load, loader_state, migrations
+from crewhub_loops.domain.tx import mark_storage
+from crewhub_loops.plugins import (
+    bundled,
+    fit,
+    hook_load,
+    intake_guard,
+    intake_package,
+    lifecycle_setup,
+    loader_state,
+    migrations,
+)
+from crewhub_loops.plugins.after_events import EVERY_S, AfterEvents
 from crewhub_loops.plugins.context import ContextBase
 from crewhub_loops.plugins.errors import PluginError, PluginOwnFailure
 from crewhub_loops.plugins.hook_context import Sdk2Context
@@ -57,7 +72,6 @@ from crewhub_loops.settings import Settings
 
 if TYPE_CHECKING:
     from crewhub_loops.domain.feature_enablement import Graph
-    from crewhub_loops.domain.plugin_permissions import PluginPolicy
 
 MAX_MANIFEST_BYTES = 16 * 1024
 # CL-889: said of a plugin for an SDK that is gone; the person who reads it may not be its maker
@@ -82,7 +96,23 @@ class Installed:
     folder: Path
     version_applied: int = 0
     context: ContextBase | None = None
-    permission_policy: "PluginPolicy | None" = None
+    permission_policy: plugin_permissions.PluginPolicy | None = None
+    # Core alone may reserve one specific loaded context for vetoes. No production
+    # context is admitted until the trusted-provider path is wired.
+    guard_owner: Sdk2Context | None = field(default=None, repr=False)
+
+    # No production runner is installed. A future host adapter must bound each
+    # invocation and terminate it before returning, without sharing the writer.
+    guard_dispatch: plugin_permissions.GuardDispatch | None = field(default=None, repr=False)
+
+    @property
+    def reserved_intake(self) -> bool:
+        """Only our own package: a plugin of somebody else with this id is left out (CL-915)."""
+        return self.manifest.id == "intake" and self.guard_owner is not None
+
+    @property
+    def may_veto(self) -> bool:
+        return self.context is not None and self.context is self.guard_owner
 
     def current_review(self) -> ReviewedManifest | None:
         """Only the loader can attest to the reviewed manifest of a still-loaded context."""
@@ -100,9 +130,8 @@ class Installed:
 class PluginRegistry:
     installed: dict[str, Installed] = field(default_factory=dict)
     timers: list["_Timer"] = field(default_factory=list)  # CL-501 S2: the `ctx.every` timers
-    # CL-852 S6: set by `setup_plugins` from the hook loader. The first compares the registry's job
-    # list with the timers started; the second runs the registry's `on_unload` undos.
-    observe_start: Callable[[Iterable[tuple[str, int]]], None] | None = None
+    after_events: list[AfterEvents] = field(default_factory=list)  # CL-936: who hears what
+    # CL-852 S6: set by `setup_plugins` from the hook loader: runs the registry's `on_unload` undos
     unload_registered: Callable[[], int] | None = None
     progress: hook_load.UnloadProgress = field(default_factory=hook_load.UnloadProgress)
     report_observation: Callable[[], None] | None = None  # S7: the one INFO line at shutdown
@@ -112,6 +141,12 @@ class PluginRegistry:
     enablement_graph: "Graph | None" = None
     # CL-915: installed here, and not running because they no longer fit this version
     left_out: tuple[fit.LeftOut, ...] = ()
+    # CL-862: the lifecycle features whose package decides here, and those of them whose package is
+    # not in the program's own folder
+    deciding_lifecycles: frozenset[str] = frozenset()
+    missing_lifecycles: frozenset[str] = frozenset()
+    judges: Mapping[lifecycle.Feature, lifecycle.Decider] = field(default_factory=dict)
+    hand_over: lifecycle_setup.HandOver | None = None  # what became of `CHL_LIFECYCLE_DECIDER`
 
     def list(self) -> list[Installed]:
         return [self.installed[k] for k in sorted(self.installed)]
@@ -194,6 +229,24 @@ def _read_checked(folder: Path) -> tuple[PluginManifest, fit.Misfit | None]:
         )
     else:
         misfit = _check_fields(manifest)
+    # after the misfit: another server's plugin may ask for an action this one does not know
+    if manifest.access is not None and misfit is None:
+        if manifest.id in bundled.BUNDLED_BUILT_INS and (
+            manifest.id not in fit.NOT_OURS_IS_LEFT_OUT or bundled.is_bundled(folder, manifest)
+        ):  # somebody else's under such a name is left out below
+            raise PluginError(
+                f"plugin {name}: a built-in has its own switch",
+                reason="invalid_manifest",
+                plugin=name,
+            )
+        try:
+            plugin_permissions.AccessRequest.declared("manifest", ReviewedManifest.of(manifest))
+        except ValueError:
+            raise PluginError(
+                f"plugin {name}: invalid project access declaration",
+                reason="invalid_manifest",
+                plugin=name,
+            ) from None
     if name == CORE_PLUGIN:
         raise PluginError(
             f"plugin {name}: this id is the core's own", reason="invalid_manifest", plugin=name
@@ -273,11 +326,21 @@ class Found(list[tuple[Path, PluginManifest]]):
     `without_migrations`: the genuine ones whose package brings no migration, the only plugins an
     overlap of table prefixes can spare (`_refuse_overlap`).
 
-    `misfits`: what reading found of a manifest's SDK and hook API (CL-915)."""
+    `misfits`: what reading found of a manifest's SDK and hook API (CL-915).
+
+    `intake_storage`: the folder holds our own Intake, which is storage only: no manifest, no code
+    (CL-855). It is not in this list, so it has no switch, no route and no catalogue entry.
+
+    `foreign`: folders with a name of `fit.NOT_OURS_IS_LEFT_OUT` that are not the genuine package.
+    They are left out (`leave_out`) and never run. `strange`: the files that do not belong in one
+    of these that is ours."""
 
     genuine: frozenset[str] = frozenset()
     without_migrations: frozenset[str] = frozenset()
     misfits: Mapping[str, fit.Misfit] = MappingProxyType({})
+    intake_storage: bool = False
+    foreign: frozenset[str] = frozenset()
+    strange: Mapping[str, tuple[str, ...]] = MappingProxyType({})
 
     def take_out(self, ids: Collection[str]) -> None:
         self[:] = [(f, m) for f, m in self if m.id not in ids]
@@ -300,6 +363,9 @@ def discover_plugins(directory: Path, removed: Collection[str] = ()) -> Found:
         for p in directory.iterdir()
         if p.is_dir() and not p.name.startswith((".", "_")) and p.name not in removed
     ):
+        if intake_guard.storage_only(folder):
+            found.intake_storage = True
+            continue
         manifest, misfit = _read_checked(folder)
         if manifest.id in seen:
             raise PluginError(
@@ -318,9 +384,19 @@ def discover_plugins(directory: Path, removed: Collection[str] = ()) -> Found:
         m.id for f, m in found if m.id in found.genuine and not _brings_migrations(f)
     )
     _refuse_overlap([m.id for _, m in found], found.without_migrations)
-    # a changed built-in stops the start here, before anything is served from its folder
+    found.foreign = frozenset(
+        m.id for _, m in found if m.id in fit.NOT_OURS_IS_LEFT_OUT - found.genuine
+    )
+    found.strange = {
+        m.id: names
+        for f, m in found
+        if m.id in found.foreign and (names := bundled.strange_files(f, m))
+    }
+    # any other changed built-in stops the start here, before anything is served from its folder
     fit.refuse_reserved(
-        m.id for _, m in found if m.id in fit.SHIPPED_PLUGINS and m.id not in found.genuine
+        m.id
+        for _, m in found
+        if m.id in fit.SHIPPED_PLUGINS and m.id not in found.genuine | found.foreign
     )
     return found
 
@@ -330,16 +406,70 @@ def leave_out(found: Found, recorded: Collection[str]) -> tuple[fit.LeftOut, ...
     them; refuse the start when one of ours does not fit. `recorded`: the ids with a
     `plugin_schema` row. The one exemption from the reserved ids is a genuine bundled built-in
     (`plugins/bundled.py`: the closed list of two names, the program's own folder, the reviewed
-    inventory)."""
+    inventory). Our own Intake counts as recorded from its first start on: a plugin of somebody
+    else may not own its tables."""
+    if found.intake_storage:
+        recorded = {*recorded, intake_guard.ID}
     out = fit.left_out(
         [m for _, m in found],
         found.misfits,
         genuine=found.genuine,
         recorded=recorded,
         without_migrations=found.without_migrations,
+        foreign=found.foreign,
+        strange=found.strange,
     )
     found.take_out({p.id for p in out})
     return out
+
+
+# What does not run when our own package of this name is left out: the setting that lets it decide,
+# the value for that, and the words for the log. With every other value the server does the work.
+_NEEDED_BY = {
+    "automations": ("automations_plugin", "on", "no automation rule runs"),
+    "deploy": ("lifecycle_decider", "plugin", "no new deploy starts, one under way goes on"),
+    "milestones": (
+        "lifecycle_decider",
+        "plugin",
+        "no milestone is made, filled, edited or handed off;"
+        " taking tickets out and cancelling go on",
+    ),
+    "release-report": ("builtin_report_decides", "on", "release reports wait"),
+    "releases": ("lifecycle_decider", "plugin", "no new release starts, one under way goes on"),
+    "scheduled-tasks": ("scheduled_decider", "plugin", "no scheduled task starts a new run"),
+    "watchdog-nudge": ("builtin_nudges_decide", "on", "no nudge goes out"),
+}
+# A server with a plugins folder of its own goes on with its own rules for these (`make_decider`,
+# `bundled.missing_lifecycles`).
+_OPTIONAL_ELSEWHERE = bundled.LIFECYCLES | {"scheduled-tasks"}
+
+
+def _tell_not_ours(
+    found: Found, directory: Path, settings: Settings, deciding: Collection[str]
+) -> None:
+    """One line more for a folder in our name that is not our package: which folder, what is wrong
+    with it, and what does not run now. `deciding`: the lifecycle packages that decide already; the
+    setting alone does not say so (`lifecycle_setup.hand_over`)."""
+    elsewhere = not bundled.same_folder(directory, bundled.program_plugins_dir())
+    for plugin_id in sorted(found.foreign):
+        setting, value, stops = _NEEDED_BY[plugin_id]
+        needed = getattr(settings, setting) == value
+        if plugin_id in bundled.LIFECYCLES and plugin_id not in deciding:
+            needed = False
+        if elsewhere and plugin_id in _OPTIONAL_ELSEWHERE:
+            needed = False
+        names = found.strange.get(plugin_id, ())
+        log.error(
+            "plugin %s: the folder %s %s, so nothing in it runs on the server. %s",
+            plugin_id,
+            directory / plugin_id,
+            fit.what_is_strange(plugin_id, names)
+            if names
+            else "is not crewhub's own, unchanged package of this version",
+            f"CHL_{setting.upper()} is {value} and needs it: {stops}"
+            if needed
+            else "crewhub does this work without it, so nothing else stops",
+        )
 
 
 def judge(
@@ -416,13 +546,31 @@ def _enforced(plugin_id: str, title: str) -> params.Depends:
         except Exception as exc:  # noqa: BLE001
             _warn_once(plugin_id, type(exc).__name__)
             projects = [""]  # unreadable: refused like an off switch, never a 500
-        if not all(pid and _switched_on(state, pid, plugin_id) for pid in projects):
-            raise ApiError(
-                "plugin_off",
-                f"The {title} plugin is off for this project:"
-                " an admin switches it on in Settings > Plugins",
-                status=409,
-            )
+        for pid in projects:
+            result = _route_state(state, pid, plugin_id) if pid else "off"
+            if result == "on":
+                continue
+            if result == "denied":
+                message = (
+                    f"Access to the {title} plugin for this project was revoked"
+                    " or has not yet been approved."
+                )
+            elif result == "missing_access":
+                message = (
+                    f"This version of the {title} plugin no longer declares project access."
+                    " Ask an admin to restore a version that does."
+                )
+            elif result == "requirement":
+                message = (
+                    f"A feature required by the {title} plugin is off or unavailable"
+                    " in this project."
+                )
+            else:
+                message = (
+                    f"The {title} plugin is off for this project:"
+                    " an admin switches it on in Settings > Plugins"
+                )
+            raise ApiError("plugin_off", message, status=409)
 
     depends: params.Depends = Depends(dependency)
     return depends
@@ -438,18 +586,38 @@ def _warn_once(plugin_id: str, kind: str) -> None:
 
 
 def _switched_on(state: AppState, project_id: str, plugin_id: str) -> bool:
+    return _route_state(state, project_id, plugin_id) == "on"
+
+
+def _route_state(
+    state: AppState, project_id: str, plugin_id: str
+) -> Literal["on", "off", "denied", "missing_access", "requirement"]:
     """CL-852 (S3): the project switch. The OLD row decides (`feature_states.plugin_switch`) until
     the step that moves authority to the store; the mirror is compared and a drift is logged. A
     state that cannot be read is off: the route answers 409 `plugin_off`, never "on"."""
     try:
         if plugin_id in bundled.BUNDLED_BUILT_INS:  # CL-859 R1a: the built-in's own switch
             found = state.feature_states.get(state.db, project_id, plugin_id)
-            return found.enabled if found is not None else default_of(plugin_id)
+            enabled = found.enabled if found is not None else default_of(plugin_id)
+            return "on" if enabled else "off"
         found = state.feature_states.plugin_switch(state.db, project_id, plugin_id)
+        if found is None or not found.enabled:
+            return "off"
+        with state.db.reading() as reader:
+            try:
+                plugin_permissions.require_route_access(state, reader, project_id, plugin_id)
+            except plugin_permissions.MissingAccessError:
+                return "missing_access"
+            except plugin_permissions.UnavailableRequirementError:
+                return "requirement"
+            except ApiError as exc:
+                return "denied" if exc.code == "forbidden" else "off"
+    except ApiError:
+        return "off"
     except Exception as exc:  # noqa: BLE001
         _warn_once(plugin_id, type(exc).__name__)
-        return False
-    return found is not None and found.enabled
+        return "off"
+    return "on"
 
 
 def _refuse_routes_without_a_project(
@@ -637,6 +805,35 @@ def _folder_names(directory: Path) -> set[str]:
         return set()
 
 
+def _not_there(registry: PluginRegistry, plugin_id: str, waits: str, switch: str) -> None:
+    """The setting says that this package decides, and it is not in the program. The server starts,
+    core does not take over, and an admin sees it (`registry.builtins`)."""
+    registry.builtins.append(bundled.BuiltinState(plugin_id, "unavailable", "bundled_missing"))
+    log.error(
+        "built-in plugin %s: not in this program; %s. %s is on and needs it."
+        " Put the package back, or set %s back to off, and start the server again",
+        plugin_id,
+        waits,
+        switch,
+        switch,
+    )
+
+
+def _recorded(db: Database) -> list[str]:
+    """The ids with a `plugin_schema` row. A damaged row without an id says nothing about any
+    plugin: it stays where it is, the log names it, and the server starts (CL-941)."""
+    rows = db.query("SELECT rowid, plugin_id, version FROM plugin_schema ORDER BY rowid")
+    for row in rows:
+        if not row["plugin_id"]:
+            log.error(
+                "plugins: row %s of plugin_schema has no plugin id (schema version %s);"
+                " it is not used and stays where it is",
+                row["rowid"],
+                row["version"],
+            )
+    return [str(row["plugin_id"]) for row in rows if row["plugin_id"]]
+
+
 def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
     """Validate every registration before migrating or mounting any plugin."""
     from crewhub_loops.api.security import (
@@ -661,14 +858,22 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
         found, registry.left_out = judge(
             directory,
             removed.keys(),
-            [r["plugin_id"] for r in state.db.query("SELECT plugin_id FROM plugin_schema")],
+            _recorded(state.db),
+        )
+        # only a package that decides already is missed when it is gone
+        since = lifecycle_setup.handed_over_since(state.db, state.settings)
+        registry.deciding_lifecycles = bundled.LIFECYCLES if since else frozenset()
+        registry.missing_lifecycles = registry.deciding_lifecycles & bundled.missing_lifecycles(
+            directory, found.genuine
         )
         _serve_bundled_from_source(found)  # before any plugin is imported
         for left in registry.left_out:  # one fixed line for each: it is counted
             log.error("plugin %s: left out (%s)", left.id, left.reason)
+        _tell_not_ours(found, directory, state.settings, registry.deciding_lifecycles)
         guards: dict[str, params.Depends] = {}  # the loader's own record of each router's guard
         prepared = hook_load.prepare(
-            manifests=[m for _, m in found],
+            # Intake is ours and stands in core: it has a rank like every plugin
+            manifests=[*(m for _, m in found), intake_package.MANIFEST],
             sdk2=found,
             load_module=_load_module,
             make_context=lambda manifest: _sdk2_context(
@@ -677,10 +882,21 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
             refuse_routes=lambda reviewed, ctx: _refuse_sdk2_routes(reviewed, ctx, guards),
             isolated=found.genuine,  # CL-859 R1a: the one verdict of discovery
             decisions_open=decisions_open,  # W3b: the decision hooks, only when removals were read
-            absent=removed.keys(),
+            absent=removed.keys() | registry.missing_lifecycles,
+            core_decides=bundled.LIFECYCLES - registry.deciding_lifecycles,
         )
         registry.enablement_graph = prepared.graph
         registry.builtins = bundled.builtin_states(found.genuine, removed, prepared.unavailable)
+        # never a reason to stop: it says why it is off, and everything else starts
+        state.services["intake_storage"] = intake_guard.startup(
+            state.db,
+            directory,
+            conflicting_package=any(intake_guard.claims(p.id) for p in registry.left_out),
+        )
+        mark = state.services["intake_mark"] = intake_mark.Mark(state.db)
+        if not mark.start():
+            mark_storage(state.db, intake_guard.ID, verified=False)
+            state.services["intake_storage"] = "unavailable"
         for folder, manifest in prepared.ordered:  # only now does an SDK 2 plugin touch the DB
             if manifest.id in found.without_migrations:
                 _keep_tables(registry, manifest, folder)
@@ -688,8 +904,71 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
                 _migrate_sdk2(state, registry, manifest, folder)
         for _, manifest in prepared.ordered:  # and only when every migration went through
             _mount_sdk2(app, registry, manifest, prepared.contexts[manifest.id])
+
+        def load_ours(manifest: PluginManifest, module: ModuleType) -> Sdk2Context:
+            context = _sdk2_context(state, secrets, transport, manifest, guards)
+            hook_load.collect(manifest, module, context, 0)
+            return context
+
+        intake_package.bind(
+            state,
+            registry,
+            load_ours,
+            lambda context: _mount_sdk2(app, registry, intake_package.MANIFEST, context),
+        )
         hook_load.activate(
             prepared, services=state.services, db=state.db, states=state.feature_states
+        )
+        registry.after_events = hook_load.after_events(
+            state.services,
+            state.db,
+            state.feature_states,
+            lambda project, plugin: _switched_on(state, project, plugin),
+        )
+        for hearer in registry.after_events:
+            hearer.begin()
+        mode = state.settings.automations_plugin
+        # a left-out folder of that name is told, and its events wait: as after a removal
+        known = {b.id for b in registry.builtins} | {p.id for p in registry.left_out}
+        if mode == "on" and AUTOMATIONS_ID not in known:
+            _not_there(
+                registry,
+                AUTOMATIONS_ID,
+                "no automation rule runs, its events wait",
+                "CHL_AUTOMATIONS_PLUGIN",
+            )
+        nudges = state.settings.builtin_nudges_decide
+        if nudges == "on" and plugin_answers.NUDGES not in known:
+            _not_there(
+                registry,
+                plugin_answers.NUDGES,
+                "NOBODY IS NUDGED, no agent is woken",
+                "CHL_BUILTIN_NUDGES_DECIDE",
+            )
+        reports = state.settings.builtin_report_decides
+        if reports == "on" and plugin_answers.REPORTS not in known:
+            _not_there(
+                registry,
+                plugin_answers.REPORTS,
+                "no release report is written, it waits",
+                "CHL_BUILTIN_REPORT_DECIDES",
+            )
+        hook_load.install_automations(state.services, state.db, state.feature_states, mode)
+        registry.hand_over = hook_load.hand_over_lifecycles(
+            state.services,
+            state.db,
+            state.settings,
+            since,
+            lifecycle.unavailable_features({"plugins": registry}),
+        )
+        if registry.hand_over is not None and registry.hand_over.since is not None:
+            registry.deciding_lifecycles = bundled.LIFECYCLES
+        registry.judges = hook_load.install_lifecycles(
+            state.services,
+            state.db,
+            state.feature_states,
+            lifecycle_setup.modes(state.settings, handed_over=bool(registry.deciding_lifecycles)),
+            lifecycle.unavailable_features({"plugins": registry}),
         )
     except PluginError as exc:
         # CL-262, CL-450: the log says which plugin stopped the start, a fixed reason word set by
@@ -716,7 +995,6 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
         ", ".join(sorted(registry.installed)) or "none",
     )
     state.services["plugins"] = registry
-    registry.observe_start = hook_load.start_observer(state.services)
     registry.unload_registered = hook_load.unloader(state.services, registry.progress)
     registry.report_observation = hook_load.report_observer(state.services)
     assert_plain_inclusions(app)  # CL-610.19: also for a router a plugin included in its own
@@ -864,6 +1142,7 @@ def _sdk2_context(  # type: ignore[no-untyped-def]
         secrets.reader_for(manifest.id, manifest.secrets),
         transport,
         state.feature_states,
+        lambda project: _switched_on(state, project, manifest.id),
     )
 
 
@@ -875,7 +1154,12 @@ def _mount_sdk2(
     state = loader_state.of(ctx)
     state.control.open()  # validated and migrated: the loader opens it
     _mount_router(app, state.router)
-    registry.installed[manifest.id].context = ctx
+    installed = registry.installed[manifest.id]
+    installed.context = ctx
+    if state.reviewed.access is not None:
+        installed.permission_policy = plugin_permissions.PluginPolicy.declared(
+            state.reviewed, ctx.hooks.checks()
+        )
 
 
 def _report_observation(registry: PluginRegistry) -> None:
@@ -982,6 +1266,7 @@ class PluginLifecycle:
             )
 
 
+_ACTIONS = frozenset(action.id for action in catalogue.ACTIONS)
 TIMER_FIRST_DELAY_S = 5  # the first run, so a start-up is not held up by a plugin's cycle
 TIMER_STOP_WAIT_S = 1.0  # shared by all callbacks, inside the server's shutdown deadline
 
@@ -1025,6 +1310,17 @@ class _Timer:
     task: "asyncio.Task[None] | None" = None
 
 
+def _what_failed(failure: BaseException) -> str:
+    """For the log: the kind of error, and which action it was when no role allows it. Never the
+    text of the error: that can hold words of a plugin or of a person."""
+    kind, detail = type(failure).__name__, getattr(failure, "detail", None)
+    if isinstance(failure, ApiError) and isinstance(detail, dict):
+        action = detail.get("action")
+        if detail.get("reason") == "no_role" and action in _ACTIONS:
+            return f"{kind}: no role allows {action}"
+    return kind
+
+
 def _timer_worker(timer: _Timer) -> _WorkerCompletion:
     """A stuck callback must not hold up asyncio.run's default executor shutdown."""
     done = _WorkerCompletion()
@@ -1034,7 +1330,7 @@ def _timer_worker(timer: _Timer) -> _WorkerCompletion:
             log.warning(
                 "plugin %s: a timer function failed (%s)",
                 timer.plugin_id,
-                type(done.failure).__name__,
+                _what_failed(done.failure),
             )
 
     def run() -> None:
@@ -1054,7 +1350,7 @@ def _timer_worker(timer: _Timer) -> _WorkerCompletion:
 async def _timer_loop(timer: _Timer) -> None:
     """Wait, run `fn` in a worker thread, wait again. The wait starts when `fn` ends, so a run
     never overlaps itself and a slow `fn` cannot pile runs up. A raising `fn` is logged by plugin
-    id and exception name only (the text of the error stays out) and the timer goes on. The stop
+    id and exception name only (`_what_failed`, by the worker) and the timer goes on. The stop
     flag ends the wait at once and is checked before every run; a run that is in flight is kept in
     `timer.inflight` so the stop can AWAIT it (cancelling the task does not join a thread)."""
     delay = float(min(TIMER_FIRST_DELAY_S, timer.seconds))
@@ -1073,7 +1369,7 @@ async def _timer_loop(timer: _Timer) -> None:
             await asyncio.shield(timer.inflight.future)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:  # noqa: BLE001 - a plugin's own error never stops its timer
+        except Exception as exc:  # noqa: BLE001 - no thread to be had; `report` tells what `fn` raised
             log.warning(
                 "plugin %s: a timer function failed (%s)", timer.plugin_id, type(exc).__name__
             )
@@ -1092,11 +1388,11 @@ def start_plugin_timers(registry: PluginRegistry) -> None:
             timer = _Timer(installed.manifest.id, seconds, fn)
             timer.task = asyncio.get_running_loop().create_task(_timer_loop(timer))
             registry.timers.append(timer)
-    if registry.observe_start is not None:
-        try:  # observation only: the start list of the registry against what was just started
-            registry.observe_start([(t.plugin_id, t.seconds) for t in registry.timers])
-        except (Exception, asyncio.CancelledError):  # noqa: BLE001 - never stops a start
-            hook_load.observation_lost("the start list could not be compared")
+    for hearer in registry.after_events:  # stopped with the timers, inside the same budget
+        stop = asyncio.Event()
+        timer = _Timer(hearer.plugin_id, EVERY_S, partial(hearer.run, stop.is_set), stop)
+        timer.task = asyncio.get_running_loop().create_task(_timer_loop(timer))
+        registry.timers.append(timer)
 
 
 async def stop_plugin_timers(registry: PluginRegistry, *, deadline: float | None = None) -> bool:

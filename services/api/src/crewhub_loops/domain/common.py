@@ -62,6 +62,17 @@ class Reader(Protocol):
     ) -> sqlite3.Row | None: ...
 
 
+def principal_ref(reader: Reader, pid: str | None) -> Any:
+    if pid is None:
+        return None
+    row = reader.query_one("SELECT id, kind, display_name FROM principals WHERE id = ?", (pid,))
+    return (
+        None
+        if row is None
+        else {"id": row["id"], "kind": row["kind"], "display_name": row["display_name"]}
+    )
+
+
 def clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
@@ -109,6 +120,21 @@ def get_principal(reader: Reader, principal_id: str) -> sqlite3.Row | None:
         " LEFT JOIN agents a ON a.principal_id = p.id"
         " WHERE p.id = ?",
         (principal_id,),
+    )
+
+
+def is_off(reader: Reader, principal_id: str) -> bool:
+    """The account of this person or agent is switched off, or the agent was removed: nobody
+    answers there (CL-959)."""
+    return (
+        reader.query_one(
+            "SELECT 1 FROM principals p LEFT JOIN agents a ON a.principal_id = p.id"
+            " LEFT JOIN users u ON u.principal_id = p.id WHERE p.id = ?"
+            " AND ((p.kind = 'agent' AND COALESCE(a.disabled, 1) = 1)"
+            " OR (p.kind = 'user' AND COALESCE(u.disabled, 1) = 1))",
+            (principal_id,),
+        )
+        is not None
     )
 
 

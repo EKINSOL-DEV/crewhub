@@ -8,10 +8,12 @@ import os
 import re
 import shutil
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing, suppress
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -19,7 +21,7 @@ from conftest import settled_template
 from crewhub_loops import backup_gate, checked_copy, migration_copy, owner_lock, serve
 from crewhub_loops.db import migrate as runner
 from crewhub_loops.migration_copy import BackupGateRefused
-from crewhub_loops.plugins import check
+from crewhub_loops.plugins import check, migration_trial
 from crewhub_loops.plugins.migrations import checksum
 from crewhub_loops.settings import Settings
 from test_plugin_left_out import add
@@ -298,8 +300,25 @@ def test_the_copy_from_before_the_update_outlives_every_failed_start(
     assert len(copies(current)) == 1  # it is enough for the plugin too
     migration_copy.say_copies(current)
     assert f"{before.name}: 2026-01-01 00:00 UTC, database version {known}\n" in caplog.text
-    assert f"`cp {before.parent}/COPY.db {current.db_path}.new && rm" in caplog.text
-    assert f"&& mv {current.db_path}.new {current.db_path}`" in caplog.text
+    # The command of the guide, which scripts/test_source_copy_back.py runs.
+    guide = (Path(__file__).parents[3] / "docs/install-source.md").read_text(encoding="utf-8")
+    command = next(line for line in guide.splitlines() if "backup/COPY.db crewhub.db.new" in line)
+    said = caplog.text.split("`")[1]
+    aside = re.findall(r"set-aside-2026010\dT000000Z", said)[0]
+    assert said.replace(f"cd {current.state_dir} && ", "") == command.replace(
+        '"$aside', aside
+    ).replace(f'{aside}/"', f"{aside}/").replace(f'{aside}"', aside)
+    assert f"to the folder {aside} beside it; when that folder cannot be made" in caplog.text
+    assert f"do not start crewhub: move the files in {aside} back first" in caplog.text
+    caplog.clear()
+    elsewhere = current.model_copy(update={"db_path": current.state_dir.parent / "my db" / "a.db"})
+    migration_copy.say_copies(elsewhere)  # `CHL_DB_PATH`: the copies stay where they were
+    said = caplog.text.split("`")[1]
+    assert said.startswith(
+        f"( cd '{elsewhere.db_path.parent}' && cp {before.parent}/COPY.db a.db.new"
+    )
+    assert "for f in a.db-journal a.db-shm a.db-wal a.db;" in said
+    assert said.endswith("&& mv a.db.new a.db )")
     assert (
         "the OLDEST copy that was made AFTER you last used the version you go back to"
         in caplog.text
@@ -339,8 +358,11 @@ def test_a_person_sees_every_copy_they_may_need_also_after_the_update(
         with closing(sqlite3.connect(database)) as conn:
             conn.execute("CREATE TABLE plugin_schema (plugin_id, version)")
             conn.execute("INSERT INTO plugin_schema VALUES ('a', ?)", (state[1],))
+            conn.execute("CREATE TABLE principals (id, created_at)")
+            conn.execute("INSERT INTO principals VALUES ('system', '2026-01-01')")
             conn.execute(f"PRAGMA user_version = {state[0]}")
             conn.commit()
+        whole = database.read_bytes()
         migration_copy.make(database, folder, "x")
     migration_copy.say_copies(settings)
     lines = re.findall(
@@ -352,11 +374,11 @@ def test_a_person_sees_every_copy_they_may_need_also_after_the_update(
     assert set(named) == {p.name for p in folder.iterdir()}
     # the update ends: of the older ones only the last set stays, of its own set nothing goes
     for old in (1, 2):
-        (folder / f"kept-{old}-before-1-x-20270101T000000Z.db").touch()
+        (folder / f"kept-{old}-before-1-x-20270101T000000Z.db").write_bytes(whole)
     migration_copy.close_set(folder)
     kept = {p.name: p.read_bytes() for p in folder.iterdir()}
-    assert kept.pop("kept-2-before-1-x-20270101T000000Z.db") == b""
-    assert kept == {f"kept-3-{name}": whole for name, whole in named.items()}
+    assert kept.pop("kept-2-before-1-x-20270101T000000Z.db") == whole
+    assert kept == {f"kept-3-{name}": copy for name, copy in named.items()}
 
 
 def test_a_wrong_older_copy_put_back_does_not_cost_the_one_with_more_work(
@@ -419,12 +441,19 @@ def test_a_failure_says_its_cause_and_the_way_back_only_where_that_helps(
         step(current)
     assert "The way back" not in str(said.value)
 
-    def locked(_path: Path) -> None:
-        raise sqlite3.OperationalError("database is locked")
+    fault = sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setattr(migration_copy.checked_copy, "read_only", locked)
+    def refused(_path: Path) -> None:
+        raise fault
+
+    monkeypatch.setattr(migration_copy.checked_copy, "read_only", refused)
+    fault.sqlite_errorcode = sqlite3.SQLITE_BUSY
     with pytest.raises(BackupGateRefused, match="database is locked.*Start again"):
         step(current)  # and not: nothing to do, and a plugin that migrates without a copy
+    fault.sqlite_errorcode = sqlite3.SQLITE_CANTOPEN  # a new start alone never solves this one
+    with pytest.raises(BackupGateRefused, match="Look whether the disk is there") as said:
+        step(current)
+    assert "Start again" not in str(said.value)
 
 
 def version_of_program(database: Path) -> int:
@@ -567,3 +596,111 @@ def test_the_installer_asks_before_it_builds(
     assert check.main([*ask, "--migrate-damaged"]) == check.EXIT_NO_COPY  # the build needs room too
     assert "not enough room" in capsys.readouterr().err
     assert (sorted(os.listdir(current.state_dir)), current.db_path.read_bytes()) == before
+
+
+@pytest.fixture
+def waiting(current: Settings) -> tuple[Settings, Path, list[str]]:
+    """Two equal notes, and an update of the plugin that cannot live with them."""
+    with closing(sqlite3.connect(current.db_path)) as conn, conn:
+        conn.executemany("INSERT INTO p_notes_notes (id) VALUES (?)", [("same",), ("same",)])
+    update = current.plugins_dir / "notes/migrations/002_more.sql"
+    update.write_text("CREATE UNIQUE INDEX p_notes_one ON p_notes_notes (id);")
+    room = current.state_dir.parent / "download"
+    room.mkdir()
+    ask = ["--plugins", str(current.plugins_dir), "--db", str(current.db_path), "--before-build"]
+    return current, update, [*ask, "--trial-in", str(room)]
+
+
+def test_an_update_that_fails_on_this_data_is_found_on_a_copy(
+    waiting: tuple[Settings, Path, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The old program still works then: nothing was built over it, and the data was only read."""
+    current, update, ask = waiting
+    before = sorted(os.listdir(current.state_dir)), current.db_path.read_bytes()
+    assert check.main(ask) == check.EXIT_TRIAL_FAILED
+    assert "the plugin notes cannot migrate it" in capsys.readouterr().err
+    update.write_text("ALTER TABLE p_notes_notes ADD COLUMN more;")
+    assert check.main(ask) == 0
+    assert "the migrations work on a copy of your database" in capsys.readouterr().out
+    with monkeypatch.context() as scoped:
+
+        def fails(_conn: sqlite3.Connection) -> int:
+            raise sqlite3.IntegrityError("two rows are the same")
+
+        scoped.setattr(migration_trial, "migrate", fails)
+        assert check.main(ask) == check.EXIT_TRIAL_FAILED
+        assert "crewhub itself cannot migrate it" in capsys.readouterr().err
+
+        def full(_conn: sqlite3.Connection) -> int:
+            raise OSError(28, "No space left on device")
+
+        scoped.setattr(migration_trial, "migrate", full)
+        assert check.main(ask) == check.EXIT_NO_COPY  # says nothing about the update itself
+        assert "No space left" in capsys.readouterr().err
+    monkeypatch.setattr(checked_copy, "is_whole", lambda _conn: False)
+    assert check.main(ask) == check.EXIT_NO_COPY
+    assert "damaged already" in capsys.readouterr().err
+    assert (sorted(os.listdir(current.state_dir)), current.db_path.read_bytes()) == before
+    assert list(Path(ask[-1]).iterdir()) == []  # no copy stays
+
+
+def test_only_the_owner_can_read_the_copy_of_the_trial(
+    waiting: tuple[Settings, Path, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also with a wide umask and a wide folder: a run that is killed leaves the copy behind."""
+    _, update, ask = waiting
+    update.write_text("ALTER TABLE p_notes_notes ADD COLUMN more;")
+    seen: dict[str, int] = {}
+
+    def look() -> None:
+        for path in Path(ask[-1]).rglob("*"):
+            seen[path.name.split("-")[0]] = path.stat().st_mode & 0o777
+
+    def half(conn: sqlite3.Connection, real: Callable[..., bool] = checked_copy.is_whole) -> bool:
+        look()  # not whole yet, under its other name
+        return real(conn)
+
+    def migrates(conn: sqlite3.Connection) -> int:
+        version = runner.migrate(conn)
+        look()  # with what SQLite writes beside it
+        return version
+
+    monkeypatch.setattr(checked_copy, "is_whole", half)
+    monkeypatch.setattr(migration_trial, "migrate", migrates)
+    before = os.umask(0)
+    try:
+        assert check.main(ask) == 0
+    finally:
+        os.umask(before)
+    assert seen.pop("trial") == 0o700
+    assert {"crewhub.db", checked_copy.TMP.split("-")[0]} <= set(seen)
+    assert set(seen.values()) == {0o600}
+
+
+def test_the_trial_asks_for_room_where_its_copy_comes(
+    waiting: tuple[Settings, Path, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """`data/` can be a disk of its own, with room enough."""
+    _, _, ask = waiting
+    small, large = (type("Usage", (), {"free": free}) for free in (100 << 20, 1 << 50))
+    where = Path(ask[-1])
+    monkeypatch.setattr(
+        migration_copy.shutil, "disk_usage", lambda path: small if path == where else large
+    )
+    monkeypatch.setattr(checked_copy, "copy", Mock(side_effect=AssertionError))
+    assert check.main(ask) == check.EXIT_NO_COPY
+    said = capsys.readouterr().err
+    assert "not enough room for a copy of the database" in said
+    assert f"100 MB free in {where}. Nothing was changed" in said
+
+
+def test_nothing_is_copied_when_nothing_migrates(
+    current: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ask = ["--plugins", str(current.plugins_dir), "--db", str(current.db_path), "--before-build"]
+    monkeypatch.setattr(migration_trial, "run", Mock(side_effect=AssertionError))
+    assert check.main([*ask, "--trial-in", str(current.state_dir)]) == 0

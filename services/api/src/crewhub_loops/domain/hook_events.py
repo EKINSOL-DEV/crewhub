@@ -25,6 +25,7 @@ PAYLOAD_SCHEMAS: dict[str, str] = {
     "project-access.definition_saved": "ProjectAccessDefinitionSavedPayload",
     "restriction.updated": "RestrictionUpdatedPayload",
     "plugin.left_out": "PluginLeftOutPayload",
+    "intake.notice": "IntakeNoticePayload",
     **{
         t: "ReportEventPayload"
         for t in EVENT_TYPES

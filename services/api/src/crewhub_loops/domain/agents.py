@@ -21,10 +21,19 @@ from typing import Any
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.agents import DIGEST_RE, fingerprint_of
+from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.contracts.models import ModelOut
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import agent_validation as rules
-from crewhub_loops.domain import audit, delegations, inventory
+from crewhub_loops.domain import (
+    audit,
+    delegations,
+    inventory,
+    removal_rest,
+    request_ends,
+    restriction,
+    role_asks,
+)
 from crewhub_loops.domain import models as model_list
 from crewhub_loops.domain.agent_access import (
     is_human_admin,
@@ -38,12 +47,23 @@ from crewhub_loops.domain.features import require_owner_ready
 from crewhub_loops.domain.planned import PLANNED
 from crewhub_loops.domain.projects import get_project, require_active_project
 from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import (
+    DELETE,
+    INSERT,
+    UPDATE,
+    Entry,
+    approval,
+    authorize,
+    one_row,
+)
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.textsafe import BAD_CHARS
 from crewhub_loops.timeutil import now_iso, to_iso, utcnow
 
 # The `meta` keys of the lane authority (`files` until the cutover, then `db`, and how it became
 # `db`) are `inventory.AUTHORITY_KEY` and `inventory.AUTHORITY_ORIGIN_KEY`, written once there.
+MEMBERS_ADD = approval("project.members_add")  # for the write journal
+MEMBERS_REMOVE = approval("project.members_remove")  # for the write journal
 LABEL_MAX = 80
 # desired column of the lane -> observed column -> the name in `drift`
 _DRIFT_FIELDS = (
@@ -104,6 +124,7 @@ class AgentExtras:
     successor_id: str | None = None
     lead: list[ProjectLink] = field(default_factory=list)
     member: list[ProjectLink] = field(default_factory=list)
+    member_archived: list[ProjectLink] | None = None  # admins only: it can still be ended there
     lane: LaneView | None = None
     rights: list[RightView] | None = None  # admins only
     external: bool = False  # CL-314: a bot on another machine, no lane
@@ -172,7 +193,8 @@ def list_accounts(reader: Reader) -> list[sqlite3.Row]:
 
 
 def agent_extras(reader: Reader, *, with_rights: bool) -> dict[str, AgentExtras]:
-    """What `GET /api/agents` adds, per agent id. Archived projects are left out, as everywhere.
+    """What `GET /api/agents` adds, per agent id. Archived projects are left out, as everywhere,
+    but an admin sees where a membership is left in one: it counts again when it is opened.
     The reads are separate statements: a row of an agent that arrived after the first one is
     skipped, the next call shows it."""
     extras: dict[str, AgentExtras] = {}
@@ -190,6 +212,7 @@ def agent_extras(reader: Reader, *, with_rights: bool) -> dict[str, AgentExtras]
             protected=bool(r["protected"]),
             successor_id=None if r["successor_id"] is None else str(r["successor_id"]),
             rights=[] if with_rights else None,
+            member_archived=[] if with_rights else None,
             external=bool(r["external"]),
             reader=bool(r["reader"]),
             viewer=bool(r["viewer"]),
@@ -211,13 +234,15 @@ def agent_extras(reader: Reader, *, with_rights: bool) -> dict[str, AgentExtras]
         if found is not None:
             found.lead.append(ProjectLink(str(r["slug"]), str(r["key"])))
     for r in reader.query(
-        "SELECT ap.agent_id, p.slug, p.key FROM agent_projects ap"
-        " JOIN projects p ON p.id = ap.project_id WHERE p.archived_at IS NULL"
-        " ORDER BY p.sort, p.key"
+        "SELECT ap.agent_id, p.slug, p.key, p.archived_at FROM agent_projects ap"
+        " JOIN projects p ON p.id = ap.project_id ORDER BY p.sort, p.key"
     ):
         found = extras.get(str(r["agent_id"]))
-        if found is not None:
-            found.member.append(ProjectLink(str(r["slug"]), str(r["key"])))
+        if found is None:
+            continue
+        into = found.member if r["archived_at"] is None else found.member_archived
+        if into is not None:
+            into.append(ProjectLink(str(r["slug"]), str(r["key"])))
     for r in reader.query(_LANES_SQL + " WHERE l.agent_id IS NOT NULL"):
         found = extras.get(str(r["agent_id"]))
         if found is not None:
@@ -270,7 +295,10 @@ def set_membership(
 
     Who: adding a member grants access, so it is the owner's; ending a membership only takes access
     away, so any enabled human admin may, owner or not (CL-70). The crewhub lead is refused until it
-    can show a delegation (AG6)."""
+    can show a delegation (AG6).
+
+    In an archived project only ending one works (CL-957): it takes access away, and the membership
+    would count again as soon as somebody opens the project. Adding one is 409 there."""
     with write_tx(db, bus) as tx:
         if isinstance(authorization, delegations.PreparedWrite) or tx.query_one(
             "SELECT 1 FROM agents WHERE principal_id = ?", (actor_id,)
@@ -290,7 +318,8 @@ def set_membership(
         _require_agent(tx, name)
         project = get_project(tx, slug)
         project_id = str(project["id"])
-        require_active_project(tx, project_id)
+        if member:
+            require_active_project(tx, project_id)
         found = tx.query_one(
             "SELECT 1 FROM agent_projects WHERE agent_id = ? AND project_id = ?",
             (name, project_id),
@@ -298,16 +327,22 @@ def set_membership(
         if (found is not None) == member:
             return False
         if member:
+            role_asks.ask(tx, actor_id, "project.members_add", project_id, thing=name)
+            restriction.roles_settled(tx, name, project_id, actor_id=actor_id, action=MEMBERS_ADD)
             tx.execute(
                 "INSERT INTO agent_projects (agent_id, project_id, added_by, added_at)"
                 " VALUES (?, ?, ?, ?)",
                 (name, project_id, actor_id, now_iso()),
             )
+            restriction.roles_given(tx, name, project_id, actor_id=actor_id, action=MEMBERS_ADD)
         else:
+            role_asks.ask(tx, actor_id, "project.members_remove", project_id, thing=name)
             tx.execute(
                 "DELETE FROM agent_projects WHERE agent_id = ? AND project_id = ?",
                 (name, project_id),
             )
+            restriction.roles_taken(tx, name, project_id, actor_id=actor_id, action=MEMBERS_REMOVE)
+        request_ends.membership_changed(tx, name, project_id, given=member)
         evidence: dict[str, Any] = {"projectId": project_id, "projectSlug": slug}
         if (
             not member
@@ -476,11 +511,12 @@ def register_first_key_in_tx(tx: Tx, *, actor_id: str, name: str, digest: str) -
         "SELECT 1 FROM agent_keys WHERE digest = ? OR fingerprint = ?", (digest, fingerprint)
     ):
         raise ApiError("conflict", "this key is already registered", status=409)
-    tx.execute(
-        "INSERT INTO agent_keys (fingerprint, agent_id, digest, created_at, scope)"
-        " VALUES (?, ?, ?, ?, 'agent')",
-        (fingerprint, name, digest, now_iso()),
-    )
+    with authorize(tx, IDENTITY, (Entry("agent_keys", INSERT, name, fingerprint),)):
+        tx.execute(
+            "INSERT INTO agent_keys (fingerprint, agent_id, digest, created_at, scope)"
+            " VALUES (?, ?, ?, ?, 'agent')",
+            (fingerprint, name, digest, now_iso()),
+        )
     audit.record(
         tx,
         actor_id=actor_id,
@@ -707,6 +743,8 @@ def write_lane_in_tx(
     workspace = None if pane is None else pane.split(":")[0]
     if lane is not None and lane["desired_program_dir"] is not None and kind != lane["kind"]:
         raise ApiError("conflict", PROGRAM_DIR_KIND_CHANGE, status=409)
+    # A trigger of the lane also writes the session of its agent, when that is another one.
+    moved = one_row("agents", UPDATE, name, "herdr_session", "revision")
     if lane is not None:
         # CL-711: the lane's computer (`host_id`) is only ever SET by the host's own key
         # (`lead_starts._write_pane`). An edit that keeps the session AND the pane (`pane IS ?`:
@@ -714,53 +752,55 @@ def write_lane_in_tx(
         # very session and pane; one that changes either clears it, as before. The CASE reads the
         # row as it was before this UPDATE, so it can only keep a value or clear it, never set one
         # (the same comparison as the inventory import, `inventory._apply_lanes`).
-        tx.execute(
-            "UPDATE agent_lanes SET session = ?, pane = ?, workspace = ?, kind = ?,"
-            " desired_model = ?, desired_effort = ?, desired_account = ?, cwd = ?,"
-            " placement = COALESCE(?, placement),"
-            " lifecycle = 'fixed', closed_at = NULL, closed_note = NULL,"
-            " host_id = CASE WHEN session = ? AND pane IS ? THEN host_id ELSE NULL END,"
-            " revision = revision + 1 WHERE id = ?",
-            (
-                session,
-                pane,
-                workspace,
-                kind,
-                model,
-                effort,
-                account,
-                cwd,
-                where,
-                session,
-                pane,
-                lane["id"],
-            ),
-        )
+        with authorize(tx, IDENTITY, moved):
+            tx.execute(
+                "UPDATE agent_lanes SET session = ?, pane = ?, workspace = ?, kind = ?,"
+                " desired_model = ?, desired_effort = ?, desired_account = ?, cwd = ?,"
+                " placement = COALESCE(?, placement),"
+                " lifecycle = 'fixed', closed_at = NULL, closed_note = NULL,"
+                " host_id = CASE WHEN session = ? AND pane IS ? THEN host_id ELSE NULL END,"
+                " revision = revision + 1 WHERE id = ?",
+                (
+                    session,
+                    pane,
+                    workspace,
+                    kind,
+                    model,
+                    effort,
+                    account,
+                    cwd,
+                    where,
+                    session,
+                    pane,
+                    lane["id"],
+                ),
+            )
         ident = str(lane["id"])
         outcome = "updated"
     else:
         ident = new_id(PREFIXES["lane"])
-        tx.execute(
-            "INSERT INTO agent_lanes (id, agent_id, session, name, kind, pane, workspace, cwd,"
-            " desired_model, desired_effort, desired_account, placement, lifecycle, sort)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'fixed',"
-            " (SELECT COALESCE(MAX(sort), 0) + 1 FROM agent_lanes WHERE session = ?))",
-            (
-                ident,
-                name,
-                session,
-                name,
-                kind,
-                pane,
-                workspace,
-                cwd,
-                model,
-                effort,
-                account,
-                where or "split",
-                session,
-            ),
-        )
+        with authorize(tx, IDENTITY, moved):
+            tx.execute(
+                "INSERT INTO agent_lanes (id, agent_id, session, name, kind, pane, workspace, cwd,"
+                " desired_model, desired_effort, desired_account, placement, lifecycle, sort)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'fixed',"
+                " (SELECT COALESCE(MAX(sort), 0) + 1 FROM agent_lanes WHERE session = ?))",
+                (
+                    ident,
+                    name,
+                    session,
+                    name,
+                    kind,
+                    pane,
+                    workspace,
+                    cwd,
+                    model,
+                    effort,
+                    account,
+                    where or "split",
+                    session,
+                ),
+            )
         outcome = "inserted"
     result = tx.query_one("SELECT * FROM agent_lanes WHERE id = ?", (ident,))
     assert result is not None
@@ -783,6 +823,25 @@ def write_lane_in_tx(
     return {"laneId": ident, "outcome": outcome, "revision": int(result["revision"])}
 
 
+def _not_moved(lane: Any, expected_revision: int | None, must_name: bool) -> None:
+    """CL-954: a change of a lane names the revision it was based on; an older one changes nothing.
+    `must_name`: a browser always knows the lane it changes. A key may leave it out, because a
+    command line of an older version does not send it. Asked after the rights, never before."""
+    if expected_revision is None:
+        if must_name:
+            raise ApiError(
+                "validation_error",
+                "This change must name the revision of the lane. Reload the page and try again",
+                {"field": "revision", "reason": "missing"},
+            )
+    elif int(lane["revision"]) != expected_revision:
+        raise ApiError(
+            "request_stale",
+            "The lane changed since it was read: nothing was changed. Read it again and try again",
+            status=409,
+        )
+
+
 def set_lane_account(
     db: Database,
     bus: Bus | None,
@@ -791,6 +850,8 @@ def set_lane_account(
     name: str,
     account_id: int,
     owner_user_id: str | None = None,
+    expected_revision: int | None = None,
+    must_name: bool = False,
 ) -> dict[str, Any]:
     """CL-330: change ONLY the account (`desired_account`) of the lane of agent `name`: a narrow
     write that changes nothing else about who may write a lane row (`upsert_lane` is as it was).
@@ -842,6 +903,7 @@ def set_lane_account(
             raise ApiError("not_found", "this agent has no lane", status=404)
         if lane["kind"] != "claude":
             raise ApiError("conflict", "only a claude lane has an account", status=409)
+        _not_moved(lane, expected_revision, must_name)
         if not tx.query_one("SELECT 1 FROM claude_accounts WHERE id = ?", (account_id,)):
             raise ApiError("conflict", "there is no claude account with that number", status=409)
         before = lane["desired_account"]
@@ -878,6 +940,8 @@ def set_lane_model(
     effort: str,
     models: list[ModelOut],
     owner_user_id: str | None = None,
+    expected_revision: int | None = None,
+    must_name: bool = False,
 ) -> dict[str, Any]:
     """CL-604: change ONLY the model and the effort (`desired_model`, `desired_effort`) of the lane
     of agent `name`: the same road as `set_lane_account`, with the same gates (the owner and the
@@ -933,6 +997,7 @@ def set_lane_model(
             raise ApiError("not_found", "this agent has no lane", status=404)
         if lane["kind"] != "claude":
             raise ApiError("conflict", "only a claude lane's model is changed here", status=409)
+        _not_moved(lane, expected_revision, must_name)
         if lane["desired_model"] == model and lane["desired_effort"] == effort:
             return {
                 "laneId": str(lane["id"]),
@@ -983,7 +1048,8 @@ def lane_program_dir_for_start(db: Database, *, actor: Any, name: str) -> dict[s
         if agent is None:
             raise ApiError("not_found", "agent not found", status=404)
         lane = tx.query_one(
-            "SELECT kind, desired_program_dir FROM agent_lanes WHERE agent_id = ?", (name,)
+            "SELECT kind, desired_program_dir, revision FROM agent_lanes WHERE agent_id = ?",
+            (name,),
         )
         if not actor.is_admin:
             mine = tx.query_one(
@@ -1011,6 +1077,7 @@ def _program_dir_answer(name: str, lane: Any) -> dict[str, Any]:
         "lane": lane is not None,
         "kind": None if lane is None else lane["kind"],
         "program_dir": None if lane is None else lane["desired_program_dir"],
+        "revision": None if lane is None else int(lane["revision"]),
     }
 
 
@@ -1022,7 +1089,7 @@ def lane_program_dir_for_login(db: Database, name: str) -> dict[str, Any]:
     if db.query_one("SELECT 1 FROM agents WHERE principal_id = ?", (name,)) is None:
         raise ApiError("not_found", "agent not found", status=404)
     lane = db.query_one(
-        "SELECT kind, desired_program_dir FROM agent_lanes WHERE agent_id = ?", (name,)
+        "SELECT kind, desired_program_dir, revision FROM agent_lanes WHERE agent_id = ?", (name,)
     )
     return _program_dir_answer(name, lane)
 
@@ -1035,6 +1102,8 @@ def set_lane_program_dir(
     name: str,
     program_dir: str | None,
     owner_user_id: str | None = None,
+    expected_revision: int | None = None,
+    must_name: bool = False,
 ) -> dict[str, Any]:
     """CL-744: change ONLY the program's own folder (`desired_program_dir`: a codex lane's home, an
     opencode lane's settings folder, CL-770) of the lane of agent `name`; `None` takes it away
@@ -1077,6 +1146,7 @@ def set_lane_program_dir(
         lane = tx.query_one("SELECT * FROM agent_lanes WHERE agent_id = ?", (name,))
         if lane is None:
             raise ApiError("not_found", "this agent has no lane", status=404)
+        _not_moved(lane, expected_revision, must_name)
         return write_program_dir_in_tx(tx, actor_id=actor.id, lane=lane, program_dir=program_dir)
 
 
@@ -1216,6 +1286,7 @@ def set_lane_permission_mode(
     mode: str,
     owner_user_id: str,
     expected_revision: int | None = None,
+    must_name: bool = False,
 ) -> dict[str, Any]:
     """CL-574: change ONLY the permission mode (`permission_mode`, one of `PERMISSION_MODES`) of the
     lane of agent `name`, a claude lane. Who: ONLY the owner's own human session (the one person of
@@ -1242,8 +1313,7 @@ def set_lane_permission_mode(
             raise ApiError("not_found", "this agent has no lane", status=404)
         if lane["kind"] != "claude":
             raise ApiError("conflict", "only a claude lane has a permission mode here", status=409)
-        if expected_revision is not None and int(lane["revision"]) != expected_revision:
-            raise ApiError("request_stale", "The lane changed since it was read", status=409)
+        _not_moved(lane, expected_revision, must_name)
         before = lane["permission_mode"]
         if before == mode:
             return {
@@ -1284,6 +1354,7 @@ def upsert_lane(
     where: str | None = None,
     account_id: int | None = None,
     expected_revision: int | None = None,
+    expect_absent: bool = False,
     program_dir: str | None = None,
 ) -> dict[str, Any]:
     """CL-235: after a proven start the agent's lane row says what runs: session, pane, kind,
@@ -1349,12 +1420,13 @@ def upsert_lane(
             where=where,
             first_lane_for=first_lane_for,
             expected_revision=expected_revision,
+            expect_absent=expect_absent,
         )
 
 
 _HISTORY_SENTENCE = (
     "this agent has history (tickets, messages, actions or rights point at it):"
-    " disable it instead; nothing was removed"
+    " switch it off instead; nothing was removed"
 )
 
 
@@ -1384,6 +1456,11 @@ def agent_running_now(reader: Reader, name: str) -> bool:
     return lane is not None and lane_running_now(reader, lane)
 
 
+def _delete_principal(tx: Tx, name: str) -> None:
+    with authorize(tx, IDENTITY, one_row("principals", DELETE, name)):
+        tx.execute("DELETE FROM principals WHERE id = ?", (name,))
+
+
 def _delete_agent_rows(
     tx: Tx, name: str, lane: sqlite3.Row | None, *, principal: bool = True
 ) -> tuple[list[str], int]:
@@ -1393,10 +1470,17 @@ def _delete_agent_rows(
     audit record (the audit accepts a key-shaped name only while it is a stored principal); the
     list still says "principal" when it is to go."""
     removed = ["agent"]
-    keys = tx.execute("DELETE FROM agent_keys WHERE agent_id = ?", (name,)).rowcount
+    with authorize(tx, IDENTITY, (Entry("agent_keys", DELETE, name),)):
+        keys = tx.execute("DELETE FROM agent_keys WHERE agent_id = ?", (name,)).rowcount
     if lane is not None:
         tx.execute("DELETE FROM agent_lanes WHERE agent_id = ?", (name,))
         removed.append("lane")
+    # A live project refused before this (`check_agent_removable`), and would refuse here again
+    tx.execute(
+        "DELETE FROM agent_projects WHERE agent_id = ? AND project_id IN"
+        " (SELECT id FROM projects WHERE archived_at IS NOT NULL)",
+        (name,),
+    )
     # CL-584: the agent's uploaded picture goes with it, in this transaction (its file is
     # removed by the uploads janitor's orphan sweep)
     tx.execute(
@@ -1411,12 +1495,13 @@ def _delete_agent_rows(
     # request that only names the agent as `requested_by` is another principal's and stays.
     if tx.execute("DELETE FROM lead_start_requests WHERE agent_id = ?", (name,)).rowcount:
         removed.append("start requests")
-    tx.execute("DELETE FROM agents WHERE principal_id = ?", (name,))
+    with authorize(tx, IDENTITY, one_row("agents", DELETE, name)):
+        tx.execute("DELETE FROM agents WHERE principal_id = ?", (name,))
     if _only_archived_projects_point_at(tx, name):
         # the principal stays: its name is history on the archived project; the agent is gone
         return removed, keys
     if principal:
-        tx.execute("DELETE FROM principals WHERE id = ?", (name,))
+        _delete_principal(tx, name)
     removed.append("principal")
     return removed, keys
 
@@ -1439,7 +1524,7 @@ def _only_archived_projects_point_at(tx: Tx, name: str) -> bool:
     tx.execute("SAVEPOINT principal_probe")
     try:
         tx.execute("PRAGMA defer_foreign_keys = ON")
-        tx.execute("DELETE FROM principals WHERE id = ?", (name,))
+        _delete_principal(tx, name)
         # WITHOUT ROWID tables report no rowid (None): no archived project matches (refused)
         pointing = {
             (str(r["table"]), None if r["rowid"] is None else int(r["rowid"]))
@@ -1450,6 +1535,31 @@ def _only_archived_projects_point_at(tx: Tx, name: str) -> bool:
         tx.execute("RELEASE principal_probe")
         tx.execute("PRAGMA defer_foreign_keys = OFF")
     return pointing == {("projects", rowid) for rowid in archived}
+
+
+def ending_memberships(tx: Tx, name: str) -> list[str]:
+    """The projects, by slug, where a membership ends when the agent is removed: the archived ones,
+    and the ones it leads, which the owner's confirmation archives first."""
+    rows = tx.query(
+        "SELECT p.slug FROM agent_projects m JOIN projects p ON p.id = m.project_id"
+        " WHERE m.agent_id = ? AND (p.archived_at IS NOT NULL OR p.lead_id = m.agent_id)"
+        " ORDER BY p.slug",
+        (name,),
+    )
+    return [str(row["slug"]) for row in rows]
+
+
+def ending_rules(tx: Tx, name: str) -> list[list[str]]:
+    """What goes off when the agent is removed: the kind, the name and the project of each. The
+    card counts them and never says a name, which an agent can choose."""
+    from crewhub_loops.domain import automations, scheduled_tasks
+
+    tasks = [("scheduled task", row) for row in scheduled_tasks.on_for(tx, name)]
+    ending = [("automation", r) for r in automations.naming(tx, name) if r["state"] == "on"]
+    return [
+        [kind, automations.display_name(str(row["name"])), str(row["slug"])]
+        for kind, row in tasks + ending
+    ]
 
 
 def check_agent_removable(
@@ -1512,9 +1622,9 @@ def check_agent_removable(
         str(r["slug"])
         for r in tx.query(
             "SELECT p.slug FROM agent_projects m JOIN projects p ON p.id = m.project_id"
-            " WHERE m.agent_id = ? ORDER BY p.slug",
+            " WHERE m.agent_id = ? AND p.archived_at IS NULL ORDER BY p.slug",
             (name,),
-        )
+        )  # an archived project is read-only: a membership there goes with the agent
     ]
     if member:
         raise ApiError(
@@ -1557,46 +1667,82 @@ def remove_agent_in_tx(
     adapter has already narrowed the target to a plain lead. `revoke_keys` (only the owner's
     confirmed request passes it, CL-539): the live keys are revoked FIRST, one audit row
     `keys.revoke` each, in this same transaction, so any later refusal or failure rolls the
-    revokes back with everything else."""
+    revokes back with everything else.
+
+    An agent that is gone but whose roles could not all be ended then: this finishes that (CL-945).
+    """
+    if (rest := removal_rest.finish(tx, actor=actor, name=name)) is not None:
+        return rest
     lane, live_keys = check_agent_removable(tx, actor=actor, name=name, revoke_keys=revoke_keys)
     revoked = 0
     if live_keys:
-        from crewhub_loops.auth.agents import revoke_keys_in_conn
+        from crewhub_loops.auth.agents import revoke_keys_in_tx
 
-        revoked = len(revoke_keys_in_conn(tx.conn, name, actor_id=actor.id, tx=tx))
+        revoked = len(revoke_keys_in_tx(tx, name, actor_id=actor.id))
+    request_ends.agent_made_or_removed(tx, name, made=False)
+    memberships = ending_memberships(tx, name)
+    ended_there = {"endedMemberships": memberships} if memberships else {}
     try:
         removed, _rows = _delete_agent_rows(tx, name, lane, principal=False)
     except sqlite3.IntegrityError:
         raise ApiError("conflict", _HISTORY_SENTENCE, status=409) from None
+    # A role row has no foreign key to its account. When one could not be ended the principal stays,
+    # without an agent record: nobody can act as it, and no new account can take the name.
+    ended = restriction.end_roles(
+        tx, name, actor_id=actor.id, note="The agent was removed", action=IDENTITY
+    )
+    left = {} if ended else {"unfinished": ["roles"]}  # what `removal_rest` finishes later
+    if not ended and "principal" in removed:
+        removed.remove("principal")
+    from crewhub_loops.domain import assistant, automations, dm, owner_requests, scheduled_tasks
+
+    # What a terminal login asked about it ends (CL-938), its scheduled tasks (CL-938) and
+    # automations (CL-952) are switched off, and it is no pinned chat and no assistant any more
+    # (CL-952), in the transaction of the removal: when this fails, the agent stays.
+    owner_requests.lapse_for_agent(tx, name)
+    paused, waiting = scheduled_tasks.pause_for_removed_agent(tx, name, actor_id=actor.id)
+    stopped, still = automations.pause_for_removed_agent(tx, name, actor_id=actor.id)
+    dm.unpin_removed_agent(tx, name)
+    assistant_now = assistant.forget_removed_agent(tx, name, actor_id=actor.id)
     audit.record(
         tx,
         actor_id=actor.id,
         action="agents.remove",
         target_id=name,
-        evidence={"removed": removed, "revokedKeys": revoked},
+        evidence={"removed": removed, "revokedKeys": revoked, **left, **ended_there},
         outcome="removed",
     )
     if "principal" in removed:  # CL-683: right AFTER the record, so the audit still finds the name
         try:
-            tx.execute("DELETE FROM principals WHERE id = ?", (name,))
+            _delete_principal(tx, name)
         except sqlite3.IntegrityError:
             raise ApiError("conflict", _HISTORY_SENTENCE, status=409) from None
     delegations.emit(tx, "agent.updated", actor_id=actor.id, payload={"agentId": name})
     if lane is not None:
         delegations.emit(tx, "lane.updated", actor_id=actor.id, payload={"laneId": str(lane["id"])})
-    return {"removed": removed, "revokedKeys": revoked}
+    return {
+        "removed": removed,
+        "revokedKeys": revoked,
+        **left,
+        **ended_there,
+        "pausedTasks": paused,
+        "offTasks": waiting,
+        "pausedAutomations": stopped,
+        "offAutomations": still,
+        **assistant_now,
+    }
 
 
 def remove_agent(db: Database, bus: Bus | None, *, actor: Any, name: str) -> dict[str, Any]:
     """CL-247: take an agent away: its agent row, its lane row, its (revoked) keys, its empty DM
-    thread and, when nothing at all points at it, its principal (so the name is free again). One
-    transaction, one audit entry (`agents.remove`). The owner (a human admin) may do it for any
-    agent that is not protected; an agent caller (the crewhub lead) only for a plain lead that is
-    not itself and not protected (the same rule as its first key and its lane). It REFUSES, in
-    words, an agent that is flagged or protected, leads or belongs to a project, has a live key,
-    or whose lane the probe saw running just now. An agent that was ever used (a ticket, a
-    comment, a delivery, a message, an action, a right: anything with a foreign key to it) cannot
-    be deleted: nothing is changed and the answer says to disable it instead."""
+    thread, its live roles and, when nothing at all points at it, its principal (so the name is
+    free again). One transaction, one audit entry (`agents.remove`). The owner (a human admin) may
+    do it for any agent that is not protected; an agent caller (the crewhub lead) only for a plain
+    lead that is not itself and not protected (the same rule as its first key and its lane). It
+    REFUSES, in words, an agent that is flagged or protected, leads or belongs to a live project,
+    has a live key, or whose lane the probe saw running just now. An agent that was ever used (a
+    ticket, a comment, a delivery, a message, an action, a right: anything with a foreign key to it)
+    cannot be deleted: nothing is changed and the answer says to switch it off instead."""
     refuse_pairing(actor)
     with write_tx(db, bus) as tx:
         return remove_agent_in_tx(tx, actor=actor, name=name)

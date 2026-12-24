@@ -6,6 +6,7 @@ import { useWaiting } from "../api/dashboard";
 import { WaitingList } from "../components/dashboard/WaitingList";
 import { NotRunningLeads, useNotRunningLeads } from "../components/agents/LeadStart";
 import { StalledList } from "../components/watchdog/StalledList";
+import { IntakeWaiting, useIntakeWaiting } from "../intake/Waiting";
 import { useT } from "../i18n";
 import { usePageLayout } from "../mobile/layout";
 import { useSession } from "../state/session";
@@ -24,17 +25,19 @@ function DesktopDashboard() {
   const { principal, isAdmin } = useSession();
   const waiting = useWaiting().data?.tickets.length;
   const notRunning = useNotRunningLeads();
+  const intake = useIntakeWaiting();
   const name = principal?.displayName ?? "";
   const hour = new Date().getHours();
   const greeting = hour < 12 ? t("dashboard.greeting.morning", { name }) : hour < 18 ? t("dashboard.greeting.afternoon", { name }) : t("dashboard.greeting.evening", { name });
-  const summary = waiting === undefined ? "" : waiting === 0 ? t("dashboard.waiting.none") : t(waiting === 1 ? "dashboard.waiting.one" : "dashboard.waiting.other", { n: waiting });
+  const summary = waiting === undefined ? "" : waiting === 0 ? (intake.length ? "" : t("dashboard.waiting.none")) : t(waiting === 1 ? "dashboard.waiting.one" : "dashboard.waiting.other", { n: waiting });
   return (
     <main data-testid="page-dashboard">
       <div className="page page-dash">
         <header>
           <p className="eyebrow">{formatDayLong()}</p>
           <h1 className="page-title dash-title">{greeting}</h1>
-          <p className="page-sub">{summary}</p>
+          {summary && <p className="page-sub">{summary}</p>}
+          <IntakeWaiting />
         </header>
         <OnboardingNotice admin={isAdmin} />
         <NotRunningLeads leads={notRunning} />

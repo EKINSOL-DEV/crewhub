@@ -237,6 +237,7 @@ def settings_of(setting: str, tmp_path: Path) -> Settings:
         "state_dir": tmp_path / "state",
         "db_path": Path(":memory:"),
         "uploads_dir": tmp_path / "uploads",
+        "has_run_file": Path(),  # off
         "config_dir": CONFIG,  # the repository's config: read only
         "plugin_secrets_key_file": tmp_path / "secrets" / "plugin-secrets-key",
         "plugins_dir": REPO
@@ -279,7 +280,9 @@ def test_todays_app_starts_and_freezes_every_routing_collection(
         app, base_url="http://localhost"
     ) as client:  # the lifespan: plugins, final checks, freeze
         installed = app.state.chl.services["plugins"].installed
-        assert len(set(installed) - bundled.BUNDLED_BUILT_INS) == 3  # the built-ins are not plugins
+        # the built-ins are not plugins; Intake is ours and stands in core (CL-856)
+        assert "intake" in installed
+        assert len(set(installed) - bundled.BUNDLED_BUILT_INS - {"intake"}) == 3
         routers = security._routers(app)  # noqa: SLF001
         assert len(routers) > 70
         for router in routers:  # BOTH collections at EVERY level, the empty ones too

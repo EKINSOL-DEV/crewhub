@@ -132,6 +132,12 @@ class FeatureStateStore:
             if plain is not None:
                 return plain
             self._mark_unclean(project_id, "a table row is not plain")  # no compare: it is known
+        return self.read_original(reader, project_id, installed_plugins)
+
+    def read_original(
+        self, reader: Reader, project_id: str, installed_plugins: Container[str] | None = None
+    ) -> dict[str, FeatureState]:
+        """Read the original switches for permission decisions, even on a clean project."""
         legacy, _ = read_legacy(reader, project_id, installed_plugins)
         return _plain(legacy) or {}
 
@@ -160,7 +166,7 @@ class FeatureStateStore:
         return found.old
 
     def enabled_in(
-        self, reader: Reader, plugin_id: str, limit: int
+        self, reader: Reader, plugin_id: str, limit: int, *, excluded: frozenset[str] = frozenset()
     ) -> list[tuple[str, FeatureState]]:
         """The live (not archived) projects a plugin is switched ON for, by project ID, at most
         `limit`, with the state: the answer of the old query on `project_plugins`, one statement
@@ -180,7 +186,7 @@ class FeatureStateStore:
                     found.project_id,
                     type(exc).__name__,
                 )
-            if found.old is not None and found.old.enabled:
+            if found.old is not None and found.old.enabled and found.project_id not in excluded:
                 out.append((found.project_id, found.old))
                 if len(out) == limit:
                     break

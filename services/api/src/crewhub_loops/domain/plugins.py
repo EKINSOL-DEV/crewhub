@@ -9,16 +9,21 @@ from collections.abc import Sequence
 from typing import Any
 
 from crewhub_loops.api.bus import Bus
+from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal
+from crewhub_loops.contracts.plugins import Channel
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit, plugin_permissions, settings_store
+from crewhub_loops.domain import audit, intake_open, plugin_permissions, role_asks, settings_store
 from crewhub_loops.domain.agent_access import require_human_admin
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.projects import get_project, require_active_project
-from crewhub_loops.domain.tx import write_tx
+from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import approval
+from crewhub_loops.plugins import intake_guard
 from crewhub_loops.timeutil import now_iso
 
+SWITCH = approval("plugin.switch")  # for the write journal
 LEFT_OUT_TOLD = "plugin_left_out"  # meta key: `plugin_left_out:<id>@<version>`, value "1"
 
 
@@ -62,6 +67,31 @@ def state_of(reader: Reader, project_id: str, plugin_id: str) -> tuple[bool, int
     return (False, 0) if row is None else (bool(row["enabled"]), int(row["revision"]))
 
 
+def _intake_channel(app: AppState, tx: Tx, project: str, enabling: bool) -> Channel | None:
+    """A standalone namesake keeps ordinary switches, never the host issuer."""
+    item = plugin_permissions._installed(app, intake_guard.ID)
+    if not item.reserved_intake and intake_guard.ID not in tx.verified_plugin_storage:
+        return None
+    reviewed = item.current_review()
+    if (
+        not item.reserved_intake
+        or not item.may_veto
+        or reviewed is None
+        or reviewed.id != intake_guard.ID
+        or reviewed.sdk != 2
+        or reviewed.access is None
+        or intake_guard.ID not in tx.verified_plugin_storage
+        or intake_guard.removed(tx)
+        or not intake_guard.intact(tx)
+    ):
+        raise ApiError("conflict", "Plugin intake needs its verified host and storage")
+    if not intake_guard.verified_switch(
+        tx, project, channel=reviewed.channel, first_enable=enabling
+    ):
+        raise ApiError("conflict", "Intake cannot verify the previous switch for this channel")
+    return reviewed.channel
+
+
 def set_enabled(
     app: AppState,
     slug: str,
@@ -70,21 +100,34 @@ def set_enabled(
     *,
     revision: int,
     principal: Principal,
+    switch: bool = False,
+    listens: bool = False,
 ) -> tuple[bool, int]:
     """A human admin switches `plugin_id` on or off for ONE project. Compare-and-swap on
     `revision` (0 for a
     plugin never switched here); audited `plugins.enable` / `plugins.disable`. Returns (enabled,
-    revision)."""
+    revision). `listens`: a person, signed in on the page, read what this plugin hears and says yes
+    in this same request. Only then its audit line holds that word, and only by it a plugin without
+    project access hears anything (`plugin_permissions.may_listen`)."""
     actor_id = principal.id
     with write_tx(app.db, app.bus) as tx:
         plugin_permissions.require_person(tx, principal)
         require_human_admin(tx, actor_id)
+        if listens:
+            plugin_permissions.require_session(tx, principal)
         project = get_project(tx, slug)
         project_id = str(project["id"])
         require_active_project(tx, project_id)  # an archived project's settings are frozen
 
+        channel: Channel | None = None
+
         def review() -> None:
+            nonlocal channel
+            if plugin_id == intake_guard.ID:
+                channel = _intake_channel(app, tx, project_id, enabled)
             current, _ = state_of(tx, project_id, plugin_id)
+            if channel is not None and enabled and not current:
+                intake_open.require_none()
             plugin_permissions.check_switch(
                 app, tx, project_id, plugin_id, enabling=enabled, disabling=current and not enabled
             )
@@ -100,13 +143,30 @@ def set_enabled(
             conflict="The plugin was switched by someone else",
             before_write=review,
         )
+        if switch:  # by the one switch of a feature
+            role_asks.ask(tx, actor_id, "project.feature_switch", project_id)
         evidence: dict[str, Any] = {"plugin": plugin_id, "revision": new_revision}
+        if (
+            enabled
+            and listens
+            and plugin_permissions.asks_to_listen(plugin_permissions._installed(app, plugin_id))
+        ):
+            evidence["listens"] = True
         audit.record(
             tx,
             actor_id=actor_id,
             action="plugins.enable" if enabled else "plugins.disable",
             target_id=project_id,
             evidence=evidence,
+            transition=intake_guard.issuer(channel) if channel is not None else None,
             outcome="enabled" if enabled else "disabled",
         )
+        if channel is not None and not intake_guard.verified_switch(
+            tx, project_id, channel=channel, enabled=enabled
+        ):
+            raise ApiError("conflict", "Intake could not verify the switch")
+        if channel is not None:
+            from crewhub_loops.domain import lead_triage  # it reads the switch here
+
+            lead_triage.follow(tx, project_id, actor_id=actor_id, trigger="intake", action=SWITCH)
         return enabled, new_revision

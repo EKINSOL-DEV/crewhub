@@ -43,6 +43,7 @@ from crewhub_loops.plugins.source_scan import internal_references
 from crewhub_loops.plugins.window import Window, WindowControl
 from crewhub_loops.settings import Settings
 from owner_id import OWNER_ID
+from repo_files import files_in
 from test_report_system import _world
 from world_db import migrated
 
@@ -297,7 +298,6 @@ def test_the_three_real_plugins_are_declared_as_they_are_today(tmp_path: Path) -
     registry = state.services[hook_load.HOOKS_SERVICE_KEY].registry
     installed = registry.describe_installed()
     seen = [(r["feature"], r["method"], r["path"]) for r in installed["routes"]]
-    assert installed["declared"] == []  # none of the three registers an undo
     assert installed["capabilities"] == [  # what the three SDK 2 manifests declare, nothing else
         {
             "feature": "bitbucket",
@@ -457,7 +457,7 @@ def test_a_context_reaches_the_database_only_through_its_one_gate() -> None:
     window = {
         str(path.relative_to(ROOT))
         for base in ("services/api/src", "plugins")
-        for path in (ROOT / base).rglob("*.py")
+        for path in files_in(ROOT / base)
         if window_names(path.read_text())
     }
     src = "services/api/src/crewhub_loops/plugins/"
@@ -561,7 +561,6 @@ def test_dependent_plugins_register_before_migration_and_the_registry_is_observi
             ("automations", "on_event", 0),  # the core's own, in observation (S5)
             ("new", "on_state_changed", 1),
         ]
-        assert data["declared"] == []
         assert [(r["feature"], r["method"], r["path"]) for r in data["routes"]] == [
             ("old", "GET", "/projects/{slug}/notes"),
         ]
@@ -952,7 +951,7 @@ def test_plugin_source_may_not_name_ctx_internals_or_the_loaders_table(tmp_path:
     ):
         assert internal_references(bad), bad
     assert not internal_references("def register(ctx):\n    ctx.every(60, lambda: None)\n")
-    for path in sorted((ROOT / "plugins").glob("*/plugin.py")):
+    for path in files_in(ROOT / "plugins", "*/plugin.py"):
         assert not internal_references(path.read_text()), path
     folder = plugin(tmp_path, "peeker", "def register(ctx):\n    ctx._router = None\n")
     manifest = read_manifest(folder)
@@ -1061,3 +1060,21 @@ def test_a_mark_that_is_not_an_implementation_mark_gets_the_registrys_named_refu
     registration = hook_load.collect(manifest, _load_module(manifest, folder), bare(manifest), 0)
     with pytest.raises(HookRegistrationError, match="not marked with @hookimpl"):
         Registry(SPECS).publish([registration])
+
+
+def test_a_plugin_that_names_an_action_nobody_knows_starts_and_is_named(tmp_path: Path) -> None:
+    from crewhub_loops.domain import write_journal
+
+    write_journal.reset_process_state()
+    code = (
+        "from crewhub_loops.domain.write_journal import approval\n"
+        "CLOSE = approval('gone.word')\nLIST = approval(['ticket.close'])\nDICT = approval({})\n"
+    )
+    plugin(tmp_path / "plugins", "some-plugin", code + TIMER_PLUGIN)
+    with TestClient(app_for(tmp_path, tmp_path / "plugins")) as client:
+        routes = {route.path for route in iter_api_routes(client.app)}  # type: ignore[arg-type]
+        assert any(path.endswith("/projects/{slug}/notes") for path in routes)
+        assert write_journal.unknown_words() == [
+            "(no action at all) (crewhub_plugin_some_plugin)",
+            "gone.word (crewhub_plugin_some_plugin)",
+        ]

@@ -11,6 +11,7 @@ import { useProjects } from "../../api/projects";
 import type { AgentDetailOut } from "../../api/types";
 import { useT } from "../../i18n";
 import { useSession } from "../../state/session";
+import { whoDid } from "../bubbles/whoAsks";
 import { Icon } from "../Icon";
 import { Button, Card, Chip, Field, Menu } from "../primitives";
 import { projectsOf } from "./AgentFacts";
@@ -42,8 +43,15 @@ export function Members({ agent }: { agent: AgentDetailOut }) {
               <Button variant="ghost" size="sm" iconOnly icon={<Icon name="x" size="sm" />} aria-label={t("agents.members.remove", { project: p.key })} disabled={busy} onClick={() => control.mutate(removeAgentFromProjectWrite(agent.id, p.slug))} />
             </span>
           ))}
-          {own.lead.length + member.length === 0 ? <span className="subtle">{t("agents.inventory.noProjects")}</span> : null}
+          {own.memberArchived.map((p) => (
+            <span className="cluster" key={`a-${p.slug}`} data-testid="agent-member-archived">
+              <Chip><span>{p.key}</span><span className="chip-meta">{t("agents.members.archived")}</span></Chip>
+              <Button variant="ghost" size="sm" iconOnly icon={<Icon name="x" size="sm" />} aria-label={t("agents.members.remove", { project: p.key })} disabled={busy} onClick={() => control.mutate(removeAgentFromProjectWrite(agent.id, p.slug))} />
+            </span>
+          ))}
+          {own.lead.length + member.length + own.memberArchived.length === 0 ? <span className="subtle">{t("agents.inventory.noProjects")}</span> : null}
         </div>
+        {own.memberArchived.length ? <p className="hint">{t("agents.members.archivedHint")}</p> : null}
         {isOwner && addable.length > 0 ? ( // adding a member grants access: the owner's (the server checks it too)
           <Menu
             name={t("agents.members.add")}
@@ -74,7 +82,7 @@ export function Members({ agent }: { agent: AgentDetailOut }) {
           <p className="hint" data-testid="operator-readonly">{t(operator ? "agents.members.operatorOn" : "agents.members.operatorOff")}</p>
         )}
         {last ? (
-          <p className="hint" data-testid="agent-last-change">{t(`agents.members.last.${last.action}.${last.outcome}`, { who: last.actorName, project: last.project ?? "", when: formatAgo(t, last.at) })}</p>
+          <p className="hint" data-testid="agent-last-change">{t(`agents.members.last.${last.action}.${last.outcome}`, { who: whoDid(t, { id: last.actorId, kind: last.actorKind, displayName: last.actorName, now: last.actorNow }), project: last.project ?? "", when: formatAgo(t, last.at) })}</p>
         ) : null}
         {control.error ? <p role="alert">{t("agents.controls.error")}</p> : null}
       </Card.Body>

@@ -2,30 +2,26 @@
 recent history. Read-only; nothing runs. In memory."""
 
 from collections.abc import Iterator
-from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from crewhub_loops.api.main import create_app
 from crewhub_loops.domain import automations
-from crewhub_loops.settings import Settings
 from owner_id import OWNER_ID
-from test_automations import ADMIN, CONFIG, MEMBER, P, as_, rule
+from shared_app import served, shared_app
+from test_automations import ADMIN, MEMBER, P, as_, rule
 
 
 @pytest.fixture
-def client(tmp_path: Path) -> Iterator[TestClient]:
-    settings = Settings(
-        state_dir=tmp_path,
-        db_path=Path(":memory:"),
-        uploads_dir=tmp_path / "uploads",
-        config_dir=CONFIG,
-        watchdog_mode="off",
-    )
-    with TestClient(
-        create_app(settings), base_url="http://localhost", headers={"origin": settings.public_url}
-    ) as c:
+def app(real_door: object, monkeypatch: pytest.MonkeyPatch) -> Iterator[FastAPI]:
+    """One app for the module (tests/shared_app.py): before every test its database is put back."""
+    yield from shared_app(real_door, monkeypatch)
+
+
+@pytest.fixture
+def client(app: FastAPI) -> Iterator[TestClient]:
+    with served(app, headers={"origin": app.state.chl.settings.public_url}) as c:
         yield c
 
 

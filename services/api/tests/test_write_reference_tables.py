@@ -24,6 +24,7 @@ def _problems(
     seed_path: str | None = None,
     suffix: str = "",
     replace: str | None = None,
+    later: list[tuple[str, str]] | None = None,
 ) -> list[str]:
     scanner, _ = roads.fixture_scan({"domain/store": source})
     migrations = []
@@ -39,6 +40,12 @@ def _problems(
                 path = seed_path or path
                 seed = (seed if replace is None else replace) + suffix
             migrations.append((path, seed))
+        for table, seeds in inventory.LATER_SEEDS.items():
+            for path, names in seeds:
+                conn.execute(inventory.seed_of(table, names))
+                migrations.append((path, inventory.seed_of(table, names)))
+        if later is not None:
+            migrations = [m for m in migrations if "ticket_history_fields" not in m[1]] + later
         conn.executescript(extra)
         return inventory.check_reference_tables(conn, scanner, migrations)
 
@@ -72,7 +79,8 @@ def test_a_trigger_without_an_application_caller_also_invalidates_the_exemption(
 )
 def test_foreign_key_actions_can_write_the_child_without_a_trigger(action: str) -> None:
     assert _problems(column=f"id TEXT PRIMARY KEY REFERENCES parent(id) {action}") == [
-        "delivery_reasons: mutating foreign key from parent"
+        "delivery_reasons: trigger write from parent",  # the chain follows a reference too
+        "delivery_reasons: mutating foreign key from parent",
     ]
 
 
@@ -96,3 +104,21 @@ def test_a_generated_column_is_still_an_extra_column() -> None:
     assert _problems(column="id TEXT PRIMARY KEY, extra TEXT AS (upper(id))") == [
         "delivery_reasons: expected only the id text primary key"
     ]
+
+
+def test_a_name_added_later_is_that_word_from_that_file_after_the_first_seed() -> None:
+    table = "ticket_history_fields"
+    file, word = "128_history_attachment_removed.sql", "attachment.removed"
+    assert inventory.LATER_SEEDS == {table: ((file, word),)}
+    path, names = inventory.REFERENCE_SEEDS[table]
+    first, added = (path, inventory.seed_of(table, names)), (file, inventory.seed_of(table, word))
+    assert _problems(later=[first, added]) == []
+    expected = [f"{table}: expected only the original seed in {path} and {file}"]
+    for wrong in (
+        [first, (file, inventory.seed_of(table, "attachment.gone"))],  # another word
+        [first, ("129_other.sql", added[1])],  # another file
+        [added, first],  # another order
+        [first],
+        [first, added, ("129_other.sql", inventory.seed_of(table, "one.more"))],
+    ):
+        assert _problems(later=wrong) == expected, wrong

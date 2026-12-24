@@ -34,6 +34,7 @@ class ActivityItem(Envelope):
 
     report: ReportRef | None = None
     excerpt: str | None = None
+    excerpt_from_outside: bool = False  # CL-856: a requester wrote that comment
     change: ActivityChange | None = None
     system_code: SystemCode | None = None
 
@@ -46,6 +47,7 @@ class ActivityFeed(Response):
 class LastComment(Response):
     author: PrincipalRef
     excerpt: str | None = None
+    from_outside: bool = False  # CL-856: a requester wrote it
     at: str
 
 

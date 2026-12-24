@@ -22,9 +22,14 @@ import secrets
 from datetime import UTC, datetime
 from typing import Any
 
+import pytest
+
 from crewhub_loops.ids import ID_LEN
 from door_checks import credential_classes, denied, error_code
+from full_schema import full_schema  # noqa: F401  (a fixture)
 from owner_id import OWNER_ID
+
+pytestmark = pytest.mark.usefixtures("full_schema")  # a 400 answer asks for the schema
 
 TASK = (
     "ht_" + "0" * ID_LEN

@@ -20,7 +20,8 @@ from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.coordinator import coordinator_id
 from crewhub_loops.domain.lanes import is_coordinators_lane
 from crewhub_loops.domain.routing import comment_mention_handles, extract_mention_handles
-from crewhub_loops.domain.tx import Tx
+from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import UPDATE, authorize, one_row
 from crewhub_loops.timeutil import parse_iso, to_iso, utcnow
 
 _UNSET: Any = object()
@@ -87,6 +88,16 @@ def _valid_dnd(value: str) -> str:
     return to_iso(instant)
 
 
+def _store_types(tx: Tx, user_id: str, types: str) -> None:
+    with authorize(tx, (), one_row("users", UPDATE, user_id, "notify_prefs"), own_state=True):
+        tx.execute("UPDATE users SET notify_prefs = ? WHERE principal_id = ?", (types, user_id))
+
+
+def _store_dnd(tx: Tx, user_id: str, until: str | None) -> None:
+    with authorize(tx, (), one_row("users", UPDATE, user_id, "dnd_until"), own_state=True):
+        tx.execute("UPDATE users SET dnd_until = ? WHERE principal_id = ?", (until, user_id))
+
+
 def update_prefs(
     db: Database,
     user_id: str,
@@ -98,8 +109,8 @@ def update_prefs(
     normalized: str | None = None
     if dnd_until is not _UNSET and dnd_until is not None:
         normalized = _valid_dnd(dnd_until)
-    with db.write() as conn:
-        row = _read_row(Tx(conn), user_id)  # (the write's own connection, read as a `Reader`)
+    with write_tx(db) as tx:
+        row = _read_row(tx, user_id)
         if row is None:
             raise ApiError("not_found", "User not found")
         if types:
@@ -108,14 +119,9 @@ def update_prefs(
             except ValueError:
                 stored = {}
             stored = {**(stored if isinstance(stored, dict) else {}), **types}
-            conn.execute(
-                "UPDATE users SET notify_prefs = ? WHERE principal_id = ?",
-                (json.dumps(stored, separators=(",", ":")), user_id),
-            )
+            _store_types(tx, user_id, json.dumps(stored, separators=(",", ":")))
         if dnd_until is not _UNSET:
-            conn.execute(
-                "UPDATE users SET dnd_until = ? WHERE principal_id = ?", (normalized, user_id)
-            )
+            _store_dnd(tx, user_id, normalized)
     return get_prefs(db, user_id)
 
 
@@ -297,8 +303,8 @@ def _matches(
             found.add("mention")
         if "assignee" in changed and ticket["assignee_id"] == viewer:
             found.add("new_ticket")
-        if "waiting_on" in changed and waiting:
-            found.add("waiting_on_me")
+        if "waiting_on" in changed and (waiting or viewer in (payload.get("tells") or [])):
+            found.add("waiting_on_me")  # or nobody else can take it over (`takes_over`)
     elif kind == "ticket.moved":
         # a Done ticket rejected (or taken back) keeps its column but is a status change (CL-89)
         if (
@@ -315,6 +321,8 @@ def _matches(
         if comment is not None:
             if mine or waiting:
                 found.add("comment_on_mine")
+            if viewer in (payload.get("tells") or []):
+                found.add("waiting_on_me")  # they have to take the ticket over (`left_asker`)
             if (
                 not comment["generated"]
                 and comment["id"] not in named_last  # that edit tells it
@@ -374,3 +382,24 @@ def admin_plugin_notices(db: Database, viewer: str, events: Sequence[sqlite3.Row
     with db.reading() as reader:  # the stream page holds the lock already (reentrant)
         types, dnd = prefs_of(reader, viewer)
     return found if dnd is None and types.get(PLUGIN_LEFT_OUT) else set()
+
+
+INTAKE = "intake"
+
+
+def intake_notices(db: Database, viewer: str, events: Sequence[sqlite3.Row]) -> set[int]:
+    """CL-856: the `seq`s of the `intake.notice` events for this person, with the type on and
+    do-not-disturb off. Nothing is read unless the batch holds one."""
+    found = {
+        int(e["seq"])
+        for e in events
+        if e["type"] == "intake.notice" and json.loads(e["payload"]).get("recipientId") == viewer
+    }
+    if not found:
+        return set()
+    from crewhub_loops.domain import intake_notices as told  # noqa: PLC0415 - import cycle
+
+    with db.reading() as reader:  # the stream page holds the lock already (reentrant)
+        types, dnd = prefs_of(reader, viewer)
+        found -= told.outdated(reader, [e for e in events if e["seq"] in found])
+    return found if dnd is None and types.get(INTAKE) else set()

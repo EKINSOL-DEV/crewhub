@@ -30,10 +30,12 @@ from crewhub_loops.contracts.feature_catalogue import (
     CatalogueSystem,
     FeatureCompatibility,
     FeatureMeta,
+    FeatureRemovedOut,
 )
 from crewhub_loops.contracts.plugins import HOOK_API_VERSION, SUPPORTED_SDKS, PluginManifest
-from crewhub_loops.domain import features
+from crewhub_loops.domain import features, lifecycle, plugin_answers
 from crewhub_loops.domain.agent_access import is_human_admin
+from crewhub_loops.domain.builtin_plugins import builtins
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.feature_inventory import (
     AUTOMATIONS_ID,
@@ -47,6 +49,7 @@ from crewhub_loops.domain.feature_inventory import (
     feature_id,
 )
 from crewhub_loops.domain.feature_states import FeatureState, FeatureStateStore
+from crewhub_loops.domain.plugin_permissions import asks_to_listen, may_listen
 from crewhub_loops.domain.projects import project_is_archived
 from crewhub_loops.domain.tx import dispatch_is_open
 from crewhub_loops.plugins.bundled import BUNDLED_BUILT_INS
@@ -74,6 +77,8 @@ class ProjectView:
 
     principal: Principal | None
     watchdog_mode: str  # `settings.watchdog_mode`: off, observe or nudge
+    # the built-ins whose plugin decides and is not there: nothing new runs
+    undecided: frozenset[str] = frozenset()
 
 
 # ---- who may switch: one predicate per source, the rule of that source's own write -------------
@@ -158,12 +163,21 @@ def _sdks(registry: PluginRegistry) -> dict[str, int]:
 def _available(registry: PluginRegistry) -> Mapping[str, str]:
     return available_versions(
         {i.manifest.id: normalise(i.manifest.version) for i in registry.list()},
-        # The host still runs automations if the comparison package fails.
+        # The host still runs automations if the comparison package fails, and a lifecycle whose
+        # package does not decide.
         # Mirror the hook graph while keeping deliberate removals absent.
-        {
+        registry.missing_lifecycles
+        | {
             b.id
             for b in registry.builtins
-            if b.state != "ok" and not (b.id == AUTOMATIONS_ID and b.state == "unavailable")
+            if b.state != "ok"
+            and not (
+                b.state == "unavailable"
+                and (
+                    b.id == AUTOMATIONS_ID
+                    or b.id in frozenset(lifecycle.FEATURES) - registry.deciding_lifecycles
+                )
+            )
         },
     )
 
@@ -277,6 +291,8 @@ def _project_switches(
                 meta=manifest_meta(item.manifest, available),
                 write_route=_PLUGIN_ROUTE,
                 can_change=may_plugin,
+                asks_to_listen=asks_to_listen(item),
+                listens=may_listen(item, reader, project_id),
             )
         )
     return out
@@ -408,13 +424,41 @@ def project_catalogue(
         for e in adapter(reader, registry, project_id, view, store)
     ]
     archived = _archived(reader, project_id)
+    known = builtins(reader, registry)
+    gone = {
+        b.id: FeatureRemovedOut(reason=b.reason, removed_by=b.removed_by, removed_at=b.removed_at)
+        for b in known.values()
+        if b.state == "removed" and b.removed_by
+    }
+    waiting = {  # its plugin decides, and is not there to be asked, or was too late too often
+        i
+        for i in plugin_answers.FEATURES
+        if plugin_answers.decides(i)
+        and (i not in known or known[i].state != "ok" or plugin_answers.shut(i))
+    }
     stops = _Stops(
         archived=archived,
+        removed=plugin_answers.FEATURES & gone.keys(),
+        unavailable_packages=lifecycle.unavailable_features({"plugins": registry})
+        | view.undecided
+        | waiting,
         scheduled_paused=features.scheduled_tasks_paused(reader),
         dispatch_open=dispatch_is_open(reader),
         watchdog_mode=view.watchdog_mode,
     )
-    rows = _with_reasons(rows, stops)
+    left = {p.id: p.reason for p in registry.left_out}
+    rows = [
+        e.model_copy(update={"left_out": left.get(e.id), "removed": gone.get(e.id)})
+        if e.kind == "switch" and e.system != "plugins" and (e.id in left or e.id in gone)
+        else e
+        for e in _with_reasons(rows, stops)
+    ]
+    rows = [  # it works, so it is not in `_with_reasons`: nothing that needs it stops
+        e.model_copy(update={"reason": "package_slow"})
+        if e.value is True and e.reason is None and plugin_answers.slow(e.id)
+        else e
+        for e in rows
+    ]
     return sorted(rows, key=_position)
 
 
@@ -436,6 +480,8 @@ class _Stops:
     the feature's own code reads it."""
 
     archived: bool
+    removed: frozenset[str]  # `builtin_plugins.set_removed`: it sends and writes nothing
+    unavailable_packages: frozenset[str]  # `lifecycle.unavailable`: new work is refused
     scheduled_paused: bool  # `features.scheduled_tasks_paused`: the operator's brake or the owner's
     dispatch_open: bool  # `Tx.dispatch_open` (`dispatch_is_open`): scheduled runs and nudges
     watchdog_mode: str  # `settings.watchdog_mode`: `off` starts no watchdog thread (runner.py)
@@ -446,6 +492,8 @@ def _own_reason(e: CatalogueEntry, stops: _Stops) -> CatalogueReason | None:
     own code already reads."""
     if stops.archived:
         return "project_archived"
+    if e.id in stops.removed:
+        return "plugin_removed"
     if e.id == SCHEDULED_TASKS_ID:
         # `scheduled_tasks._skip_reason`: paused, then dispatch closed; with the watchdog off the
         # scheduling threads never start (`watchdog/runner.py`), `observe` still runs them
@@ -462,6 +510,8 @@ def _own_reason(e: CatalogueEntry, stops: _Stops) -> CatalogueReason | None:
             return "watchdog_not_nudging"
     if e.system != "plugins" and e.meta is not None and not e.meta.compatibility.compatible:
         return "incompatible"
+    if e.id in stops.unavailable_packages:
+        return "package_unavailable"
     return None
 
 

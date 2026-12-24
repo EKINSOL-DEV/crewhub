@@ -5,7 +5,8 @@
 authorized scope), `scripts/write-pending-baseline.txt` (writers not yet inventoried) and
 `scripts/write-journal-off-tests.txt` (tests that switch the journal off on purpose),
 `scripts/write-not-exercised-baseline.txt` (governed write sites no test run reaches, CL-853 B2b) and
-`scripts/write-generic-executors.txt` (the pinned list of functions that run text that is data) are
+`scripts/write-generic-executors.txt` (the pinned list of functions that run text that is data) and
+`scripts/write-table-words.txt` (one word per table the write journal does not govern yet) are
 safety nets a slice only ever removes lines from. A line ADDED against the merge base of origin/develop and
 HEAD fails this check, whatever its reason says, and there is no trailer or marker a PR can add to
 get around it: the PR that adds a line is the PR that would write the exception.
@@ -18,6 +19,10 @@ must appear in it as a whole line; a line that does not is refused. Added = a `+
 hunk of `git diff --no-renames --unified=0 <base> HEAD -- <the fixed files>` (base: the merge base of
 origin/develop and HEAD; in the merge tool's local merge commit, which the tool vouches for with the file `<worded file>.base`, HEAD^1, develop's side); blank lines and
 removed lines need nothing. FILES includes the list of non-additive migration exceptions.
+
+WITHOUT that file an added line cannot be judged here: the check names the lines and ends with exit 3 (not judged, never 0), and
+check.sh says that the step did not run and that the whole check is not green. The check before a merge always sets the file, and then
+a line without a word is refused with exit 1.
 
 Fail closed: when the merge base cannot be read (no origin/develop, a shallow clone without it) the
 check fails and says what to fetch; it never guesses a base and never fetches by itself. The ONE
@@ -43,9 +48,11 @@ FILES = (
     "scripts/write-pending-writers.txt",
     "scripts/write-other-databases.txt",
     "scripts/write-scoped-writers.txt",
+    "scripts/write-table-words.txt",
     "scripts/migrations-not-additive.txt",  # the merge tool reads FILES as string literals: the same text as MIGRATION_EXCEPTIONS
 )
 WORD_ENV = "CHL_BASELINE_ADDITIONS_WORDED_FILE"
+NOT_JUDGED = 3  # neither good nor refused
 BLANK = " \t\r\v\f"  # POSIX [[:space:]]: the merge tool's shell reads the same set as blank
 BASE_REF = "refs/remotes/origin/develop"  # never the short name: a local branch can shadow it
 
@@ -220,13 +227,19 @@ def main() -> int:
     if not bad:
         print(f"baselines: no added line against {base[:12]} ({len(FILES)} files)")
         return 0
-    print(
-        f"FAIL: {len(bad)} baseline line(s) added against {base[:12]}: the baselines only shrink. "
-        "A line may be added only with the coordinator's word naming it literally."
-    )
+    if worded is None:
+        print(
+            f"NOT JUDGED: {len(bad)} baseline line(s) added against {base[:12]}, and {WORD_ENV} is not "
+            "set: only the coordinator's word, naming each line literally, allows them."
+        )
+    else:
+        print(
+            f"FAIL: {len(bad)} baseline line(s) added against {base[:12]}: the baselines only shrink. "
+            "A line may be added only with the coordinator's word naming it literally."
+        )
     for line in bad[:20]:
         print(f"  + {line[:160]}")
-    return 1
+    return NOT_JUDGED if worded is None else 1
 
 
 if __name__ == "__main__":

@@ -89,6 +89,20 @@ plugin.hello.say_hello designated_lead | 403 forbidden | Humans only
 plugin.hello.say_hello operator | 403 forbidden | Humans only
 plugin.hello.say_hello router | 403 forbidden | Humans only
 plugin.hello.say_hello service | 403 forbidden | The probe key may only write the team snapshot
+plugin.remove admin_key | 403 forbidden | This route is outside the admin key scope
+plugin.remove agent | 403 forbidden | Humans only
+plugin.remove designated_lead | 403 forbidden | Humans only
+plugin.remove member | 403 forbidden | Admin only
+plugin.remove operator | 403 forbidden | Humans only
+plugin.remove router | 403 forbidden | Humans only
+plugin.remove service | 403 forbidden | The probe key may only write the team snapshot
+plugin.retry admin_key | 403 forbidden | This route is outside the admin key scope
+plugin.retry agent | 403 forbidden | Humans only
+plugin.retry designated_lead | 403 forbidden | Humans only
+plugin.retry member | 403 forbidden | Admin only
+plugin.retry operator | 403 forbidden | Humans only
+plugin.retry router | 403 forbidden | Humans only
+plugin.retry service | 403 forbidden | The probe key may only write the team snapshot
 plugin.secrets admin_key | 403 forbidden | This route is outside the admin key scope
 plugin.secrets agent | 403 forbidden | Humans only
 plugin.secrets designated_lead | 403 forbidden | Humans only
@@ -96,6 +110,13 @@ plugin.secrets member | 403 forbidden | Admin only
 plugin.secrets operator | 403 forbidden | Humans only
 plugin.secrets router | 403 forbidden | Humans only
 plugin.secrets service | 403 forbidden | The probe key may only write the team snapshot
+plugin.settings admin_key | 403 forbidden | This route is outside the admin key scope
+plugin.settings agent | 403 forbidden | Humans only
+plugin.settings designated_lead | 403 forbidden | Humans only
+plugin.settings member | 403 forbidden | Admin only
+plugin.settings operator | 403 forbidden | Humans only
+plugin.settings router | 403 forbidden | Humans only
+plugin.settings service | 403 forbidden | The probe key may only write the team snapshot
 plugin.switch admin_key | 403 forbidden | This route is outside the admin key scope
 plugin.switch agent | 403 forbidden | Humans only
 plugin.switch designated_lead | 403 forbidden | Humans only
@@ -153,6 +174,14 @@ project.features member | 403 forbidden | Admin only
 project.features operator | 403 forbidden | Admin only
 project.features router | 403 forbidden | Admin only
 project.features service | 403 forbidden | The probe key may only write the team snapshot
+project.first_roles admin | 403 owner_only | Only the owner may do this
+project.first_roles admin_key | 403 forbidden | This route is outside the admin key scope
+project.first_roles agent | 403 forbidden | Admin only
+project.first_roles designated_lead | 403 forbidden | Admin only
+project.first_roles member | 403 forbidden | Admin only
+project.first_roles operator | 403 forbidden | Admin only
+project.first_roles router | 403 forbidden | Admin only
+project.first_roles service | 403 forbidden | The probe key may only write the team snapshot
 project.image admin | 403 owner_only | Only the owner may do this
 project.image admin_key | 403 forbidden | This route is outside the admin key scope
 project.image agent | 403 forbidden | Admin only
@@ -182,6 +211,13 @@ project.links member | 403 owner_only | Only the signed-in owner may do this
 project.links operator | 403 forbidden | Only the owner or the project's own lead may change its links
 project.links router | 403 forbidden | Only the owner or the project's own lead may change its links
 project.links service | 403 forbidden | The probe key may only write the team snapshot
+project.manage_access admin_key | 403 forbidden | This route is outside the admin key scope
+project.manage_access agent | 403 forbidden | Admin only
+project.manage_access designated_lead | 403 forbidden | Admin only
+project.manage_access member | 403 forbidden | Admin only
+project.manage_access operator | 403 forbidden | Admin only
+project.manage_access router | 403 forbidden | Admin only
+project.manage_access service | 403 forbidden | The probe key may only write the team snapshot
 project.members_add admin | 403 owner_only | Only the owner may do this
 project.members_add admin_key | 403 delegation_invalid | A request message is required
 project.members_add agent | 403 forbidden | Admin only
@@ -300,6 +336,13 @@ release.publish member | 403 publish_not_requested | Ask the lead to publish (pu
 release.publish operator | 403 forbidden | Only the requested lead can publish this release
 release.publish router | 403 forbidden | Only a person or a lead agent can do this
 release.publish service | 403 forbidden | The probe key may only write the team snapshot
+release.report admin_key | 403 forbidden | This route is outside the admin key scope
+release.report agent | 403 forbidden | Humans only
+release.report designated_lead | 403 forbidden | Humans only
+release.report member | 403 forbidden | Admin only
+release.report operator | 403 forbidden | Humans only
+release.report router | 403 forbidden | Humans only
+release.report service | 403 forbidden | The probe key may only write the team snapshot
 release.tag admin_key | 403 forbidden | This route is outside the admin key scope
 release.tag agent | 403 forbidden | Only the project lead can record a tag
 release.tag designated_lead | 403 publish_not_requested | No person has asked for this publish
@@ -401,9 +444,9 @@ ticket.edit_text service | 403 forbidden | The probe key may only write the team
 ticket.link admin_key | 403 forbidden | This route is outside the admin key scope
 ticket.link service | 403 forbidden | The probe key may only write the team snapshot
 ticket.mark_ready admin_key | 403 forbidden | This route is outside the admin key scope
-ticket.mark_ready agent | 403 forbidden | Only a person or the project's lead marks a ticket ready for deploy
-ticket.mark_ready operator | 403 forbidden | Only a person or the project's lead marks a ticket ready for deploy
-ticket.mark_ready router | 403 forbidden | Only a person or the project's lead marks a ticket ready for deploy
+ticket.mark_ready agent | 403 forbidden | Only a person or the project's lead marks a ticket ready to put live
+ticket.mark_ready operator | 403 forbidden | Only a person or the project's lead marks a ticket ready to put live
+ticket.mark_ready router | 403 forbidden | Only a person or the project's lead marks a ticket ready to put live
 ticket.mark_ready service | 403 forbidden | The probe key may only write the team snapshot
 ticket.milestone admin_key | 403 forbidden | This route is outside the admin key scope
 ticket.milestone agent | 403 forbidden | You may not organise this milestone

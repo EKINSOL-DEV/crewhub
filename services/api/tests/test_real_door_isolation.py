@@ -95,18 +95,17 @@ def test_every_door_test_starts_from_the_state_the_app_was_built_with(
 def test_a_read_log_flush_that_is_already_running_lands_before_the_reset(
     real_door, monkeypatch
 ) -> None:  # type: ignore[no-untyped-def]
-    """The flush timer has fired and is RUNNING (it took the pending counts and cleared `_timer`; it is at its `db.write()`): cancelling the timer does
+    """The flush timer has fired and is RUNNING (it is at its `db.write()`, where it takes the pending counts): cancelling the timer does
     not stop it. The reset must wait for it (join it), so that its write lands in the database that is about to be put back, never after. No sleep, no
     timing guess; every step is an Event:
 
     - the viewer agent exists, so the write can SUCCEED (a missing agent would fail on a foreign key and `flush` would swallow it);
-    - `_count` can never flush by itself, by construction, whatever the scheduling: `reader_log.flush` is wrapped so that only the Timer thread (or a forced
-      flush) reaches the real one. (Not by putting `_flushed_at` in the future: the same minute guard would stop the timer's own flush, which asks the same
+    - only the Timer thread (or a forced flush) reaches the real `reader_log.flush`, by construction, whatever the scheduling. (Not by putting `_flushed_at` in the future: the same minute guard would stop the timer's own flush, which asks the same
       question; `_flushed_at` is an hour in the PAST, so the guard lets the timer through.) The only flush is the timer's, and the test records WHICH
       thread did it;
     - the timer is captured when it is BUILT (the log's `threading.Timer` is a recording subclass that installs the join wrapper in its constructor), so it
       does not matter whether it fires before the test looks for it;
-    - the timer thread is held at its `db.write()` (counts taken) until the reset JOINS it: the test wraps that timer's `join` to let the flush go;
+    - the timer thread is held at its `db.write()` until the reset JOINS it: the test wraps that timer's `join` to let the flush go;
     - when the flush has written, the test reads the row count inside the window (the write succeeded), and the flush says it is done;
     - after `door.reset()` the flush is done (the reset waited for it) and the restored database has no row. With the join off the flush is never released:
       the reset returns with it still held and the test fails, every time."""
@@ -141,7 +140,7 @@ def test_a_read_log_flush_that_is_already_running_lands_before_the_reset(
                 yield conn
             return
         flushed_by.append(threading.current_thread())
-        taken.set()  # the counts are taken: this flush is in flight
+        taken.set()  # this flush is in flight
         assert release.wait(5)
         with real_write(*args, **kwargs) as conn:
             yield conn
@@ -173,7 +172,6 @@ def test_a_read_log_flush_that_is_already_running_lands_before_the_reset(
         reader_log._count(door.db, "vwr", "0" * 12, "GET", "/api/team", None, 200)  # noqa: SLF001
         assert len(timers) == 1  # built by `_count`, captured before it could run
         assert taken.wait(5)  # the timer thread is inside the flush, at its write
-        assert not reader_log._counts  # noqa: SLF001  (it has taken them)
         door.reset()
         assert done.is_set()  # the reset waited for the running flush
     finally:
@@ -184,3 +182,46 @@ def test_a_read_log_flush_that_is_already_running_lands_before_the_reset(
     assert flushed_by == timers  # and it was the Timer thread that flushed, not the test's
     assert rows_when_written == [1]  # the write SUCCEEDED, into the database about to be put back
     assert _outside(door)["viewer log rows"] == 0  # and it went away with that database
+
+
+def test_the_app_that_goes_to_the_next_module_remembers_nothing_of_this_one(real_door) -> None:  # type: ignore[no-untyped-def]
+    """CL-923: one app serves the door modules of a worker. Something is left behind in each kind of place, and the next module gets the app as it was built."""
+    import conftest
+
+    door, (world,) = real_door, conftest._standard_world  # noqa: SLF001
+    assert door.app is world.app
+    auth, watched = door.services["auth"], door.state.watcher_asked_at
+    held, name = dict(door.services), auth.keys
+    door.app.dependency_overrides[_present] = dict  # would step the real door aside
+    door.services["deploy_head"] = held["uploads"]  # a service of a test
+    del door.services["uploads"]  # one that is gone
+    auth.keys = None  # inside a service
+    auth.left_by_a_test = {"someone": 1.0}
+    door.app.state.left_by_a_test = 1
+    (world.tmp / "uploads" / "left").mkdir(parents=True)
+    (world.tmp / "uploads" / "left" / "by-a-test").write_text("x")
+    try:
+        conftest._ungate_sweeps()  # noqa: SLF001  (this module's hold; `as_built` takes the next one's)
+        assert world.as_built()
+        assert not door.app.dependency_overrides
+        assert {k: v for k, v in door.services.items() if k != "write_boundary_recorder"} == {
+            k: v for k, v in held.items() if k != "write_boundary_recorder"
+        }
+        assert auth.keys is name and not hasattr(auth, "left_by_a_test")
+        assert not hasattr(door.app.state, "left_by_a_test")
+        assert door.state.watcher_asked_at >= watched
+        assert not (world.tmp / "uploads" / "left").exists()
+    finally:
+        door.app.dependency_overrides.clear()
+        auth.keys = name
+
+
+def test_an_app_that_cannot_be_put_back_is_not_handed_on(real_door, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import conftest
+
+    (world,) = conftest._standard_world  # noqa: SLF001
+    assert world._marks() == world.marks  # noqa: SLF001
+    monkeypatch.setattr(
+        real_door.state.bus, "_closing", True
+    )  # as a stop elsewhere in the process does
+    assert not world.as_built()

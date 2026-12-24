@@ -40,7 +40,7 @@ from crewhub_loops.hooks.commands import (
     WriteScope,
 )
 from crewhub_loops.hooks.errors import HookError, classify
-from crewhub_loops.hooks.events import EVENT_HOOKS, ON_EVENT, EventDecl
+from crewhub_loops.hooks.events import AFTER_EVENT, EVENT_HOOKS, ON_EVENT, EventDecl
 from crewhub_loops.hooks.nudge_views import ANSWER_TYPES, DECISION_HOOKS, owns_decision
 from crewhub_loops.hooks.observe import Failure, Observation
 from crewhub_loops.hooks.registry import Impl, Registry
@@ -160,31 +160,6 @@ class Dispatcher:
         impls = self.registry.table.impls
         return any(not i.wrapper for h in EVENT_HOOKS for i in impls.get(h.name, ()))
 
-    def observe_start_list(self, started: Iterable[tuple[str, int]]) -> None:
-        """S6, observation only: the registry's job list (feature, cadence) against the timers the
-        loader STARTED. The same multiset is silence; any difference is a mismatch per (feature,
-        cadence), counted and logged once. Never raises, never starts or stops anything."""
-        try:
-            want: dict[tuple[str, int], int] = {}
-            for e in self.registry.table.jobs:
-                want[(e.feature_id, e.cadence)] = want.get((e.feature_id, e.cadence), 0) + 1
-            got: dict[tuple[str, int], int] = {}
-            for key in started:
-                got[key] = got.get(key, 0) + 1
-            for key in sorted(want.keys() | got.keys()):
-                if want.get(key, 0) != got.get(key, 0):
-                    feature_id, cadence = key
-                    # the cadence is in the hook word, the project slot stays a project (none)
-                    if self.observation.mismatch(f"job_start {cadence}s", feature_id, None):
-                        self.warn_once(
-                            "job_start", f"start list differs for {feature_id} at {cadence}s"
-                        )
-        except Exception:  # noqa: BLE001 - observing never reaches the start
-            try:
-                self.observation.error()
-            except Exception:  # noqa: BLE001
-                self.record_lost()
-
     def unload(self, progress: UnloadProgress | None = None) -> int:
         """The server is stopping: the `on_unload` hook, through the one dispatch path like every
         other hook. In `observe` mode (the default, all of step 7) it records what WOULD be called,
@@ -210,6 +185,20 @@ class Dispatcher:
             except Exception:  # noqa: BLE001
                 self.record_lost()
             return 0
+
+    def deliver(self, feature_id: str, /, **kwargs: Any) -> None:
+        """One saved event to every `after_event` of ONE feature. The caller looked whether it may
+        hear it. Whatever goes wrong is raised: the caller keeps the event and tries again."""
+        if set(kwargs) != set(AFTER_EVENT.args):
+            raise HookError(f"hook {AFTER_EVENT.name}: a call passes {list(AFTER_EVENT.args)}")
+        session = Session(self, _InstallationUnit())
+        for impl in self.registry.table.impls.get(AFTER_EVENT.name, ()):
+            if impl.feature_id == feature_id and not impl.wrapper:
+                session._run(AFTER_EVENT, impl, kwargs)
+
+    def hearers(self) -> frozenset[str]:
+        """The features that want to hear of saved events."""
+        return frozenset(i.feature_id for i in self.registry.table.impls.get(AFTER_EVENT.name, ()))
 
     def describe_api(self, version: str) -> dict[str, Any]:
         """The hook API for a generated page: the registry's specs, commands and job limits, plus

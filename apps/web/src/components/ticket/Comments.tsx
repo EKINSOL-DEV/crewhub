@@ -8,6 +8,8 @@ import { CommentArticle } from "./CommentParts";
 import { Composer } from "./Composer";
 import { groupThread } from "./groupThread";
 import { Button } from "../primitives";
+import { ticketKeys } from "../../api/keys";
+import { DeleteComment } from "./Removal";
 import { Linkified, RichView } from "./Rich";
 import { Time } from "../Time";
 
@@ -33,6 +35,7 @@ function SystemLine({ c, highlight }: { c: CommentOut; highlight: boolean }) {
     prompt_stalled: t("ticket.system.detail.prompt_stalled"),
     crashed: t("ticket.system.detail.crashed"),
     agent_missing: t("ticket.system.detail.agent_missing"),
+    route_refused: t("ticket.system.detail.route_refused"),
   };
   const info = isSystemBody(c.body) ? c.body.system : null;
   const code = info?.code ?? c.systemCode;
@@ -87,10 +90,11 @@ function CommentItem({ c, ticketRef, ticket, isReply, replies = [], highlightId,
           <Button variant="ghost" aria-label={`${t("ticket.comment.reply")} · ${name}`} onClick={() => setReplyingTo(replyingTo === c.id ? null : c.id)}>
             {t("ticket.comment.reply")}
           </Button>
+          {c.canDelete ? <DeleteComment files={c.attachments} author={name} path={`/api/comments/${encodeURIComponent(c.id)}`} home="ticket" refresh={[ticketKeys.one(ticketRef)]} /> : null}
         </div>
       ) : null}
       {replyingTo === c.id ? (
-        <Composer ticketRef={ticketRef} ticket={ticket} replyTo={c} autoFocus onDone={() => setReplyingTo(null)} />
+        <Composer ticketRef={ticketRef} replyTo={c} autoFocus onDone={() => setReplyingTo(null)} />
       ) : null}
       {replies.length > 0 ? (
         <ol className="replies" data-testid={`replies-${c.id}`}>

@@ -18,6 +18,12 @@ RIGHT = RoleRow("worker", "project_admin", "legacy", 2)
 TEAM = Project("alpha", False, "designated", (LEAD, MEMBER), (CONTRIBUTOR,))
 
 
+def _work(revision: int) -> tuple[RoleRow, ...]:
+    """What a member agent or a router holds."""
+    roles = ("contributor", "kept_agent_work")
+    return tuple(RoleRow("worker", role, "legacy", revision) for role in roles)
+
+
 def test_leaving_and_rejoining_replace_the_legacy_role_once_and_keep_other_sources() -> None:
     other = (
         RIGHT,
@@ -41,9 +47,7 @@ def test_leaving_and_rejoining_replace_the_legacy_role_once_and_keep_other_sourc
     assert next(a.current for a in worker.actions if a.id == "ticket.create") == "allow"
     back = replace(settled, standings=(LEAD, replace(MEMBER, admin_right=True)))
     returned = plan_agent_compat("active", back, revision=8, agent_id="worker")
-    assert returned == AgentCompatPlan(
-        "alpha", "worker", 8, ending=(viewer,), granting=(replace(CONTRIBUTOR, from_rev=9),)
-    )
+    assert returned == AgentCompatPlan("alpha", "worker", 8, ending=(viewer,), granting=_work(9))
 
 
 def test_an_outsider_gets_no_work_and_an_independent_right_is_local_to_its_snapshot() -> None:
@@ -85,7 +89,7 @@ def test_lead_and_operator_support_the_same_rows_until_both_facts_end() -> None:
         assert plan_agent_compat("seeded", one, revision=2, agent_id="worker").next_revision is None
     neither = replace(TEAM, live_roles=live)
     loss = plan_agent_compat("seeded", neither, revision=2, agent_id="worker")
-    assert loss.ending == plan.granting and not loss.granting
+    assert loss.ending == plan.granting and loss.granting == _work(3)[1:]
 
 
 @pytest.mark.parametrize(("archived", "enabled"), [(True, True), (False, False)])
@@ -95,7 +99,7 @@ def test_stored_mapping_never_reactivates_a_disabled_agent_or_an_archived_projec
     actor = replace(MEMBER, enabled=enabled)
     team = replace(TEAM, standings=(LEAD, actor), archived=archived, live_roles=())
     plan = plan_agent_compat("seeded", team, revision=2, agent_id="worker")
-    assert plan.granting == (replace(CONTRIBUTOR, from_rev=3),)
+    assert plan.granting == _work(3)
     after = replace(team, live_roles=plan.granting)
     worker = preview("active", (after,), owner_id=None)[0].principals[1]
     assert next(a.current for a in worker.actions if a.id == "ticket.create") == "deny"
@@ -126,7 +130,7 @@ def test_router_mapping_works_even_without_a_membership_but_no_seed_means_no_pla
         "alpha", "worker", None
     )
     plan = plan_agent_compat("seeded", team, revision=4, agent_id="worker")
-    assert plan.granting == (replace(CONTRIBUTOR, from_rev=5),)
+    assert plan.granting == _work(5)
 
 
 @pytest.mark.parametrize(

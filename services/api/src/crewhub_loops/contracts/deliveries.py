@@ -45,6 +45,7 @@ class DeliveriesResponse(Response):
 class QueueResponse(Response):
     deliveries: list[DeliveryOut]
     tickets: list[TicketSummary]
+    since: dict[str, str] = {}  # with `line`: per ticket id, when its oldest comment was written
 
 
 class DeliveryRoute(Response):
@@ -82,7 +83,8 @@ class LateRecipient(Response):
     count: int
     since: str  # since when the oldest of them waits
     delivered: str | None  # when a ticket notice last reached this agent; null: never
-    field_full: bool  # the last try found text in its input field, so nothing was typed
+    # what the last look found: text in its input field, an open question, no answer, no lane
+    in_the_way: Literal["input", "question", "unreachable", "missing"] | None
     # the watcher does not ask for work any more; or it asks, and yet they stay: with a postman
     # lane, or without one (the watcher delivers by itself)
     why: Literal["watcher_silent", "not_picked_up", "not_arriving"]
@@ -103,6 +105,8 @@ class LateResponse(Response):
     apart: list[ApartRecipient]
     # did the last line to the coordinator arrive; "nobody": no agent holds that role
     coordinator: Literal["told", "not_told", "nobody"]
+    # the watcher has not asked for work since then (15 minutes or more), also when nothing waits
+    watcher_silent_since: str | None
 
 
 class LaneDueResponse(Response):
@@ -143,6 +147,19 @@ class SettleResponse(Response):
     old_names: dict[str, int]  # ticket notices that wait under an old name of this agent; they stay
 
 
+class HaveReadRequest(Request):
+    """CL-925: the caller has read this ticket up to and including one comment. No field for a name:
+    it is the agent whose key asks. `confirm` as for settling."""
+
+    ticket: str  # its key or id
+    through: str  # the id of the comment
+    confirm: SettleConfirm | None = None
+
+
+class HaveReadResponse(SettleResponse):
+    kinds: dict[str, int]  # the counted notices per kind
+
+
 class UncertainRequest(Request):
     attempt_id: str
     code: Literal["timeout", "prompt_stalled", "crashed", "unsent_line"]
@@ -150,10 +167,12 @@ class UncertainRequest(Request):
 
 class UnroutableRequest(Request):
     attempt_id: str
-    code: Literal["agent_missing"]
+    code: Literal["agent_missing", "route_refused"]
 
 
 class NoticeResponse(Response):
+    # after this report; CL-925: `unroutable` answers `pending` while it waits for the lane
+    state: DeliveryState
     # True when this report wrote a NEW notice (to the coordinator; for a DM, to its author)
     notified: bool
     # @deprecated the old name of `notified`, with the same value; it goes after release 2

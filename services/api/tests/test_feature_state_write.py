@@ -12,6 +12,7 @@ from conftest import record_in_memory_for_module_app
 from crewhub_loops.api.main import create_app
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.auth.permission_observer import Observer
+from crewhub_loops.auth.role_counts import RoleCounts
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.plugins.loader import Installed
 from crewhub_loops.settings import Settings
@@ -30,6 +31,7 @@ def client(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
     with pytest.MonkeyPatch.context() as mp, record_in_memory_for_module_app():
         # the app's permission observer would open its own file on disk: no worker, no file here
         mp.setattr(Observer, "start", lambda self: None)
+        mp.setattr(RoleCounts, "start", lambda self: None)
         settings = Settings(
             state_dir=tmp_path,
             db_path=Path(":memory:"),

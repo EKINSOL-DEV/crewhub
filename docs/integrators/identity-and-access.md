@@ -34,7 +34,7 @@ a route added tomorrow is closed until listed, and the boot refuses a table that
 redaction of other projects' tickets); the comments of a ticket leave out a person's grill questions and answers and the comment that carries them. Every VALID key is paced
 (`CHL_READER_REQUESTS_PER_MIN`, default 60 a minute per key, in the API process; every request counts, a refused one too; above it 429 with `Retry-After`) and every request is
 logged (`reader_reads`: method, route template, member project slug, status, key fingerprint; never a query, a ticket key or a body; 30 days) for the owner at
-`GET /api/agents/{name}/reads` and on the agent's page. The owner switches it off by disabling the agent or revoking the key. The public health route refuses it like the builder key.
+`GET /api/agents/{name}/reads` and on the agent's page. The owner switches the agent off or revokes the key. The public health route refuses it like the builder key.
 
 **The viewer key (L1, CrewHub World).** An external bot the owner makes a **viewer** in the web (the "Viewer" box when making an external bot, or `"viewer": true` in
 `POST /api/agents`; set at creation, never changed, never together with "Read only", only on an external agent that holds no role: database triggers) has a key that
@@ -49,6 +49,8 @@ chat's writes, `/api/users`, anything under `/api/agents/` or `/api/team/`, `/ap
 every project). It never sees a person's grill answers (the comments and history leave them out as for the reader), and on the stream it sees what a plain lead
 agent sees minus `lane-watch.updated` plus the chat's `dm.*` events (the chat's deliveries stay the agent's). Paced and logged like the reader key, with its own setting: `CHL_VIEWER_REQUESTS_PER_MIN` per key (default 600) with 429 above it, one `reader_reads`
 row per request for the owner at `GET /api/agents/{name}/reads`, the public health route refused. Pinned by `services/api/tests/test_viewer_key.py`. For a
+program that watches (CrewHub World too) the header `Crewhub-Shows-Outside: 1` is needed to read text from outside, and it must show the mark: without it a ticket
+with such text, its comments and its history answer 409 `client_too_old` ("Text from outside" in `../external-bot.md`). For a
 browser page the relay of Option A below still holds the key; the relay's upstream key becomes this one, and "read only" is then true in loops too.
 
 ## Who can be a caller

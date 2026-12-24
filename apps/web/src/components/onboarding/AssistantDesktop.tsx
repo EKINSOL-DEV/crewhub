@@ -5,7 +5,7 @@
 import { useState } from "react";
 import { useModels } from "../../api/models";
 import { useTools } from "../../api/tools";
-import { hasTrustRoute, needsTrust, useDesktopAssistant, useOpenTrustTerminal, startRefusal, useStartAssistant, useTrustCard, type AnswerWord, type StartRefusal } from "../../api/desktopAssistant";
+import { hasTrustRoute, needsTrust, refusalText, useDesktopAssistant, useOpenTrustTerminal, startRefusal, useStartAssistant, useTrustCard, type AnswerWord, type StartRefusal } from "../../api/desktopAssistant";
 import { useT } from "../../i18n";
 import { Icon } from "../Icon";
 import { PROGRAMS, readyPrograms } from "../settings/projects/leadFields";
@@ -63,7 +63,7 @@ export function AssistantDesktop({ setupCommand, trustCommand }: { setupCommand:
               labels={{ kind: t("onboarding.assistant.desktop.program"), model: t("onboarding.assistant.desktop.model"), otherModel: t("onboarding.assistant.desktop.otherModel"), effort: t("onboarding.assistant.desktop.effort"), modelId: t("onboarding.assistant.desktop.modelId") }}
               idError={otherModel !== "" && modelBad ? t("onboarding.assistant.desktop.modelBad") : undefined} />
             <div className="notice-actions"><Button variant="primary" aria-disabled={!ready || undefined} disabled={running} onClick={go} data-testid="assistant-start">{running ? t("onboarding.assistant.desktop.running") : t("onboarding.assistant.desktop.start")}</Button></div>
-            {refused ? <p className="hint" role="alert" data-testid="assistant-refused">{"sentence" in refused ? refused.sentence : t(`onboarding.assistant.desktop.refused.${refused.word}`)}</p> : null}
+            {refused ? <p className="hint" role="alert" data-testid="assistant-refused">{refusalText(refused, "onboarding.assistant.desktop.refused", t)}</p> : null}
             </div>
           </Card.Body>
         </Card>

@@ -1,5 +1,5 @@
 /* CL-329: ONE notice on every page while any agent's tool says its login expired (Card variant notice, state attention): which agents, since when,
-   and the one thing to do. When they are back, one line says so (how many held messages were delivered) for ten minutes. Primitives only. */
+   and the one thing to do. When they are back, one line says so (how many messages were waiting then) for ten minutes. Primitives only. */
 import { useNeedsLogin } from "../api/notices";
 import { useSession } from "../state/session";
 import { useT } from "../i18n";
@@ -33,7 +33,7 @@ export function NeedsLoginNotice() {
       {data.back.map((b) => (
         <Card key={`${b.agent}-${b.at}`} variant="notice" role="status" data-testid="needs-login-back">
           <Card.Body>
-            <p className="notice-text"><span className="notice-hint">{t("needsLogin.back", { agent: b.agent, held: b.held })}</span></p>
+            <p className="notice-text"><span className="notice-hint">{t(b.held === 0 ? "needsLogin.back" : b.held === 1 ? "needsLogin.back.one" : "needsLogin.back.other", { agent: b.agent, held: b.held })}</span></p>
           </Card.Body>
         </Card>
       ))}

@@ -71,7 +71,7 @@ PATCH	/api/(?:agents|projects|labels|milestones)/[^/]+(?:/(?:labels|repos)/[^/]+
 GET	/api/(?:auth/me|agents(?:/export(?:/diff)?|/[^/]+/keys)?|features/global/[^/]+|lanes|agent-profiles|policy-overrides|claude-accounts|agent-rights|dm(?:/.*)?|projects(?:/.*)?)	admin-scope-rule	-	all
 DELETE	/api/(?:labels/[^/]+|projects/[^/]+/labels/[^/]+|agents/[^/]+(?:/projects/[^/]+)?)	admin-scope-rule	-	all
 GET	/api/access/state	guard	api.routers.project_access.require_admin_session, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
-GET	/api/activity	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
+GET	/api/activity	guard	api.shows_outside.shows_outside, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
 GET	/api/activity/context	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.require_user, auth.deps.scoped_principal	all
 GET	/api/agent-profiles	admin-scope	-	all
 GET	/api/agent-profiles	guard	auth.authorize.require_admin_or_lead, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
@@ -135,7 +135,7 @@ POST	/api/agents/{name}/keys	write-boundary	exempt:agent_administration	all
 POST	/api/agents/{name}/keys/{fingerprint}/revoke	guard	api.routers.auth.auth_of, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
 POST	/api/agents/{name}/keys/{fingerprint}/revoke	write-boundary	person-only	all
 PUT	/api/agents/{name}/lane	admin-scope	-	all
-PUT	/api/agents/{name}/lane	guard	auth.authorize.require_admin_or_lead, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
+PUT	/api/agents/{name}/lane	guard	auth.authorize.require_admin_or_lead, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal, auth.deps.session_needs_origin	all
 PUT	/api/agents/{name}/lane	write-boundary	exempt:agent_administration	all
 PUT	/api/agents/{name}/lane/account	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal, auth.deps.session_needs_origin	all
 PUT	/api/agents/{name}/lane/account	write-boundary	exempt:agent_administration	all
@@ -187,7 +187,7 @@ POST	/api/attachments	write-boundary	exempt:own_object	all
 DELETE	/api/attachments/{attachment_id}	guard	api.routers.attachments.uploads_service, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
 DELETE	/api/attachments/{attachment_id}	write-boundary	exempt:own_object	all
 GET	/api/attachments/{attachment_id}/raw	builder-read	attachment	all
-GET	/api/attachments/{attachment_id}/raw	guard	api.routers.attachments.uploads_service, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
+GET	/api/attachments/{attachment_id}/raw	guard	api.routers.attachments.uploads_service, api.shows_outside.shows_outside, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
 POST	/api/auth/login	guard	api.routers.auth.auth_of	all
 POST	/api/auth/login	limited-key	admin-scope: anonymous	all
 POST	/api/auth/login	limited-key	builder: 403 forbidden	all
@@ -214,6 +214,10 @@ GET	/api/automations/drafts	guard	api.routers.automations.refuse_admin_key, auth
 GET	/api/automations/schema	guard	api.routers.automations.refuse_admin_key, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
 GET	/api/board/{slug}	guard	api.routers.tickets.list_filter, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
 GET	/api/board/{slug}	viewer-read	-	all
+PUT	/api/builtin-plugins/{plugin_id}/removal	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+PUT	/api/builtin-plugins/{plugin_id}/removal	write-boundary	person-only	all
+PUT	/api/builtin-plugins/{plugin_id}/retry	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+PUT	/api/builtin-plugins/{plugin_id}/retry	write-boundary	person-only	all
 GET	/api/capacity	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_operator, auth.deps.scoped_principal	all
 GET	/api/claude-accounts	admin-scope	-	all
 GET	/api/claude-accounts	guard	auth.authorize.require_admin_or_lead, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
@@ -255,10 +259,14 @@ POST	/api/delegations/{ident}/confirm	guard	auth.deps.bound_principal, auth.deps
 POST	/api/delegations/{ident}/confirm	write-boundary	exempt:agent_administration	all
 POST	/api/delegations/{ident}/decline	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
 POST	/api/delegations/{ident}/decline	write-boundary	exempt:agent_administration	all
+POST	/api/delegations/{ident}/withdraw	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
+POST	/api/delegations/{ident}/withdraw	write-boundary	exempt:agent_administration	all
 GET	/api/deliveries	guard	api.routers.deliveries._reader_or_operator, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
 POST	/api/deliveries/claim	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_agent_role(roles=('router',)), auth.deps.scoped_principal	all
 POST	/api/deliveries/claim	write-boundary	exempt:system_role	all
 GET	/api/deliveries/dm-due	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_agent_role(roles=('router',)), auth.deps.scoped_principal	all
+POST	/api/deliveries/have-read	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_agent, auth.deps.scoped_principal	all
+POST	/api/deliveries/have-read	write-boundary	exempt:own_object	all
 GET	/api/deliveries/lane-due	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_agent_role(roles=('router',)), auth.deps.scoped_principal	all
 GET	/api/deliveries/late	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_operator, auth.deps.scoped_principal	all
 POST	/api/deliveries/settle	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_operator, auth.deps.scoped_principal	all
@@ -439,6 +447,65 @@ GET	/api/instance/brand	limited-key	viewer: 403 forbidden	all
 GET	/api/instance/brand	public	credentials never resolved	all
 PUT	/api/instance/brand	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
 PUT	/api/instance/brand	write-boundary	exempt:agent_administration	all
+GET	/api/intake	guard	api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/acceptances	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/acceptances	write-boundary	person-only	all
+POST	/api/intake/{project_id}/clarifications	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/clarifications	write-boundary	person-only	all
+POST	/api/intake/{project_id}/confirmations	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/confirmations	write-boundary	person-only	all
+POST	/api/intake/{project_id}/corrections	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/corrections	write-boundary	person-only	all
+GET	/api/intake/{project_id}/corrections/{request_id}	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/declines	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/declines	write-boundary	person-only	all
+POST	/api/intake/{project_id}/files	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, api.routers.attachments.uploads_service, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/files	write-boundary	person-only	all
+POST	/api/intake/{project_id}/followups	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/followups	write-boundary	person-only	all
+POST	/api/intake/{project_id}/followups/new	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/followups/new	write-boundary	person-only	all
+POST	/api/intake/{project_id}/followups/refuse	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/followups/refuse	write-boundary	person-only	all
+GET	/api/intake/{project_id}/inbox	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/lead/next	guard	api.intake.private, api.intake_lead.lead_routes(desk=the lead's desk of this server), auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_agent, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+POST	/api/intake/{project_id}/lead/next	write-boundary	covered:project_id	all
+POST	/api/intake/{project_id}/lead/runs/{run_id}	guard	api.intake.private, api.intake_lead.lead_routes(desk=the lead's desk of this server), auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_agent, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+POST	/api/intake/{project_id}/lead/runs/{run_id}	write-boundary	covered:project_id	all
+POST	/api/intake/{project_id}/notes	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/notes	write-boundary	person-only	all
+GET	/api/intake/{project_id}/owner-notices	guard	api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+GET	/api/intake/{project_id}/policies	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/policies	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/policies	write-boundary	person-only	all
+GET	/api/intake/{project_id}/prompts	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/prompts	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/prompts	write-boundary	person-only	all
+POST	/api/intake/{project_id}/prompts/preview	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/prompts/preview	write-boundary	person-only	all
+POST	/api/intake/{project_id}/prompts/restore	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/prompts/restore	write-boundary	person-only	all
+POST	/api/intake/{project_id}/questions	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/questions	write-boundary	person-only	all
+POST	/api/intake/{project_id}/refusals	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/refusals	write-boundary	person-only	all
+GET	/api/intake/{project_id}/requests	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/requests	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/requests	write-boundary	person-only	all
+POST	/api/intake/{project_id}/requests/{request_id}/erase	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/requests/{request_id}/erase	write-boundary	person-only	all
+GET	/api/intake/{project_id}/requests/{request_id}/files/{attachment_id}	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, api.routers.attachments.uploads_service, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/requests/{request_id}/files/{attachment_id}/remove	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/requests/{request_id}/files/{attachment_id}/remove	write-boundary	person-only	all
+POST	/api/intake/{project_id}/requests/{request_id}/reply	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/requests/{request_id}/reply	write-boundary	person-only	all
+POST	/api/intake/{project_id}/requests/{request_id}/withdraw	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/requests/{request_id}/withdraw	write-boundary	person-only	all
+POST	/api/intake/{project_id}/retractions	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/intake/{project_id}/retractions	write-boundary	person-only	all
+GET	/api/intake/{project_id}/visibility	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+PUT	/api/intake/{project_id}/visibility	guard	api.intake.human_routes(host=the Intake of this server), api.intake.private, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+PUT	/api/intake/{project_id}/visibility	write-boundary	person-only	all
 GET	/api/labels	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
 POST	/api/labels	admin-scope	-	all
 POST	/api/labels	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
@@ -569,6 +636,16 @@ GET	/api/permissions/catalogue	guard	auth.deps.bound_principal, auth.deps.curren
 GET	/api/permissions/observed	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
 POST	/api/permissions/preview	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.require_owner_session, auth.deps.scoped_principal	all
 POST	/api/permissions/preview	write-boundary	person-only	all
+GET	/api/permissions/role-counts	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
+GET	/api/plugin-settings/{plugin_id}	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/plugin-settings/{plugin_id}/{section}/back	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/plugin-settings/{plugin_id}/{section}/back	write-boundary	person-only	all
+POST	/api/plugin-settings/{plugin_id}/{section}/discard	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/plugin-settings/{plugin_id}/{section}/discard	write-boundary	person-only	all
+PUT	/api/plugin-settings/{plugin_id}/{section}/draft	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+PUT	/api/plugin-settings/{plugin_id}/{section}/draft	write-boundary	person-only	all
+POST	/api/plugin-settings/{plugin_id}/{section}/publish	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/plugin-settings/{plugin_id}/{section}/publish	write-boundary	person-only	all
 GET	/api/plugins	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
 GET	/api/plugins/bitbucket/projects/{slug}/machine	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.loader._enforced(plugin_id='bitbucket', title='Bitbucket')	all
 GET	/api/plugins/bitbucket/projects/{slug}/pull-requests	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.loader._enforced(plugin_id='bitbucket', title='Bitbucket')	all
@@ -600,6 +677,10 @@ GET	/api/policy-overrides	guard	auth.authorize.require_admin_or_lead, auth.deps.
 GET	/api/postman	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
 GET	/api/principals	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
 GET	/api/principals	viewer-read	-	all
+POST	/api/project-access/enforcing	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.require_owner_session, auth.deps.scoped_principal	all
+POST	/api/project-access/enforcing	write-boundary	person-only	all
+POST	/api/project-access/enforcing/off	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.require_owner_session, auth.deps.scoped_principal	all
+POST	/api/project-access/enforcing/off	write-boundary	person-only	all
 GET	/api/project-types	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
 POST	/api/project-types	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
 POST	/api/project-types	write-boundary	person-only	all
@@ -639,6 +720,22 @@ PATCH	/api/projects/{slug}	guard	auth.deps.bound_principal, auth.deps.current_pr
 PATCH	/api/projects/{slug}	write-boundary	exempt:project_admin_right	all
 GET	/api/projects/{slug}/access	admin-scope	refused by auth.deps.require_admin: 403 forbidden	all
 GET	/api/projects/{slug}/access	guard	api.routers.project_access.require_admin_session, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
+GET	/api/projects/{slug}/access/contents	admin-scope	refused by auth.deps.require_admin: 403 forbidden	all
+GET	/api/projects/{slug}/access/contents	guard	api.routers.project_access.require_admin_session, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
+POST	/api/projects/{slug}/access/contents	guard	api.routers.project_access.require_admin_session, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
+POST	/api/projects/{slug}/access/contents	write-boundary	person-only	all
+POST	/api/projects/{slug}/access/contents/preview	guard	api.routers.project_access.require_admin_session, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
+POST	/api/projects/{slug}/access/contents/preview	write-boundary	person-only	all
+POST	/api/projects/{slug}/access/first-version	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.require_owner_session, auth.deps.scoped_principal	all
+POST	/api/projects/{slug}/access/first-version	write-boundary	person-only	all
+POST	/api/projects/{slug}/access/first-version/preview	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.require_owner_session, auth.deps.scoped_principal	all
+POST	/api/projects/{slug}/access/first-version/preview	write-boundary	person-only	all
+GET	/api/projects/{slug}/access/roles	admin-scope	refused by auth.deps.require_admin: 403 forbidden	all
+GET	/api/projects/{slug}/access/roles	guard	api.routers.project_access.require_admin_session, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
+POST	/api/projects/{slug}/access/{principal_id}/roles	guard	api.routers.project_access.require_admin_session, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
+POST	/api/projects/{slug}/access/{principal_id}/roles	write-boundary	person-only	all
+POST	/api/projects/{slug}/access/{principal_id}/roles/preview	guard	api.routers.project_access.require_admin_session, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
+POST	/api/projects/{slug}/access/{principal_id}/roles/preview	write-boundary	person-only	all
 GET	/api/projects/{slug}/archive	admin-scope	-	all
 GET	/api/projects/{slug}/archive	guard	api.routers.tickets.list_filter, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 POST	/api/projects/{slug}/archive	admin-scope	-	all
@@ -668,6 +765,10 @@ POST	/api/projects/{slug}/automations/proposals/{proposal_id}/decline	guard	api.
 POST	/api/projects/{slug}/automations/proposals/{proposal_id}/decline	write-boundary	person-only	all
 POST	/api/projects/{slug}/automations/proposals/{proposal_id}/open	guard	api.routers.automations.refuse_admin_key, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
 POST	/api/projects/{slug}/automations/proposals/{proposal_id}/open	write-boundary	person-only	all
+GET	/api/projects/{slug}/automations/recovery	admin-scope	refused by api.routers.automations.refuse_admin_key: 403 forbidden	all
+GET	/api/projects/{slug}/automations/recovery	guard	api.routers.automations.refuse_admin_key, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
+POST	/api/projects/{slug}/automations/recovery/{sequence}/dismiss	guard	api.routers.automations.refuse_admin_key, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
+POST	/api/projects/{slug}/automations/recovery/{sequence}/dismiss	write-boundary	person-only	all
 GET	/api/projects/{slug}/automations/settings	admin-scope	refused by api.routers.automations.refuse_admin_key: 403 forbidden	all
 GET	/api/projects/{slug}/automations/settings	guard	api.routers.automations.refuse_admin_key, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
 PUT	/api/projects/{slug}/automations/settings	guard	api.routers.automations.refuse_admin_key, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
@@ -682,6 +783,8 @@ GET	/api/projects/{slug}/automations/{automation_id}/preview	admin-scope	refused
 GET	/api/projects/{slug}/automations/{automation_id}/preview	guard	api.routers.automations.refuse_admin_key, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
 POST	/api/projects/{slug}/deploys	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.require_user, auth.deps.scoped_principal	all
 POST	/api/projects/{slug}/deploys	write-boundary	person-only	all
+GET	/api/projects/{slug}/deploys/next	admin-scope	refused by auth.deps.require_human: 403 forbidden	all
+GET	/api/projects/{slug}/deploys/next	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.require_user, auth.deps.scoped_principal	all
 GET	/api/projects/{slug}/feature-states	admin-scope	refused by auth.deps.require_human: 403 forbidden	all
 GET	/api/projects/{slug}/feature-states	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
 GET	/api/projects/{slug}/features	admin-scope	-	all
@@ -731,8 +834,12 @@ POST	/api/projects/{slug}/milestones	guard	auth.deps.bound_principal, auth.deps.
 POST	/api/projects/{slug}/milestones	write-boundary	exempt:project_admin_right	all
 GET	/api/projects/{slug}/milestones/progress	admin-scope	-	all
 GET	/api/projects/{slug}/milestones/progress	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
+GET	/api/projects/{slug}/plugins/access	admin-scope	refused by auth.deps.require_admin: 403 forbidden	all
+GET	/api/projects/{slug}/plugins/access	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
 PUT	/api/projects/{slug}/plugins/{plugin_id}	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
 PUT	/api/projects/{slug}/plugins/{plugin_id}	write-boundary	person-only	all
+PUT	/api/projects/{slug}/plugins/{plugin_id}/access/{channel}	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.require_human, auth.deps.scoped_principal	all
+PUT	/api/projects/{slug}/plugins/{plugin_id}/access/{channel}	write-boundary	person-only	all
 PUT	/api/projects/{slug}/release-target	admin-scope	-	all
 PUT	/api/projects/{slug}/release-target	guard	auth.authorize.require_admin_or_lead, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
 PUT	/api/projects/{slug}/release-target	write-boundary	exempt:agent_administration	all
@@ -842,6 +949,8 @@ DELETE	/api/releases/{release_id}/publish-request	guard	auth.deps.bound_principa
 DELETE	/api/releases/{release_id}/publish-request	write-boundary	covered:release	all
 POST	/api/releases/{release_id}/publish-request	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 POST	/api/releases/{release_id}/publish-request	write-boundary	covered:release	all
+POST	/api/releases/{release_id}/report	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+POST	/api/releases/{release_id}/report	write-boundary	covered:release	all
 POST	/api/releases/{release_id}/tag	guard	api.routers.releases.require_human_or_lead, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 POST	/api/releases/{release_id}/tag	write-boundary	covered:release	all
 GET	/api/reports	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
@@ -926,7 +1035,7 @@ POST	/api/tickets	write-boundary	covered:body_project	all
 GET	/api/tickets/lookup	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 GET	/api/tickets/lookup	viewer-read	-	all
 GET	/api/tickets/{ref}	builder-read	ticket	all
-GET	/api/tickets/{ref}	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+GET	/api/tickets/{ref}	guard	api.shows_outside.shows_outside, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 GET	/api/tickets/{ref}	reader-read	ticket	all
 GET	/api/tickets/{ref}	viewer-read	-	all
 PATCH	/api/tickets/{ref}	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
@@ -938,17 +1047,17 @@ POST	/api/tickets/{ref}/blockers	write-boundary	covered:ticket	all
 DELETE	/api/tickets/{ref}/blockers/{other}	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 DELETE	/api/tickets/{ref}/blockers/{other}	write-boundary	covered:ticket	all
 GET	/api/tickets/{ref}/body-revisions	builder-read	ticket	all
-GET	/api/tickets/{ref}/body-revisions	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+GET	/api/tickets/{ref}/body-revisions	guard	api.shows_outside.shows_outside, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 GET	/api/tickets/{ref}/body-revisions	reader-read	ticket	all
 GET	/api/tickets/{ref}/body-revisions	viewer-read	-	all
 GET	/api/tickets/{ref}/body-revisions/{revision_id}	builder-read	ticket	all
-GET	/api/tickets/{ref}/body-revisions/{revision_id}	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+GET	/api/tickets/{ref}/body-revisions/{revision_id}	guard	api.shows_outside.shows_outside, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 GET	/api/tickets/{ref}/body-revisions/{revision_id}	reader-read	ticket	all
 GET	/api/tickets/{ref}/body-revisions/{revision_id}	viewer-read	-	all
 PUT	/api/tickets/{ref}/checklists/{checklist_id}/items/{item_id}	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 PUT	/api/tickets/{ref}/checklists/{checklist_id}/items/{item_id}	write-boundary	covered:ticket	all
 GET	/api/tickets/{ref}/comments	builder-read	ticket	all
-GET	/api/tickets/{ref}/comments	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+GET	/api/tickets/{ref}/comments	guard	api.shows_outside.shows_outside, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 GET	/api/tickets/{ref}/comments	reader-read	ticket	all
 GET	/api/tickets/{ref}/comments	viewer-read	-	all
 POST	/api/tickets/{ref}/comments	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
@@ -963,7 +1072,7 @@ POST	/api/tickets/{ref}/grill/send	write-boundary	covered:ticket	all
 POST	/api/tickets/{ref}/grill/{position}/answer	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 POST	/api/tickets/{ref}/grill/{position}/answer	write-boundary	covered:ticket	all
 GET	/api/tickets/{ref}/history	builder-read	ticket	all
-GET	/api/tickets/{ref}/history	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+GET	/api/tickets/{ref}/history	guard	api.shows_outside.shows_outside, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 GET	/api/tickets/{ref}/history	reader-read	ticket	all
 GET	/api/tickets/{ref}/history	viewer-read	-	all
 POST	/api/tickets/{ref}/links	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
@@ -984,6 +1093,8 @@ POST	/api/tickets/{ref}/read	guard	auth.deps.bound_principal, auth.deps.current_
 POST	/api/tickets/{ref}/read	write-boundary	covered:ticket	all
 POST	/api/tickets/{ref}/ready-for-deploy	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 POST	/api/tickets/{ref}/ready-for-deploy	write-boundary	covered:ticket	all
+GET	/api/tickets/{ref}/request	guard	api.shows_outside.shows_outside, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+GET	/api/tickets/{ref}/request/files/{file_id}	guard	api.routers.attachments.uploads_service, api.shows_outside.shows_outside, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 GET	/api/tickets/{ref}/rules	builder-read	ticket	all
 GET	/api/tickets/{ref}/rules	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 GET	/api/tickets/{ref}/rules	reader-read	ticket	all
@@ -1018,4 +1129,6 @@ POST	/api/users/{user_id}/restriction/preview	write-boundary	person-only	all
 GET	/api/watchdog	guard	api.routers.watchdog.require_admin_or_agent, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
 GET	/api/watchdog	viewer-read	-	all
 GET	/api/whats-new	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+POST	/api/write-boundary/before-on	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.require_owner_session, auth.deps.scoped_principal	all
+POST	/api/write-boundary/before-on	write-boundary	person-only	all
 GET	/api/write-boundary/record	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_operator, auth.deps.scoped_principal	all

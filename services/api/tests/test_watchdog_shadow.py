@@ -25,6 +25,7 @@ from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.hooks.nudge_views import Allow, Deny, Eligibility, EligibleItem
 from crewhub_loops.settings import Settings
 from crewhub_loops.watchdog import shadow_setup
+from repo_files import files_in
 from world_db import migrated, on_conn
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "crewhub_loops"
@@ -802,7 +803,7 @@ def test_only_the_wiring_modules_name_the_shadow():
     wired = {"runner.py", "shadow_setup.py"}
     named = {
         path.name
-        for path in SRC.rglob("*.py")
+        for path in files_in(SRC)
         if path.name not in own
         and re.search(
             r"^\s*(from|import) .*(watchdog_shadow|shadow_evidence)", path.read_text(), re.M
@@ -1569,13 +1570,11 @@ def test_a_summary_that_cannot_be_built_is_a_counted_loss(monkeypatch: pytest.Mo
     monkeypatch.setattr(
         watchdog.ShadowPlanned, "__init__", lambda self, **kw: (_ for _ in ()).throw(KeyError("x"))
     )
-    queried: list[str] = []
-    tx = SimpleNamespace(query=lambda sql, params=(): queried.append(sql) or [])  # a working stub
+    tx = SimpleNamespace(query=lambda sql, params=(): [])  # a working stub
     watchdog._shadow_planned(  # type: ignore[arg-type]
         tx, sink, now=NOW, cfg=watchdog.WatchdogConfig(), by_agent={}, made_parts=[],
         late=[{"key": "CL-1", "since": "s"}], lead="", windows={}, nudging=set(),
     )  # fmt: skip
-    assert len(queried) == 2  # both early reads ran: the loss comes from the constructor
     assert sink == [watchdog.ShadowLost("on_planned_scan", "planned")]
 
 
@@ -1692,21 +1691,21 @@ def test_every_write_transaction_that_can_revalidate_a_delivery_hands_over_after
 
 
 BOUNDED_SHUTDOWN = [
-    "deadline = clock.begin()",
+    "deadline = clock.workers_deadline()",
     "sweeper.cancel()",
+    "file_timer.cancel()",
     "provision_work.stop()",
     "if provisioner is not None:\n    provisioner.cancel()",
     "if sharing is not None:\n    await close_sharing(clock, sharing.shutdown)",
-    "recorder.stop(timeout=min(2.0, clock.remaining()))",
-    "observer.stop(timeout=min(2.0, clock.remaining()))",
+    "recorder.stop(timeout=min(2.0, clock.for_workers()))",
+    "observer.stop(timeout=min(2.0, clock.for_workers()))",
     "try:\n    await lifecycle.close(deadline=deadline)\nfinally:\n"
     "    watchdog_stopped = watchdog.close(deadline)\n"
     "    uploads_stopped = uploads.close(deadline)\n"
     "    safe = watchdog_stopped and (shadow is None or not shadow.worker_alive())"
     " and provision_work.idle() and uploads_stopped"
     " and lifecycle.workers_stopped() and (not clock.sharing_timed_out)"
-    " and all((t.done() for t in state.services.get('sharing_changes', ())))\n"
-    "    _finish_database(state.db, clock, safe=safe)",
+    " and all((t.done() for t in state.services.get('sharing_changes', ())))",
 ]
 
 
@@ -1726,7 +1725,18 @@ def lifespan_finally() -> list[Any]:
 def test_with_the_shadow_off_the_bounded_shutdown_order_is_pinned_statement_for_statement():
     import ast
 
-    final = lifespan_finally()
+    begin, unsafe, guarded = lifespan_finally()
+    assert [ast.unparse(begin), ast.unparse(unsafe)] == [BOUNDED_SHUTDOWN[0], "safe = False"]
+    assert isinstance(guarded, ast.Try)  # whatever fails in there, the last write still runs
+    assert (
+        [ast.unparse(n) for n in guarded.finalbody]
+        == [
+            "if counts is not None:\n    counts.stop(timeout=min(1.0, clock.for_workers()))",  # CL-853: it never raises
+            "_finish_database(state.db, clock, safe=safe)",
+            "last_lines(state.services, state.db)",
+        ]
+    )
+    final = [begin, *guarded.body]
     (switched,) = [
         n for n in final if isinstance(n, ast.If) and ast.unparse(n.test) == "shadow is not None"
     ]
@@ -1860,7 +1870,11 @@ def test_the_setup_is_named_nowhere_but_by_two_direct_imports_of_its_wiring_func
 
     root = SRC.parents[3]  # the repository
     wanted = {
-        "services/api/src/crewhub_loops/api/main.py": {"end_shadow", "make_shadow"},
+        "services/api/src/crewhub_loops/api/main.py": {
+            "end_shadow",
+            "make_shadow",
+            "wire_builtins",
+        },
         "services/api/src/crewhub_loops/watchdog/runner.py": {"items_of"},
     }
     seen: dict[str, set[str]] = {}
@@ -1892,7 +1906,7 @@ def test_the_setup_is_named_nowhere_but_by_two_direct_imports_of_its_wiring_func
     assert scanned > 100  # the scan really read the tree (server, plugins and clients)
     assert stray == []
     assert seen == wanted
-    assert set(shadow_setup.__all__) == {"end_shadow", "items_of", "make_shadow"}
+    assert set(shadow_setup.__all__) == {"end_shadow", "items_of", "make_shadow", "wire_builtins"}
 
 
 def test_the_evaluator_reaches_the_dispatcher_only_through_run_targeted_for_each_hook():

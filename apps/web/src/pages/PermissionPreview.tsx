@@ -3,6 +3,8 @@ import { ApiError, isSessionLost, sessionLost } from "../api/client";
 import { InconsistentPreviewError, readPermissionPreview, type PermissionReport } from "../api/permissionPreview";
 import type { PermissionChange } from "../api/types";
 import { Button, Card, Field } from "../components/primitives";
+import { FirstVersionDialog } from "../components/settings/FirstVersionDialog";
+import { detailOf, useRoleWords } from "../components/settings/projects/roleWords";
 import { useT } from "../i18n";
 
 const outcomes = {
@@ -12,8 +14,28 @@ const modes = {
   off: "agents.features.boundary.off", log: "agents.features.boundary.log", on: "agents.features.boundary.on",
 };
 
+const MOVE = /^move:(\w+)>(\w+):(\w+)$/;
+const CREATE = /^create:(\w+)$/;
+
+/** The words of a row: the name of the right, or what the move does. What has no words of its own is named after the right it needs. */
+function useWords(rows: PermissionChange[]) {
+  const { t } = useT();
+  const words = useRoleWords({ actions: [], transitions: rows.flatMap(({ rule }) => {
+    const move = MOVE.exec(rule ?? "");
+    return rule && move ? [{ id: rule, from: move[1], to: move[2], effect: move[3] }] : [];
+  }) });
+  return ({ kind, rule, name }: PermissionChange) => {
+    if (kind === "action" || !rule) return name;
+    const made = CREATE.exec(rule);
+    if (made) return t("permissionPreview.create", { status: t(`status.${made[1]}`) });
+    const said = words(rule);
+    return said === rule ? name : said;
+  };
+}
+
 function Changes({ title, rows, compare }: { title: string; rows: PermissionChange[]; compare: boolean }) {
   const { t } = useT();
+  const words = useWords(rows);
   if (!rows.length) return null;
   return (
     <div className="table-wrap">
@@ -28,7 +50,9 @@ function Changes({ title, rows, compare }: { title: string; rows: PermissionChan
         <tbody>
           {rows.map((row) => (
             <tr key={row.kind + ":" + row.id}>
-              <th scope="row"><bdi>{row.id}</bdi><div className="hint">{t(row.kind === "action" ? "permissionPreview.action" : "permissionPreview.move")}</div></th>
+              <th scope="row">{words(row)}{row.kind === "action"
+                ? detailOf(row) ? <div className="hint">{detailOf(row)}</div> : null
+                : <div className="hint">{t("permissionPreview.move")} <bdi>{row.id}</bdi></div>}</th>
               <td>{t(outcomes[row.current])}</td>
               <td>{t(outcomes[row.proposed])}</td>
               {compare && row.retained !== null && <td>{t(outcomes[row.retained])}</td>}
@@ -40,21 +64,44 @@ function Changes({ title, rows, compare }: { title: string; rows: PermissionChan
   );
 }
 
+/** Projects that an older version made. They are in none of the numbers below: they stand apart until the owner gives them a first version. */
+function WithoutFirstVersion({ slugs, onGiven }: { slugs: string[]; onGiven: () => void }) {
+  const { t } = useT();
+  const [open, setOpen] = useState<string | null>(null);
+  return (
+    <section data-testid="without-first-version">
+      <h3 className="help-group-title">{t("firstVersion.list")}</h3>
+      <p>{t("firstVersion.blocks")}</p>
+      <ul className="stack">
+        {slugs.map((slug) => (
+          <li key={slug} className="cluster">
+            <bdi>{slug}</bdi>
+            <Button size="sm" aria-label={t("firstVersion.openFor", { project: slug })} onClick={() => setOpen(slug)}>{t("firstVersion.open")}</Button>
+          </li>
+        ))}
+      </ul>
+      {open ? <FirstVersionDialog slug={open} onClose={() => setOpen(null)} onGiven={() => { setOpen(null); onGiven(); }} /> : null}
+    </section>
+  );
+}
+
 function Comparison({ report }: { report: PermissionReport }) {
   const { t } = useT();
-  const { existing, planned, items, retainAgentWork } = report;
-  const [selected, select] = useState(() => Math.max(0, items.findIndex(row => row.changes.length || row.plannedChanges.length)));
+  const { existing, planned, fresh, newActions, items, retainAgentWork } = report;
+  const [selected, select] = useState(() => Math.max(0, items.findIndex(row => row.changes.length || row.plannedChanges.length || row.newChanges.length)));
   const item = items[selected];
   const totals = [
     [t("permissionPreview.actions"), existing.actions],
     [t("permissionPreview.moves"), existing.transitions],
+    [t("permissionPreview.newActions"), fresh.actions],
+    [t("permissionPreview.newMoves"), fresh.transitions],
     [t("permissionPreview.plannedActions"), planned.actions],
     [t("permissionPreview.plannedMoves"), planned.transitions],
   ] as const;
   return (
     <>
       <p className="subtle" role="status">{t(report.basis === "mapping" ? "permissionPreview.mapping" : "permissionPreview.stored")}{" "}
-        {t("permissionPreview.boundary", { mode: t(modes[report.agentWriteBoundary]), revision: report.agentWriteBoundaryRevision })}</p>
+        {report.state === "active" ? t("permissionPreview.boundaryHeld") : t("permissionPreview.boundary", { mode: t(modes[report.agentWriteBoundary]), revision: report.agentWriteBoundaryRevision })}</p>
       {items.length === 0 ? <p>{t("permissionPreview.empty")}</p> : (
         <>
           <div className="table-wrap">
@@ -78,11 +125,12 @@ function Comparison({ report }: { report: PermissionReport }) {
             </table>
           </div>
           <p className="hint">{t("permissionPreview.counts")}</p>
+          {newActions.length > 0 && <p>{t("permissionPreview.newNames", { names: newActions.map((a) => a.name).join(", ") })}</p>}
           {retainAgentWork && <p className="hint">{t("permissionPreview.retention")}</p>}
           <Field control="select" label={t("permissionPreview.pair")} value={selected} onChange={(e) => select(Number(e.currentTarget.value))}>
             {items.map((pair, index) => (
               <option key={index} value={index}>
-                {t("permissionPreview.option", { project: pair.project, principal: pair.principalId ?? t("permissionPreview.noAccount"), count: pair.changes.length + pair.plannedChanges.length })}
+                {t("permissionPreview.option", { project: pair.project, principal: pair.principalId ?? t("permissionPreview.noAccount"), count: pair.changes.length + pair.newChanges.length + pair.plannedChanges.length })}
                 {pair.archived ? t("permissionPreview.archived") : ""}
                 {pair.enabled === false ? t("permissionPreview.disabled") : ""}
               </option>
@@ -90,8 +138,9 @@ function Comparison({ report }: { report: PermissionReport }) {
           </Field>
           {item && <>
             <Changes title={t("permissionPreview.existing")} rows={item.changes} compare={retainAgentWork} />
+            <Changes title={t("permissionPreview.new")} rows={item.newChanges} compare={retainAgentWork} />
             <Changes title={t("permissionPreview.planned")} rows={item.plannedChanges} compare={retainAgentWork} />
-            {!item.changes.length && !item.plannedChanges.length && <p>{t(item.enabled ? "permissionPreview.unchanged" : "permissionPreview.inactive")}</p>}
+            {!item.changes.length && !item.newChanges.length && !item.plannedChanges.length && <p>{t(item.enabled ? "permissionPreview.unchanged" : "permissionPreview.inactive")}</p>}
           </>}
         </>
       )}
@@ -159,6 +208,7 @@ export default function PermissionPreview() {
           </>}
         </div>
         {failure && <p role="alert">{t(failure)}</p>}
+        {result && result.withoutFirstVersion.length > 0 && <WithoutFirstVersion slugs={result.withoutFirstVersion} onGiven={() => void run(false)} />}
         {result && <Comparison key={result.version} report={result} />}
       </Card.Body>
     </Card>

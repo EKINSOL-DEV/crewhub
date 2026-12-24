@@ -6,6 +6,7 @@ from unittest.mock import patch
 import pytest
 
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth import permission_roles as roles
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import audit, restriction
 from crewhub_loops.domain import project_access as access
@@ -47,7 +48,10 @@ def _seed(db: Database, second: str | None = "new_project") -> None:
         conn.execute("INSERT INTO project_access_seed VALUES (1,'seed1','ada','t')")
         conn.execute(REVISION, ("pr_1", 1, "seed1", "seed"))
         conn.execute("INSERT INTO project_roles VALUES ('pr_1','pat','intake','admin',1,NULL)")
-        if second:
+        if second == "half":  # its first version is gone: the database never lets this happen
+            conn.execute("DROP TRIGGER trg_project_access_revisions_next")
+            conn.execute(REVISION, ("pr_2", 2, "next", "save"))
+        elif second:
             conn.execute(REVISION, ("pr_2", 1, "next", second))
 
 
@@ -73,13 +77,17 @@ def _unchanged(db: Database) -> None:
     assert access.is_restricted(db, "pat") and access.restriction_seq(db, "pat") == 1
     assert access.live_roles(db, "pr_1") == [access.RoleRow("pat", "intake", "admin", 1)]
     assert not access.live_roles(db, "pr_2")
-    assert not db.query("SELECT 1 FROM project_access_revisions WHERE revision > 1")
+    assert not db.query(
+        "SELECT 1 FROM project_access_revisions WHERE plan_kind='conversion' AND revision > 1"
+    )
     assert not db.query("SELECT 1 FROM events")
     assert not db.query("SELECT 1 FROM audit_entries")
 
 
-@pytest.mark.parametrize("second", [None, "conversion"])
-@pytest.mark.parametrize("grants", [CHOSEN, ()])
+@pytest.mark.parametrize(
+    ("second", "grants"),
+    [(None, CHOSEN), ("conversion", CHOSEN), ("conversion", ()), ("half", CHOSEN), ("half", ())],
+)
 def test_a_conversion_cannot_initialize_any_visible_project(
     requester: Database, second: str | None, grants: tuple[restriction.Grant, ...]
 ) -> None:
@@ -113,6 +121,27 @@ def test_conversion_ends_intake_and_grants_only_the_previewed_role(requester: Da
         assert (revision.plan_kind, revision.operation_id) == ("conversion", result["operationId"])
 
 
+def test_which_roles_a_person_can_get_after_a_restriction_is_written_out(
+    requester: Database,
+) -> None:
+    """Red after a new role? Somebody decides first whether a person may get it here."""
+    may = {"viewer", "contributor", "planner", "reviewer", "project_admin"}
+    may_not = {
+        "lead_agent", "kept_agent_work", "intake", "triager", "sensitive_reviewer", "lead_triage",
+    }  # fmt: skip
+    assert {role.id for role in roles.ROLES} == may | may_not
+    _seed(requester)
+    accepted = set()
+    for role in roles.ROLES:
+        try:
+            _preview(requester, (restriction.Grant("beta", role.id),))
+        except ApiError as refused:
+            assert refused.code == "validation_error"
+        else:
+            accepted.add(role.id)
+    assert accepted == may
+
+
 def test_a_revision_change_invalidates_confirmation(requester: Database) -> None:
     _seed(requester)
     preview = _preview(requester, CHOSEN)
@@ -141,7 +170,10 @@ def test_unseeded_conversion_still_clears_only_the_restriction(requester: Databa
     with pytest.raises(ApiError) as refused:
         _preview(requester, CHOSEN)
     assert refused.value.code == "conflict"
-    result = _convert(requester, (), _preview(requester, ())["hash"])
+    shown = _preview(requester, ())
+    # nobody has roles yet, so the dialog says nothing about a project without them
+    assert [p["firstVersion"] for p in shown["projects"]] == [None, None]
+    result = _convert(requester, (), shown["hash"])
     assert not result["revisions"] and not access.is_restricted(requester, "pat")
     assert not requester.query("SELECT 1 FROM project_access_revisions")
     assert not requester.query("SELECT 1 FROM project_roles")

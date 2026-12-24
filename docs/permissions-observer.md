@@ -98,11 +98,33 @@ The observer is a leaf. It is **deleted one observation window after the step 8 
 roles would say" are the same function and the comparison tells nothing. `decide_by_roles` stays; the middleware, the worker, the route, the route-access
 line, this note and the state file go.
 
+## The kept counts of the project roles (CL-853)
+
+While the project roles stand on Log, every write still goes on. crewhub adds up per day what the roles would have said, in a small file of
+its own: `role-counts.db` in the data folder (with `-wal` and `-shm`). An admin reads it under Settings, Features, or with
+`GET /api/permissions/role-counts` (human admins only).
+
+- **What is in it:** per day the project, the action, the kind of account, the roles it held, the answer, and how often. The **account** stands
+  beside it only when the roles say no, when a role could not be read, when only a tie allowed it, and in the few cases that are counted apart.
+  Never a ticket, a title, a text or a key.
+- **What counts:** only what was really saved, and a refusal by the roles once they are on. The same question twice in one write counts once.
+- **When a day counts (UTC):** the roles stood on Log or on all day; the write journal watched that day whole; the counter kept everything from
+  midnight to midnight; and agents asked at least 150 questions. A quieter day is skipped. A day that is not whole starts the count again, and
+  the page says why. Seven such days are needed, within 21.
+- **After 90 days** a day is removed, also from the bytes of the file. When crewhub is off nothing is removed until it starts again.
+- The file has a fixed limit of 16 MB. A full file stops counting and says so; it never throws an old day away. A fault in the counter costs
+  that day, never a write.
+
+The backup that crewhub makes itself does not hold these counts. A copy of the whole data folder does: with the names of accounts, for the last 90 days before the copy was made. crewhub cannot remove them from a copy, so keep such a copy as carefully as the folder itself, and no longer than you need it.
+
 ## The write journal and its off switch (CL-853 S4)
 
-Like the observer, the write journal only WATCHES. It records which rows of the governed tables (today `tickets` and `ticket_labels`) a write
+Like the observer, the write journal only WATCHES. It records which rows of the governed tables (`GOVERNED` in `auth/write_catalogue.py`) a write
 changed, and at the end of each write transaction counts the rows that no authorized scope covers. It never refuses a write, and nothing a person
 sees changes. It lives in the connection's TEMP schema, never in the database file.
+The log names each new combination of table, operation, column group and action once per start, never a value, a name or an id:
+`write journal: table tickets, update, group fields, action release.edit: 1 row(s) outside an authorized scope`.
+The action `none` is a write without any approval, `own` the caller's own row, `unknown` a word that is in none of our lists.
 
 **Edit history.** Ticket descriptions, reports, project types and ticket templates keep
 the version replaced by an edit. Automations and scheduled tasks record before and after
@@ -112,7 +134,7 @@ trigger writes and cascading changes to those rows. The edit and its history sha
 transaction. Only the history copies have this exemption. The live records keep their own
 access checks.
 
-**Fixed names used by foreign keys.** Migrations 075, 098 and 106 populate `automation_when_types`,
+**Fixed names used by foreign keys.** Migrations 075, 098, 106 and 128 populate `automation_when_types`,
 `owner_request_operations`, `ticket_history_fields` and `delivery_reasons`. These four tables
 hold names only. The inventory checks their exact seed statements, rows and single `id` key.
 It rejects application writers, writes through triggers and foreign key actions that could
@@ -135,5 +157,22 @@ keeps the environment it was created with, so in practice it takes effect at the
 what it did before the journal existed. Nothing is removed from the database, so switching it back on needs nothing but a restart.
 
 **How to see that it is off.** The first write after the start logs one line: `write journal: switched off by CHL_WRITE_JOURNAL=off`.
+**When the journal itself fails** it switches itself off until the next start, and the write goes on. When its own step made a statement fail, that
+statement runs once more without the journal. So a broken journal never stops somebody from revoking a key or switching an agent off. A real error (a
+key that exists already, a wrong column) stays that error, and the journal stays on. The log says so once, at level ERROR when it broke a change:
+`write journal: it failed at a change of agent_keys and is switched off for this process; the change was made without it (statement, SQLITE_ERROR)`.
+The last word is the kind of fault, never its text. It also goes off when a table has lost its watch, and names that table.
+**Its memory has a limit.** What it notes of one change stays in memory, 16 MB at most (more than 100,000 rows in one change), and never goes to the
+folder of temporary files. A larger change goes on without the journal, which is `failed` from then on. A full disk stays an error of its own.
+**A plugin's table that does not fit** what crewhub expects is not watched. The log names it once, `unwatched` in the health answer counts such tables, and
+those days do not count for the seven days. The journal goes on for every other table.
+**Where an admin sees it.** `GET /api/health` gives a signed-in human admin `writeJournal`: `state` (`on`, `off` by the setting, `failed`), `since` and
+`table`, `shape` (that table does not have the shape expected, so a restart does not help) and `unwatched`. The dashboard shows one line when it is
+`failed`, and one when a plugin's table is not watched. It never makes `ok` false.
+
+**The seven days.** The dashboard also shows an admin how many full days in a row the journal watched; the roles need seven. A roll-out that keeps
+crewhub stopped for longer than ten minutes, or a version that watches other tables, lets the seven days begin again. So plan no roll-out in that
+week without knowing this. A short, clean restart joins the day.
+
 When it is on, the first write that no scope covers logs one line per table, per process: the table, the operation and a row count, never a
 value or a name.

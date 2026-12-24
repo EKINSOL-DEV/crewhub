@@ -18,15 +18,20 @@ import logging
 import os
 import sqlite3
 import sys
+from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
+from weakref import WeakKeyDictionary
 
 import crewhub_loops
 from crewhub_loops.api.bus import Bus
+from crewhub_loops.auth import caller, role_counts
 from crewhub_loops.contracts.common import HistoryField
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import write_journal
+from crewhub_loops.domain import beside, intake_mark, write_journal
+from crewhub_loops.domain.in_time import Waited
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.timeutil import now_iso
 
@@ -38,6 +43,11 @@ logger = logging.getLogger(__name__)
 # the feature whose hard-wired path makes the automation candidates (a test holds this equal to
 # `feature_inventory.AUTOMATIONS_ID`; this module cannot import that one)
 AUTOMATIONS_FEATURE = "automations"
+# The events of one saved change, by their first and last `seq`: one writer, so nothing is between
+type Written = deque[tuple[int, int]]
+# Set while a plugin handles `after_event`: where what it writes is kept, so no plugin is told of it
+# and two plugins cannot keep each other going (`plugins/after_events.py`)
+told_by_a_plugin: ContextVar[Written | None] = ContextVar("told_by_a_plugin", default=None)
 _failure_logged: list[bool] = []  # a failed observation is logged once per process (tests clear it)
 
 
@@ -60,16 +70,42 @@ def dispatch_is_open(reader: "Reader") -> bool:
     return row is None or str(row["value"]) != "0"
 
 
+def not_frozen(reader: "Reader", actor_id: str) -> None:
+    """409 `identity_frozen` when `actor_id` is one of the two principals of a running identity
+    migration (AG8a)."""
+    row = reader.query_one("SELECT value FROM meta WHERE key = 'identity_freeze'")
+    if row is not None and actor_id in json.loads(row["value"]).get("ids", []):
+        from crewhub_loops.api.errors import ApiError
+
+        raise ApiError("identity_frozen", "This identity is being migrated", status=409)
+
+
 class WriteIdentity:
     """Compare by identity only. Evidence cannot use it to inspect or write a transaction."""
 
     __slots__ = ()
 
 
+# The plugin tables the start has verified, per open database. Kept data alone opens no writer.
+_verified_storage: WeakKeyDictionary[Database, frozenset[str]] = WeakKeyDictionary()
+
+
+def verified_storage(db: Database) -> frozenset[str]:
+    return _verified_storage.get(db, frozenset())
+
+
+def mark_storage(db: Database, plugin_id: str, *, verified: bool) -> None:
+    """Only the start says this, after it checked the tables and their protections."""
+    others = verified_storage(db) - {plugin_id}
+    _verified_storage[db] = others | {plugin_id} if verified else others
+
+
 class Tx:
     def __init__(self, conn: sqlite3.Connection) -> None:
         self.conn = conn
         self.max_seq = 0
+        self.first_seq = 0  # of the events that stay
+        self.warnings: list[str] = []  # for the log, once this transaction has committed
         # CL-312 S4: the events of this transaction that automations may react to (the one hook:
         # `write_tx` runs them after the body, before COMMIT). Filled by `emit`.
         self.automation_candidates: list[dict[str, Any]] = []
@@ -79,6 +115,15 @@ class Tx:
         # CL-424: the quiet job's deadline (time.monotonic): the hook starts no event after it; an
         # event it did not reach is offered again by the job next tick
         self.automation_deadline: float | None = None
+        self.automation_decider: Any = None  # who plans the rules, None: core
+        self.plugins_waited = Waited()  # for the plugins that decide (`in_time.py`)
+        # what the built-in plugins are asked when this write is over, while they only run along
+        self.beside: beside.Notes = []
+        # CL-853: what the roles answered (`role_asks`), and how many at each open savepoint
+        self.role_answers: list[Any] = []
+        self._answered: list[tuple[str, int]] = []
+        self.wrote = False  # CL-853: a row changed in it (set by `write_tx`, before COMMIT)
+        self.asked = False  # CL-853: the roles were asked in it, or it says why not (`role_asks`)
         self._savepoints = 0
         # S5: the database's event observer (None: nothing subscribed), set by `write_tx`
         self.observer: Callable[..., None] | None = None
@@ -90,12 +135,18 @@ class Tx:
         # footprint of
         # each scope its body opened, by scope id
         self.write_identity = WriteIdentity()
+        self.verified_plugin_storage: frozenset[str] = frozenset()
         self.write_journal_on = False
         self.write_scopes: dict[int, Any] = {}
         # strict test mode only: (first seq, last seq, group key) per statement with journal rows
-        self.db_id = 0  # strict test mode only: the database instance (a test's sandbox)
+        self.strict_db: Database | None = None  # strict test mode only: whose writes these are
         self.opener = ""  # strict test mode only: the product frame that opened this transaction
         self.attrib: list[tuple[int, int, str]] = []
+        self.plugin_window = (
+            False  # a plugin's own statement runs now, under its rule (`OwnTables`)
+        )
+        self.database = ":memory:"  # the path of the file, set by `write_tx`
+        self.renew_mark = False  # CL-856: Intake was closed here (`intake_mark.closing`)
         self.ended = False  # set when `write_tx` is over (commit or rollback): no more writes
 
     @contextmanager
@@ -134,11 +185,24 @@ class Tx:
         """The ONE road every statement of this transaction takes. After it (a fetch of the rows
         included: a RETURNING runs there), if SQLite ended the transaction itself (`INSERT OR
         ROLLBACK`) the write journal stops at once, so the next write on this connection is not
-        recorded as part of this one."""
+        recorded as part of this one. A write that the journal itself broke runs once more without
+        it: the journal observes, so it never stops a revoke."""
         strict = self.write_journal_on and write_journal.strict_on()
         before = write_journal.last_seq(self.conn) if strict else 0
         try:
-            cursor = (self.conn.executemany if many else self.conn.execute)(sql, params)
+            try:
+                cursor = (self.conn.executemany if many else self.conn.execute)(sql, params)
+            except sqlite3.Error as error:
+                # `executemany` may have used up its rows: never a second time, but the next
+                # write goes through
+                if many and write_journal.is_full(self, error):
+                    write_journal.make_room(self, error)
+                if many or not write_journal.may_be_the_cause(self, sql, error):
+                    raise
+                with write_journal.set_aside(self, sql, error):
+                    cursor = self.conn.execute(sql, params)
+            if sql.startswith(("SAVEPOINT ", "ROLLBACK TO ", "RELEASE ")):
+                self._follow(sql)
             return cursor if fetch is None else fetch(cursor)
         finally:
             if not self.conn.in_transaction:
@@ -147,6 +211,23 @@ class Tx:
                 after = write_journal.last_seq(self.conn)
                 if after > before:
                     self.attrib.append((before, after, _group_site(self.opener)))
+
+    def _follow(self, sql: str) -> None:
+        """A savepoint that is taken back takes the answers of the roles with it: what they were
+        asked about never happened. A refusal did happen, so that one stays."""
+        name = sql.split()[-1].lower()
+        if sql.startswith("SAVEPOINT "):
+            self._answered.append((name, len(self.role_answers)))
+            return
+        at = max((i for i, (opened, _) in enumerate(self._answered) if opened == name), default=-1)
+        if at < 0:  # opened outside this road: a write never fails on it
+            return
+        if sql.startswith("RELEASE "):
+            del self._answered[at:]
+            return
+        before = self._answered[at][1]
+        self.role_answers[before:] = [a for a in self.role_answers[before:] if a.refused]
+        del self._answered[at + 1 :]  # the savepoint itself stays open until its RELEASE
 
     def execute(
         self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
@@ -194,13 +275,8 @@ class Tx:
         return cur.lastrowid
 
     def assert_not_frozen(self, actor_id: str) -> None:
-        """409 `identity_frozen` when `actor_id` is one of the two principals of a running identity
-        migration (AG8a): the freeze row is read in the same transaction as the write."""
-        row = self.query_one("SELECT value FROM meta WHERE key = 'identity_freeze'")
-        if row is not None and actor_id in json.loads(row["value"]).get("ids", []):
-            from crewhub_loops.api.errors import ApiError
-
-            raise ApiError("identity_frozen", "This identity is being migrated", status=409)
+        """`not_frozen`, with the freeze row read in the same transaction as the write."""
+        not_frozen(self, actor_id)
 
     def emit(
         self,
@@ -225,7 +301,11 @@ class Tx:
             (now_iso(), type_, project_id, ticket_id, actor_id, dumps(payload or {})),
         )
         assert cur.lastrowid is not None
+        if not self.max_seq:
+            self.first_seq = cur.lastrowid
         self.max_seq = max(self.max_seq, cur.lastrowid)
+        if type_ in intake_mark.EVENTS:
+            intake_mark.closing(self)
         made = len(self.automation_candidates) if self.observer is not None else 0
         if type_ == "ticket.updated" and not self.in_automation:
             if _assigned_to(payload or {}) is not None:
@@ -543,7 +623,11 @@ def _group_site(opener: str) -> str:
 
 @contextmanager
 def write_tx(
-    db: Database, bus: Bus | None = None, *, after_commit: Callable[[], None] | None = None
+    db: Database,
+    bus: Bus | None = None,
+    *,
+    after_commit: Callable[[], None] | None = None,
+    before_save: Callable[[Tx], None] | None = None,
 ) -> Iterator[Tx]:
     """One `BEGIN IMMEDIATE` transaction; commit, then `after_commit`, then notify the bus. Rolls
     back on any error.
@@ -552,32 +636,67 @@ def write_tx(
     it, so it can bring an in-memory copy of the committed data up to date (the ticket-link
     prefixes follow the project keys this way). The change is committed by then: a failing hook is
     logged and swallowed, never turned into an error for a request that succeeded, and the streams
-    are woken all the same."""
+    are woken all the same.
+
+    `before_save` is one last look, after the automations and after the journal was tallied, so at
+    everything this write did. It raises: the whole write is taken back. It only LOOKS:
+    nothing records a change made here any more, so a look that changed a row takes the whole write
+    back too (one that makes a table, or saves by itself, is not seen). Only a write that may not be
+    saved without the record of changes gives it (a fixed list: `tests/test_before_save.py`); every
+    other write goes on when that record fails, taking access away above all."""
     outcome: dict[str, bool] = {}
-    with db.write(outcome) as conn:
+    with (
+        role_counts.around(db, outcome) as counted,
+        beside.handing_over() as notes,
+        db.write(outcome) as conn,
+    ):
         tx = Tx(conn)
+        counted.append(tx)  # CL-853: what the roles answered, once this is saved or taken back
+        tx.beside = notes
         tx.observer = db.event_observer
+        tx.database = db.path
+        tx.verified_plugin_storage = verified_storage(db)
         if write_journal.strict_on():
-            tx.db_id = id(db)
+            tx.strict_db = db
             tx.opener = _opener()
         write_journal.begin(tx)  # CL-853 S4: observe mode, off with CHL_WRITE_JOURNAL=off
+        before = write_journal.net_changes(conn)
         try:
             yield tx
             if (
                 tx.automation_candidates
             ):  # CL-312 S4: the ONE hook: after the body, before COMMIT, same transaction
-                from crewhub_loops.domain import (
-                    automation_run,  # noqa: PLC0415 - only when an event qualified
+                from crewhub_loops.domain import (  # noqa: PLC0415 - only when an event qualified
+                    automation_decider,
+                    automation_run,
                 )
 
+                tx.automation_decider = automation_decider.of(db)
                 automation_run.run(tx)
+            tx.wrote = write_journal.net_changes(conn) != before
             write_journal.observe(tx)  # CL-853 S4: only counts and logs, never refuses
+            if before_save is not None:
+                written = conn.total_changes
+                before_save(tx)
+                if conn.total_changes != written:
+                    name = getattr(before_save, "__qualname__", type(before_save).__qualname__)
+                    logger.error("the last look %s wrote; the whole change is taken back", name)
+                    raise RuntimeError("A last look before a change is saved may not write")
         finally:
             write_journal.end(tx)  # the journal stops recording on every exit
             tx.ended = True  # whatever follows is the commit or the rollback of this block
     if outcome.get("dropped"):
         return  # rolled back by a commit guard: no after_commit, no bus notification
     # Committed (the block above raised nothing).
+    if tx.wrote and (seen := caller.seen.get()) is not None:
+        seen.wrote = True
+        seen.forgot |= not tx.asked
+    if tx.max_seq and (told := told_by_a_plugin.get()) is not None:
+        told.append((tx.first_seq, tx.max_seq))
+    for line in tx.warnings:
+        logger.warning("%s", line)
+    if tx.renew_mark:
+        intake_mark.renew(db)
     if after_commit is not None:
         try:
             after_commit()

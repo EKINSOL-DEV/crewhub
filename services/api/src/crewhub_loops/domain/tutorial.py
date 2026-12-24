@@ -23,13 +23,19 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.common import Kind, Priority, Status
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import delegations
+from crewhub_loops.domain import delegations, lead_triage, request_ends
 from crewhub_loops.domain.archive import TutorialRemoval, archive_ticket_tx
 from crewhub_loops.domain.common import Reader
-from crewhub_loops.domain.projects import all_keys, create_project_tx, project_busy
+from crewhub_loops.domain.projects import (
+    CREATE_ARCHIVE,
+    all_keys,
+    create_project_tx,
+    project_busy,
+)
 from crewhub_loops.domain.rights import require_human
 from crewhub_loops.domain.tickets import create_ticket_in_tx
 from crewhub_loops.domain.tx import write_tx
+from crewhub_loops.domain.write_journal import OWN_STATE
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.timeutil import now_iso
 
@@ -215,6 +221,7 @@ def start(db: Database, bus: Bus | None, *, actor_id: str, config_dir: Path) -> 
         run_id = new_id(PREFIXES["tutorial_run"])
         project_id = create_project_tx(
             tx,
+            action=OWN_STATE,  # the tutorial is somebody's own, its tickets too
             slug=slug,
             key=key,
             name="Tutorial",
@@ -300,6 +307,11 @@ def remove(db: Database, bus: Bus | None, *, actor_id: str) -> dict[str, Any]:
             "UPDATE projects SET archived_at = ?, archived_by = ?, revision = revision + 1,"
             " updated_at = ? WHERE id = ?",
             (now, actor_id, now, project_id),
+        )
+        request_ends.project_switched(tx, project_id, on=False)
+        # as for every archive (`projects.archive_in_tx`): the lead's triage role ends with it
+        lead_triage.follow(
+            tx, project_id, actor_id=actor_id, trigger="archive", action=CREATE_ARCHIVE
         )
         delegations.emit(
             tx,

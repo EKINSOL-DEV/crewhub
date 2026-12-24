@@ -326,26 +326,24 @@ def _this_computer(c: TestClient) -> None:
 @pytest.fixture
 def desktop(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
     """A desktop app of its own for each test (own database and data folder): no test leaves a row or a file for the next."""
-    mp = pytest.MonkeyPatch()
     tmp = tmp_path_factory.mktemp("assistant")
-    mp.setenv("CHL_AGENT_HOME", str(tmp))
-    with make_app(tmp, True) as c:
-        c.tmp = tmp  # type: ignore[attr-defined]
-        _this_computer(c)
-        yield c
-    mp.undo()
+    with pytest.MonkeyPatch.context() as mp:  # put back too when the app does not start
+        mp.setenv("CHL_AGENT_HOME", str(tmp))
+        with make_app(tmp, True) as c:
+            c.tmp = tmp  # type: ignore[attr-defined]
+            _this_computer(c)
+            yield c
 
 
 @pytest.fixture(scope="module")
 def server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
-    mp = pytest.MonkeyPatch()
     tmp = tmp_path_factory.mktemp("server")
-    mp.setenv("CHL_AGENT_HOME", str(tmp))
-    with record_in_memory_for_module_app(), make_app(tmp, False) as c:
-        assert not list(tmp.rglob("write-boundary.db*"))
-        _this_computer(c)
-        yield c
-    mp.undo()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("CHL_AGENT_HOME", str(tmp))
+        with record_in_memory_for_module_app(), make_app(tmp, False) as c:
+            assert not list(tmp.rglob("write-boundary.db*"))
+            _this_computer(c)
+            yield c
 
 
 def as_(c: TestClient, who: Principal) -> None:

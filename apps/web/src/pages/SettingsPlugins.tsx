@@ -5,9 +5,12 @@ import "../plugins/plugins.css";
 import { useT } from "../i18n";
 import { ApiError } from "../api/client";
 import { useProjectsAuthed } from "../components/board/queries";
-import { Card, Chip, Field } from "../components/primitives";
+import { Button, Card, Chip, Field } from "../components/primitives";
 import { useToast } from "../components/Toast";
+import { KeptSecrets } from "../plugins/KeptSecrets";
+import { Listening, useListening } from "../plugins/Listening";
 import { PluginSecrets } from "../plugins/PluginSecrets";
+import { PluginReviews, projectLabel } from "../plugins/PluginReviews";
 import { usePlugins, useSwitchPlugin } from "../api/plugins";
 import type { LeftOutPlugin, PluginOut } from "../plugins/types";
 import { useSession } from "../state/session";
@@ -19,6 +22,15 @@ function ProjectSwitch({ plugin, slug, name }: { plugin: PluginOut; slug: string
   const state = usePlugins(slug).data?.plugins.find((p) => p.id === plugin.id);
   const change = useSwitchPlugin(slug);
   const enabled = state?.enabled ?? false;
+  const write = (on: boolean, listens: boolean) =>
+    change.mutate(
+      { id: plugin.id, enabled: on, revision: state?.revision ?? 0, listens },
+      {
+        onSuccess: (saved) => toast(t(saved.enabled ? "plugins.switchedOn" : "plugins.switchedOff", { plugin: plugin.title, project: name })),
+        onError: (error) => toast(error instanceof ApiError ? error.message : t("plugins.switchFailed")),
+      },
+    );
+  const asked = useListening(state, enabled, write);
   return (
     <li className="plugin-project" data-testid={`plugin-switch-${plugin.id}-${slug}`}>
       {isAdmin ? (
@@ -27,15 +39,7 @@ function ProjectSwitch({ plugin, slug, name }: { plugin: PluginOut; slug: string
           label={name}
           checked={enabled}
           disabled={state === undefined || change.isPending}
-          onChange={(e) =>
-            change.mutate(
-              { id: plugin.id, enabled: e.target.checked, revision: state?.revision ?? 0 },
-              {
-                onSuccess: (saved) => toast(t(saved.enabled ? "plugins.switchedOn" : "plugins.switchedOff", { plugin: plugin.title, project: name })),
-                onError: (error) => toast(error instanceof ApiError ? error.message : t("plugins.switchFailed")),
-              },
-            )
-          }
+          onChange={(e) => asked.toggle(e.target.checked)}
         />
       ) : (
         <>
@@ -43,6 +47,7 @@ function ProjectSwitch({ plugin, slug, name }: { plugin: PluginOut; slug: string
           <Chip>{t(enabled ? "plugins.on" : "plugins.off.chip")}</Chip>
         </>
       )}
+      <Listening asked={asked} admin={isAdmin} busy={change.isPending} testId={`plugin-listening-${plugin.id}-${slug}`} />
     </li>
   );
 }
@@ -61,21 +66,28 @@ const WITH_DETAILS: readonly LeftOutPlugin["reason"][] = ["prefix_overlap", "hoo
 /* The reasons whose answer is a new name: the plugin does not come back under this one, so its data stays with the old name. */
 const NEEDS_NEW_NAME: readonly LeftOutPlugin["reason"][] = ["reserved_id", "prefix_overlap"];
 
+const SHOWN_NAMES = 5;
+
 /* CL-915: installed and not running, because it no longer fits this version. It has no switch and no secrets here: nothing of it runs. */
 function LeftOutCard({ plugin, all }: { plugin: LeftOutPlugin; all: readonly LeftOutPlugin[] }) {
   const { t } = useT();
   const { isAdmin } = useSession();
   const named = (id = "") => all.find((p) => p.id === id)?.title ?? id; /* the title its own card has */
   const words = { id: plugin.id, prefix: `p_${plugin.id.replace(/-/g, "_")}_`, needs: named(plugin.chain[0]), root: named(plugin.chain[plugin.chain.length - 1]) };
+  const { strange } = plugin; /* a folder of crewhub itself with something in it that does not belong there: that is all to repair */
+  const names = strange.slice(0, SHOWN_NAMES).map((name) => `plugins/${plugin.id}/${name}`).join(", ");
+  const why = strange.length === 0 ? plugin.reason : strange.length > SHOWN_NAMES ? "strange.more" : "strange";
+  const help = strange.length === 0 ? plugin.reason : "strange";
+  const keepsName = strange.length > 0 || !NEEDS_NEW_NAME.includes(plugin.reason);
   return (
     <Card as="section" aria-labelledby={`plugin-${plugin.id}-title`} data-testid={`plugin-left-out-${plugin.id}`}>
       <Card.Header title={plugin.title} titleId={`plugin-${plugin.id}-title`} action={<Chip tone="warn">{t("plugins.leftOut.chip")}</Chip>} />
       <Card.Body className="stack">
-        <p>{t(`plugins.leftOut.why.${plugin.reason}`, words)}</p>
-        <p>{t(`plugins.leftOut.help.${plugin.reason}`, words)}</p>
+        <p>{t(`plugins.leftOut.why.${why}`, { ...words, names, count: strange.length - SHOWN_NAMES })}</p>
+        <p>{t(`plugins.leftOut.help.${help}`, words)}</p>
         {isAdmin ? null : <p>{t("plugins.leftOut.askAdmin")}</p>}
         {WITH_DETAILS.includes(plugin.reason) ? <p className="hint">{t("plugins.leftOut.details", { message: plugin.message })}</p> : null}
-        <p className="muted">{t(NEEDS_NEW_NAME.includes(plugin.reason) ? "plugins.leftOut.keptOldName" : "plugins.leftOut.kept", { version: plugin.version })}</p>
+        <p className="muted">{t(keepsName ? "plugins.leftOut.kept" : "plugins.leftOut.keptOldName", { version: plugin.version })}</p>
       </Card.Body>
     </Card>
   );
@@ -84,7 +96,8 @@ function LeftOutCard({ plugin, all }: { plugin: LeftOutPlugin; all: readonly Lef
 export default function SettingsPluginsPage() {
   const { t } = useT();
   const plugins = usePlugins();
-  const projects = useProjectsAuthed().data?.projects ?? [];
+  const projectList = useProjectsAuthed();
+  const projects = projectList.data?.projects ?? [];
   const list = plugins.data?.plugins ?? [];
   const leftOut = plugins.data?.leftOut ?? [];
   const { isAdmin } = useSession();
@@ -95,7 +108,16 @@ export default function SettingsPluginsPage() {
       {leftOut.map((plugin) => (
         <LeftOutCard key={plugin.id} plugin={plugin} all={leftOut} />
       ))}
-      {plugins.isPending || (list.length === 0 && leftOut.length > 0) ? null : list.length === 0 ? (
+      {plugins.isError || projectList.isError ? (
+        <div className="cluster">
+          <p role="alert">{t("plugins.loadFailed")}</p>
+          <Button disabled={plugins.isFetching || projectList.isFetching} onClick={() => {
+            if (plugins.isError) void plugins.refetch();
+            if (projectList.isError) void projectList.refetch();
+          }}>{t("pageError.reload")}</Button>
+        </div>
+      ) : isAdmin && plugins.data?.hasPluginReviews && <PluginReviews projects={projects.filter((p) => !p.archivedAt)} />}
+      {!plugins.data || (list.length === 0 && leftOut.length > 0) ? null : list.length === 0 ? (
         <Card>
           <Card.Body>
             <p data-testid="plugins-none">{t("plugins.none")}</p>
@@ -115,7 +137,7 @@ export default function SettingsPluginsPage() {
               </p>
               <ul className="plugin-projects" aria-label={t("plugins.projects", { plugin: plugin.title })}>
                 {projects.map((p) => (
-                  <ProjectSwitch key={p.slug} plugin={plugin} slug={p.slug} name={p.name} />
+                  <ProjectSwitch key={p.slug} plugin={plugin} slug={p.slug} name={projectLabel(t, p)} />
                 ))}
               </ul>
               <PluginSecrets plugin={plugin} admin={isAdmin} keyState={keyState} />
@@ -123,6 +145,7 @@ export default function SettingsPluginsPage() {
           </Card>
         ))
       )}
+      <KeptSecrets secrets={plugins.data?.keptSecrets ?? []} />
     </div>
   );
 }

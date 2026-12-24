@@ -2,10 +2,12 @@
 import type { HistoryItem } from "../../api/types";
 import { useT } from "../../i18n";
 import { Avatar } from "../Avatar";
+import { faceOf, whoDid } from "../bubbles/whoAsks";
 import { Button } from "../primitives";
 import { useHistory } from "../../api/tickets";
 import { Time } from "../Time";
 import { formatFuture } from "../../lib/time";
+import { fmtSize } from "./format";
 
 const ENUM_FIELDS = new Set(["status", "priority", "kind"]);
 /* Events without a before/after: the field name is the whole sentence. */
@@ -73,7 +75,8 @@ function subtaskLine(t: (key: string, vars?: Record<string, string>) => string, 
   return t("ticket.history.subtaskMoved", { key, old: label(before.status), new: label(side.status) });
 }
 
-export function HistoryLine({ item, testId = "history-item" }: { item: HistoryItem; testId?: string }) {
+/** `short`: on one line that is cut, where a long shown name would push away what was done: an agent has its fixed name only. */
+export function HistoryLine({ item, testId = "history-item", short = false }: { item: HistoryItem; testId?: string; short?: boolean }) {
   const { t, lang } = useT();
   const fmt = useFormatValue();
   const fieldKey = `ticket.history.field.${item.field}`;
@@ -95,6 +98,9 @@ export function HistoryLine({ item, testId = "history-item" }: { item: HistoryIt
   else if (item.field === "parked") {
     const p = (item.new ?? {}) as { until?: string; reason?: string };
     what = hasNew ? t("ticket.history.parked", { until: p.until ? formatFuture(t, p.until, { lang, sentence: true }) : "", reason: p.reason ?? "" }) : t("ticket.history.unparked");
+  } else if (item.field === "attachment.removed") {
+    const file = (item.old ?? {}) as { filename?: string; size?: number };
+    what = t("ticket.history.fileRemoved", { name: file.filename ?? "", size: fmtSize(file.size ?? 0) });
   } else if (item.field === "park_kept") what = t("ticket.history.parkKept", { old: String(item.old ?? ""), new: String(item.new ?? "") });
   else if (item.field === "held") what = t(item.new === true ? "ticket.history.prepared" : "ticket.history.released");
   else if (item.field === "milestone") {
@@ -113,9 +119,9 @@ export function HistoryLine({ item, testId = "history-item" }: { item: HistoryIt
   else what = t("ticket.history.cleared", { field, old: fmt(item.field, item.old) });
   return (
     <li className="event-line" data-testid={testId}>
-      <Avatar kind={item.actor.kind} name={item.actor.displayName} size="xs" />
+      <Avatar kind={item.actor.kind} name={faceOf(item.actor)} size="xs" />
       <span>
-        <strong>{item.actor.displayName}</strong> {what} · <Time iso={item.ts} kind="moment" />
+        <strong>{whoDid(t, short ? { ...item.actor, displayName: faceOf(item.actor) } : item.actor)}</strong> {what} · <Time iso={item.ts} kind="moment" />
       </span>
     </li>
   );

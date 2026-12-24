@@ -8,6 +8,7 @@ the database, a log line or an error message.
 import hashlib
 import hmac
 import json
+import logging
 import re
 import sqlite3
 import threading
@@ -15,15 +16,16 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
 from crewhub_loops.auth.gate_sync import GATE_SYNC_AGENT
 from crewhub_loops.auth.token_shapes import TOKEN_BODY, TOKEN_PREFIXES
+from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.db.connection import Database
+from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import INSERT, UPDATE, Entry, authorize, one_row
 from crewhub_loops.timeutil import now_iso
 
-if TYPE_CHECKING:
-    from crewhub_loops.domain.tx import Tx
+log = logging.getLogger(__name__)
 
 FREEZE_KEY = "identity_freeze"  # `meta` row of an identity migration: {"action", "ids"}
 KEY_RE = re.compile(f"^{TOKEN_PREFIXES['agent_key']}{TOKEN_BODY}$")  # chl_ + 43 urlsafe characters
@@ -226,24 +228,55 @@ class ReaderPacer:
             return None
 
 
-def revoke_keys_in_conn(
-    conn: sqlite3.Connection,
-    agent: str,
-    fingerprint: str | None = None,
-    *,
-    actor_id: str = "system",
-    tx: "Tx | None" = None,
+def _add_key(
+    tx: Tx, agent: str, fingerprint: str, digest: str, scope: str, made_by: str | None
+) -> None:
+    with authorize(tx, IDENTITY, (Entry("agent_keys", INSERT, agent, fingerprint),)):
+        tx.execute(
+            "INSERT INTO agent_keys (fingerprint, agent_id, digest, created_at, scope, made_by)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (fingerprint, agent, digest, now_iso(), scope, made_by),
+        )
+
+
+def _touch_key(tx: Tx, agent: str, fingerprint: str, stamp: str) -> None:
+    used = Entry("agent_keys", UPDATE, agent, fingerprint, frozenset({"use"}))
+    with authorize(tx, (), (used,), own_state=True):
+        tx.execute(
+            "UPDATE agent_keys SET last_used_at = ? WHERE fingerprint = ?", (stamp, fingerprint)
+        )
+
+
+def _touch_agent(tx: Tx, agent: str, stamp: str) -> None:
+    with authorize(tx, (), one_row("agents", UPDATE, agent, "last_seen_at"), own_state=True):
+        tx.execute("UPDATE agents SET last_seen_at = ? WHERE principal_id = ?", (stamp, agent))
+
+
+def set_session_in_tx(tx: Tx, agent: str, session: str) -> None:
+    with authorize(tx, IDENTITY, one_row("agents", UPDATE, agent, "herdr_session")):
+        tx.execute("UPDATE agents SET herdr_session = ? WHERE principal_id = ?", (session, agent))
+
+
+def set_disabled_in_tx(tx: Tx, agent: str, disabled: bool) -> None:
+    """Switch an agent off or on. A trigger revokes the admin keys of one that is switched off."""
+    revoked = Entry("agent_keys", UPDATE, agent, columns=frozenset({"revoke"}))
+    with authorize(tx, IDENTITY, (*one_row("agents", UPDATE, agent, "disabled"), revoked)):
+        tx.execute("UPDATE agents SET disabled = ? WHERE principal_id = ?", (int(disabled), agent))
+
+
+def revoke_keys_in_tx(
+    tx: Tx, agent: str, fingerprint: str | None = None, *, actor_id: str
 ) -> list[str]:
     """`AgentKeys.revoke` in the CALLER's transaction (CL-539: the owner's confirmed remove of an
     agent revokes its live keys and removes it in ONE transaction). The same rules: an unknown
     agent or fingerprint raises `AgentKeyError`, an already revoked key keeps its first
     `revoked_at`, every key revoked NOW leaves one audit row `keys.revoke`, and a revoke during an
-    identity migration leaves the set the migration may restore. `tx` is the caller's own `Tx`
-    when it has one: the audit rows are then written through it, so they carry the approval
-    context of an owner's request being executed (CL-246); without it a plain `Tx(conn)` is used."""
-    if conn.execute("SELECT 1 FROM agents WHERE principal_id = ?", (agent,)).fetchone() is None:
+    identity migration leaves the set the migration may restore. The audit rows go
+    through the caller's `tx`, so they carry the approval context of an owner's request being
+    executed (CL-246)."""
+    if tx.execute("SELECT 1 FROM agents WHERE principal_id = ?", (agent,)).fetchone() is None:
         raise AgentKeyError(f"unknown agent {agent!r}")
-    rows = conn.execute(
+    rows = tx.execute(
         "SELECT fingerprint, revoked_at, scope FROM agent_keys WHERE agent_id = ?"
         " AND (? IS NULL OR fingerprint = ?)",
         (agent, fingerprint, fingerprint),
@@ -253,21 +286,22 @@ def revoke_keys_in_conn(
     live = [r["fingerprint"] for r in rows if r["revoked_at"] is None]
     stamp = now_iso()
     from crewhub_loops.domain import audit
-    from crewhub_loops.domain.tx import Tx
 
-    where = tx if tx is not None else Tx(conn)
     scopes = {r["fingerprint"]: r["scope"] for r in rows}
     for fp in live:
-        conn.execute("UPDATE agent_keys SET revoked_at = ? WHERE fingerprint = ?", (stamp, fp))
+        with authorize(
+            tx, IDENTITY, (Entry("agent_keys", UPDATE, agent, fp, frozenset({"revoke"})),)
+        ):
+            tx.execute("UPDATE agent_keys SET revoked_at = ? WHERE fingerprint = ?", (stamp, fp))
         audit.record(
-            where,
+            tx,
             actor_id=actor_id,
             action="keys.revoke",
             target_id=agent,
             evidence={"fingerprint": fp, "scope": scopes[fp]},
             outcome="revoked",
         )
-    frozen = conn.execute("SELECT value FROM meta WHERE key = ?", (FREEZE_KEY,)).fetchone()
+    frozen = tx.execute("SELECT value FROM meta WHERE key = ?", (FREEZE_KEY,)).fetchone()
     if frozen is not None:
         # An explicit revoke during an identity migration is an intent, recorded by a
         # marker, never by a timestamp: the key leaves the set the migration may restore on
@@ -275,7 +309,7 @@ def revoke_keys_in_conn(
         held = json.loads(frozen["value"])
         gone = {r["fingerprint"] for r in rows}
         held["restore"] = [f for f in held.get("restore", []) if f not in gone]
-        conn.execute(
+        tx.execute(
             "UPDATE meta SET value = ? WHERE key = ?",
             (json.dumps(held, separators=(",", ":")), FREEZE_KEY),
         )
@@ -350,7 +384,8 @@ class AgentKeys:
         )
 
     def touch(self, identity: AgentIdentity) -> None:
-        """`last_used_at` / `last_seen_at`, written at most once a minute per key."""
+        """`last_used_at` / `last_seen_at`, written at most once a minute per key. Bookkeeping: a
+        database that cannot write it never refuses the agent's request."""
         now = self._now()
         with self._touch_lock:
             last = self._touched.get(identity.fingerprint)
@@ -358,23 +393,20 @@ class AgentKeys:
                 return
             self._touched[identity.fingerprint] = now
         stamp = now_iso()
-        with self.db.write() as conn:
-            if frozen_actor(lambda sql, p: conn.execute(sql, p).fetchone(), identity.id):
-                return  # a frozen identity is not even bookkept: no write of any kind
-            conn.execute(
-                "UPDATE agent_keys SET last_used_at = ? WHERE fingerprint = ?",
-                (stamp, identity.fingerprint),
-            )
-            if (
-                not identity.builder_reader
-                and not identity.reader
-                and not identity.viewer
-                and identity.id != GATE_SYNC_AGENT
-            ):  # builder, reader, viewer and gate-sync keys write only their own `last_used_at`
-                conn.execute(
-                    "UPDATE agents SET last_seen_at = ? WHERE principal_id = ?",
-                    (stamp, identity.id),
-                )
+        try:
+            with write_tx(self.db) as tx:
+                if frozen_actor(lambda sql, p: tx.execute(sql, p).fetchone(), identity.id):
+                    return  # a frozen identity is not even bookkept: no write of any kind
+                _touch_key(tx, identity.id, identity.fingerprint, stamp)
+                if (
+                    not identity.builder_reader
+                    and not identity.reader
+                    and not identity.viewer
+                    and identity.id != GATE_SYNC_AGENT
+                ):  # builder, reader, viewer and gate-sync keys write only their own `last_used_at`
+                    _touch_agent(tx, identity.id, stamp)
+        except sqlite3.Error:
+            log.exception("The last use of a key could not be written")
 
     def identity_frozen(self, principal_id: str, request_message: str | None = None) -> bool:
         """An identity migration is running and `principal_id` is one of its two principals (AG8a).
@@ -420,16 +452,16 @@ class AgentKeys:
         if not DIGEST_RE.fullmatch(digest):
             raise AgentKeyError("the digest is not a sha256 hex digest")
         fingerprint = fingerprint_of(digest)
-        with self.db.write() as conn:
+        with write_tx(self.db) as tx:
             if (
-                conn.execute("SELECT 1 FROM agents WHERE principal_id = ?", (agent,)).fetchone()
+                tx.execute("SELECT 1 FROM agents WHERE principal_id = ?", (agent,)).fetchone()
                 is None
             ):
                 raise AgentKeyError(
                     f"unknown agent {agent!r} (add it to the seed folder's agents.yaml)"
                 )
             if (
-                conn.execute(
+                tx.execute(
                     "SELECT 1 FROM agents WHERE principal_id = ? AND successor_id IS NOT NULL",
                     (agent,),
                 ).fetchone()
@@ -438,7 +470,7 @@ class AgentKeys:
                 raise AgentKeyError(f"agent {agent!r} was renamed: register keys for its successor")
             if (
                 expect_viewer is not None
-                and conn.execute(
+                and tx.execute(
                     "SELECT 1 FROM agents WHERE principal_id = ? AND viewer = ?"
                     " AND (viewer = 0 OR (external = 1 AND disabled = 0))",
                     (agent, int(expect_viewer)),
@@ -451,26 +483,25 @@ class AgentKeys:
                 )
             if (
                 not human_session
-                and conn.execute(
+                and tx.execute(
                     "SELECT 1 FROM agents WHERE principal_id = ? AND external = 1", (agent,)
                 ).fetchone()
             ):
                 raise AgentKeyError("an external bot's key is made by the owner in the web")
             if scope == "admin":
                 from crewhub_loops.domain.agent_validation import owner_problem
-                from crewhub_loops.domain.tx import Tx
                 from crewhub_loops.settings import Settings
 
-                if owner_problem(Tx(conn), Settings().owner_user_id) is not None:
+                if owner_problem(tx, Settings().owner_user_id) is not None:
                     raise AgentKeyError("admin keys require an enabled human admin owner")
-                eligible = conn.execute(
+                eligible = tx.execute(
                     "SELECT 1 FROM agents WHERE principal_id = ?"
                     " AND disabled = 0 AND is_crewhub_lead = 1",
                     (agent,),
                 ).fetchone()
                 if eligible is None:
                     raise AgentKeyError("admin keys require the enabled crewhub lead")
-            existing = conn.execute(
+            existing = tx.execute(
                 "SELECT agent_id, revoked_at, scope FROM agent_keys WHERE digest = ?", (digest,)
             ).fetchone()
             if existing is not None:
@@ -481,16 +512,12 @@ class AgentKeys:
                 if existing["revoked_at"] is not None:
                     raise AgentKeyError(f"key {fingerprint} was revoked; generate a new key")
                 return fingerprint
-            conn.execute(
-                "INSERT INTO agent_keys (fingerprint, agent_id, digest, created_at, scope, made_by)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
-                (fingerprint, agent, digest, now_iso(), scope, made_by),
-            )
+            _add_key(tx, agent, fingerprint, digest, scope, made_by)
             if scope == "admin":
                 from crewhub_loops.domain import audit
 
                 audit.record(
-                    Tx(conn),
+                    tx,
                     actor_id="system",
                     action="keys.register",
                     target_id=agent,
@@ -509,8 +536,8 @@ class AgentKeys:
         transaction, as a registration does (CL-243); `actor_id` is the caller (`system`: the
         operator tool on the host).
         """
-        with self.db.write() as conn:
-            return revoke_keys_in_conn(conn, agent, fingerprint, actor_id=actor_id)
+        with write_tx(self.db) as tx:
+            return revoke_keys_in_tx(tx, agent, fingerprint, actor_id=actor_id)
 
     def list_agents(self, *, with_keys: bool) -> list[AgentRow]:
         from crewhub_loops.domain.hosts import (
@@ -561,15 +588,15 @@ class AgentKeys:
         return next((a for a in self.list_agents(with_keys=with_keys) if a.id == agent), None)
 
     def update_agent(self, agent: str, *, disabled: bool | None, herdr_session: str | None) -> bool:
-        with self.db.write() as conn:
-            if (
-                conn.execute("SELECT 1 FROM agents WHERE principal_id = ?", (agent,)).fetchone()
-                is None
-            ):
+        with write_tx(self.db) as tx:
+            row = tx.execute(
+                "SELECT disabled FROM agents WHERE principal_id = ?", (agent,)
+            ).fetchone()
+            if row is None:
                 return False
             if (
                 disabled is False
-                and conn.execute(
+                and tx.execute(
                     "SELECT 1 FROM agents WHERE principal_id = ? AND successor_id IS NOT NULL",
                     (agent,),
                 ).fetchone()
@@ -577,20 +604,23 @@ class AgentKeys:
                 from crewhub_loops.api.errors import ApiError
 
                 raise ApiError(
-                    "agent_renamed", f"{agent} was renamed and cannot be enabled again", status=409
+                    "agent_renamed",
+                    f"{agent} was renamed and cannot be switched on again",
+                    status=409,
                 )
             if disabled is not None:
                 if disabled:
                     from crewhub_loops.domain.deliveries import settle_pending_of_external
-                    from crewhub_loops.domain.tx import Tx
 
-                    settle_pending_of_external(Tx(conn), agent)  # CL-314
-                conn.execute(
-                    "UPDATE agents SET disabled = ? WHERE principal_id = ?", (int(disabled), agent)
-                )
+                    settle_pending_of_external(tx, agent)  # CL-314
+                set_disabled_in_tx(tx, agent, disabled)
+                from crewhub_loops.domain.request_ends import agent_switched
+
+                if bool(row["disabled"]) != disabled:
+                    agent_switched(tx, agent, on=not disabled)
+                from crewhub_loops.domain.lead_triage import follow_agent
+
+                follow_agent(tx, agent, actor_id="system", action=IDENTITY)
             if herdr_session is not None:
-                conn.execute(
-                    "UPDATE agents SET herdr_session = ? WHERE principal_id = ?",
-                    (herdr_session, agent),
-                )
+                set_session_in_tx(tx, agent, herdr_session)
         return True

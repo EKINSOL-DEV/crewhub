@@ -8,6 +8,7 @@ import { useEffect, useState } from "react";
 import { api, ApiError, retryOnce } from "./client";
 import { isConflict } from "./errors";
 import { keys, projectKeys, projectExtraKeys, featureKeys, onboardingKey } from "./keys";
+import { pluginKeys } from "./plugins";
 import { useAuthed } from "./session";
 import { useSession } from "../state/session";
 import type {
@@ -234,6 +235,7 @@ export function useArchiveProject(slug: string, action: "archive" | "restore") {
     onSuccess: (res) => {
       qc.setQueryData(projectKeys.one(slug), res);
       void qc.invalidateQueries({ queryKey: projectKeys.all });
+      void qc.invalidateQueries({ queryKey: pluginKeys.all, exact: true });
       void qc.invalidateQueries({ queryKey: projectExtraKeys.history(slug) });
     },
     onError: (e) => {

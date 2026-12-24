@@ -58,7 +58,8 @@ def package_entry() -> ModuleType:
     to this import. The source loader never reads or writes bytecode."""
     manifest = loader.read_manifest(PACKAGE)
     assert manifest.id == FEATURE and manifest.sdk == 2
-    assert {p.name for p in PACKAGE.iterdir()} == {"plugin.json", "plugin.py", "compose.py"}
+    names = {p.name for p in PACKAGE.iterdir()} - {bundled.FINDER_FILE}
+    assert names == {"plugin.json", "plugin.py", "compose.py"}
     assert bundled.inventory(PACKAGE.parent)[FEATURE]["package_sha256"] == PACKAGE_SHA256
     assert bundled.package_sha256(PACKAGE) == PACKAGE_SHA256
 
@@ -138,10 +139,12 @@ def test_the_program_package_alone_is_genuine_and_collection_defaults_to_closed(
     manifest = loader.read_manifest(PACKAGE)
     assert FEATURE in bundled.SHIPPED_BUNDLED and not bundled.ENFORCED_BUNDLED
     assert bundled.is_bundled(PACKAGE, manifest)
-    with monkeypatch.context() as override, pytest.raises(PluginError) as refused:
+    with monkeypatch.context() as override:
         override.setattr(bundled, "program_plugins_dir", lambda: PACKAGE.parent / "other")
-        loader.discover_plugins(PACKAGE.parent, {"automations"})
-    assert (refused.value.reason, refused.value.plugin) == ("reserved_id", FEATURE)
+        found = loader.discover_plugins(PACKAGE.parent, {"automations"})
+        left = loader.leave_out(found, ())  # not our own folder, so not the genuine package
+    assert (FEATURE, "reserved_id") in [(p.id, p.reason) for p in left]
+    assert FEATURE not in {m.id for _, m in found}
     ctx = bare(manifest)
     with pytest.raises(PluginError, match="compose_release_report is not open") as closed:
         hook_load.collect(manifest, package_entry(), ctx, rank=0)
@@ -161,9 +164,8 @@ def test_changed_package_is_refused_at_discovery_and_again_before_import(
         return read(path) + (b" " if path == PACKAGE / file else b"")
 
     monkeypatch.setattr(Path, "read_bytes", changed)
-    with pytest.raises(PluginError) as first:
-        loader.discover_plugins(PACKAGE.parent)
-    assert (first.value.reason, first.value.plugin) == ("reserved_id", FEATURE)
+    found = loader.discover_plugins(PACKAGE.parent)
+    assert [(p.id, p.reason) for p in loader.leave_out(found, ())] == [(FEATURE, "reserved_id")]
     with pytest.raises(PluginError) as late:
         loader._load_module(manifest, PACKAGE)
     assert (late.value.reason, late.value.plugin) == ("bundled_changed", FEATURE)
@@ -200,15 +202,13 @@ def test_a_removed_report_is_not_read_and_a_missing_package_does_not_enforce(
 
     monkeypatch.setattr(loader, "_read_checked", guarded)
     found = loader.discover_plugins(PACKAGE.parent, {FEATURE})
-    assert found.genuine == {"automations", "watchdog-nudge"}
+    assert found.genuine == bundled.SHIPPED_BUNDLED - {FEATURE}
     assert FEATURE not in {m.id for _, m in found}
     bundled.require_present(found.genuine, ())
     removed = bundled.Removal(FEATURE, "admin", STAMP, "removed", 1)
     states = bundled.builtin_states(found.genuine, {FEATURE: removed}, {})
     assert [(b.id, b.state) for b in states] == [
-        ("automations", "ok"),
-        (FEATURE, "removed"),
-        ("watchdog-nudge", "ok"),
+        (name, "removed" if name == FEATURE else "ok") for name in sorted(bundled.SHIPPED_BUNDLED)
     ]
 
 
@@ -521,9 +521,17 @@ def test_a_rolled_back_report_never_notifies_the_bus_and_can_be_retried(
         matches_saved(db, release, copy, copy.bullets)
 
 
-@pytest.mark.parametrize("broken_handler", [False, True])
-def test_report_failure_warning_cannot_undo_publication_or_reveal_the_error(
-    monkeypatch: pytest.MonkeyPatch, broken_handler: bool
+@pytest.mark.parametrize(
+    ("error", "why", "broken_handler"),
+    [
+        (ValueError, "validation", False),
+        (ValueError, "validation", True),
+        (sqlite3.OperationalError, "database", False),
+        (RuntimeError, "internal", False),
+    ],
+)
+def test_report_failure_warning_says_why_and_cannot_undo_publication_or_reveal_the_error(
+    monkeypatch: pytest.MonkeyPatch, error: type[Exception], why: str, broken_handler: bool
 ) -> None:
     records: list[logging.LogRecord] = []
 
@@ -539,7 +547,7 @@ def test_report_failure_warning_cannot_undo_publication_or_reveal_the_error(
 
     def fail_after_write(*args: Any, **kwargs: Any) -> None:
         create(*args, **kwargs)
-        raise ValueError("Synthetic report content")
+        raise error("Synthetic report content")
 
     bus = Bus()
     database, _ = world()
@@ -565,7 +573,7 @@ def test_report_failure_warning_cannot_undo_publication_or_reveal_the_error(
         assert not db.query("SELECT target_id FROM audit_entries WHERE action = 'report.create'")
         (warning,) = records
         assert warning.exc_info is None
-        assert warning.getMessage() == f"reports: no report for release {rid}"
+        assert warning.getMessage() == f"reports: no report for release {rid} ({why})"
 
         for _ in range(2):
             with write_tx(db, bus) as tx:

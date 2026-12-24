@@ -5,7 +5,12 @@ manifest object a plugin can reach."""
 
 from dataclasses import dataclass
 
-from crewhub_loops.contracts.plugins import Channel, PluginManifest
+from crewhub_loops.contracts.plugins import (
+    Channel,
+    PluginAccess,
+    PluginManifest,
+    SettingsSection,
+)
 
 
 @dataclass(frozen=True)
@@ -20,6 +25,11 @@ class ReviewedManifest:
     secrets: tuple[str, ...]
     channel: Channel
     prerequisites: tuple[tuple[str, str], ...]
+    hooks_range: str | None
+    access: PluginAccess | None
+    version: str
+    settings: tuple[SettingsSection, ...] = ()
+    listens: bool = False
 
     @classmethod
     def of(cls, manifest: PluginManifest) -> "ReviewedManifest":
@@ -34,4 +44,9 @@ class ReviewedManifest:
             tuple(manifest.secrets),
             manifest.channel,
             tuple(sorted(manifest.requires.features.items())),
+            manifest.requires.hooks,
+            manifest.access.model_copy(deep=True) if manifest.access is not None else None,
+            manifest.version,
+            tuple(s.model_copy(deep=True) for s in manifest.settings),
+            manifest.listens,
         )

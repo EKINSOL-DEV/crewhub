@@ -69,17 +69,6 @@ def waiting_since(reader: Reader) -> dict[str, str]:
     }
 
 
-def came_back(reader: Reader, agent_id: str) -> bool:
-    """Does `notice` still say that this agent is back, with the number that waited then?"""
-    return (
-        reader.query_one(
-            "SELECT 1 FROM agent_login_state WHERE agent_id = ? AND cleared_at >= ?",
-            (agent_id, iso_after(-BACK_WINDOW_S)),
-        )
-        is not None
-    )
-
-
 def notice(reader: Reader) -> dict[str, Any]:
     """What the owner sees: who needs a login now (name, since) and who came back in the last
     `BACK_WINDOW_S` (name, when, how many held messages were waiting)."""

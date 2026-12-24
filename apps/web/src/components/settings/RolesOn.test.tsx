@@ -1,0 +1,134 @@
+/* The owner puts the project roles on Log, and from there turns them on. */
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { ApiError } from "../../api/client";
+import type { RolesMissing, RolesReady } from "../../api/rolesSwitch";
+import { RolesOn } from "./RolesOn";
+
+const get = vi.fn<(path: string) => Promise<unknown>>();
+const post = vi.fn<(path: string, body: unknown) => Promise<unknown>>();
+vi.mock("../../api/client", async (orig) => ({ ...((await orig()) as object), api: { get: (path: string) => get(path), post: (path: string, body: unknown) => post(path, body) } }));
+const toast = vi.fn();
+vi.mock("../Toast", () => ({ useToast: () => ({ toast }) }));
+afterEach(() => { cleanup(); vi.resetAllMocks(); });
+
+const line = (id: string, holds: "log" | "on", people = false): RolesMissing => ({ id, holds, people, sentence: `Sentence of ${id}.` });
+
+function open(position: RolesReady["position"], missing: RolesMissing[] = [], revision: number | null = 4) {
+  const now: { said: RolesReady } = { said: { position, revision, missing } };
+  get.mockImplementation(async () => now.said);
+  render(<QueryClientProvider client={new QueryClient()}><RolesOn /></QueryClientProvider>);
+  return now;
+}
+const button = (name: string) => screen.getByRole("button", { name, hidden: true });
+const confirm = (name: string) => screen.getAllByRole("button", { name, hidden: true }).at(-1)!;
+
+it.each<[string, RolesReady["position"], RolesMissing[]]>([
+  ["the roles are on already", "on", []],
+  ["the switch cannot be read", null, [line("switch", "log")]],
+  ["Log waits for something the owner cannot do", "off", [line("filled", "log"), line("counts", "log", true)]],
+])("shows nothing while %s", async (_, position, missing) => {
+  open(position, missing);
+  await waitFor(() => expect(get).toHaveBeenCalledWith("/api/access/state?missing=true"));
+  await new Promise((done) => setTimeout(done));
+  expect(screen.queryByTestId("roles-on")).toBeNull();
+});
+
+it("while they are off it names only what holds back Log, and gives no button", async () => {
+  open("off", [line("filled", "log"), line("boundary", "on"), line("owner", "on", true)]);
+  expect(await screen.findByTestId("roles-on")).toHaveTextContent("This is not possible yet. Still missing:");
+  expect(screen.getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Sentence of filled."]);
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
+it("on Log it names all that On still needs", async () => {
+  open("log", [line("filled", "log"), line("boundary", "on"), line("owner", "on", true)]);
+  await screen.findByTestId("roles-on");
+  expect(screen.getAllByRole("listitem", { hidden: true })).toHaveLength(3);
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
+it.each([[1, "And 1 more thing that people still have to finish."], [3, "And 3 more things that people still have to finish."]])("folds in what waits for people, %s of them, under what the server sees", async (n, words) => {
+  open("log", [...Array.from({ length: n }, (_, i) => line(`people${i}`, "on", true)), line("boundary", "on")]);
+  const fold = (await screen.findByText(words)).closest("details")!;
+  expect(fold.open).toBe(false);
+  expect(fold.querySelectorAll("li")).toHaveLength(n);
+  const all = screen.getAllByRole("listitem", { hidden: true });
+  expect(all).toHaveLength(n + 1);
+  expect(all[0]).toHaveTextContent("Sentence of boundary.");
+  expect(fold.contains(all[0]!)).toBe(false);
+});
+
+it("folds nothing in when only people are left", async () => {
+  open("log", [line("review", "on", true), line("owner", "on", true)]);
+  await screen.findByTestId("roles-on");
+  expect(screen.getAllByRole("listitem")).toHaveLength(2);
+  expect(document.querySelector("details")).toBeNull();
+});
+
+it("puts them on Log after the second click, and then shows the step to On", async () => {
+  const now = open("off", [line("boundary", "on")]);
+  await screen.findByTestId("roles-on");
+  fireEvent.click(button("Put them on Log"));
+  expect(screen.getByText("Nothing is refused by this. You can turn it off again at any moment.")).toBeInTheDocument();
+  expect(screen.queryByText(/an agent from outside/)).toBeNull();
+  expect(post).not.toHaveBeenCalled();
+  post.mockImplementation(async () => { now.said = { position: "log", revision: 5, missing: [line("boundary", "on")] }; return { position: "log", revision: 5 }; });
+  fireEvent.click(confirm("Put them on Log"));
+  expect(await screen.findByText("Turn the project roles on")).toBeInTheDocument();
+  expect(post.mock.calls).toEqual([["/api/project-access/enforcing", { to: "log", revision: 4 }]]);
+  expect(toast).toHaveBeenCalledWith("The project roles are on Log.");
+});
+
+it("says what On changes before the click, turns them on and goes away", async () => {
+  const now = open("log");
+  await screen.findByTestId("roles-on");
+  fireEvent.click(button("Turn the roles on"));
+  expect(screen.getByText(/From then on crewhub refuses what the roles do not allow/)).toBeInTheDocument();
+  expect(screen.getByText(/an agent from outside a project can only work on a ticket where somebody let it in/)).toBeInTheDocument();
+  post.mockImplementation(async () => { now.said = { position: "on", revision: 5, missing: [] }; return { position: "on", revision: 5 }; });
+  fireEvent.click(confirm("Turn the roles on"));
+  await waitFor(() => expect(screen.queryByTestId("roles-on")).toBeNull());
+  expect(post.mock.calls).toEqual([["/api/project-access/enforcing", { to: "on", revision: 4 }]]);
+  expect(toast).toHaveBeenCalledWith("The project roles are on.");
+});
+
+it.each([
+  [new ApiError(409, "version_conflict", "x"), "Something changed since you looked, so nothing was saved."],
+  [new ApiError(409, "conflict", "x"), "Something changed since you looked, so nothing was saved."],
+  [new ApiError(403, "owner_only", "Only the owner may do this."), "Only the owner may do this."],
+  [new ApiError(403, "forbidden", "You cannot do this."), "You cannot do this."],
+  [new ApiError(503, "unavailable", "The settings cannot be written."), "The settings cannot be written."],
+  [new ApiError(500, "network", "x"), "It is not certain that this was saved."],
+  [new ApiError(0, "network", "x"), "It is not certain that this was saved."],
+])("says what went wrong and looks again: %s", async (error, says) => {
+  open("log");
+  post.mockRejectedValue(error);
+  await screen.findByTestId("roles-on");
+  fireEvent.click(button("Turn the roles on"));
+  fireEvent.click(confirm("Turn the roles on"));
+  expect(await screen.findByRole("alert")).toHaveTextContent(says);
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+  expect(toast).not.toHaveBeenCalled();
+});
+
+it("still says that the click is uncertain when the look after it fails too", async () => {
+  open("log");
+  await screen.findByTestId("roles-on");
+  fireEvent.click(button("Turn the roles on"));
+  post.mockRejectedValue(new ApiError(0, "network", "x"));
+  get.mockRejectedValue(new ApiError(0, "network", "x"));
+  fireEvent.click(confirm("Turn the roles on"));
+  await waitFor(() => expect(screen.getAllByRole("alert").map((p) => p.textContent)).toEqual(["It is not certain that this was saved. Reload this page and look where the project roles stand.", "What is still missing could not be loaded. Reload this page."]));
+});
+
+it("gives no button without a revision, and says so when it cannot ask", async () => {
+  open("log", [], null);
+  await screen.findByTestId("roles-on");
+  expect(screen.queryByRole("button")).toBeNull();
+  cleanup();
+  get.mockRejectedValue(new Error("the line broke"));
+  render(<QueryClientProvider client={new QueryClient()}><RolesOn /></QueryClientProvider>);
+  expect(await screen.findByRole("alert")).toHaveTextContent("What is still missing could not be loaded. Reload this page.");
+});

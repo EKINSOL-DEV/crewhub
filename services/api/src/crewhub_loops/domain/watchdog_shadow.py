@@ -69,6 +69,7 @@ from typing import Any, Final, Literal, Protocol, runtime_checkable
 
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import shadow_evidence as ev
+from crewhub_loops.domain.ask_times import AskTimes
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.shadow_evidence import Outcome, Result, TaintReason
 
@@ -351,6 +352,7 @@ class Shadow:
         self._boot: int | None = None
         self._thread: threading.Thread | None = None
         self.written = 0
+        self.times: AskTimes | None = None  # who makes the evaluator may keep its times here
 
     # lifecycle: whoever creates the shadow (the app's lifespan, in W3e-2) --------------------
     def start(self) -> bool:

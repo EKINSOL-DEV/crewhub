@@ -44,7 +44,12 @@ from crewhub_loops.contracts.auth import (
     PatchAgentRequest,
 )
 from crewhub_loops.contracts.common import ProjectRef, Request
-from crewhub_loops.contracts.delegations import PendingRequestOut, PendingRequestsResponse
+from crewhub_loops.contracts.delegations import (
+    ConfirmedRequestOut,
+    PendingRequestOut,
+    PendingRequestsResponse,
+    WithdrawnResponse,
+)
 from crewhub_loops.contracts.images import image_url
 from crewhub_loops.contracts.vocab import LanePlacement, ProgramKind
 from crewhub_loops.domain import agent_admin, audit, delegations, reader_log
@@ -53,6 +58,7 @@ from crewhub_loops.domain import models as model_list
 from crewhub_loops.domain.agent_access import require_owner
 from crewhub_loops.domain.agent_validation import agent_home
 from crewhub_loops.domain.features import require_owner_ready
+from crewhub_loops.domain.history_names import NamesThen
 from crewhub_loops.domain.tx import write_tx
 
 MOUNT_ORDER = 220  # CL-592.1: where create_app mounts this router (today's order)
@@ -69,7 +75,7 @@ AUDIT_DELEGATED = (  # CL-592.1: audit actions with the shared delegated-write e
 )
 AUDIT = {  # CL-592.1: audit actions of this router's writes, with their evidence keys
     # CL-247: what an agent removal took away
-    "agents.remove": {"removed", "revokedKeys"},
+    "agents.remove": {"removed", "revokedKeys", "endedMemberships", "unfinished"},
     "keys.register": {"fingerprint", "scope"},
     "keys.revoke": {"fingerprint", "scope"},
     # CL-330: only the account of a lane changed (the owner's or an operator's narrow write):
@@ -125,6 +131,7 @@ BOUNDARY_EXEMPT = {  # CL-592.1: write routes the boundary does not judge, by re
         ("PUT", "/api/agents/{name}/projects/{slug}"),
         ("POST", "/api/delegations/{ident}/confirm"),
         ("POST", "/api/delegations/{ident}/decline"),
+        ("POST", "/api/delegations/{ident}/withdraw"),
     ],
 }
 ACCESS = {  # CL-592.1: routes this router opens to a key class (api/declare.py ACCESS_KINDS)
@@ -195,6 +202,11 @@ def agent_detail_out(
         projects=AgentProjects(
             lead=[_project_ref(p) for p in extras.lead],
             member=[_project_ref(p) for p in extras.member],
+            member_archived=(
+                None
+                if extras.member_archived is None
+                else [_project_ref(p) for p in extras.member_archived]
+            ),
         ),
         lane=None if extras.lane is None else agent_lane(extras.lane),
         rights=(
@@ -400,7 +412,7 @@ def patch_agent(
     if body.revision is None:
         raise ApiError("revision_required", "Agent revision is required", status=428)
     changes = body.model_dump(exclude_unset=True, exclude={"revision"})
-    agent_admin.patch_agent(
+    kept = agent_admin.patch_agent(
         state.db,
         state.bus,
         actor_id=principal.id,
@@ -410,7 +422,7 @@ def patch_agent(
         revision=body.revision,
         changes=changes,
     )
-    return _edited(name, principal, service, state)
+    return {**_edited(name, principal, service, state), "stillThere": kept}
 
 
 class KeyRegisterRequest(Request):
@@ -485,7 +497,12 @@ def list_changes(
     when and what; no key, no digest, no evidence beyond the project's slug."""
     if state.db.query_one("SELECT 1 FROM agents WHERE principal_id = ?", (name,)) is None:
         raise ApiError("not_found", "agent not found", status=404)
-    return {"changes": audit.agent_changes(state.db, name, limit)}
+    changes = audit.agent_changes(state.db, name, limit)
+    names = NamesThen(state.db, {change["actorId"] for change in changes})
+    for change in changes:
+        if agent := names.at(change["actorId"], change["at"]):
+            change["actorName"], change["actorNow"] = agent
+    return {"changes": changes}
 
 
 @router.get("/agents/{name}/keys")
@@ -561,7 +578,7 @@ def reader_reads(
     return {"reads": reader_log.list_reads(state.db, name, limit=limit)}  # empty: no reader key
 
 
-@router.put("/agents/{name}/lane")
+@router.put("/agents/{name}/lane", dependencies=[Depends(session_needs_origin)])
 def put_lane(
     name: str,
     body: LaneUpsertRequest,
@@ -588,6 +605,8 @@ def put_lane(
         where=body.where,
         account_id=body.account_id,
         expected_revision=body.revision,
+        # CL-954: a browser that names no revision saw no lane
+        expect_absent=body.revision is None and principal.via == "session",
         program_dir=body.program_dir,
     )
 
@@ -612,6 +631,8 @@ def put_lane_account(
         name=name,
         account_id=body.account_id,
         owner_user_id=state.settings.owner_user_id,
+        expected_revision=body.revision,
+        must_name=principal.via == "session",
     )
 
 
@@ -659,6 +680,8 @@ def put_lane_model(
         # CL-665: the model list as `GET /api/models` reads it (the same function, the same folder)
         models=model_list.read_models(state.settings.config_dir),
         owner_user_id=state.settings.owner_user_id,
+        expected_revision=body.revision,
+        must_name=principal.via == "session",
     )
 
 
@@ -704,6 +727,8 @@ def put_lane_program_dir(
         name=name,
         program_dir=body.program_dir,
         owner_user_id=state.settings.owner_user_id,
+        expected_revision=body.revision,
+        must_name=principal.via == "session",
     )
 
 
@@ -725,6 +750,7 @@ def put_lane_permission_mode(
         mode=body.permission_mode,
         owner_user_id=state.settings.owner_user_id,
         expected_revision=body.revision,
+        must_name=principal.via == "session",
     )
 
 
@@ -791,7 +817,8 @@ def remove_membership(
     service: AuthDep,
     state: StateDep,
 ) -> dict[str, object]:
-    """Admin: the membership ends. "Lead of" is the project's own setting and is not touched."""
+    """Admin: the membership ends. "Lead of" is the project's own setting and is not touched.
+    It works in an archived project too."""
     return _membership(name, slug, principal, service, state, member=False)
 
 
@@ -843,7 +870,11 @@ def pending_delegations(principal: PrincipalDep, state: StateDep) -> PendingRequ
         requests=[
             PendingRequestOut.model_validate(row)
             for row in delegations.pending_for_owner(state.db, owner)
-        ]
+        ],
+        confirmed=[
+            ConfirmedRequestOut.model_validate(row)
+            for row in delegations.confirmed_for_owner(state.db, owner)
+        ],
     )
 
 
@@ -855,3 +886,13 @@ def confirm_delegation(ident: str, principal: PrincipalDep, state: StateDep) -> 
 @router.post("/delegations/{ident}/decline")
 def decline_delegation(ident: str, principal: PrincipalDep, state: StateDep) -> dict[str, object]:
     return _answer_delegation(ident, principal, state, decline=True)
+
+
+@router.post("/delegations/{ident}/withdraw")
+def withdraw_delegation(ident: str, principal: PrincipalDep, state: StateDep) -> WithdrawnResponse:
+    """The owner takes a confirmed request back that nobody has used yet. The answer says what is
+    so now; a second click says the same."""
+    outcome = delegations.withdraw_request(
+        state.db, state.bus, ident, principal, state.settings.owner_user_id
+    )
+    return WithdrawnResponse.model_validate({"outcome": outcome})

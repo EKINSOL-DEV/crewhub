@@ -108,8 +108,10 @@ class Action:
     summary: str
     ceilings: dict[str, str]  # kind -> one letter
     scope: str = PROJECT
-    status: str = "existing"  # existing | planned (a placeholder)
+    status: str = "existing"  # existing | planned (a placeholder) | by_roles
     note: str = ""
+    name: str = ""  # what a person reads on a page; the summary is the detail
+    more: bool = False  # the summary says more than the name: a page shows both
 
     def __hash__(self) -> int:
         return hash(self.id)
@@ -126,6 +128,8 @@ def _a(
     note: str = "",
     router: str | None = None,
     intake_person: str = "-",
+    name: str = "",
+    more: bool = False,
 ) -> Action:
     if len(letters) != len(_LETTER_KINDS) or set(letters) - set("YCO-"):
         raise ValueError(f"the ceilings of {id} are not one letter per caller kind")
@@ -134,7 +138,7 @@ def _a(
     if intake_person not in ("Y", "C", "O", "-"):
         raise ValueError(f"the intake_person ceiling of {id} is not one letter")
     ceilings["intake_person"] = intake_person
-    return Action(id, area, summary, ceilings, scope, status, note)
+    return Action(id, area, summary, ceilings, scope, status, note, name or summary, more)
 
 
 #          member admin agent designated_lead operator builder reader admin_key service
@@ -145,13 +149,17 @@ ACTIONS: tuple[Action, ...] = (
         "ticket",
         "Create a ticket (any status but Done)",
         "YYYYY----",
-        note="the new ticket may already wait on a person or carry the Ready label",
+        name="Make a ticket",
+        more=True,
+        note="the new ticket may already have an assignee, stand in a milestone, wait on a person "
+        "or carry the Ready label",
     ),
     _a(
         "ticket.create_done",
         "ticket",
         "Create a ticket already in Done",
         "YY-------",
+        name="Make a ticket that is already done",
         note="people only",
     ),
     _a(
@@ -159,6 +167,7 @@ ACTIONS: tuple[Action, ...] = (
         "ticket",
         "Override the project rules while creating a ticket",
         "YY-------",
+        name="Set other rules on a new ticket",
         note="any person at creation; rides POST /api/tickets",
     ),
     _a(
@@ -166,6 +175,7 @@ ACTIONS: tuple[Action, ...] = (
         "ticket",
         "Quick Ask: a Backlog question for the project lead",
         "YY-------",
+        name="Ask the project lead a quick question",
         note="human-only route",
     ),
     _a(
@@ -173,33 +183,63 @@ ACTIONS: tuple[Action, ...] = (
         "ticket",
         "Create or reassign a subtask",
         "YYCYY----",
+        name="Make a subtask, or give it to somebody else",
         note="rides POST /api/tickets (parent) and PATCH; an agent: the parent's assignee, "
         "the lead or an operator",
     ),
-    _a("ticket.move_plan", "ticket", "Move between Backlog and Planned", "YYYYY----"),
-    _a("ticket.move_work", "ticket", "Move into and out of In Progress and Review", "YYYYY----"),
+    _a(
+        "ticket.move_plan",
+        "ticket",
+        "Move between Backlog and Planned",
+        "YYYYY----",
+        name="Plan a ticket, or put it back in Backlog",
+    ),
+    _a(
+        "ticket.move_work",
+        "ticket",
+        "Move into and out of In Progress and Review",
+        "YYYYY----",
+        name="Start work on a ticket and hand it in for review",
+        more=True,
+    ),
     _a(
         "ticket.reorder",
         "ticket",
         "Reorder inside a column",
         "YYCCC----",
+        name="Change the order in a column",
         note="inside Done only a person reorders (human_only_done, domain/board.py); in any "
         "other column an agent may (CL-850 parity)",
     ),
-    _a("ticket.close", "ticket", "Move to Done", "YY-------", note="people only"),
-    _a("ticket.reject", "ticket", "Reject (Done, resolution rejected, with a reason)", "YY-------"),
+    _a(
+        "ticket.close",
+        "ticket",
+        "Move to Done",
+        "YY-------",
+        name="Close a ticket",
+        note="people only",
+    ),
+    _a(
+        "ticket.reject",
+        "ticket",
+        "Reject (Done, resolution rejected, with a reason)",
+        "YY-------",
+        name="Reject a ticket",
+    ),
     _a(
         "ticket.reopen",
         "ticket",
         "Reopen Done work",
         "YYCCC----",
+        name="Open a closed ticket again",
         note="an agent reopens ordinary Done, never a rejection",
     ),
     _a(
         "ticket.mark_ready",
         "ticket",
-        "Mark Ready for Deploy",
+        "Mark ready to put live",
         "YY-Y-----",
+        name="Mark a ticket as ready to put live",
         note="the designated lead; the operator flag alone is not enough. The label field at "
         "creation and in a generic PATCH follows ticket.create and ticket.set_fields instead",
     ),
@@ -208,15 +248,29 @@ ACTIONS: tuple[Action, ...] = (
         "ticket",
         "Edit title and description",
         "YYCYY----",
+        name="Change the title and the description",
         note="an agent: creator, assignee, designated lead or operator",
     ),
-    _a("ticket.set_fields", "ticket", "Change kind, priority and labels", "YYYYY----"),
-    _a("ticket.assign", "ticket", "Assign, reassign or clear the assignee", "YYYYY----"),
+    _a(
+        "ticket.set_fields",
+        "ticket",
+        "Change kind, priority and labels",
+        "YYYYY----",
+        name="Change the kind, the priority and the labels",
+    ),
+    _a(
+        "ticket.assign",
+        "ticket",
+        "Assign, reassign or clear the assignee",
+        "YYYYY----",
+        name="Choose who works on a ticket",
+    ),
     _a(
         "ticket.set_wait",
         "ticket",
         "Set or change waiting-on",
         "YYCYY----",
+        name="Say who a ticket waits for",
         note="an agent asking a person: assignee, lead or operator",
     ),
     _a(
@@ -224,6 +278,7 @@ ACTIONS: tuple[Action, ...] = (
         "ticket",
         "Withdraw a wait",
         "CYCYY----",
+        name="Say that a ticket no longer waits for somebody",
         note="a person only for a wait addressed to them, an admin any; an agent: the assignee, "
         "the lead, an operator, or the original asker while still a member of the project "
         "(domain/waits.py:303-327)",
@@ -233,6 +288,8 @@ ACTIONS: tuple[Action, ...] = (
         "ticket",
         "Park Planned or In Progress work",
         "YYCCC----",
+        name="Put a ticket on hold",
+        more=True,
         router="-",
         note="a person, or a lead-role agent that is NOT the ticket's assignee; a router never "
         "(domain/park.py:62-82)",
@@ -242,16 +299,24 @@ ACTIONS: tuple[Action, ...] = (
         "ticket",
         "Unpark a parked ticket",
         "YYYYY----",
+        name="Take a ticket off hold",
         router="-",
         note="a person or any lead-role agent, the assignee included; a router never "
         "(domain/park.py:180-191)",
     ),
-    _a("ticket.archive", "ticket", "Archive Done tickets, one or in bulk", "YY-------"),
+    _a(
+        "ticket.archive",
+        "ticket",
+        "Archive Done tickets, one or in bulk",
+        "YY-------",
+        name="Archive closed tickets",
+    ),
     _a(
         "ticket.unarchive",
         "ticket",
         "Unarchive",
         "YY-Y-----",
+        name="Bring a ticket back from the archive",
         note="a person or the project's lead, subject to release locks",
     ),
     _a(
@@ -259,6 +324,7 @@ ACTIONS: tuple[Action, ...] = (
         "ticket",
         "Add or remove links and blockers",
         "YYYYY----",
+        name="Add or remove links and blocking tickets",
         note="a blocker is judged only by the write boundary: in `on` an agent needs standing on "
         "both tickets (so a designated lead can lack it on the other project); in `off` and "
         "`log` it passes. Ordinary links and blockers are different roads",
@@ -268,6 +334,7 @@ ACTIONS: tuple[Action, ...] = (
         "ticket",
         "Set, clear or transfer a ticket's milestone through the ticket",
         "YYCYC----",
+        name="Choose the milestone of a ticket",
         router="-",
         note="a person, the project's lead agent or the milestone's owner agent; a transfer "
         "needs standing on the source AND the target (domain/milestone_members.py:54-79)",
@@ -277,6 +344,7 @@ ACTIONS: tuple[Action, ...] = (
         "ticket",
         "Release a prepared (held) ticket",
         "YY-------",
+        name="Let work start on a prepared ticket",
         note="a person only (domain/tickets.py:541-545)",
     ),
     _a(
@@ -284,6 +352,7 @@ ACTIONS: tuple[Action, ...] = (
         "ticket",
         "Tick a checklist item",
         "YY-------",
+        name="Tick items on a checklist",
         note="a person, on an unarchived ticket",
     ),
     _a(
@@ -291,6 +360,7 @@ ACTIONS: tuple[Action, ...] = (
         "ticket",
         "Change the rule overrides of an existing ticket",
         "-Y-------",
+        name="Set other rules on an existing ticket",
         note="a human admin (PUT /api/tickets/{ref}/rules)",
     ),
     _a(
@@ -298,23 +368,33 @@ ACTIONS: tuple[Action, ...] = (
         "ticket",
         "Delete a bound attachment",
         "OYOOO----",
+        name="Delete your own files from a ticket (an admin of crewhub: everybody's)",
         note="the uploader or an admin, of a file the caller can see",
     ),
     # -- comments and cards -----------------------------------------------------------------------
-    _a("comment.create", "comment", "Comment or reply", "YYYYY----"),
+    _a("comment.create", "comment", "Comment or reply", "YYYYY----", name="Write comments"),
     _a(
         "plugin.hello.say_hello",
         "comment",
         "Post a comment through Hello",
         "YY-------",
+        name="Say hello with the Hello plugin",
         note="people only when Hello is enabled in the project and declares comment.create",
     ),
-    _a("comment.edit_own", "comment", "Edit a live normal comment", "OOOOO----", note="the author"),
+    _a(
+        "comment.edit_own",
+        "comment",
+        "Edit a live normal comment",
+        "OOOOO----",
+        name="Change your own comments",
+        note="the author",
+    ),
     _a(
         "comment.delete",
         "comment",
         "Soft-delete a comment",
         "OYOOO----",
+        name="Delete your own comments (an admin of crewhub: everybody's)",
         note="the author or an admin",
     ),
     _a(
@@ -322,6 +402,7 @@ ACTIONS: tuple[Action, ...] = (
         "comment",
         "Ask a Grill round",
         "--CYY----",
+        name="Ask somebody a round of questions",
         note="an agent that is the ticket's assignee, the project's lead or an operator "
         "(an assigned router too); asking a person adds the ask checks (domain/waits.py:68-80)",
     ),
@@ -330,6 +411,7 @@ ACTIONS: tuple[Action, ...] = (
         "ticket",
         "Post a progress update or a question card as a lead agent",
         "--CYY----",
+        name="Post an update or a question card as lead agent",
         router="-",
         note="an agent with the role lead only; a router never (api/routers/tickets.py:559). A "
         "plain update passes in `off` and `log`; a QUESTION card is refused to an ordinary agent "
@@ -340,6 +422,7 @@ ACTIONS: tuple[Action, ...] = (
         "comment",
         "Withdraw one Grill round",
         "-YCYY----",
+        name="Take back a round of questions",
         note="the agent that asked the round while still a member of the project or the ticket's "
         "assignee, the project's lead, an operator or an admin person; not the assignee for a "
         "round it did not ask, not the person asked (domain/waits.py may_withdraw_round, CL-813)",
@@ -349,6 +432,7 @@ ACTIONS: tuple[Action, ...] = (
         "comment",
         "Answer or send a Grill card",
         "YY-------",
+        name="Answer a round of questions",
         note="any enabled person, whoever the question addressed",
     ),
     # -- projects (analysis §1.4) -----------------------------------------------------------------
@@ -357,6 +441,7 @@ ACTIONS: tuple[Action, ...] = (
         "project",
         "Edit name, description, colour and icon",
         "-YCCC--C-",
+        name="Change the name, the description, the colour and the icon",
         note="a human admin or an agent with a project_admin right; the admin key: a delegation "
         "(domain/projects.py:451-458)",
     ),
@@ -365,6 +450,8 @@ ACTIONS: tuple[Action, ...] = (
         "project",
         "Change a project's key, folders, session, type or app-note setting on edit",
         "-Y-----C-",
+        name="Change the key, the folders and the type of the project",
+        more=True,
         note="a human admin, or a delegation; a project_admin right does not reach these "
         "(domain/projects.py:459-465). The release target is its own route (project.repo_admin), "
         "not a field of this PATCH",
@@ -374,14 +461,18 @@ ACTIONS: tuple[Action, ...] = (
         "project",
         "Add and edit a project's repositories",
         "-YCCC--C-",
+        name="Add and change repositories",
         note="a human admin or an agent with a project_admin right; the admin key or another "
-        "delegated admin credential needs a delegation",
+        "delegated admin credential needs a delegation. The branch of the release repository: "
+        "a human admin, or a delegation",
     ),
     _a(
         "project.repo_admin",
         "project",
         "Retire or restore a repository, set the release target",
         "-Y-----C-",
+        name="Retire a repository, and choose which one releases",
+        more=True,
         note="a human admin, or the admin key with a delegation (`require_human(admin=True)`, "
         "domain/repo_admin.py:341,389,437); an agent's project_admin right does not reach these",
     ),
@@ -390,6 +481,7 @@ ACTIONS: tuple[Action, ...] = (
         "project",
         "Set or remove the project image",
         "-C-------",
+        name="Change the picture of the project",
         note="the owner only",
     ),
     _a(
@@ -397,6 +489,7 @@ ACTIONS: tuple[Action, ...] = (
         "project",
         "Designate or replace a project's lead",
         "-Y-----C-",
+        name="Choose the lead of the project",
         note="a human admin; the crewhub lead's admin key for the lead only (rides POST "
         "/api/projects and PATCH /api/projects/{slug})",
     ),
@@ -405,6 +498,7 @@ ACTIONS: tuple[Action, ...] = (
         "project",
         "Add an agent to a project",
         "-C-----C-",
+        name="Add an agent",
         note="the owner only (it grants access); the admin key needs a delegation",
     ),
     _a(
@@ -412,6 +506,7 @@ ACTIONS: tuple[Action, ...] = (
         "project",
         "Remove an agent from a project",
         "-Y-----C-",
+        name="Remove an agent",
         note="any human admin (it only takes access away); the admin key needs a delegation",
     ),
     _a(
@@ -419,6 +514,8 @@ ACTIONS: tuple[Action, ...] = (
         "project",
         "Define and delete labels (project or global)",
         "-YCCC--C-",
+        name="Make and delete labels",
+        more=True,
         note="an agent: a matching project_admin right; the admin key: a delegation",
     ),
     _a(
@@ -426,6 +523,7 @@ ACTIONS: tuple[Action, ...] = (
         "project",
         "Switch project features",
         "-Y-----C-",
+        name="Switch features on or off",
         note="the admin key needs an owner-confirmed, single-use delegation; releases and "
         "watchdog nudges stay human-only",
     ),
@@ -434,15 +532,25 @@ ACTIONS: tuple[Action, ...] = (
         "project",
         "Switch one feature of a project through the one write route",
         "-Y-------",
+        name="Switch one feature on or off",
         note="a human admin; the four writers keep their own checks; a lead keeps "
         "`PUT /features` (project.features)",
     ),
-    _a("project.rules", "project", "Change the project rules", "-Y-------", note="a human admin"),
+    _a(
+        "project.rules",
+        "project",
+        "Change the project rules",
+        "-Y-------",
+        name="Change the rules of the project",
+        note="a human admin",
+    ),
     _a(
         "project.automations",
         "project",
         "Administer automations and scheduled tasks (create, change, delete, decide a proposal)",
         "-Y-------",
+        name="Manage automations and scheduled tasks",
+        more=True,
         note="a human admin",
     ),
     _a(
@@ -450,6 +558,7 @@ ACTIONS: tuple[Action, ...] = (
         "project",
         "Propose an automation or a scheduled task",
         "--CYC----",
+        name="Propose an automation or a scheduled task",
         router="-",
         note="an enabled internal lead-role agent with its own key that is the project's "
         "lead or a member of it (the operator flag alone passes nowhere: an operator that is a "
@@ -460,14 +569,22 @@ ACTIONS: tuple[Action, ...] = (
         "project",
         "Add, edit and remove project overview links",
         "-C-Y-----",
+        name="Change the links on the project page",
         note="the owner's session or the project's own lead key",
     ),
-    _a("project.reports", "project", "Write a report and comment on it", "YYYYY----"),
+    _a(
+        "project.reports",
+        "project",
+        "Write a report and comment on it",
+        "YYYYY----",
+        name="Write reports and comment on them",
+    ),
     _a(
         "project.reports_export",
         "project",
         "Export reports",
         "YYCYY----",
+        name="Export reports",
         note="an agent: a member, the lead or an operator, whatever the boundary mode",
     ),
     _a(
@@ -475,6 +592,8 @@ ACTIONS: tuple[Action, ...] = (
         "project",
         "Edit, delete, archive or restore a report, or delete a report comment",
         "OYOOO----",
+        name="Change, archive or delete your own reports (an admin of crewhub: everybody's)",
+        more=True,
         note="the author or an admin",
     ),
     _a(
@@ -482,6 +601,7 @@ ACTIONS: tuple[Action, ...] = (
         "project",
         "Edit a report comment",
         "OOOOO----",
+        name="Change your own comments on a report",
         note="the author, even an admin does not edit another's comment",
     ),
     _a(
@@ -489,6 +609,8 @@ ACTIONS: tuple[Action, ...] = (
         "project",
         "Archive reports in bulk and undo a batch",
         "-Y-------",
+        name="Archive many reports at once",
+        more=True,
         note="a human admin confirms the preview",
     ),
     _a(
@@ -496,14 +618,23 @@ ACTIONS: tuple[Action, ...] = (
         "project",
         "Create, change, move, archive and restore a milestone",
         "YYCCC--C-",
+        name="Make, change and archive milestones",
         note="any person; an agent: a project_admin right; the admin key: a delegation",
     ),
-    _a("milestone.delete", "project", "Delete a milestone", "YY-------", note="human-only route"),
+    _a(
+        "milestone.delete",
+        "project",
+        "Delete a milestone",
+        "YY-------",
+        name="Delete a milestone",
+        note="human-only route",
+    ),
     _a(
         "milestone.handoff",
         "project",
         "Hand off and withdraw a milestone handoff",
         "YY-------",
+        name="Hand over a milestone, or take that back",
         note="human-only routes",
     ),
     _a(
@@ -511,6 +642,8 @@ ACTIONS: tuple[Action, ...] = (
         "project",
         "Attach, detach or prepare tickets in a milestone (including creating a held ticket)",
         "YYCYC----",
+        name="Put tickets in a milestone or take them out",
+        more=True,
         router="-",
         note="a person, the project's lead agent or the milestone's owner agent; a transfer "
         "needs standing on the source AND the target (domain/milestone_members.py:54-79; "
@@ -521,6 +654,8 @@ ACTIONS: tuple[Action, ...] = (
         "project",
         "Draft a release and request or withdraw its publication",
         "YY-------",
+        name="Prepare a release and ask to publish it",
+        more=True,
         note="human-only routes (require_human)",
     ),
     _a(
@@ -528,14 +663,17 @@ ACTIONS: tuple[Action, ...] = (
         "project",
         "Delete a release",
         "CY-------",
+        name="Delete a release",
         note="any person for a draft that is not tagged; a published or tagged release only "
         "an admin (domain/releases.py:519,541)",
     ),
     _a(
         "release.edit",
         "project",
-        "Edit a release",
+        "Edit a release; an agent only a release it was asked to lead",
         "CYCCC----",
+        name="Change a release",
+        more=True,
         router="-",
         note="a person (reassigning the lead: an admin); an agent: only the release's "
         "requested lead, on a draft, without changing members or the lead",
@@ -543,8 +681,10 @@ ACTIONS: tuple[Action, ...] = (
     _a(
         "release.publish",
         "project",
-        "Publish a release",
+        "Publish a release; an agent only a release it was asked to lead",
         "-YCCC----",
+        name="Publish a release",
+        more=True,
         router="-",
         note="an admin forces it; an agent: only the requested lead, while a publish request "
         "is open. The requested lead can differ from the designated lead",
@@ -554,6 +694,7 @@ ACTIONS: tuple[Action, ...] = (
         "project",
         "Record a release tag",
         "-Y-C-----",
+        name="Note the version tag of a release",
         router="-",
         note="an admin at any time; the DESIGNATED lead agent only while a publish request is "
         "open (lead column: conditional)",
@@ -563,6 +704,7 @@ ACTIONS: tuple[Action, ...] = (
         "project",
         "Record that the release note was posted in the project's own app",
         "-Y-Y-----",
+        name="Note that the news of a release is in the app",
         router="-",
         note="an admin or the designated lead agent",
     ),
@@ -571,6 +713,8 @@ ACTIONS: tuple[Action, ...] = (
         "project",
         "Start, cancel and force-release a deploy",
         "-C-------",
+        name="Start and stop a deploy",
+        more=True,
         note="the owner only (domain/deploys.py:172,434,489)",
     ),
     _a(
@@ -598,12 +742,44 @@ ACTIONS: tuple[Action, ...] = (
         note="a human admin (api/routers/projects.py:205-217)",
     ),
     _a(
+        "release.report",
+        "project",
+        "Have the report of a release written that was given up after seven days",
+        "-Y-------",
+        scope=INSTALLATION,
+        note="a human admin's own session, audited (domain/release_actions.py)",
+    ),
+    _a(
         "plugin.secrets",
         "settings",
         "Set or remove a plugin's declared secret",
         "-Y-------",
         scope=INSTALLATION,
         note="a human admin, audited without the value (api/routers/plugins.py:121,135)",
+    ),
+    _a(
+        "plugin.settings",
+        "settings",
+        "Prepare, publish and take back the settings of a plugin",
+        "-Y-------",
+        scope=INSTALLATION,
+        note="a human admin's own session, audited (domain/plugin_settings.py)",
+    ),
+    _a(
+        "plugin.remove",
+        "settings",
+        "Remove a built-in plugin from this installation, or restore it",
+        "-Y-------",
+        scope=INSTALLATION,
+        note="a human admin's own session, audited (domain/builtin_plugins.py)",
+    ),
+    _a(
+        "plugin.retry",
+        "settings",
+        "Ask a built-in plugin again that was closed for answering too late",
+        "-Y-------",
+        scope=INSTALLATION,
+        note="a human admin's own session, audited (domain/builtin_plugins.py)",
     ),
     # -- settings ---------------------------------------------------------------------------------
     _a(
@@ -669,8 +845,17 @@ ACTIONS: tuple[Action, ...] = (
         "Manage project access: role assignments, role contents and status rules",
         "-Y-------",
         scope=INSTALLATION,
-        status="planned",
         note="CL-853 §2.2: a human admin's own authority, from a session; an admin key is refused",
+    ),
+    _a(
+        "project.first_roles",
+        "project",
+        "Give projects the first version of their roles: all of them once, or one that an older"
+        " version made",
+        "-C-------",
+        scope=INSTALLATION,
+        note="the owner's own session",
+        name="Give projects their first roles",
     ),
     # -- round 2 (CL-845 §6.2, step 1): classification, lead delivery, policy, correction,
     #    decisions. PLACEHOLDERS: no route performs them yet, and the rows move to the Intake
@@ -680,7 +865,8 @@ ACTIONS: tuple[Action, ...] = (
         "intake",
         "Submit an Intake request",
         "YY-------",
-        status="planned",
+        name="Send a request",
+        status="by_roles",
         intake_person="Y",
         note="decision 5: agents cannot submit at first; held by the Intake role only (CL-853)",
     ),
@@ -688,7 +874,9 @@ ACTIONS: tuple[Action, ...] = (
         "intake.read_own",
         "intake",
         "Read one's own Intake requests and their public conversation",
-        "---------",
+        "OO-------",
+        name="Read your own requests",
+        more=True,
         status="planned",
         intake_person="O",
         note="CL-853 §2.6: the requester's own requests only",
@@ -697,8 +885,9 @@ ACTIONS: tuple[Action, ...] = (
         "intake.reply",
         "intake",
         "Reply in one's own Intake request's public conversation",
-        "---------",
-        status="planned",
+        "OO-------",
+        name="Reply on your own request",
+        status="by_roles",
         intake_person="O",
         note="CL-853 §2.6: the requester's own requests only",
     ),
@@ -707,6 +896,7 @@ ACTIONS: tuple[Action, ...] = (
         "intake",
         "Answer a clarification question on one's own Intake request",
         "---------",
+        name="Answer a question about your own request",
         status="planned",
         intake_person="O",
         note="CL-853 §2.6: a question addressed to the requester",
@@ -716,7 +906,8 @@ ACTIONS: tuple[Action, ...] = (
         "intake",
         "Record or change a request's classification",
         "---C-----",
-        status="planned",
+        name="Name the classes of a request",
+        status="by_roles",
         note="CL-853 §2.6: the current designated lead, a named request, a restricted triage run",
     ),
     _a(
@@ -724,7 +915,8 @@ ACTIONS: tuple[Action, ...] = (
         "intake",
         "Deliver a request to the designated lead for triage",
         "---C-----",
-        status="planned",
+        name="Get new requests to look at",
+        status="by_roles",
         note="CL-853 §2.6: to the current designated lead, bound to the request and a "
         "restricted run",
     ),
@@ -733,16 +925,46 @@ ACTIONS: tuple[Action, ...] = (
         "intake",
         "Ask the requester a bounded clarification question",
         "CC-C-----",
-        status="planned",
+        name="Ask the requester a question, as the lead",
+        status="by_roles",
         note="decision 2; CL-853 §2.6: the lead within its request and run; a person, addressed "
         "to the requester and bounded",
+    ),
+    _a(
+        "intake.note",
+        "intake",
+        "Ask the requester, keep an internal note or show a follow-up, as a triager",
+        "CC-------",
+        name="Ask the requester a question and keep notes",
+        more=True,
+        status="by_roles",
+        note="CL-856: people only; a lead asks with intake.ask, within its run",
+    ),
+    _a(
+        "intake.requester_view",
+        "intake",
+        "Choose what a requester sees of an accepted request",
+        "CC-------",
+        name="Choose what a requester sees after acceptance",
+        status="by_roles",
+        note="CL-856: the admins of the project, never an agent",
+    ),
+    _a(
+        "intake.erase",
+        "intake",
+        "Remove a file or erase the text of a request",
+        "CC-------",
+        name="Erase the text or a file of a request for good",
+        status="by_roles",
+        note="CL-856: the admins of the project, never an agent",
     ),
     _a(
         "intake.escalate",
         "intake",
         "Escalate a request to a human",
         "---C-----",
-        status="planned",
+        name="Ask a person to look at a request",
+        status="by_roles",
         note="decision 2; CL-853 §2.6: the current designated lead, within its request and run",
     ),
     _a(
@@ -750,7 +972,9 @@ ACTIONS: tuple[Action, ...] = (
         "intake",
         "Change a request's class between non-sensitive classes",
         "CC-------",
-        status="planned",
+        name="Change the classes of a request",
+        more=True,
+        status="by_roles",
         note="CL-853 §2.6 (was intake.correct): removing a refused or needs_human class also "
         "needs intake.sensitive_review by a different human",
     ),
@@ -759,7 +983,9 @@ ACTIONS: tuple[Action, ...] = (
         "intake",
         "Review a needs_human class, or confirm removing a sensitive class",
         "CC-------",
-        status="planned",
+        name="Decide on a request of a sensitive kind",
+        more=True,
+        status="by_roles",
         note="CL-853 §2.6: named people only",
     ),
     _a(
@@ -767,7 +993,9 @@ ACTIONS: tuple[Action, ...] = (
         "intake",
         "Admit a request to Backlog or Planned",
         "CC-------",
-        status="planned",
+        name="Accept a request",
+        more=True,
+        status="by_roles",
         note="decisions 2 and 3; CL-853 §2.6: a current assessment, a passing class policy, "
         "sensitive review where required, destination Backlog or Planned",
     ),
@@ -776,7 +1004,8 @@ ACTIONS: tuple[Action, ...] = (
         "intake",
         "Decline a request with a requester-safe reason",
         "CC-------",
-        status="planned",
+        name="Decline a request",
+        status="by_roles",
         note="decision 2; CL-853 §2.6: records the policy, the assessment and a requester-safe "
         "reason",
     ),
@@ -795,7 +1024,7 @@ ACTIONS: tuple[Action, ...] = (
         "Publish guardrails and triage prompts",
         "-Y-------",
         scope=INSTALLATION,
-        status="planned",
+        status="by_roles",
         note="decision 8: human admins, with version history and owner notifications",
     ),
 )
@@ -860,6 +1089,7 @@ _CREATE = (
 # The shipped Hello entry point has a stricter caller check than its core command.
 HELLO_COMMENT_ROAD = ("POST", "/api/plugins/hello/tickets/{ref}/say-hello")
 
+_I = "/api/intake/{project_id}"
 ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     # tickets
     ("POST", "/api/tickets"): _CREATE,
@@ -911,6 +1141,7 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", f"{_R}/app-note"): ("release.app_note",),
     ("POST", f"{_R}/publish"): ("release.publish",),
     ("POST", f"{_R}/tag"): ("release.tag",),
+    ("POST", f"{_R}/report"): ("release.report",),
     ("POST", f"{_P}/deploys"): ("deploy.manage",),
     ("POST", "/api/deploys/{ident}/cancel"): ("deploy.manage",),
     ("POST", "/api/deploys/{ident}/force-release"): ("deploy.manage",),
@@ -953,6 +1184,7 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("PUT", f"{_P}/features/{{feature_id}}"): ("project.feature_switch",),
     ("PUT", f"{_P}/rules"): ("project.rules",),
     ("PUT", f"{_P}/plugins/{{plugin_id}}"): ("plugin.switch",),
+    ("PUT", f"{_P}/plugins/{{plugin_id}}/access/{{channel}}"): ("plugin.switch",),
     # automations and scheduled tasks
     ("POST", f"{_P}/automations/proposals"): ("automation.propose",),
     ("POST", f"{_P}/scheduled-tasks/proposals"): ("automation.propose",),
@@ -962,6 +1194,7 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", f"{_P}/automations/drafts/install"): ("project.automations",),
     ("PUT", f"{_P}/automations/{{automation_id}}"): ("project.automations",),
     ("DELETE", f"{_P}/automations/{{automation_id}}"): ("project.automations",),
+    ("POST", f"{_P}/automations/recovery/{{sequence}}/dismiss"): ("project.automations",),
     ("POST", f"{_P}/automations/proposals/{{proposal_id}}/open"): ("project.automations",),
     ("POST", f"{_P}/automations/proposals/{{proposal_id}}/decline"): ("project.automations",),
     ("POST", f"{_P}/scheduled-tasks"): ("project.automations",),
@@ -970,8 +1203,40 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("DELETE", f"{_P}/scheduled-tasks/{{task_id}}"): ("project.automations",),
     ("POST", f"{_P}/scheduled-tasks/proposals/{{proposal_id}}/open"): ("project.automations",),
     ("POST", f"{_P}/scheduled-tasks/proposals/{{proposal_id}}/decline"): ("project.automations",),
+    # Intake: only people, from their session
+    ("POST", f"{_I}/requests"): ("intake.submit",),
+    ("POST", f"{_I}/requests/{{request_id}}/reply"): ("intake.reply",),
+    ("POST", f"{_I}/requests/{{request_id}}/withdraw"): ("intake.reply",),
+    ("POST", f"{_I}/files"): ("intake.submit", "intake.reply", "intake.note"),
+    ("POST", f"{_I}/questions"): ("intake.note",),
+    ("POST", f"{_I}/notes"): ("intake.note",),
+    ("POST", f"{_I}/followups"): ("intake.note",),
+    ("POST", f"{_I}/followups/new"): ("intake.note",),
+    ("POST", f"{_I}/followups/refuse"): ("intake.note",),
+    ("POST", f"{_I}/clarifications"): ("intake.reclassify",),
+    ("POST", f"{_I}/corrections"): ("intake.reclassify",),
+    ("POST", f"{_I}/confirmations"): ("intake.sensitive_review",),
+    ("POST", f"{_I}/refusals"): ("intake.sensitive_review",),
+    ("POST", f"{_I}/retractions"): ("intake.reclassify",),
+    ("POST", f"{_I}/acceptances"): ("intake.admit", "intake.sensitive_review"),
+    ("POST", f"{_I}/declines"): ("intake.decline",),
+    ("POST", f"{_I}/policies"): ("intake.policy_publish",),
+    ("POST", f"{_I}/prompts"): ("intake.policy_publish",),
+    ("POST", f"{_I}/prompts/restore"): ("intake.policy_publish",),
+    ("PUT", f"{_I}/visibility"): ("intake.requester_view",),
+    # The project's lead, with its own key: one brief, one answer. Only advice
+    ("POST", f"{_I}/lead/next"): ("intake.lead_delivery",),
+    ("POST", f"{_I}/lead/runs/{{run_id}}"): (
+        "intake.classify",
+        "intake.ask",
+        "intake.escalate",
+    ),
+    ("POST", f"{_I}/requests/{{request_id}}/erase"): ("intake.erase",),
+    ("POST", f"{_I}/requests/{{request_id}}/files/{{attachment_id}}/remove"): ("intake.erase",),
     # settings
     ("PUT", "/api/features/global/{key}"): ("settings.global_feature",),
+    ("POST", "/api/project-access/enforcing"): ("settings.global_feature",),
+    ("POST", "/api/project-access/enforcing/off"): ("settings.global_feature",),
     ("POST", "/api/ticket-templates"): ("settings.templates",),
     ("POST", "/api/ticket-templates/starters"): ("settings.templates",),
     ("PUT", "/api/ticket-templates/{name}"): ("settings.templates",),
@@ -988,11 +1253,20 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     # CL-853 S3: marking a person restricted and converting them back change an ordinary person
     ("POST", "/api/users/{user_id}/restriction"): ("settings.users",),
     ("POST", "/api/users/{user_id}/conversion"): ("settings.users",),
+    ("POST", "/api/projects/{slug}/access/{principal_id}/roles"): ("project.manage_access",),
+    ("POST", "/api/projects/{slug}/access/contents"): ("project.manage_access",),
+    ("POST", "/api/projects/{slug}/access/first-version"): ("project.first_roles",),
     ("PUT", "/api/assistant"): ("settings.assistant",),
     ("PUT", "/api/projects/order"): ("settings.project_order",),
     ("PUT", "/api/instance/brand"): ("settings.instance_brand",),
     ("PUT", "/api/plugins/{plugin_id}/secrets/{name}"): ("plugin.secrets",),
     ("DELETE", "/api/plugins/{plugin_id}/secrets/{name}"): ("plugin.secrets",),
+    ("PUT", "/api/plugin-settings/{plugin_id}/{section}/draft"): ("plugin.settings",),
+    ("POST", "/api/plugin-settings/{plugin_id}/{section}/discard"): ("plugin.settings",),
+    ("POST", "/api/plugin-settings/{plugin_id}/{section}/publish"): ("plugin.settings",),
+    ("POST", "/api/plugin-settings/{plugin_id}/{section}/back"): ("plugin.settings",),
+    ("PUT", "/api/builtin-plugins/{plugin_id}/removal"): ("plugin.remove",),
+    ("PUT", "/api/builtin-plugins/{plugin_id}/retry"): ("plugin.retry",),
 }
 
 # Read-only POSTs (a validator, a preview): they write no domain data, so they are no action.
@@ -1003,8 +1277,13 @@ READ_ONLY: dict[tuple[str, str], str] = {
     ("POST", f"{_M}/handoff/preview"): "read_only_preview",
     ("POST", "/api/project-types/import/preview"): "read_only_preview",
     ("POST", "/api/permissions/preview"): "read_only_preview",
+    ("POST", f"{_I}/prompts/preview"): "read_only_preview",
     ("POST", "/api/users/{user_id}/restriction/preview"): "read_only_preview",
     ("POST", "/api/users/{user_id}/conversion/preview"): "read_only_preview",
+    ("POST", "/api/projects/{slug}/access/{principal_id}/roles/preview"): "read_only_preview",
+    ("POST", "/api/projects/{slug}/access/contents/preview"): "read_only_preview",
+    ("POST", "/api/projects/{slug}/access/first-version/preview"): "read_only_preview",
+    ("POST", "/api/write-boundary/before-on"): "read_only_preview",
 }
 
 # Core write routes that are no ticket, comment, project or settings action: one exact method and
@@ -1059,6 +1338,7 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("POST", "/api/cli-logins/{login_id}/revoke"): "identity_and_host",
     ("POST", "/api/delegations/{ident}/confirm"): "identity_and_host",
     ("POST", "/api/delegations/{ident}/decline"): "identity_and_host",
+    ("POST", "/api/delegations/{ident}/withdraw"): "identity_and_host",
     ("POST", "/api/desktop/assistant/setup"): "identity_and_host",
     ("POST", "/api/desktop/claude-install"): "identity_and_host",
     ("POST", "/api/desktop/claude-install/retry"): "identity_and_host",
@@ -1113,13 +1393,14 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("DELETE", "/api/tutorial"): "own_state",
     ("POST", "/api/tutorial"): "own_state",
     ("POST", "/api/tutorial/seen"): "own_state",
+    ("POST", "/api/deliveries/have-read"): "own_state",
+    ("POST", "/api/deliveries/{delivery_id}/seen"): "own_state",
     # system_role
     ("POST", "/api/deliveries/claim"): "system_role",
     ("POST", "/api/deliveries/settle"): "system_role",
     ("POST", "/api/deliveries/{delivery_id}/forwarded"): "system_role",
     ("POST", "/api/deliveries/{delivery_id}/requeue"): "system_role",
     ("POST", "/api/deliveries/{delivery_id}/retry-later"): "system_role",
-    ("POST", "/api/deliveries/{delivery_id}/seen"): "system_role",
     ("POST", "/api/deliveries/{delivery_id}/started"): "system_role",
     ("POST", "/api/deliveries/{delivery_id}/uncertain"): "system_role",
     ("POST", "/api/deliveries/{delivery_id}/unroutable"): "system_role",
@@ -1253,6 +1534,7 @@ def as_json() -> dict[str, Any]:
             {
                 "id": a.id,
                 "area": a.area,
+                "name": a.name,
                 "summary": a.summary,
                 "scope": a.scope,
                 "status": a.status,

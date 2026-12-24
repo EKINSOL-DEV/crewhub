@@ -132,12 +132,18 @@ async def put_settings(
 @router.get("/projects/{slug}/scheduled-tasks")
 def list_tasks(slug: str, _: UserDep, state: StateDep) -> ScheduledTasksResponse:
     project = service.get_project(state.db, slug)
+    tasks = service.list_tasks(state.db, project)
+    decider = state.services.get("scheduled_decider")
     return ScheduledTasksResponse(
-        tasks=[_out(t) for t in service.list_tasks(state.db, project)],
+        tasks=[_out(t) for t in tasks],
         proposals=[_out(t) for t in service.list_proposals(state.db, project)],
         settings=_settings(service.settings(state.db, str(project["id"]))),
         zone=str(service.zone()),
         paused=features.scheduled_tasks_paused(state.db),
+        scheduler_unavailable=decider is not None and decider.unavailable,
+        unanswered=[]
+        if decider is None
+        else decider.unanswered(t["id"] for t in tasks if t["state"] == "on"),
     )
 
 
@@ -154,6 +160,7 @@ async def post_task(
         slug=slug,
         raw=raw,
         skills_dir=skills_dir(),
+        decider=state.services.get("scheduled_decider"),
     )
     return ScheduledTaskResponse(task=_out(row))
 
@@ -199,6 +206,7 @@ async def post_proposal(
         reason=body.get("reason"),
         change_of=body.get("changeOf"),
         skills_dir=skills_dir(),
+        decider=state.services.get("scheduled_decider"),
     )
     return ScheduledTaskResponse(task=_out(row))
 
@@ -261,6 +269,7 @@ async def put_task(
         version=version,
         raw=raw,
         skills_dir=skills_dir(),
+        decider=state.services.get("scheduled_decider"),
     )
     return ScheduledTaskResponse(task=_out(row))
 

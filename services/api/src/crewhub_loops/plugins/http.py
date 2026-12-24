@@ -7,6 +7,7 @@ from collections.abc import Callable
 
 import httpx
 
+from crewhub_loops.fault_record import outside
 from crewhub_loops.plugins.errors import PluginError
 
 MAX_REDIRECTS = 3
@@ -39,6 +40,7 @@ def plugin_client(
 
     def guard(request: httpx.Request) -> None:
         refuse_foreign(request, allowed, plugin_id, refusal)
+        outside()
 
     return httpx.Client(
         transport=transport,

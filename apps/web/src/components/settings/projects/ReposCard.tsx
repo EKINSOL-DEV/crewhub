@@ -14,7 +14,7 @@ import { ConfirmRow, useConfirm } from "../confirm";
 import { useToast } from "../../Toast";
 import { ChoiceMenu } from "./ChoiceMenu";
 import { isConflict } from "../../../api/errors";
-import { isTargetLocked, useRepoMutations, useRepos } from "../../../api/repos";
+import { isTargetChanged, isTargetLocked, useRepoMutations, useRepos } from "../../../api/repos";
 import { BRANCH_INPUT_MAX, DEFAULT_BRANCH, NAME_MAX, OWNER_MAX, branchOk, githubUrl, nameOk, ownerOk, splitPasted } from "./repoRules";
 
 type Mutations = ReturnType<typeof useRepoMutations>;
@@ -30,7 +30,7 @@ function useRepoToasts() {
   const { t } = useT();
   const { toast, toastError } = useToast();
   return (e: unknown) => {
-    if (isConflict(e)) toast(t("project.repos.conflictTitle"), t("project.repos.conflictText"));
+    if (isConflict(e) || isTargetChanged(e)) toast(t("project.repos.conflictTitle"), t("project.repos.conflictText"));
     else if (isTargetLocked(e)) toast(t("project.repos.lockedTitle"), t("error.release_target_locked"));
     else toastError(e);
   };
@@ -60,18 +60,19 @@ function RepoRow({ repo, m, readOnly, projectRevision }: { repo: RepoOut; m: Mut
   const busy = m.patch.isPending || m.retire.isPending || m.unretire.isPending || m.target.isPending;
   const off = readOnly || retired || busy;
   const dirty = branch !== repo.defaultBranch;
+  const seen = { repo: name, branch: repo.defaultBranch }; // CL-947: the server refuses when it is something else by now
   const bad = dirty && !branchOk(branch);
   const save = (e: FormEvent) => {
     e.preventDefault();
     if (off || !dirty || bad) return;
-    m.patch.mutate({ id: repo.id, revision: repo.revision, defaultBranch: branch }, { onSuccess: () => toast(t("project.repos.saved", { name })), onError: fail });
+    m.patch.mutate({ id: repo.id, revision: repo.revision, defaultBranch: branch, seen }, { onSuccess: () => toast(t("project.repos.saved", { name })), onError: fail });
   };
   const setScheme = (v: string | null) => {
     if (off) return;
     m.patch.mutate({ id: repo.id, revision: repo.revision, releaseScheme: v as ReleaseScheme | null }, { onSuccess: () => toast(t("project.repos.saved", { name })), onError: fail });
   };
   const choose = (repoId: string | null) =>
-    m.target.mutate({ projectRevision, repoId }, { onSuccess: () => toast(t(repoId === null ? "project.repos.targetCleared" : "project.repos.targetSet", { name })), onError: fail });
+    m.target.mutate({ projectRevision, repoId, seen: repoId === null ? null : seen }, { onSuccess: () => toast(t(repoId === null ? "project.repos.targetCleared" : "project.repos.targetSet", { name })), onError: fail });
   return (
     <>
       <tr data-repo={name} data-repo-id={repo.id} data-retired={retired ? "" : undefined} data-target={repo.isReleaseTarget ? "" : undefined}>

@@ -20,7 +20,8 @@ from typing import Any
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, revision_conflict
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import delegations
+from crewhub_loops.domain import delegations, request_ends, role_asks
+from crewhub_loops.domain.agent_access import is_human_admin
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.delegations import delegated_write
 from crewhub_loops.domain.projects import (
@@ -116,6 +117,16 @@ def _repo_for_write(tx: Tx, slug: str, repo_id: str, revision: int) -> tuple[sql
     return project, repo
 
 
+def _require_as_shown(repo: Repo, seen: tuple[str, str] | None) -> None:
+    """The repository and the branch a person's page showed are what is there now."""
+    if seen is not None and seen != (repo.full_name, repo.default_branch):
+        raise ApiError(
+            "target_changed",
+            "The repository or its branch changed: look at it, then try again",
+            status=409,
+        )
+
+
 def _reload(tx: Tx, repo_id: str) -> Repo:
     row = tx.query_one("SELECT * FROM project_repos WHERE id = ?", (repo_id,))
     assert row is not None
@@ -193,6 +204,7 @@ def create_repo(
             default_branch=default_branch,
             release_scheme=release_scheme,
         )
+        role_asks.ask(tx, actor_id, "project.repos", str(project["id"]))
         _settle(tx, str(project["id"]))  # before the retired ones
         repo = _reload(tx, repo_id)
         delegations.emit(
@@ -240,14 +252,17 @@ def update_repo(
     default_branch: str | None = None,
     release_scheme: Any = UNSET,
     position: int | None = None,
+    seen: tuple[str, str] | None = None,
     owner_user_id: str | None = None,
     authorization: Any = None,
 ) -> Repo:
     """Change the branch, the scheme (`None` = not versioned) and/or the place of a live repo.
     Nothing to change is a no-op (no revision, no event). 409 `version_conflict`,
-    `project_archived`, and `conflict` for a retired repo (unretire it first)."""
+    `project_archived`, `target_changed` (not what `seen` says), and `conflict` for a retired repo
+    (unretire it first). The branch of the release target is a person's to change, or a confirmed
+    request's."""
     with write_tx(db, bus) as tx:
-        require_human_or_project_admin(
+        evidence = require_human_or_project_admin(
             tx,
             actor_id,
             str(get_project(tx, slug)["id"]),
@@ -257,10 +272,21 @@ def update_repo(
         _, repo = _repo_for_write(tx, slug, repo_id, revision)
         if repo.retired_at is not None:
             raise ApiError("conflict", "The repo is retired")
+        _require_as_shown(repo, seen)
         old: dict[str, Any] = {}
         new: dict[str, Any] = {}
         sets: dict[str, Any] = {}
         if default_branch is not None and default_branch != repo.default_branch:
+            # only a person or a confirmed request; every other answer of the check above is a no
+            if (
+                repo.is_release_target
+                and "delegationId" not in evidence
+                and not is_human_admin(tx, actor_id)
+            ):
+                raise ApiError(
+                    "forbidden",
+                    "The branch that is put live needs the owner's click. Ask the crewhub lead",
+                )
             sets["default_branch"] = validate_branch(default_branch)
             old["defaultBranch"], new["defaultBranch"] = repo.default_branch, default_branch
         if release_scheme is not UNSET and release_scheme != repo.release_scheme:
@@ -272,6 +298,7 @@ def update_repo(
                 old["position"], new["position"] = repo.position, placed
         if not new:
             return repo
+        role_asks.ask(tx, actor_id, "project.repos", repo.project_id, thing=repo_id)
         assignments = "".join(f"{column} = ?, " for column in sets)
         tx.execute(
             f"UPDATE project_repos SET {assignments}revision = revision + 1, updated_at = ?"  # noqa: S608
@@ -327,6 +354,7 @@ def set_release_target(
     project_revision: int,
     repo_id: str | None,
     include_retired: bool = False,
+    seen: tuple[str, str] | None = None,
     owner_user_id: str | None = None,
     authorization: Any = None,
 ) -> tuple[list[Repo], int]:
@@ -335,8 +363,10 @@ def set_release_target(
     is asked for is the target already: nothing is written. Returns the project's repos and its
     revision.
 
-    409 `version_conflict`, `project_archived`, `release_target_locked {releaseId}`, and `conflict`
-    for a retired repo; 404 for a repo that is not the project's."""
+    409 `version_conflict`, `project_archived`, `release_target_locked {releaseId}`,
+    `target_changed` (the repo or its branch is not what `seen` says; the project's revision does
+    not move with a branch), and `conflict` for a retired repo; 404 for a repo that is not the
+    project's."""
     with write_tx(db, bus) as tx:
         require_human(tx, actor_id, admin=True, authorization=authorization)
         project = _project_for_write(tx, slug)
@@ -354,9 +384,11 @@ def set_release_target(
             chosen = repo_of(row)
             if chosen.retired_at is not None:
                 raise ApiError("conflict", "A retired repo cannot be the release target")
+            _require_as_shown(chosen, seen)
         current = release_target_of(tx, project_id)
         if (None if current is None else current.id) != (None if chosen is None else chosen.id):
             _require_unlocked(tx, project_id)
+            role_asks.ask(tx, actor_id, "project.repo_admin", project_id)
             now = now_iso()
             if current is not None:  # first: one live target per project (the unique index)
                 _mark_target(tx, current, target=False, actor_id=actor_id, now=now)
@@ -393,6 +425,8 @@ def retire_repo(
         now = now_iso()
         if repo.is_release_target:
             _require_unlocked(tx, repo.project_id)
+        role_asks.ask(tx, actor_id, "project.repo_admin", repo.project_id, thing=repo_id)
+        if repo.is_release_target:
             _bump_project(tx, repo.project_id, now)
             _emit_target_change(tx, repo.project_id, actor_id, repo, None)
         tx.execute(
@@ -401,6 +435,7 @@ def retire_repo(
             (now, now, repo_id),
         )
         _settle(tx, repo.project_id)  # after the live ones
+        request_ends.name_removed(tx, "repository", repo.project_id, repo.full_name)
         changed = ["retiredAt", *(["isReleaseTarget"] if repo.is_release_target else [])]
         delegations.emit(
             tx,
@@ -438,6 +473,7 @@ def unretire_repo(
         _, repo = _repo_for_write(tx, slug, repo_id, revision)
         if repo.retired_at is None:
             raise ApiError("conflict", "The repo is not retired")
+        role_asks.ask(tx, actor_id, "project.repo_admin", repo.project_id, thing=repo_id)
         now = now_iso()
         tx.execute(
             "UPDATE project_repos SET retired_at = NULL, revision = revision + 1, updated_at = ?"

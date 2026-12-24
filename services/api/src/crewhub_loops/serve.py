@@ -14,19 +14,27 @@ import socket
 import sqlite3
 import stat
 import sys
+import threading
 from collections.abc import Callable, Coroutine
 from pathlib import Path
 from types import FrameType
 from typing import Any
 
 import uvicorn
-from fastapi import FastAPI
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from uvicorn.protocols.http.httptools_impl import HttpToolsProtocol
 
-from crewhub_loops import backup_gate, desktop_proof, migration_copy, owner_lock
+from crewhub_loops import (
+    backup_gate,
+    desktop_proof,
+    disk_room,
+    half_journal,
+    has_run,
+    migration_copy,
+    owner_lock,
+)
 from crewhub_loops.api.bus import close_all
 from crewhub_loops.api.stream import ABORT_KEY
-from crewhub_loops.db.connection import Database
 from crewhub_loops.db.migrate import (
     MIGRATIONS_DIR,
     SchemaNewer,
@@ -34,9 +42,10 @@ from crewhub_loops.db.migrate import (
     guard_schema,
     newer_allowed,
 )
-from crewhub_loops.domain import schedule
+from crewhub_loops.domain import journal_days, schedule
+from crewhub_loops.fault_record import outside
 from crewhub_loops.settings import Settings
-from crewhub_loops.shutdown import ShutdownClock
+from crewhub_loops.shutdown import STOP_S, ShutdownClock, close_process_pools
 
 # Windows only (CL-457): Windows has no fcntl (no flock). Only the Unix socket's lock
 # (`_take_lock`) uses it, and the sidecar binds no Unix socket on Windows (it serves TCP only).
@@ -181,6 +190,7 @@ def bind_unix(path: Path) -> UnixListener:
 
 
 def bind_tcp(host: str, port: int) -> socket.socket:
+    outside()  # also the sharing port, which a request opens
     family = socket.AF_INET6 if ":" in host else socket.AF_INET
     sock = socket.socket(family, socket.SOCK_STREAM)
     try:
@@ -196,12 +206,16 @@ def bind_tcp(host: str, port: int) -> socket.socket:
 # Bounded admission: uvicorn answers 503 beyond this many connections/tasks. At the stop signal
 # the open event streams end at once (`Server.shutdown` below), so what shutdown waits for is the
 # ordinary requests in flight: this long, then they are cancelled. compose's `stop_grace_period`
-# for the api is 5 s, above this (CL-274).
+# for the api is 15 s, above this (CL-274).
 LIMIT_CONCURRENCY = 256
 GRACEFUL_SHUTDOWN_S = 3
 # Uvicorn pauses for 0.1 s before its timed drain. Leave room for that pause
-# and for lifespan cleanup inside the shared deadline (Compose allows 5 s).
+# and for lifespan cleanup inside the shared deadline (Compose allows 15 s).
 HANDOFF_S = 0.5
+# systemd and the launcher both pass on the same stop, at almost the same moment. A signal later
+# than this, counted from when Python gets to it, is a new one: the server still finishes its own
+# four seconds, as it always did, but after a SIGTERM it does not wait for a longer write.
+SAME_STOP_S = 1.0
 
 
 class AbortingHttpProtocol(HttpToolsProtocol):
@@ -216,16 +230,49 @@ class AbortingHttpProtocol(HttpToolsProtocol):
         self.scope[ABORT_KEY] = self.transport.abort  # type: ignore[literal-required]
 
 
+def one_sentence_when_full(app: ASGIApp, settings: Settings) -> ASGIApp:
+    """CL-963: a start that fails because the disk is full says that in one sentence, in place of
+    the page of Python errors. Any other failure is said as it was."""
+
+    async def lifespan(scope: Scope, receive: Receive, send: Send) -> None:
+        failed: Message | None = None
+
+        async def held(message: Message) -> None:
+            nonlocal failed
+            if message["type"] == "lifespan.startup.failed":
+                failed = message
+            else:
+                await send(message)
+
+        try:
+            await app(scope, receive, held)
+        except Exception as exc:
+            if failed is not None:
+                if disk_room.is_why(exc, folders := disk_room.of(settings)):
+                    # a migration or a seed can be in already: nothing is said about that
+                    said = disk_room.sentence(folders, unchanged=False)
+                    log.error("%s (%s)", said, type(exc).__name__)
+                    failed = {**failed, "message": ""}
+                await send(failed)
+            raise
+
+    async def entry(scope: Scope, receive: Receive, send: Send) -> None:
+        await (lifespan if scope["type"] == "lifespan" else app)(scope, receive, send)
+
+    return entry
+
+
 class AppFactory:
     """Keep the deadline local to the server and the app it starts."""
 
-    def __init__(self) -> None:
+    def __init__(self, settings: Settings) -> None:
         self.shutdown = ShutdownClock()
+        self.settings = settings
 
-    def __call__(self) -> FastAPI:
+    def __call__(self) -> ASGIApp:
         from crewhub_loops.api.main import create_app
 
-        return create_app(shutdown=self.shutdown)
+        return one_sentence_when_full(create_app(shutdown=self.shutdown), self.settings)
 
 
 async def close_sharing(
@@ -263,6 +310,8 @@ class Server(uvicorn.Server):
         self.shutdown_clock = (
             config.app.shutdown if isinstance(config.app, AppFactory) else ShutdownClock()
         )
+        self.asked_at: float | None = None
+        self.terminated = False
 
     copies: Path | None = None  # CL-926: where the copies of an update are
 
@@ -276,7 +325,19 @@ class Server(uvicorn.Server):
         # (a signal handler: synchronous, before anything else)
         desktop_proof.clear_material()
         self.shutdown_clock.begin()
-        super().handle_exit(sig, frame)
+        now = self.shutdown_clock.now()
+        if self.asked_at is None:
+            self.asked_at = now
+        elif now - self.asked_at > SAME_STOP_S:
+            if not self.shutdown_clock.remaining():  # the stop hangs, in a plugin: at once
+                signal.signal(sig, signal.SIG_DFL)
+                signal.raise_signal(sig)
+            return super().handle_exit(sig, frame)
+        if sig == signal.SIGTERM:
+            # Not to uvicorn: it would send it to itself while a write is open. `serve` does it.
+            self.should_exit = self.terminated = True
+        elif not self.should_exit:  # (twice would skip the end of the stop)
+            super().handle_exit(sig, frame)
 
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
         # CL-321: FIRST, synchronously, before the listeners are released: a request
@@ -301,7 +362,7 @@ def make_config(settings: Settings) -> uvicorn.Config:
     """`proxy_headers=False`: nginx is the only TCP client and forwarded headers are never
     trusted; the socket has no proxy at all."""
     return uvicorn.Config(
-        AppFactory(),
+        AppFactory(settings),
         factory=True,
         http=AbortingHttpProtocol,
         host=settings.host,
@@ -322,6 +383,81 @@ def serve(server: uvicorn.Server, unix: UnixListener, tcp_sock: socket.socket) -
     finally:
         tcp_sock.close()
         unix.close()
+        if isinstance(server, Server):
+            lifespan = getattr(server, "lifespan", None)
+            failed = lifespan is None or lifespan.error_occurred or lifespan.should_exit
+            signal.signal(signal.SIGINT, signal.SIG_DFL)  # one more Ctrl-C ends any wait below
+            end_itself(server.shutdown_clock, failed=failed, terminated=server.terminated)
+    if isinstance(server, Server) and server.terminated:
+        signal.raise_signal(signal.SIGTERM)  # so whoever started us sees how it ended
+
+
+# Counted from the end of the stop's own 4 s. A job that does not listen keeps the time it always
+# had; only then does the process end itself. An open write gets a little more, and
+# after that the process waits for it. Compose ends the process after 15 s.
+JOBS_S = 0.5
+OPEN_WRITE_S = 0.8
+STILL_WAITING_S = 5.0
+
+
+def _jobs() -> list[threading.Thread]:
+    """The threads that Python itself waits for at its exit."""
+    main = threading.main_thread()
+    return [t for t in threading.enumerate() if not t.daemon and t is not main]
+
+
+def end_itself(
+    clock: ShutdownClock,
+    *,
+    failed: bool,
+    terminated: bool = False,
+    leave: Callable[[int], Any] = os._exit,
+) -> None:
+    """End the process when a job that did not listen to the stop would keep it alive.
+
+    Python waits at its exit for every thread that is not a daemon, so it stayed until Docker
+    killed it (exit 137). Outside a container the stop signal ends the process (`terminated`), as
+    uvicorn does it, but only here: with the database held. Process 1 ignores that signal.
+
+    Only after the stop's last lines, and whichever way the process ends, only while holding the
+    database: a write of ANY thread that is open is never cut off here (Python does not wait for
+    the watchdog or a plugin's timer), and what was committed is already in the file. The owner lock
+    is not released: it goes with the process, so no other server starts beside the job. An error
+    stays visible: its text is logged and it keeps its exit code."""
+    hold = clock.hold_database
+    if hold is None:
+        return  # the stop did not finish: Python's own exit
+    error = sys.exc_info()[1]
+    close_process_pools()
+    for job in _jobs():
+        job.join(max(0.0, clock.begin() + JOBS_S - clock.now()))
+    until = clock.begin() + OPEN_WRITE_S
+    while not hold(until - clock.now()):
+        if clock.now() < until - 0.1:  # it did not wait
+            return  # this thread's own, of a cancelled request: nobody can finish it any more
+        log.warning(
+            "The database is still in use %.0f s after the stop signal: the process waits for it",
+            clock.now() - clock.begin() + STOP_S,
+        )
+        until = clock.now() + STILL_WAITING_S
+    jobs = _jobs()
+    if not jobs:
+        return  # Python's own exit; the database stays held
+    if isinstance(error, Exception):
+        log.error("The server ended with an error", exc_info=error)
+    log.warning("The process ends itself: %d job(s) did not stop", len(jobs))
+    logging.shutdown()  # every line above is out before the process is gone
+    if terminated and isinstance(error, KeyboardInterrupt | None):
+        signal.raise_signal(signal.SIGTERM)
+    leave(_exit_code(error, failed=failed))
+
+
+def _exit_code(error: BaseException | None, *, failed: bool) -> int:
+    if isinstance(error, SystemExit) and isinstance(error.code, int) and error.code:
+        return error.code
+    # Ctrl-C is a stop that was asked for, like SIGTERM: not an error to restart after.
+    asked = error is None or isinstance(error, KeyboardInterrupt)
+    return int(failed or not asked)
 
 
 def refuse_newer_database(settings: Settings) -> int | None:
@@ -361,15 +497,20 @@ def refuse_newer_database(settings: Settings) -> int | None:
 EXIT_REFUSED = 6  # another owner holds the database, or a migration has no backup proof
 
 
-def migrate_only(settings: Settings, directory: Path = MIGRATIONS_DIR) -> int:
+def migrate_only(
+    settings: Settings, directory: Path = MIGRATIONS_DIR, *, anew: bool = False
+) -> int:
     """`--migrate-only` (CL-536): run the pending migrations behind the same gate and return. It
     binds NO socket and NO port; the lock is already held by `main`. For the updater, between the
-    backup and the switch of the release."""
-    db = Database(settings.db_path, busy_timeout_ms=settings.busy_timeout_ms)
+    backup and the switch of the release, and for `begin_anew`."""
+    db = has_run.open_database(settings, anew=anew)
     try:
         with db.exclusive("one-shot migrate behind the backup gate: no other thread") as conn:
-            return backup_gate.migrate(conn, settings, directory)
+            done = backup_gate.migrate(conn, settings, directory)
+        journal_days.command_begins(db)  # the next start then knows whose change it was
+        return done
     finally:
+        journal_days.command_ends(db)
         db.close()
 
 
@@ -384,6 +525,26 @@ def main() -> None:
     if args:  # Ctrl-C ends it at once, also in the middle of a long check: nothing is half done
         signal.signal(signal.SIGINT, signal.SIG_DFL)
     settings = Settings()
+    servers: list[Server] = []
+    try:
+        _start(settings, args, servers)
+    except (OSError, sqlite3.Error) as exc:
+        folders = disk_room.of(settings)
+        if not disk_room.is_why(exc, folders) or any(server.started for server in servers):
+            raise
+        # `--migrate-only` can have migrated before the disk was full
+        said = disk_room.sentence(folders, unchanged=not args)
+        log.error("%s (%s)", said, type(exc).__name__)
+        sys.exit(1)
+
+
+def _start(settings: Settings, args: list[str], servers: list[Server]) -> None:
+    """`servers` gets the server, for who must know whether it had started."""
+    try:  # CL-962: before the lock, which writes in the folder, and before any other line
+        has_run.look(settings)
+    except has_run.NotThere as exc:
+        has_run.tell(settings, exc, typed=bool(args) or sys.stderr.isatty())  # args: a command
+        sys.exit(has_run.EXIT_NOT_THERE)
     copies = migration_copy.wanted(settings)
     if copies and args and settings.db_path.is_file():
         try:
@@ -404,6 +565,11 @@ def main() -> None:
         sys.exit(EXIT_REFUSED)
     started = False
     try:
+        try:
+            half_journal.take_back(settings)  # CL-962: before anything opens the database to write
+        except backup_gate.BackupGateRefused as exc:
+            log.error("%s", exc)
+            sys.exit(EXIT_REFUSED)
         have = refuse_newer_database(settings)
         try:
             if have is not None:
@@ -428,6 +594,9 @@ def main() -> None:
         except backup_gate.BackupGateRefused as exc:
             log.error("%s", exc)
             sys.exit(EXIT_REFUSED)
+        except has_run.NotThere as exc:  # it went away after the look
+            log.error("%s", exc)
+            sys.exit(has_run.EXIT_NOT_THERE)
         try:
             unix = bind_unix(settings.socket_path)
         except SocketPathError as exc:
@@ -446,6 +615,7 @@ def main() -> None:
             source,
         )
         server = Server(make_config(settings))
+        servers.append(server)
         server.copies = settings.state_dir / "backup"  # also when this start makes none
         serve(server, unix, tcp_sock)
         started = server.started

@@ -6,16 +6,35 @@ initial mapping. Neither operation certifies individual tickets or authorizes a 
 
 from __future__ import annotations
 
-import json
+import logging
+import sqlite3
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Literal
 
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth.cli_logins import session_alive
 from crewhub_loops.auth.permission_roles import ORDINARY_ROLES
-from crewhub_loops.domain import audit, delegations, project_access, project_access_standing
+from crewhub_loops.auth.write_catalogue import Approval
+from crewhub_loops.domain import (
+    audit,
+    delegations,
+    filling_obstacles,
+    project_access,
+    project_access_standing,
+)
 from crewhub_loops.domain.permission_preview import comparison_version
 from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import (
+    INSERT,
+    OWN_STATE,
+    Entry,
+    approval,
+    authorize,
+    names,
+    row_key,
+)
 from crewhub_loops.ids import new_id
+from crewhub_loops.textsafe import BAD_CHARS
 from crewhub_loops.timeutil import now_iso
 
 if TYPE_CHECKING:
@@ -23,7 +42,11 @@ if TYPE_CHECKING:
     from crewhub_loops.auth.deps import Principal
     from crewhub_loops.domain.project_access_preview import Grant
 
+log = logging.getLogger(__name__)
+
 SEED_AUDIT = "project-access.seed"
+FIRST_ROLES = approval("project.first_roles")  # the action, for the write journal
+REASON_MAX = 200  # as for one project; with the words before it, it fits in the note
 _ORDINARY = frozenset(r.id for r in ORDINARY_ROLES)
 
 
@@ -32,39 +55,21 @@ def _confirmed_mapping(
 ) -> project_access_standing.Report:
     try:
         snapshot = project_access_standing.owner_snapshot(tx, caller, owner)
-        if snapshot.state != "unseeded":
-            raise ApiError("conflict", "Project access is already initialized")
-        # Without the marker access_state is unseeded even if the switch is already on.
-        switch = tx.query_one(
-            "SELECT value FROM global_features WHERE key = ?", (project_access.ENFORCED_KEY,)
-        )
-        if switch is not None and json.loads(str(switch["value"])) is not False:
-            raise ApiError("conflict", "Role enforcement must be off before initialization")
+        # The identity freeze is one of them: an empty installation has no event to enforce it.
+        filling_obstacles.refuse(filling_obstacles.of_installation(tx, caller.id))
         report = snapshot.report(retain_agent_work=False)
-    except ValueError:
+    except (ValueError, sqlite3.Error):
+        log.exception("The comparison before the first filling could not be made")
         raise ApiError("conflict", "This access comparison is unavailable") from None
     if expected_version != comparison_version(report, None, owner_id=caller.id):
         raise ApiError("stale", "Project access changed. Start the preview again.")
-    checked: set[int] = set()
-    for project in report.projects:
-        for person in project.comparison.principals:
-            # Include conditional and author-only losses. Planned Intake actions have no route.
-            # The comparison shares immutable tuples for identical standings.
-            for rows in (person.actions, person.transitions):
-                if id(rows) in checked:
-                    continue
-                if any(not row.planned and row.delta != "same" for row in rows):
-                    raise ApiError("conflict", "The mapping would change existing project access")
-                checked.add(id(rows))
-            source = "standard" if person.kinds == ("member",) else "legacy"
-            for grant in person.proposed:
-                if (
-                    grant.principal_id != person.principal_id
-                    or grant.role not in _ORDINARY
-                    or grant.source != source
-                ):
-                    raise ApiError("conflict", "Unexpected role in the standard mapping")
+    require_lossless(report)
     return report
+
+
+def require_lossless(report: project_access_standing.Report) -> None:
+    """Nobody loses anything and nobody gets an unexpected role, or nothing is written."""
+    filling_obstacles.refuse(filling_obstacles.of_report(report))
 
 
 def _require_insert(complete: bool) -> None:
@@ -81,20 +86,51 @@ def _first_revision(
     actor_id: str,
     saved: str,
     grants: Iterable[Grant],
+    action: Approval,
+    note: str = "",
 ) -> int:
-    revision = tx.execute(
-        "INSERT INTO project_access_revisions (project_id, revision, operation_id,"
-        " plan_kind, saved_by, saved_at) VALUES (?, 1, ?, ?, ?, ?)",
-        (project_id, operation, kind, actor_id, saved),
-    )
-    _require_insert(revision.rowcount == 1)
-    rows = [(project_id, g.principal_id, g.role, g.source) for g in grants]
-    inserted = tx.executemany(
-        "INSERT INTO project_roles (project_id, principal_id, role, source, from_rev)"
-        " VALUES (?, ?, ?, ?, 1)",
-        rows,
-    )
-    _require_insert(inserted.rowcount == len(rows))
+    given = tuple(grants)
+    named: tuple[Entry, ...] = ()
+    if tx.write_journal_on:
+        named = names(
+            tx,
+            "first roles",
+            lambda: (
+                Entry("project_access_revisions", INSERT, project_id, "1", value=kind),
+                *(
+                    Entry(
+                        "project_roles",
+                        INSERT,
+                        project_id,
+                        row_key(
+                            tx,
+                            "project_roles",
+                            principal_id=g.principal_id,
+                            role=g.role,
+                            source=g.source,
+                            from_rev=1,
+                        ),
+                    )
+                    for g in given
+                ),
+            ),
+            (),
+        )
+    own = action == OWN_STATE
+    with authorize(tx, () if own else action, named, own_state=own):
+        revision = tx.execute(
+            "INSERT INTO project_access_revisions (project_id, revision, operation_id,"
+            " plan_kind, saved_by, saved_at, note) VALUES (?, 1, ?, ?, ?, ?, ?)",
+            (project_id, operation, kind, actor_id, saved, note),
+        )
+        _require_insert(revision.rowcount == 1)
+        rows = [(project_id, g.principal_id, g.role, g.source) for g in given]
+        inserted = tx.executemany(
+            "INSERT INTO project_roles (project_id, principal_id, role, source, from_rev)"
+            " VALUES (?, ?, ?, ?, 1)",
+            rows,
+        )
+        _require_insert(inserted.rowcount == len(rows))
     seq = delegations.emit(
         tx,
         "project-access.revised",
@@ -119,9 +155,11 @@ def _first_revision(
     return len(rows)
 
 
-def new_project(tx: Tx, project_id: str, *, actor_id: str, saved: str) -> None:
-    """Record the ordinary mapping in the creating transaction only while dormant."""
-    if project_access.access_state(tx) != "seeded":
+def new_project(tx: Tx, project_id: str, *, actor_id: str, saved: str, action: Approval) -> None:
+    """Record the ordinary mapping in the creating transaction, once the installation is seeded.
+    Also with the rules on: without a first revision nobody but an admin could work in the project
+    until the owner gives it one (`first_version`)."""
+    if not project_access.writes_access_rows(tx):
         return
     try:
         grants = project_access_standing.new_project_grants(tx, project_id)
@@ -137,11 +175,38 @@ def new_project(tx: Tx, project_id: str, *, actor_id: str, saved: str) -> None:
         actor_id=actor_id,
         saved=saved,
         grants=grants,
+        action=action,
     )
 
 
-def seed(app: AppState, caller: Principal, *, expected_version: str) -> str:
-    """Write the marker even for an empty installation. Return the shared operation id."""
+def _own_reason(reason: str) -> str:
+    said = " ".join(reason.split())
+    if not said or len(said) > REASON_MAX or BAD_CHARS.search(said):
+        raise ApiError(
+            "validation_error",
+            f"Give a reason, in at most {REASON_MAX} characters",
+            {"field": "reason"},
+        )
+    return said
+
+
+def _require_session(tx: Tx, session: str, caller: Principal) -> None:
+    try:
+        alive = session_alive(tx.conn, session, caller.id)
+    except sqlite3.Error:
+        raise ApiError("conflict", "It cannot be read whether your session is alive") from None
+    if alive is None:
+        raise ApiError(
+            "unauthenticated", "Your session has ended: sign in again", {"reason": "session"}
+        )
+
+
+def seed(
+    app: AppState, caller: Principal, *, session: str, reason: str, expected_version: str
+) -> str:
+    """Write the marker even for an empty installation. Return the shared operation id. `session` is
+    the stored hash of the owner's browser session. The history and the audit line keep `reason`."""
+    said = _own_reason(reason)
     committed = False
 
     def acknowledge() -> None:
@@ -149,9 +214,8 @@ def seed(app: AppState, caller: Principal, *, expected_version: str) -> str:
         committed = True
 
     with write_tx(app.db, app.bus, after_commit=acknowledge) as tx:
+        _require_session(tx, session, caller)
         report = _confirmed_mapping(tx, caller, app.settings.owner_user_id, expected_version)
-        # An empty installation emits no revision event to enforce the identity freeze.
-        tx.assert_not_frozen(caller.id)
         operation = new_id("op_")
         saved = now_iso()
         marker = tx.execute(
@@ -171,6 +235,8 @@ def seed(app: AppState, caller: Principal, *, expected_version: str) -> str:
                 actor_id=caller.id,
                 saved=saved,
                 grants=(grant for person in view.principals for grant in person.proposed),
+                action=FIRST_ROLES,
+                note=f"First filling, given by the owner: {said}",
             )
         entry = audit.record(
             tx,
@@ -178,7 +244,7 @@ def seed(app: AppState, caller: Principal, *, expected_version: str) -> str:
             action=SEED_AUDIT,
             target_id=operation,
             outcome="seeded",
-            evidence={"projects": len(report.projects), "granted": granted},
+            evidence={"projects": len(report.projects), "granted": granted, "reason": said},
         )
         _require_insert(
             tx.query_one(
@@ -187,6 +253,7 @@ def seed(app: AppState, caller: Principal, *, expected_version: str) -> str:
             )
             is not None
         )
+        _require_session(tx, session, caller)  # it can have run out during the comparison
     # A commit guard may drop the entire transaction without raising to this caller.
     if not committed:
         raise ApiError("conflict", "Project access initialization was not committed")

@@ -20,13 +20,24 @@ from crewhub_loops.settings import Settings
 from world_db import migrated
 
 SHIPPED = Path(__file__).resolve().parents[3] / "plugins"
-BUILT_INS = ("automations", "release-report", "watchdog-nudge")
+BUILT_INS = (
+    "automations",
+    "deploy",
+    "milestones",
+    "release-report",
+    "releases",
+    "scheduled-tasks",
+    "watchdog-nudge",
+)
 NEIGHBOURS = [  # a plugin's id, and the built-in it overlaps
     ("release", "release-report"),
     ("release-report-x", "release-report"),
     ("watchdog", "watchdog-nudge"),
     ("watchdog-nudge-x", "watchdog-nudge"),
     ("automations-extra", "automations"),
+    ("milestones-extra", "milestones"),
+    ("releases-extra", "releases"),
+    ("deploy-extra", "deploy"),
 ]
 
 

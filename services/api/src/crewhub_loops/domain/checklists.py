@@ -16,6 +16,7 @@ import sqlite3
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import role_asks
 from crewhub_loops.domain.common import load_party
 from crewhub_loops.domain.tickets import get_ticket, require_active
 from crewhub_loops.domain.tx import write_tx
@@ -48,6 +49,7 @@ def tick(
         if item is None:
             raise ApiError("not_found", "No such line on this ticket")
         if bool(item["done"]) != done:
+            role_asks.ask(tx, actor_id, "ticket.checklist", str(ticket["project_id"]))
             tx.execute(
                 "UPDATE ticket_checklist_items SET done = ?, done_by = ?, done_at = ? WHERE id = ?",
                 (int(done), actor_id if done else None, now_iso() if done else None, item_id),

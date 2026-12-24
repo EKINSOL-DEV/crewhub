@@ -161,9 +161,14 @@ def test_a_comment_is_deleted_by_its_author_or_an_admin(real_door) -> None:  # t
 def _boundary_on(owner, o):  # type: ignore[no-untyped-def]
     """The write boundary switched `on` by the owner through the product's own feature switch (`PUT /api/features/global/agent_write_boundary`)."""
     seen = owner.get("/api/features/global/agent_write_boundary").json()["feature"]["revision"]
+    shown = owner.post("/api/write-boundary/before-on", headers=o).json()
     on = owner.put(
         "/api/features/global/agent_write_boundary",
-        json={"value": "on", "revision": seen},
+        json={
+            "value": "on",
+            "revision": seen,
+            "list": {"since": shown["since"], "mark": shown["mark"]},
+        },
         headers=o,
     )
     assert on.status_code == 200
@@ -172,9 +177,9 @@ def _boundary_on(owner, o):  # type: ignore[no-untyped-def]
     )  # the effective mode, read back before anything is asserted of it
 
 
-def test_in_boundary_mode_on_an_outsider_agent_is_told_there_is_no_such_ticket(real_door) -> None:  # type: ignore[no-untyped-def]
+def test_in_boundary_mode_on_an_outsider_agent_is_told_why(real_door) -> None:  # type: ignore[no-untyped-def]
     """docs/route-access.txt: all five routes are `covered:ticket` (the comment roads `+comment-road`). With the boundary ON an agent with no standing on the
-    ticket, in another project than the ticket's, is refused with the very answer of a missing ticket (404 `not_found`), before the route's own rules."""
+    ticket, in another project than the ticket's, is refused before the route's own rules, and told why (404 `not_a_member`): it can read the ticket with the same key."""
     door, o = real_door, {"origin": real_door.origin}
     owner = door.session(OWNER_ID, "admin")
     outsider = door.key("boss", "lead")
@@ -193,7 +198,7 @@ def test_in_boundary_mode_on_an_outsider_agent_is_told_there_is_no_such_ticket(r
             path, **({"json": body} if body is not None else {}), headers=o
         )
         assert got.status_code == 404, path
-        assert error_code(got) == "not_found", path
+        assert error_code(got) == "not_a_member", path
 
 
 def test_in_boundary_mode_on_the_agents_with_standing_pass_the_boundary(real_door) -> None:  # type: ignore[no-untyped-def]
@@ -265,7 +270,7 @@ def test_in_boundary_mode_on_a_waiting_or_mentioned_agent_may_only_comment(real_
             f"/api/tickets/{ticket['key']}", json={"version": version, "title": "x"}, headers=o
         )
         assert closed.status_code == 404, name
-        assert error_code(closed) == "not_found", name
+        assert error_code(closed) == "not_a_member", name
 
 
 def test_agents_with_standing_change_a_title_and_an_author_deletes_its_own_comment(

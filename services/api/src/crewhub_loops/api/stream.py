@@ -21,13 +21,15 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.cursor import CursorBox
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain.event_visibility import Viewer, sent_payload, stream_clause
+from crewhub_loops.domain.event_visibility import Viewer, reads_history, sent_payload, stream_clause
 from crewhub_loops.domain.event_visibility import event_visibility_sql as event_visibility_sql
 from crewhub_loops.domain.notifications import (
     ACCESS_RESTRICTION,
     COORDINATOR_BLOCKED,
+    INTAKE,
     PLUGIN_LEFT_OUT,
     admin_plugin_notices,
+    intake_notices,
     owner_access_notices,
     owner_notices,
     relevance,
@@ -215,9 +217,14 @@ def _where(after: int, flt: EventFilter) -> tuple[str, dict[str, Any]]:
 
 
 def _envelope(
-    row: sqlite3.Row, recipients: list[str], notify: str | None, opens: str | None = None
+    row: sqlite3.Row,
+    recipients: list[str],
+    notify: str | None,
+    opens: str | None = None,
+    *,
+    history: bool,
 ) -> dict[str, Any]:
-    payload = sent_payload(row)
+    payload = sent_payload(row, history=history)
     if row["type"] == "delivery.created" and isinstance(payload.get("recipientId"), str):
         recipients = sorted({*recipients, payload["recipientId"]})
     env: dict[str, Any] = {
@@ -251,6 +258,8 @@ def fetch_events(
     sql = _SELECT.replace("@WHERE@", where)
     with db.reading() as reader:
         rows = reader.query(sql, {**params, "limit": limit})
+        # through the world's own origin a person reads their conversation, not the installation
+        history = bool(rows) and not flt.own_chat and reads_history(reader, flt.viewer_id)
         recipients: dict[int, list[str]] = {}
         if rows:
             marks = ", ".join("?" for _ in rows)
@@ -276,8 +285,15 @@ def fetch_events(
             )
             # CL-915: the server started without an installed plugin, for every human admin
             notes |= dict.fromkeys(admin_plugin_notices(db, flt.notify_for, rows), PLUGIN_LEFT_OUT)
+            notes |= dict.fromkeys(intake_notices(db, flt.notify_for, rows), INTAKE)  # CL-856
     events = [
-        _envelope(r, recipients.get(r["seq"], []), notes.get(r["seq"]), opens.get(r["seq"]))
+        _envelope(
+            r,
+            recipients.get(r["seq"], []),
+            notes.get(r["seq"]),
+            opens.get(r["seq"]),
+            history=history,
+        )
         for r in rows
     ]
     return events, (int(events[-1]["seq"]) if events else after)

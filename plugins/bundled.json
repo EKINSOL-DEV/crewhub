@@ -5,19 +5,116 @@
       "id": "automations",
       "version": "0.1.0",
       "sdk": 2,
-      "package_sha256": "15648994de08d7a488d33c8b6b62ddcd563dd2e6b9491dcdcc0660470716883c"
+      "package_sha256": "4c52d77decb6d611f6bed016cf333fcbef6142aa1cf2db7d25b45107f1a071ad",
+      "files": [
+        "i18n/en.json",
+        "plugin.json",
+        "plugin.py",
+        "web/Builder.tsx",
+        "web/BuilderPhone.tsx",
+        "web/List.tsx",
+        "web/ListPhone.tsx",
+        "web/RecoveryNotice.tsx",
+        "web/RuleTemplate.tsx",
+        "web/api.ts",
+        "web/builder/AutomationForm.tsx",
+        "web/builder/NeverDisclosure.tsx",
+        "web/builder/PreviewPanel.tsx",
+        "web/builder/Slots.tsx",
+        "web/builder/askAssistant.ts",
+        "web/builder/draft.ts",
+        "web/builder/useBuilder.ts",
+        "web/graph/AutomationsGraph.tsx",
+        "web/graph/GraphEdgeView.tsx",
+        "web/graph/GraphNodeView.tsx",
+        "web/graph/GraphPanel.tsx",
+        "web/graph/GraphToolbar.tsx",
+        "web/graph/connection.ts",
+        "web/graph/derive.ts",
+        "web/graph/labels.ts",
+        "web/graph/layout.ts",
+        "web/graph/useFillHeight.ts",
+        "web/pages.tsx",
+        "web/sentence.ts"
+      ]
+    },
+    {
+      "id": "deploy",
+      "version": "0.1.0",
+      "sdk": 2,
+      "package_sha256": "41f791e9a25fe0c55673f9e84acbbbaff2e418abd9750cfc09f88902c55a77ef",
+      "files": [
+        "plugin.json",
+        "plugin.py"
+      ]
+    },
+    {
+      "id": "milestones",
+      "version": "0.1.0",
+      "sdk": 2,
+      "package_sha256": "7363fef9fb40e39344e662ea1344c2db2f1b712b1dbe9122070ae92591a71eb7",
+      "files": [
+        "plugin.json",
+        "plugin.py"
+      ]
     },
     {
       "id": "release-report",
       "version": "0.1.0",
       "sdk": 2,
-      "package_sha256": "68cbe32a4590f24f083fc1474834594ecbbf15ae8bb61b789498395906950229"
+      "package_sha256": "68cbe32a4590f24f083fc1474834594ecbbf15ae8bb61b789498395906950229",
+      "files": [
+        "compose.py",
+        "plugin.json",
+        "plugin.py"
+      ]
+    },
+    {
+      "id": "releases",
+      "version": "0.1.0",
+      "sdk": 2,
+      "package_sha256": "769267794182918c42b7a8580f81ae09101cf2d5d722ddcdfbbfe7789aae4f7e",
+      "files": [
+        "plugin.json",
+        "plugin.py"
+      ]
+    },
+    {
+      "id": "scheduled-tasks",
+      "version": "0.1.0",
+      "sdk": 2,
+      "package_sha256": "b5d5added96667bc23518c53f9c7cd6ee2dcb02b76106c06051fb31b8d69f72c",
+      "files": [
+        "i18n/en.json",
+        "plugin.json",
+        "plugin.py",
+        "web/Form.tsx",
+        "web/FormFields.tsx",
+        "web/FormPhone.tsx",
+        "web/List.tsx",
+        "web/ListPhone.tsx",
+        "web/Task.tsx",
+        "web/TaskPhone.tsx",
+        "web/api.ts",
+        "web/askLead.ts",
+        "web/pages.tsx",
+        "web/shared.ts",
+        "web/useForm.ts",
+        "web/words.ts"
+      ]
     },
     {
       "id": "watchdog-nudge",
       "version": "0.1.0",
       "sdk": 2,
-      "package_sha256": "ac44227cc4191121a40cc9d309b1ef0a23aa795a6719856d621f56e1919a6609"
+      "package_sha256": "ac44227cc4191121a40cc9d309b1ef0a23aa795a6719856d621f56e1919a6609",
+      "files": [
+        "decide.py",
+        "plugin.json",
+        "plugin.py",
+        "policy.py",
+        "text.py"
+      ]
     }
   ]
 }

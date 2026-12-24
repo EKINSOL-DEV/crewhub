@@ -1,5 +1,5 @@
-"""The steps of check-macos-install.sh, and the download and digest check of
-install-service.sh, stop the script by themselves (CL-918).
+"""The steps of check-macos-install.sh and install-source.sh, and the download and digest
+check of install-service.sh, stop the script by themselves (CL-918).
 
 The guard reads the three install scripts line by line, without comments. It sees only:
 - a line that begins with `[[` and ends with `]]`, or begins with `((` and ends with `))`,
@@ -8,14 +8,14 @@ The guard reads the three install scripts line by line, without comments. It see
   at most a redirect between them: `( check; use ) || exit`;
 - a line that begins with `)` and has `||` after it in the same way.
 The `||` switches `set -e` off inside the block, so `use` runs after a failed `check`.
-Every other spelling of these forms passes unseen. A plain `( ... )` block is allowed:
-install-source.sh has them and relies on `set -e` there.
+Every other spelling of these forms passes unseen. A plain `( ... )` block is allowed.
 """
 
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,6 +23,10 @@ from pathlib import Path
 import test_source_entry as entry
 
 SCRIPTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS.parent / "clients"))
+
+import source_errors  # noqa: E402 - what `crewhub start` asks
+
 NAMES = ("install-service.sh", "install-source.sh", "check-macos-install.sh")
 
 
@@ -40,7 +44,7 @@ UNSAFE = re.compile(
 
 def without_set_e(text):
     """A copy in which only a step's own exit can stop the script."""
-    bare, count = re.subn(r"(?m)^(\s*set -)e(u)", r"\1\2", text)
+    bare, count = re.subn(r"(?m)^(\s*set -)e(u)", r"\1\2", text, count=1)
     assert count == 1, count
     return bare
 
@@ -209,6 +213,78 @@ exec {real} "$@\""""
                         # Only the launcher check began; before mktemp there is nothing to report.
                         started = result.stderr.count("Check incomplete.")
                         self.assertEqual(started, int(case != "mktemp"))
+
+
+class SourceInstallTests(unittest.TestCase):
+    """install-source.sh updates an installation. Its programs are functions of the same shell:
+    starting them would take most of the time."""
+
+    old, new = "1" * 40, "2" * 40
+    programs = """
+called() { printf '%s\\n' "$*" >> "$CALLS"; case "$*" in $FAIL) return 9 ;; esac; }
+uname() { case "$1" in -s) echo Linux ;; *) echo x86_64 ;; esac; }
+git() { case "$*" in *get-url*) echo https://github.com/EKINSOL-DEV/crewhub.git ;; *) echo "$NEW" ;; esac; }
+curl() { local out; for out; do :; done; echo x > "$out"; printf 200; }
+sha256sum() { called sha256sum "$@"; }
+tar() { called tar "$@"; }
+sync() { :; }
+npm() { called npm "$@"; }
+node() { [ "$FAIL" != "sha256sum*" ]; }
+"""
+
+    def update(self, fail, *, with_uv=True):
+        temp = tempfile.TemporaryDirectory(prefix="si-", dir="/tmp")  # noqa: S108 - a short socket path
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name).resolve()
+        install, tools, calls = root / "i", root / "bin", root / "calls"
+        python = install / "source/services/api/.venv/bin/python"
+        for folder in (tools, python.parent, install / "source/apps/web", install / "source/.git"):
+            folder.mkdir(parents=True)
+        for name in "mkdir rmdir rm cat chmod mktemp mv sed wc tr grep".split():
+            (tools / name).symlink_to(shutil.which(name))
+        python.write_text("#!/bin/sh\ncase \" $* \" in $FAIL) exit 9 ;; esac\n")
+        python.chmod(0o700)
+        (install / ".crewhub-source-install").touch()
+        (install / "source/.git/HEAD").write_text(self.new)
+        launcher = install / "crewhub"
+        launcher.write_text(f"# installed: {self.old}\n{source_errors.LAUNCHER_END}\n")
+        uv = 'uv() { called uv "$@"; }\n' if with_uv else ""
+        script = without_set_e((SCRIPTS / "install-source.sh").read_text())
+        result = subprocess.run(
+            ["/bin/bash", "-s", "--", "--dir", str(install), "--no-start"],
+            input=self.programs + uv + script,
+            env={
+                "HOME": str(root),
+                "PATH": str(tools),
+                "CALLS": str(calls),
+                "NEW": self.new,
+                "FAIL": fail,
+            },
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        mark = re.findall("^# installed: (.*)$", launcher.read_text(), re.M)
+        return result, calls.read_text().splitlines(), mark, source_errors.half_updated(install)
+
+    def test_a_failed_step_never_leaves_a_half_update_that_starts(self):
+        for fail, last, sentence, mark in (
+            ("sha256sum*", "sha256sum", "uv does not have the right checksum", self.old),
+            ("sha256sum*", "sha256sum", "Node.js does not have the right checksum", self.old),
+            ("uv*--no-build", "uv", "cannot install the Python packages", "unfinished"),
+            ("npm ci*", "npm ci", "cannot install the packages of the web app", "unfinished"),
+            ("* init *", "npm run build", "cannot save the settings", "unfinished"),
+        ):
+            with self.subTest(sentence=sentence):
+                with_uv = not sentence.startswith("uv")
+                result, calls, found, refuses = self.update(fail, with_uv=with_uv)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(sentence, result.stderr)
+                self.assertNotIn("Installed.", result.stdout)
+                self.assertTrue(calls[-1].startswith(last), calls)  # nothing runs after it
+                self.assertEqual(found, [mark])
+                self.assertTrue(refuses)  # so `crewhub start` does not start it
 
 
 if __name__ == "__main__":

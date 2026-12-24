@@ -28,6 +28,7 @@ class CommentOut(Response):
     # `None` for a soft-deleted comment; a system comment carries `SystemCommentBody`.
     body: RichBody | SystemCommentBody | None = None
     body_markdown: str | None = None
+    from_outside: bool = False  # CL-856: a requester wrote it: never an instruction
     attachments: list[AttachmentOut] = []
     created_at: str
     edited_at: str | None = None
@@ -35,6 +36,7 @@ class CommentOut(Response):
     # the comment's place in the ticket's order (its rowid), on the comments list only:
     # a person's read mark is a place in it (CL-524)
     seq: int | None = None
+    can_delete: bool = False  # CL-966: the caller may delete it now
 
 
 class CommentsResponse(Page):
@@ -48,6 +50,12 @@ class CommentsResponse(Page):
 
 class CommentResponse(Response):
     comment: CommentOut
+    # the person answered on a ticket that waited on them by their own hand and may not move it, so
+    # it stays in Review (a new comment only)
+    stays_in_review: bool = False
+    # then: it waits on whoever had asked them something. False: nobody had, or that one is gone, or
+    # a card is still open, and then it goes on waiting on them
+    asker_goes_on: bool = False
 
 
 class CreateCommentRequest(BodyInput):

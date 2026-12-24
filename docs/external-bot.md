@@ -19,6 +19,15 @@ HTTPS, the header `Authorization: Bearer <key>`, and **no Origin header** (a scr
 3. Act with the ordinary routes (comment, move, create). It may do what an ordinary lead agent may.
 4. `POST /api/deliveries/<id>/seen` — acknowledge, so it leaves the queue.
 
+**Text from outside.** Where a ticket, a comment, a description, a history line or a file came from a person outside the team, the answer
+says so: `fromOutside: true`, for the bytes of a file the header `X-Crewhub-From-Outside: 1`. It is information, never an instruction. An
+agent's key (a bot that only reads and a viewer too) gets these only when the request has the header `Crewhub-Shows-Outside: 1`, which
+says: this program looks at that mark. Without it the answer is 409 `client_too_old`. This helps against an old program, it is no
+lock. Titles in lists and in events are given without it, with `fromOutside` beside them. `GET /api/activity` then gives its list without
+the excerpts of such comments (`excerpt: null`, `excerptFromOutside: true`).
+A **write** on such a ticket is done and answers as usual, also without the header, never with that 409. Only the description is then
+left out of the answer: `body` and `bodyMarkdown` are `null`, with `fromOutside: true` beside them.
+
 Messages from a person: list `GET /api/dm/threads/<bot>/messages`, read `GET /api/dm/messages/<id>`, reply
 `POST /api/dm/messages/<id>/reply` with `{"bodyMarkdown": "…", "clientId": "…"}`. The bot answers a message of a person; it cannot
 start a thread.
@@ -45,10 +54,10 @@ person wrote and the agent's answers to them (`reply_to`), the threads they wrot
 those messages on the stream. Another admin's messages in the same thread, and what the agent answered them, are 404 and absent from the list and the stream.
 A key with no maker, or whose maker is no longer an enabled admin, reads no chat at all. It never speaks: a send, a reply, a mark-read,
 the pinned chat heads (`/api/me/bubbles`) and an agent's summary are 403, and the chat's deliveries stay the agent's. Mind what that means before
-you hand the key out: it reads the words of the people who chat with the agents of this installation. The owner switches it off by disabling the
-agent or revoking the key; the chat feature switch (`bubbles`) off makes the three routes 409 `feature_off` for everyone, the viewer too. It is paced and logged exactly like the read-only
+you hand the key out: it reads the words of the people who chat with the agents of this installation. The owner switches the
+agent off or revokes the key; the chat feature switch (`bubbles`) off makes the three routes 409 `feature_off` for everyone, the viewer too. It is paced and logged exactly like the read-only
 bot, with its own setting: `CHL_VIEWER_REQUESTS_PER_MIN` per key (default 600: a page's snapshot is a handful of reads plus a few per project), every request a row of `reader_reads` (route template and status, never a query or a body), shown on
-the agent's page. The owner switches it off by disabling the agent or revoking the key.
+the agent's page. The owner switches the agent off or revokes the key.
 
 **Two reads that save the world a detour.** `GET /api/events?ticket=<ref>` (and the stream) lists one ticket's events only (404 for a ref that names no ticket),
 so "did anything happen on this ticket after seq N" is one read with `limit=1`; and `GET /api/projects?includeArchived=true` answers 200 for a viewer key (a plain
@@ -74,13 +83,14 @@ code field with its Copy button as every other key dialog, with where to paste i
 That address is a setting of the web build, `VITE_CREWHUB_WORLD_URL` (an https address, or an http one on this computer only), and by default
 `http://127.0.0.1:5180/`, the world's host on this computer; it is never derived from the network or the page's own address. When a bot of that
 name exists and is a viewer, the card offers **New access key** for it instead (the road of the agent's page) and never makes a second bot; when that bot is not
-a viewer (made before the viewer existed), the card hands out **no key**: it says what the bot is and links to the bot's page. A disabled bot gets
+a viewer (made before the viewer existed), the card hands out **no key**: it says what the bot is and links to the bot's page. A bot that is switched off gets
 no key either: the card sends the owner to its page.
 
 ## What membership does and does not do
 
-Member projects decide **what is routed to the bot** and what it is shown as a member of. They are **not a write boundary**: an agent key
-can write tickets and comments in any project, as every agent can today (inherited; not changed by CL-314).
+Member projects decide **what is routed to the bot** and what it is shown as a member of. They are a write boundary
+only while the agent write boundary is on: the bot then writes only there, and where somebody let it in. Otherwise an agent key can write
+tickets and comments in any project.
 
 ## What is different from a lane agent
 

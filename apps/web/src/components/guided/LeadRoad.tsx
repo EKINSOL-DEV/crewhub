@@ -3,12 +3,12 @@
    project, the lead, its lane and one start request in one transaction, and the machine makes the key and the pane (the server never holds a key). Fixed words in, one sentence each out.
    Primitives only (Card, Button, Chip, Field). */
 import { useEffect, useState } from "react";
-import { startRefusal, useStartAssistant, type AssistantOut, type StartRefusal } from "../../api/desktopAssistant";
+import { refusalText, startRefusal, useStartAssistant, type AssistantOut, type StartRefusal } from "../../api/desktopAssistant";
 import { useCreateLead, useLeadPlan, type LeadFieldsBody, type LeadProblem } from "../../api/desktopLead";
 import { useAgents } from "../../api/agents";
 import { useT } from "../../i18n";
 import { useCreateTicket } from "../../api/tickets";
-import { typedTextRefusal } from "../../api/client";
+import { failureKey, typedTextRefusal } from "../../api/client";
 import { LeadStartConfirm } from "../agents/LeadStart";
 import { useConfirmedLeadStart, useLeadStartRequest, type LeadStartAnswerWord } from "../../api/leadStarts";
 import { Icon } from "../Icon";
@@ -73,7 +73,7 @@ export function ProjectCard({ road, assistant, onMade }: { road: RoadState; assi
       onMade();
     } catch (error) {
       const refusal = startRefusal(error);
-      setRefused("sentence" in refusal ? refusal : { word: refusal.word === "stale" ? "stale" : "failed" });
+      setRefused("sentence" in refusal ? refusal : { word: refusal.word === "stale" || refusal.word.startsWith("fault_") ? refusal.word : "failed" });
     }
   }
   return (
@@ -112,7 +112,7 @@ export function ProjectCard({ road, assistant, onMade }: { road: RoadState; assi
         {showKey ? <Field id="guided-pkey" label={t("guided.lead.key")} value={key} maxLength={8} autoComplete="off" spellCheck={false} hint={t("guided.lead.keyHint", { key })} disabled={busy} onChange={(e) => setKey(e.target.value.toUpperCase())} /> : null}
         <p className="hint">{t("guided.lead.who", { lead, program: choice.kind, model: choice.model, assistant: assistantName })}</p>
         {problems.length > 0 ? <div role="alert" data-testid="guided-problems">{problems.map((p) => <p className="hint" key={p}>{t(`guided.lead.problem.${p}`, { lead, key })}</p>)}</div> : null}
-        {refused ? <p className="hint" role="alert" data-testid="guided-lead-refused">{"sentence" in refused ? refused.sentence : t(`guided.lead.refused.${refused.word}`)}</p> : null}
+        {refused ? <p className="hint" role="alert" data-testid="guided-lead-refused">{refusalText(refused, "guided.lead.refused", t)}</p> : null}
         <ComputerOnly><div className="cluster guided-actions">
           <Button variant="primary" aria-disabled={bad || busy || undefined} disabled={busy} onClick={() => void make()} data-testid="guided-make-lead">{t("guided.lead.make")}</Button>
         </div></ComputerOnly>
@@ -203,15 +203,15 @@ export function FirstTaskCard({ road, onDone }: { road: RoadState; onDone: (to: 
   const { t } = useT();
   const lead = road.lead;
   const [title, setTitle] = useState("");
-  /* false: nothing failed; null: the card's own sentence; a string: the server's sentence of a refused typed title (CL-624: the title stays) */
-  const [failed, setFailed] = useState<string | null | false>(false);
+  /* false: nothing failed; else the sentence, the server's own for a refused typed title (CL-624: the title stays) */
+  const [failed, setFailed] = useState<string | false>(false);
   const create = useCreateTicket();
   if (!lead) return null;
   const go = () => {
     setFailed(false);
     create.mutate({ project: lead.slug, title: title.trim(), assigneeId: lead.name, kind: "task" }, {
       onSuccess: (res) => { writeRoad({ taskDone: true }); onDone(`/t/${encodeURIComponent(res.ticket.key)}`); },
-      onError: (e) => setFailed(typedTextRefusal(e)),
+      onError: (e) => setFailed(typedTextRefusal(e) ?? t(failureKey(e, "guided.task.failed"))),
     });
   };
   const skip = () => { writeRoad({ taskDone: true }); onDone(`/p/${encodeURIComponent(lead.slug)}`); };
@@ -227,7 +227,7 @@ export function FirstTaskCard({ road, onDone }: { road: RoadState; onDone: (to: 
             <ol className="guided-steps-list">{[1, 2, 3, 4].map((n) => <li key={n}>{t(`guided.task.step${n}`, { lead: lead.name })}</li>)}</ol>
           </Card.Body>
         </Card>
-        {failed !== false ? <p className="hint" role="alert">{failed ?? t("guided.task.failed")}</p> : null}
+        {failed !== false ? <p className="hint" role="alert">{failed}</p> : null}
         <div className="cluster guided-actions">
           <Button variant="primary" aria-disabled={title.trim() === "" || undefined} disabled={create.isPending} onClick={() => title.trim() !== "" && go()} data-testid="guided-give">{t("guided.task.give", { lead: lead.name })}</Button>
           <Button variant="ghost" onClick={skip}>{t("guided.task.skip")}</Button>

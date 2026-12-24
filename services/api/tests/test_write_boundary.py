@@ -2,7 +2,7 @@
 
 A hit outside both legs of the rule (member or project lead; the operator flag; the assignee on its ticket; a
 mention or a wait on the ticket for a comment) is a record row, and in `log` (the default) the request goes on; in `on`
-it is refused with the 404 of a missing target. One test per road family; the cap; the modes; a system write never meets
+it is refused: with the reason for an agent that can read the target, else with the 404 of a missing one. One test per road family; the cap; the modes; a system write never meets
 the predicate."""
 
 from collections.abc import Iterator
@@ -55,6 +55,16 @@ def client(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
 def own_client(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
     """An app of its own (own database, own record file, own recorder and queue) for a test whose count must be its alone."""
     yield from make_client(tmp_path_factory.mktemp("wb-own"))
+
+
+REASON = {
+    "error": {
+        "code": "not_a_member",
+        "message": "You can read this, but you cannot make this change: you are not a member of the"
+        " project crewhub-loops. Ask its lead to do it, or ask to become a member.",
+        "detail": None,
+    }
+}
 
 
 def as_(client: TestClient, who: Principal) -> None:
@@ -189,7 +199,7 @@ def test_progress_and_withdraw_are_judged_too(client: TestClient) -> None:
     assert roads == {"/api/tickets/{ref}/progress", "/api/tickets/{ref}/withdraw"}
 
 
-def test_the_mode_off_records_nothing_and_on_refuses_with_the_404_of_a_missing_target(
+def test_the_mode_off_records_nothing_and_on_refuses(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     key = new_ticket(client, LOOP_LEAD)
@@ -207,32 +217,34 @@ def test_the_mode_off_records_nothing_and_on_refuses_with_the_404_of_a_missing_t
     patch(client, key, title="silent")
     assert len(rows(client)) == before
     as_(client, PERSON)
+    shown = client.post("/api/write-boundary/before-on").json()
     on = client.put(
         "/api/features/global/agent_write_boundary",
-        json={"value": "on", "revision": off.json()["feature"]["revision"]},
+        json={
+            "value": "on",
+            "revision": off.json()["feature"]["revision"],
+            "list": {"since": shown["since"], "mark": shown["mark"]},
+        },
     )
     assert on.status_code == 200, on.text  # the owner may set it (CL-315 slice 2)
-    # `on`: a non-member is refused with the SAME 404 a missing target gets, and the refusal is recorded
+    # `on`: a non-member that can read the ticket is told why, and the refusal is recorded
     as_(client, REACH_LEAD)
     version = client.get(f"/api/tickets/{key}").json()["ticket"]["version"]
-    gone = client.patch("/api/tickets/CL-99999", json={"version": 1, "title": "x"})
     refused = client.patch(f"/api/tickets/{key}", json={"version": version, "title": "refused"})
-    assert (refused.status_code, refused.json()) == (gone.status_code, gone.json())
-    assert refused.status_code == 404 and refused.json()["error"]["message"] == "Ticket not found"
-    missing = client.post("/api/tickets", json={"project": "no-such-project", "title": "t"})
+    assert (refused.status_code, refused.json()) == (404, REASON)
     made = client.post("/api/tickets", json={"project": "crewhub-loops", "title": "refused"})
-    assert (made.status_code, made.json()) == (missing.status_code, missing.json())
+    assert (made.status_code, made.json()) == (404, REASON)
     comment = client.post(f"/api/tickets/{key}/comments", json={"body": "hello"})
-    assert comment.status_code == 404 and comment.json() == gone.json()
+    assert (comment.status_code, comment.json()) == (404, REASON)
     assert (
         client.get(f"/api/tickets/{key}").json()["ticket"]["title"] == "Boundary"
     )  # nothing written
     assert rows(client)[-1]["leg"] == "no_standing" and len(rows(client)) == before + 3
-    # before validation and rights: an empty patch and a release delete answer the same 404 for a refused and for a missing target
+    # before validation and rights: an empty patch is refused for the same reason
     empty = client.patch(f"/api/tickets/{key}", json={})
-    gone_empty = client.patch("/api/tickets/CL-99999", json={})
-    assert (empty.status_code, empty.json()) == (gone_empty.status_code, gone_empty.json())
-    assert empty.status_code == 404
+    assert (empty.status_code, empty.json()) == (404, REASON)
+    gone = client.patch("/api/tickets/CL-99999", json={})
+    assert gone.status_code == 404 and gone.json()["error"]["message"] == "Ticket not found"
     rel = client.delete("/api/releases/rel_missing")
     assert rel.status_code == 404 and rel.json()["error"]["message"] == "Release not found"
     # a SECOND ticket named by a body or a path is judged too: reach-lead leads acme-reach and blocks crewhub-loops' ticket from its own
@@ -241,7 +253,8 @@ def test_the_mode_off_records_nothing_and_on_refuses_with_the_404_of_a_missing_t
     mine = own.json()["ticket"]["key"]
     blocked = client.post(f"/api/tickets/{mine}/blockers", json={"by": key})
     missing_by = client.post(f"/api/tickets/{mine}/blockers", json={"by": "CL-99999"})
-    assert blocked.status_code == 404 and blocked.json() == missing_by.json()
+    assert (blocked.status_code, blocked.json()) == (404, REASON)
+    assert missing_by.status_code == 404 and missing_by.json() == gone.json()
     assert client.get(f"/api/tickets/{key}").json()["ticket"]["blocking"] == []  # no half write
     as_(
         client, OPERATOR
@@ -278,6 +291,273 @@ def test_the_mode_off_records_nothing_and_on_refuses_with_the_404_of_a_missing_t
     )
     assert again.status_code == 200
     assert state is not None
+
+
+def _targets(client: TestClient) -> dict[str, tuple[str, str, dict[str, Any], str]]:
+    """Per way a write names its target: the call, and the same call for a thing that is not there."""
+    key = new_ticket(client, LOOP_LEAD)
+    posted = client.post(f"/api/tickets/{key}/comments", json={"bodyMarkdown": "first"})
+    comment = posted.json()["comment"]["id"]
+    return {
+        "ticket": ("PATCH", f"/api/tickets/{key}", {"version": 1, "title": "x"}, "/api/tickets/CL-99999"),
+        "comment": ("PATCH", f"/api/comments/{comment}", {"bodyMarkdown": "x"}, "/api/comments/cm_none"),
+        "project": ("POST", "/api/projects/crewhub-loops/reports", {"title": "x"}, "/api/projects/none/reports"),
+    }  # fmt: skip
+
+
+def _answer(response: Any) -> tuple[Any, ...]:
+    """Everything that tells one answer from another, but what differs for every request."""
+    own = {"date", "x-request-id"}
+    headers = sorted((k, v) for k, v in response.headers.items() if k not in own)
+    return response.status_code, response.content, headers
+
+
+def test_who_cannot_read_the_target_gets_the_very_answer_of_a_thing_that_is_not_there(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both laid side by side: status, body and headers. The caller is a key whose reading is limited to its
+    own projects; such a key is refused every write before this, so the boundary alone is asked here."""
+    targets = _targets(client)
+    monkeypatch.setattr(write_boundary, "_mode", lambda state: "on")
+    limited = agent("reach-lead", reader=True)
+    for name, (method, path, body, nowhere) in targets.items():
+        as_(client, REACH_LEAD)
+        told = client.request(method, path, json=body)
+        assert (told.status_code, told.json()) == (404, REASON), name
+        as_(client, limited)
+        refused, missing = (client.request(method, p, json=body) for p in (path, nowhere))
+        assert missing.status_code == 404, name
+        assert _answer(refused) == _answer(missing), name
+    made, missing = (
+        client.post("/api/tickets", json={"project": p, "title": "x"})
+        for p in ("crewhub-loops", "none")
+    )
+    assert missing.status_code == 404 and _answer(made) == _answer(missing)
+
+
+def test_a_road_that_names_the_project_by_its_id_answers_the_same_way(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lead's road of Intake, whose routes a plugin mounts: the dependency itself is asked."""
+    from types import SimpleNamespace
+
+    from starlette.requests import Request
+
+    from crewhub_loops.api.errors import ApiError
+
+    monkeypatch.setattr(write_boundary, "_mode", lambda state: "on")
+    assert isinstance(client.app, FastAPI)
+    found = client.app.state.chl.db.query_one(
+        "SELECT id FROM projects WHERE slug = 'crewhub-loops'"
+    )
+
+    def said(who: Principal, project_id: str) -> tuple[Any, ...]:
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": f"/api/intake/{project_id}/lead/next",
+            "headers": [],
+            "app": client.app,
+            "route": SimpleNamespace(path="/api/intake/{project_id}/lead/next"),
+            "path_params": {"project_id": project_id},
+        }
+        with pytest.raises(ApiError) as refused:
+            write_boundary.write_boundary(Request(scope), who)
+        e = refused.value
+        return e.status, e.code, e.message, e.detail, e.headers
+
+    reason = REASON["error"]
+    told = (404, reason["code"], reason["message"], None, None)
+    assert said(REACH_LEAD, found["id"]) == told
+    limited = agent("reach-lead", reader=True)
+    missing = said(limited, "pr_none")
+    assert missing == (404, "not_found", "Project not found", None, None)
+    assert said(limited, found["id"]) == missing
+
+
+def test_a_link_from_an_own_ticket_names_the_project_of_the_other_one(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = new_ticket(client, LOOP_LEAD)
+    as_(client, REACH_LEAD)
+    own = client.post("/api/tickets", json={"project": "acme-reach", "title": "Mine"})
+    blockers = f"/api/tickets/{own.json()['ticket']['key']}/blockers"
+    monkeypatch.setattr(write_boundary, "_mode", lambda state: "on")
+    told = client.post(blockers, json={"by": other})
+    assert (told.status_code, told.json()) == (404, REASON)  # its own project is acme-reach
+    undo = client.delete(f"{blockers}/{other}")
+    assert (undo.status_code, undo.json()) == (404, REASON)
+    as_(client, agent("reach-lead", reader=True))  # it cannot read the other ticket
+    refused = client.post(blockers, json={"by": other})
+    missing = client.post(blockers, json={"by": "CL-99999"})
+    assert missing.status_code == 404 and _answer(refused) == _answer(missing)
+    assert b"crewhub-loops" not in refused.content
+    undo, missing = (client.delete(f"{blockers}/{key}") for key in (other, "CL-99999"))
+    assert missing.status_code == 404 and _answer(undo) == _answer(missing)
+
+
+def test_the_reason_goes_by_the_read_of_that_moment(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the read itself refuses, and any fault in the question, gives the old answer."""
+    from crewhub_loops.api import ordinary_read, serializers
+
+    targets = _targets(client)
+    monkeypatch.setattr(write_boundary, "_mode", lambda state: "on")
+    as_(client, REACH_LEAD)
+    method, path, body, nowhere = targets["ticket"]
+    missing = _answer(client.request(method, nowhere, json=body))
+
+    def of_outside(*args: Any) -> Any:
+        return real(*args).model_copy(update={"from_outside": True})
+
+    real = serializers.ticket_detail
+    monkeypatch.setattr(serializers, "ticket_detail", of_outside)  # a text from outside
+    assert _answer(client.request(method, path, json=body)) == missing  # an older program
+    shows = client.request(method, path, json=body, headers={"Crewhub-Shows-Outside": "1"})
+    assert shows.json() == REASON
+    monkeypatch.setattr(serializers, "ticket_detail", real)
+
+    monkeypatch.setattr(ordinary_read, "current_principal", lambda request: 1 / 0)
+    assert _answer(client.request(method, path, json=body)) == missing
+    monkeypatch.undo()
+    monkeypatch.setattr(write_boundary, "_mode", lambda state: "on")
+
+    method, path, body, nowhere = targets["comment"]
+    state = client.app.state.chl  # type: ignore[attr-defined]
+    assert client.request(method, path, json=body).json() == REASON
+    with state.db.write() as conn:
+        conn.execute(
+            "UPDATE comments SET deleted_at = '2026-10-10T00:00:00Z' WHERE id = ?",
+            (path.rsplit("/", 1)[1],),
+        )
+    missing = _answer(client.request(method, nowhere, json=body))
+    assert _answer(client.request(method, path, json=body)) == missing
+
+
+def test_a_file_from_outside_at_a_comment_gives_no_reason_to_an_older_program(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same as the real read of the comments, which refuses such an answer whole."""
+    from crewhub_loops.domain import outside
+
+    method, path, body, nowhere = _targets(client)["comment"]
+    comment = path.rsplit("/", 1)[1]
+    state = client.app.state.chl  # type: ignore[attr-defined]
+    with state.db.write() as conn:
+        conn.execute(
+            "INSERT INTO attachments (id, ticket_id, comment_id, uploader_id, filename, mime, size,"
+            " sha256, storage_key, created_at) SELECT 'at_out', ticket_id, id, author_id, 'w.txt',"
+            " 'text/plain', 1, 'x', 'at_out', created_at FROM comments WHERE id = ?",
+            (comment,),
+        )
+        ticket = conn.execute("SELECT ticket_id FROM comments WHERE id = ?", (comment,)).fetchone()
+    monkeypatch.setattr(  # only the file is from outside, not the words
+        outside, "written", lambda reader, rows: {"at_out"} & {str(r[0]) for r in rows}
+    )
+    monkeypatch.setattr(write_boundary, "_mode", lambda state: "on")
+    as_(client, REACH_LEAD)
+    read = f"/api/tickets/{ticket[0]}/comments"
+    shows = {"Crewhub-Shows-Outside": "1"}
+    assert client.get(read).json()["error"]["code"] == "client_too_old"
+    missing = _answer(client.request(method, nowhere, json=body))
+    assert _answer(client.request(method, path, json=body)) == missing
+    assert client.get(read, headers=shows).status_code == 200
+    assert client.request(method, path, json=body, headers=shows).json() == REASON
+
+
+def test_a_milestone_or_release_that_is_switched_off_gives_no_reason(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from crewhub_loops.api.errors import ApiError
+    from crewhub_loops.domain import milestones, releases
+
+    monkeypatch.setattr(write_boundary, "_mode", lambda state: "on")
+    row = {"id": "x", "project_id": client.app.state.chl.db.query_one(  # type: ignore[attr-defined]
+        "SELECT id FROM projects WHERE slug = 'crewhub-loops'")["id"]}  # fmt: skip
+    as_(client, REACH_LEAD)
+    for module, get, active, method, path, noun in (
+        (milestones, "get_milestone", "get_active_milestone", "POST", "/api/milestones/ms_1/attach", "Milestone"),
+        (releases, "get_release", "get_active_release", "DELETE", "/api/releases/rel_1", "Release"),
+    ):  # fmt: skip
+        monkeypatch.setattr(module, get, lambda reader, ref: row)
+        monkeypatch.setattr(module, active, lambda reader, ref: row)
+        assert client.request(method, path, json={}).json() == REASON
+
+        def off(reader: Any, ref: str) -> Any:
+            raise ApiError("feature_off", "off")
+
+        monkeypatch.setattr(module, active, off)
+        said = client.request(method, path, json={}).json()["error"]
+        assert (said["code"], said["message"]) == ("not_found", f"{noun} not found")
+
+
+def test_the_question_asks_a_road_that_is_there_for_every_way_to_name_a_target(
+    client: TestClient,
+) -> None:
+    from crewhub_loops.api.ordinary_read import READS
+    from crewhub_loops.api.security import iter_api_routes
+
+    assert isinstance(client.app, FastAPI)
+    mounted = {r.path for r in iter_api_routes(client.app) if "GET" in (r.methods or set())}
+    assert set(READS) == {how for _, how in write_boundary.COVERED} == set(write_boundary._MISSING)
+    assert set(READS.values()) <= mounted
+
+
+def test_while_it_is_on_the_owner_sees_what_it_refused_and_only_that(
+    own_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = own_client
+
+    def shown() -> dict[str, Any]:
+        rows(client)  # the worker handled the queue
+        as_(client, PERSON)
+        got = client.post("/api/write-boundary/before-on")
+        assert got.status_code == 200, got.text
+        body: dict[str, Any] = got.json()
+        return body
+
+    def put(value: str, **more: Any) -> None:
+        flag = "/api/features/global/agent_write_boundary"
+        revision = client.get(flag).json()["feature"]["revision"]
+        saved = client.put(flag, json={"value": value, "revision": revision, **more})
+        assert saved.status_code == 200, saved.text
+
+    key = new_ticket(client, LOOP_LEAD)
+    as_(client, REACH_LEAD)
+    assert patch(client, key, priority="high").status_code == 200  # in `log`: not refused
+    before = shown()
+    assert before["refused"] is None
+    put("on", list={"since": before["since"], "mark": before["mark"]})
+    assert shown()["refused"]["rows"] == []
+    as_(client, REACH_LEAD)
+    assert patch(client, key, priority="low").status_code == 404
+    assert client.post(f"/api/tickets/{key}/progress", json={"text": "x"}).status_code == 404
+    state = client.app.state.chl  # type: ignore[attr-defined]
+    recorder = write_boundary.recorder_of(state)
+    assert recorder is not None
+    recorder.submit(write_boundary_record.Hit("gone", "nowhere", "POST", "/api/tickets", "x"))
+    after = shown()
+    got = [
+        (r["agentId"], r["projectSlug"], r["refusals"], r["canJoin"])
+        for r in after["refused"]["rows"]
+    ]
+    assert got == [("reach-lead", "crewhub-loops", 2, True), ("gone", "nowhere", 1, False)]
+    assert (after["refused"]["complete"], after["refused"]["more"]) == (True, 0)
+    assert after["mark"] == before["mark"]  # it is no part of what On is bound to
+    other = Principal("boss", "user", "Boss", "session", role="admin")
+    for who in (other, OPERATOR, REACH_LEAD):  # who may not see the list sees no refusals
+        as_(client, who)
+        assert client.post("/api/write-boundary/before-on").status_code == 403
+    monkeypatch.setattr(
+        write_boundary_record,
+        "read_record",
+        lambda path, since: {"rows": [], "cappedHits": 0, "readFailed": True},
+    )
+    unread = shown()  # the list itself still comes, and says that the refusals can be incomplete
+    assert unread["rows"] == after["rows"] and unread["refused"]["complete"] is False
+    put("log")
+    assert shown()["refused"] is None
 
 
 def test_the_cap_writes_a_marker_then_counts_in_the_period(
@@ -322,6 +602,16 @@ def test_the_list_for_the_lead_and_who_may_read_it(client: TestClient) -> None:
         assert time.monotonic() < deadline, f"the hit never reached the list: {data}"
         time.sleep(0.02)
     assert data["mode"] == "log" and data["capPerActorHour"] == 100
+
+
+def test_the_list_says_how_far_back_it_really_looks(client: TestClient) -> None:
+    from crewhub_loops.timeutil import iso_after
+
+    as_(client, OPERATOR)
+    for asked, back in ((90, 30), (30, 30), (7, 7)):
+        data = client.get(f"/api/write-boundary/record?days={asked}").json()
+        assert data["days"] == back
+        assert iso_after(-back * 86400 - 60) < data["since"] <= iso_after(-back * 86400)
 
 
 def test_a_system_write_never_meets_the_predicate(
@@ -552,3 +842,197 @@ def test_the_record_file_and_its_side_files_are_0600_and_a_wider_one_is_narrowed
         "write-boundary.db-wal": 0o600,
         "write-boundary.db-shm": 0o600,
     }
+
+
+# -- an agent cannot give ITSELF standing on a ticket it has nothing to do with ---------------------
+
+
+def comment(client: TestClient, who: Principal, key: str, text: str = "hello") -> int:
+    as_(client, who)
+    return client.post(f"/api/tickets/{key}/comments", json={"bodyMarkdown": text}).status_code
+
+
+def on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(write_boundary, "_mode", lambda _state: "on")
+
+
+def test_an_agents_own_mention_in_a_comment_gives_it_nothing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = new_ticket(client, LOOP_LEAD)
+    assert comment(client, REACH_LEAD, key, "I am @reach-lead") == 201  # `log`: it goes through
+    before = len(rows(client))
+    assert comment(client, REACH_LEAD, key) == 201
+    assert [r["leg"] for r in rows(client)[before:]] == ["no_standing"]  # and it is on the list
+    on(monkeypatch)
+    assert comment(client, REACH_LEAD, key) == 404
+    assert comment(client, LOOP_LEAD, key, "what do you say, @reach-lead?") == 201
+    assert comment(client, REACH_LEAD, key) == 201  # somebody else asked it
+
+
+def test_an_agents_own_comments_do_not_push_out_the_mention_by_somebody_else(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(write_boundary, "MENTION_COMMENTS_MAX", 2)
+    key = new_ticket(client, LOOP_LEAD)
+    assert comment(client, LOOP_LEAD, key, "please look, @reach-lead") == 201
+    for _ in range(4):
+        assert comment(client, REACH_LEAD, key, "from @reach-lead") == 201
+    on(monkeypatch)
+    assert comment(client, REACH_LEAD, key) == 201
+
+
+def test_an_agents_own_mention_in_the_description_gives_it_nothing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def described(key: str, who: Principal, text: str) -> None:
+        as_(client, who)
+        assert patch(client, key, bodyMarkdown=text).status_code == 200
+
+    def lent(key: str) -> None:
+        """The agent had the ticket, changed the description, and the lead took the ticket back."""
+        as_(client, LOOP_LEAD)
+        assert patch(client, key, assigneeId="reach-lead").status_code == 200
+        described(key, REACH_LEAD, "Look, @reach-lead: with one more line")
+        as_(client, LOOP_LEAD)
+        assert patch(client, key, assigneeId="loop-lead").status_code == 200
+
+    own, asked = new_ticket(client, LOOP_LEAD), new_ticket(client, LOOP_LEAD)
+    described(own, LOOP_LEAD, "Nobody is named here")
+    lent(own)
+    described(own, LOOP_LEAD, "Look, @reach-lead: with one more line, and a typo less")
+    described(asked, LOOP_LEAD, "Look, @reach-lead")
+    lent(asked)
+    mine = new_ticket(client, REACH_LEAD, bodyMarkdown="From @reach-lead")
+    on(monkeypatch)
+    assert comment(client, REACH_LEAD, own) == 404  # a later edit by the lead does not launder it
+    assert comment(client, REACH_LEAD, asked) == 201  # the lead had named it before its own edit
+    assert comment(client, REACH_LEAD, mine) == 404
+
+
+@pytest.mark.parametrize("field", ["assigneeId", "waitingOnId"])
+def test_an_agent_cannot_assign_a_ticket_to_itself_or_put_the_wait_on_itself(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    stranger, before_on, given = (new_ticket(client, LOOP_LEAD) for _ in range(3))
+    as_(client, REACH_LEAD)
+    assert patch(client, before_on, **{field: "reach-lead"}).status_code == 200  # `log`
+    made = new_ticket(client, REACH_LEAD, **{field: "reach-lead"})
+    as_(client, LOOP_LEAD)
+    assert patch(client, given, **{field: "reach-lead"}).status_code == 200
+    on(monkeypatch)
+    as_(client, REACH_LEAD)
+    assert patch(client, stranger, **{field: "reach-lead"}).status_code == 404
+    assert client.get(f"/api/tickets/{stranger}").json()["ticket"]["version"] == 1
+    assert comment(client, REACH_LEAD, stranger) == 404
+    assert comment(client, REACH_LEAD, before_on) == 404  # what it took before the switch
+    assert comment(client, REACH_LEAD, made) == 404  # and what it made for itself
+    assert comment(client, REACH_LEAD, given) == 201  # the lead gave it
+
+
+def test_an_automation_that_names_an_agent_gives_it_nothing(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from crewhub_loops.domain import automation_run
+    from crewhub_loops.domain.tx import write_tx
+
+    key = new_ticket(client, LOOP_LEAD)
+    state = client.app.state.chl  # type: ignore[attr-defined]
+    ticket = state.db.query_one("SELECT id FROM tickets WHERE key = ?", (key,))["id"]
+    rule: Any = SimpleNamespace(id="au_1", name="a rule", project_id=None)
+    with write_tx(state.db, None) as tx:
+        automation_run._comment(tx, rule, ticket, "Look at this, @reach-lead")
+    on(monkeypatch)
+    assert comment(client, REACH_LEAD, key) == 404
+    assert rows(client)[-1]["note"] == "only_automation"
+
+
+def test_a_title_copied_into_a_release_ticket_names_nobody(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The description of a release ticket lists titles, under the name of who makes the release."""
+    key = new_ticket(client, LOOP_LEAD, bodyMarkdown="- CL-1 Repair this, @reach-lead")
+    state = client.app.state.chl  # type: ignore[attr-defined]
+    on(monkeypatch)
+    assert comment(client, REACH_LEAD, key) == 201
+    with state.db.write() as conn:
+        conn.execute(
+            "INSERT INTO releases (id, project_id, number, title, state, ticket_id,"
+            " requested_lead_id, created_by, created_at, updated_at) SELECT 'rl_boundary',"
+            " project_id, 9001, 'v9', 'draft', id, 'loop-lead', ?, 't', 't' FROM tickets"
+            " WHERE key = ?",
+            (OWNER_ID, key),
+        )
+    assert comment(client, REACH_LEAD, key) == 404
+
+
+def test_a_description_that_others_changed_often_still_names_the_agent(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = new_ticket(client, LOOP_LEAD, bodyMarkdown="Look, @reach-lead")
+    for n in range(12):
+        as_(client, LOOP_LEAD)
+        assert patch(client, key, bodyMarkdown=f"Look, @reach-lead: {n}").status_code == 200
+    on(monkeypatch)
+    assert comment(client, REACH_LEAD, key) == 201
+
+
+def test_a_quote_in_the_description_names_nobody(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent's own words, quoted by somebody else, would let it in."""
+    quoted = new_ticket(client, LOOP_LEAD, bodyMarkdown="It said:\n\n> I am @reach-lead")
+    long = new_ticket(client, LOOP_LEAD, bodyMarkdown="> I am @reach-lead\n\n" + "- x\n" * 1500)
+    both = new_ticket(client, LOOP_LEAD, bodyMarkdown="> I am @reach-lead\n\n@reach-lead, look")
+    monkeypatch.setattr(write_boundary, "MENTION_JSON_MAX", 60)
+    on(monkeypatch)
+    assert comment(client, REACH_LEAD, quoted) == 404
+    assert rows(client)[-1]["note"] == "only_quote"  # counted apart: refused for that alone
+    assert comment(client, REACH_LEAD, long) == 404  # a long text is read as well as a short one
+    assert comment(client, REACH_LEAD, both) == 201
+
+
+@pytest.mark.parametrize("field", ["assignee_id", "waiting_on_id"])
+def test_what_an_automation_gave_an_agent_lets_it_in_nowhere(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    """The agent may have asked for that automation, or have set it off."""
+    key = new_ticket(client, LOOP_LEAD)
+    state = client.app.state.chl  # type: ignore[attr-defined]
+    with state.db.write() as conn:
+        conn.execute(f"UPDATE tickets SET {field} = 'reach-lead' WHERE key = ?", (key,))  # noqa: S608
+        conn.execute(
+            "INSERT INTO ticket_history (ticket_id, actor_id, field, old, new, ts)"
+            " SELECT id, 'system', ?, NULL, '\"reach-lead\"', 't' FROM tickets WHERE key = ?",
+            (field.removesuffix("_id"), key),
+        )
+    on(monkeypatch)
+    assert comment(client, REACH_LEAD, key) == 404
+    assert rows(client)[-1]["note"] == "only_automation"
+
+
+@pytest.mark.parametrize("where", ["comment", "description", "changed description"])
+def test_a_new_agent_does_not_inherit_the_mentions_of_an_earlier_one_with_its_name(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    text = "Look, @reach-lead"
+    key = new_ticket(client, LOOP_LEAD, bodyMarkdown=text if where == "description" else "x")
+    if where == "comment":
+        assert comment(client, LOOP_LEAD, key, text) == 201
+    if where == "changed description":
+        assert patch(client, key, bodyMarkdown=text).status_code == 200
+    on(monkeypatch)
+    assert comment(client, REACH_LEAD, key) == 201
+    state = client.app.state.chl  # type: ignore[attr-defined]
+    later = "2999-01-01T00:00:00.000Z"  # as after a removal and a new agent with the same name
+    with state.db.write() as conn:
+        conn.execute("UPDATE principals SET created_at = ? WHERE id = 'reach-lead'", (later,))
+    got = [comment(client, REACH_LEAD, key)]
+    as_(client, LOOP_LEAD)
+    assert patch(client, key, title="A typo less").status_code == 200
+    got.append(comment(client, REACH_LEAD, key))
+    with state.db.write() as conn:  # the world of the other tests
+        conn.execute("UPDATE principals SET created_at = '2026' WHERE id = 'reach-lead'")
+    assert got == [404, 404]

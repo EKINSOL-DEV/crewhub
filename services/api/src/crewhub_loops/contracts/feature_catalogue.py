@@ -8,7 +8,7 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, StrictBool, StrictInt, model_validator
 
 from crewhub_loops.contracts.common import Request, Response
-from crewhub_loops.contracts.plugins import Channel, SemVer
+from crewhub_loops.contracts.plugins import Channel, LeftOutReason, SemVer
 
 CatalogueSystem = Literal["features", "plugins", "automations", "scheduledTasks"]
 CatalogueScope = Literal["installation", "project"]
@@ -19,7 +19,7 @@ CatalogueKind = Literal["switch", "setting", "fact"]
 # why a switch that is ON does not work now (CL-849; CL-844 analysis 2.5). The saved decision stays;
 # only an existing condition that really stops the feature is a reason. One reason per entry, in
 # this order of precedence: the project is archived, the installation stops it (the brake, the
-# dispatch gate, the watchdog mode), it is incompatible,
+# dispatch gate, the watchdog mode), it is incompatible, its own package is unavailable,
 # a dependency is unavailable, a dependency is not effectively on.
 CatalogueReason = Literal[
     "project_archived",
@@ -27,7 +27,10 @@ CatalogueReason = Literal[
     "dispatch_closed",  # the installation's dispatch gate is closed: no scheduled run, no nudge
     "watchdog_off",  # the watchdog is off: its scheduling threads do not start, so no task runs
     "watchdog_not_nudging",  # the watchdog mode is `observe` or `off`: nothing is sent
+    "plugin_removed",  # an admin removed its built-in plugin (CL-859): nothing is sent or written
     "incompatible",
+    "package_unavailable",  # its own package is missing or did not start: no new work
+    "package_slow",  # it works; only its lists take too long, so they are not asked any more
     "dependency_unavailable",  # a dependency is missing or at a version that is not accepted
     "dependency_off",  # a dependency is off, or is itself on but not working
 ]
@@ -59,6 +62,14 @@ class FeatureMeta(Response):
     dependencies: list[FeatureDependency]
 
 
+class FeatureRemovedOut(Response):
+    """CL-859: an admin removed the plugin of this built-in feature, and why, in their words."""
+
+    reason: str
+    removed_by: str
+    removed_at: str
+
+
 class CatalogueEntryOut(Response):
     # the feature ID of the CL-844 plan, unique within a scope; `system` and `key` say where the
     # value is read from
@@ -84,6 +95,12 @@ class CatalogueEntryOut(Response):
     can_change: bool | None = None
     reason: CatalogueReason | None = None
     blocked_by: list[str] = []  # the feature IDs behind a dependency reason; empty otherwise
+    # a built-in's switch, on or off: the folder with its name is not crewhub's own package, so it
+    # was left out and nothing of it runs. `reason` says whether the feature itself still works.
+    left_out: LeftOutReason | None = None
+    removed: FeatureRemovedOut | None = None  # the same, for one an admin removed
+    asks_to_listen: bool = False  # CL-936, a plugin: its switch says first what it hears
+    listens: bool = False  # and it hears this project now
 
     @model_validator(mode="after")
     def _kind_decides_the_shape(self) -> Self:
@@ -104,3 +121,5 @@ class PutFeatureStateRequest(Request):
 
     enabled: StrictBool  # a real boolean: 1 and "on" are refused, as the old routes refuse them
     revision: Annotated[StrictInt, Field(ge=0)]  # a real integer, not a boolean or a string
+    # a plugin: the person read on the page what it hears, and says yes
+    listens: StrictBool = False

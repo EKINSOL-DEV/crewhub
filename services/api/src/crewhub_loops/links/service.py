@@ -45,6 +45,7 @@ from crewhub_loops.contracts.common import PrincipalRef
 from crewhub_loops.contracts.links import LinkOut, LinkTypeOut
 from crewhub_loops.contracts.richtext import LinkTarget
 from crewhub_loops.domain import links as domain_links
+from crewhub_loops.domain import role_asks
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.links.base import LinkType, Resolved
 from crewhub_loops.links.config import LinksConfig, load_config
@@ -225,11 +226,11 @@ class LinksService:
         if outcome.skipped:
             return link
         if outcome.error is not None:
-            await self.state.db.workers.run_sync(self._store, link_id, None, None, outcome.error)
+            await self.state.db.workers.run_sync(self._store, link, None, None, outcome.error)
         else:
             resolved = outcome.resolved or Resolved(title=None)
             await self.state.db.workers.run_sync(
-                self._store, link_id, resolved.title, resolved.status, None
+                self._store, link, resolved.title, resolved.status, None
             )
         return await self.state.db.workers.run_sync(self.get, link_id)
 
@@ -311,28 +312,33 @@ class LinksService:
         return None if row is None else Resolved(title=row["title"], status=row["status"])
 
     def _store(
-        self, link_id: str, title: str | None, status: str | None, error: str | None
+        self, link: LinkOut, title: str | None, status: str | None, error: str | None
     ) -> None:
         """Write the outcome. An error keeps the old title and status; `changed` is decided
-        against the row inside the transaction, so two racing fetches emit one event."""
+        against the row inside the transaction, so two racing fetches emit one event. Only on the
+        link that was fetched: one that is gone since, or points elsewhere, is left alone."""
         with write_tx(self.state.db, self.state.bus) as tx:
-            row = tx.query_one("SELECT * FROM links WHERE id = ?", (link_id,))
+            row = tx.query_one(
+                "SELECT * FROM links WHERE id = ? AND type = ? AND ref = ?",
+                (link.id, link.type, link.ref),
+            )
             if row is None:
-                return  # removed while the fetch ran
+                return
+            role_asks.asks_nothing(tx, "link title")
             if error is not None:
                 title, status = row["title"], row["status"]
             changed = (title, status, error) != (row["title"], row["status"], row["fetch_error"])
             tx.execute(
                 "UPDATE links SET title = ?, status = ?, fetch_error = ?, fetched_at = ?"
                 " WHERE id = ?",
-                (title, status, error, now_iso(), link_id),
+                (title, status, error, now_iso(), link.id),
             )
             if changed:
                 tx.emit(
                     "link.updated",
                     actor_id=SYSTEM,
                     ticket_id=row["ticket_id"],
-                    payload={"linkId": link_id, "type": row["type"], "ref": row["ref"]},
+                    payload={"linkId": link.id, "type": row["type"]},
                 )
 
 

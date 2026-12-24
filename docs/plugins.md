@@ -30,7 +30,7 @@ One folder, `plugins/<id>/`, at the repo root. The id is 2 to 24 characters of `
 | `i18n/en.json` | its words for the web part (section 5) |
 | `README.md` | what it is, its routes, what review checks (hello's is the model) |
 
-A folder in `plugins/` whose name starts with `.` or `_` is skipped by the loader, and so is a file (`plugins/ruff.toml`). Every other DIRECTORY in `plugins/` is a plugin and must be valid: **one bad plugin stops the whole server from starting**, with one plain sentence naming it. A plugin of your own that was fine and no longer fits a newer crewhub is left out instead (section 2). Test your plugin before you push.
+A folder in `plugins/` whose name starts with `.` or `_` is skipped by the loader, and so is a file (`plugins/ruff.toml`). `plugins/intake` holds only the tables of Intake, no `plugin.json` and no code (below). Every other DIRECTORY in `plugins/` is a plugin and must be valid: **one bad plugin stops the whole server from starting**, with one plain sentence naming it. A plugin of your own that was fine and no longer fits a newer crewhub is left out instead (section 2). Test your plugin before you push.
 
 ## 2. `plugin.json`, field by field
 
@@ -51,7 +51,9 @@ Unknown fields are refused. The file is at most 16 KiB. Keys are camelCase.
 - `id`: `[a-z0-9-]{2,24}`, equal to the folder name. Its tables are named `p_<id>_...` with each `-` of the id written as `_` (`demo-other` owns `p_demo_other_...`).
 - `version`: SemVer: `major.minor.patch`, an optional prerelease (`1.3.0-beta.2`) and optional build metadata (`+build.7`, ignored when versions are compared). A version the manifest allowed before (digits only, leading zeros too, such as `01.2.3`) still loads; the catalogue reads it as `1.2.3`, and Settings > Plugins keeps the string as written. It is yours to bump.
 - `channel` (optional, CL-848): how mature the plugin is: `experimental`, `alpha`, `beta`, `stable` or `nightly`. Without it the plugin is `stable`. It is shown in the catalogue and gives no extra right.
-- `requires` (required, CL-848): `{"hooks": ">=2.0.0 <3.0.0", "features": {"releases": ">=1.0.0 <2.0.0"}}`: a range of the hook API and of other features by feature ID. An SDK 2 plugin must give the `hooks` range and it is checked against the server's hook API at the start (section 12; a range that excludes it leaves the plugin out); the range of another feature is only reported (but a plugin that needs a left-out plugin is left out too, see below), and a dependency cycle through an SDK 2 plugin stops the start with `hooks_invalid`. A range is versions joined by spaces, each with `>=`, `<=`, `>`, `<` or `=`. A prerelease version matches a range only when the range itself names a prerelease of that version (so `2.0.0-beta.1` is not in `>=1.0.0 <2.0.0`). The catalogue reports whether each dependency is installed at such a version, whether or not a project has it on. A plugin's routes follow the plugin's own switch; the features a feature requires decide whether its project hooks run. A plugin `id` equal to a built-in feature ID (`releases`, `milestones`, `release-report`, `watchdog-nudge`, `deploy`, `automations`, `scheduled-tasks`) or to a setting's ID is left out (below). So is `intake`, the name of a plugin crewhub makes itself.
+- `requires` (required, CL-848): `{"hooks": ">=2.0.0 <3.0.0", "features": {"releases": ">=1.0.0 <2.0.0"}}`: a range of the hook API and of other features by feature ID. An SDK 2 plugin must give the `hooks` range and it is checked against the server's hook API at startup (section 12; a range that excludes it leaves the plugin out). A plugin that needs a left-out plugin is left out too (see below). A dependency cycle through an SDK 2 plugin stops the start with `hooks_invalid`. A range is versions joined by spaces, each with `>=`, `<=`, `>`, `<` or `=`. A prerelease version matches a range only when the range itself names a prerelease of that version (so `2.0.0-beta.1` is not in `>=1.0.0 <2.0.0`). The catalogue reports whether each dependency is installed at such a version, whether or not a project has it on. For ordinary plugins, feature ranges are informational for project routes. When a plugin declares `access`, the server enforces `requires.features` on project routes and checked writes. Each required feature must be on in that project, meet its version range and satisfy its own requirements. Project hooks also run only when their dependencies are satisfied. A plugin `id` equal to a built-in feature ID (`releases`, `milestones`, `release-report`, `watchdog-nudge`, `deploy`, `automations`, `scheduled-tasks`) or to a setting's ID is left out (below). So is `intake`, the name of a plugin crewhub makes itself.
+- `access` (optional) requests project permissions (section 6). **It is not promised and may still change**, so an editor that uses the schema marks it. A plugin declaring it cannot declare commands or host tasks, register timers or any hook but `after_event`, or use `ctx.enabled_projects` or `ctx.enabled_by`.
+- `listens` (optional, not promised): `true` for a plugin that uses `after_event` (section 12, **What a plugin hears**). Without it such a plugin is not valid, and the server does not start.
 - `title`: 1 to 60 characters. It is the name people see (and in the "plugin is off" sentence).
 - Set `sdk` to the integer `2`. A manifest without it stops the start. A plugin with another number is left out (below). Section 12 describes registration and the hook API.
 - `contributes`: `projectTabs` and `ticketCards`, each a list of ids (`[a-z0-9-]{1,24}`). The ids must match what `web/index.tsx` exports (section 5); a tab or card is shown only when it is listed here AND the plugin is on for the project.
@@ -74,10 +76,11 @@ An update of crewhub does not stop the server over a plugin of your own that was
 | `requires_left_out` | it needs, in `requires.features`, a plugin that is left out; the message names the chain | solve that plugin first |
 
 - **Nothing of it runs on the server:** no code, migration, route, timer or hook. It has no switch, and its pages are gone. The browser still loads its web part with the rest of the app, as it does for a plugin that is off, and shows nothing of it.
-- **Nothing of it is lost:** its tables and project switches stay, and it works again once it fits. A secret that was entered for an SDK 1 plugin stays stored too, but SDK 2 cannot read it, and it cannot be removed while the plugin does not run. Remove a secret you no longer want to keep here before the update.
-- **It is told:** Settings > Plugins shows it as "Not running", with the reason and what helps, and an old link to its tab says so too. The log has one line at every start, `plugin <id>: left out (<reason>)`. `GET /api/plugins` lists it in `leftOut`, and `GET /api/health` too for a signed-in caller. An admin who has crewhub open in a browser when the server starts gets one notification per plugin and version. Whoever opens it later does not, and neither does the desktop app: Settings > Plugins always shows it.
+- **Nothing of it is lost:** its tables, project switches and approved permissions stay, and it works again once it fits. A version that asks for more access, or for a hook range outside the approved one, needs a new review first. After `hook_version` that is nearly always so. A secret that was entered for an SDK 1 plugin stays stored too, but SDK 2 cannot read it. An admin removes it in Settings > Plugins, under "Secrets nothing uses": that lists the name of every stored secret that no running plugin reads, also of a plugin whose folder is gone.
+- **It is told:** Settings > Plugins shows it as "Not running", with the reason and what helps, and an old link to its tab says so too. The log has one line at every start, `plugin <id>: left out (<reason>)`. For a folder with the name of a built-in there is a second line: which folder it is, and what does not run now. `GET /api/plugins` lists it in `leftOut`, and `GET /api/health` too for a signed-in caller. An admin who has crewhub open in a browser when the server starts gets one notification per plugin and version. Whoever opens it later does not, and neither does the desktop app: Settings > Plugins always shows it.
 - **You can ask beforehand.** `crewhub-plugin-check` of the new version says the same about everything in this section, without starting it. `crewhub service update` asks it for you. Or ask it yourself: [with Compose](compose.md#update-it), [with a source installation](install-source.md#start-stop-and-recover). It runs no plugin, so it does not see one whose code fails, or whose migrations do (a gap in the numbers, a table that is not its own, an applied migration that was edited). Try a plugin you changed on a copy first.
-- **Everything else stops the start as before.** So does a plugin crewhub ships itself (`git`, `bitbucket`, `hello` and the three built-ins) that does not fit.
+- **Everything else stops the start as before.** So does a genuine package of crewhub itself (`git`, `bitbucket`, `hello` and the built-ins) that does not fit this server.
+- **A changed or damaged built-in is left out, and the server starts.** This holds for a folder named `automations`, `deploy`, `milestones`, `release-report`, `releases`, `scheduled-tasks` or `watchdog-nudge` that is not crewhub's own, unchanged package, so also for a plugin of yours with such a name. The reason is `reserved_id`. Put back the folder of this version, or rename your plugin. When crewhub's own folder is right except for a file or a folder that somebody put in it, the message names that: take it out. A `.DS_Store`, which Finder makes on a Mac, does not count. The feature is never silently gone: its switch stays, and the project's Features table says whether it keeps working or its new work waits. New work waits only where a setting lets that package decide.
 
 **To rename a plugin**, choose a name that was never used in this installation, and change all of these. With only a part of them the server does not start, or the plugin fails when it is used:
 
@@ -87,11 +90,15 @@ An update of crewhub does not stop the server over a plugin of your own that was
 4. the same names in `plugin.py` and the rest of its code.
 
 - The new name has 2 to 24 characters. When the plugin has tables, it does not begin with the old name and a `-`: its tables would overlap the old ones.
-- **Take a name that no plugin had here before.** A plugin that was removed leaves its project switches, secrets and tables under its name, and a plugin that gets that name takes them over: it would be on at once in the projects where the old one was.
-- Under such a name the plugin is a new one: it starts with empty tables, is off in every project and has no secrets. What it kept stays under the old name.
+- **Take a name that no plugin had here before.** A plugin that was removed leaves its project switches, secrets, tables and approvals under its name. Before you remove a plugin for good, revoke its approvals and switch it off in every project. Its secrets can be removed afterwards too, in Settings > Plugins.
+- Under such a name the plugin is a new one: it starts with empty tables, is off in every project, needs its own approvals and has no secrets. What it kept stays under the old name.
 - A plugin that names the old id in `requires.features` needs the new id there too. For `reserved_id` it would otherwise start again, tied to crewhub's own feature of that name.
 
 **A plugin made by somebody else can refuse nothing in crewhub, so do not build a protection on it.** It can say no on its own routes, and that is all: no hook open to it can stop a change.
+
+### Intake ships its storage only
+
+The folder `plugins/intake` brings the tables of Intake and nothing else. Its switch, its routes and its screens are part of crewhub itself. Intake is off in every project until an admin approves it there and switches it on. As it is now, Intake cannot be switched on in any project: a part of it is not ready yet. The names `intake` and `intake-...` belong to crewhub: a plugin of yours with such a name is left out, and what it kept stays as it is. Intake does not touch an older switch, migration record or table under `p_intake_`: when it finds one, or a plugin with such a name, it stays unavailable, everything else starts, and the log says why. Back up the database and the plugin folders before you move such a plugin to another name. What an admin can erase of a request, and what stays, is in [Intake: erasing a request](intake-erasing.md).
 
 ## 3. `plugin.py` and what `ctx` gives
 
@@ -100,7 +107,7 @@ An update of crewhub does not stop the server over a plugin of your own that was
 **Routes.** `ctx.router` is a FastAPI `APIRouter` mounted at `/api/plugins/<id>`. Every route of it needs a signed-in PERSON: an agent key, the lead's admin key and the builder key are refused. Keep the route subject to the project’s existing access checks.
 
 - Include `{slug}` or `{ref}` in each route so the server can check whether the plugin is enabled for the project. Routes with neither parameter prevent startup.
-- **The switch is checked from the path.** If a route's path has `{slug}`, the plugin must be ON for that project; if it has `{ref}` (a ticket key or id), the project is resolved from the ticket on the server and the plugin must be ON there; with BOTH, both are checked. Off gives `409 plugin_off` in a plain sentence. A route with NEITHER stops the start: put the project in the path (`/projects/{slug}/...`, `/tickets/{ref}/...`) and never take a project from a body or a query for a decision.
+- **The switch is checked from the path.** If a route's path has `{slug}`, the plugin must be ON for that project; if it has `{ref}` (a ticket key or id), the project is resolved from the ticket on the server and the plugin must be ON there; with BOTH, both are checked. Off gives `409 plugin_off` in a plain sentence. A route can also return `409 plugin_off` with the switch on if project access is missing or revoked, or a required feature is unavailable (section 6). A route with NEITHER stops the start: put the project in the path (`/projects/{slug}/...`, `/tickets/{ref}/...`) and never take a project from a body or a query for a decision.
 - To know who calls, add a parameter `principal: Annotated[Any, Depends(ctx.person)]`; `principal.id` is the person, `principal.is_admin` is true for a human admin. `ctx` has no admin helper: a route that must be admin-only checks `principal.is_admin` itself and refuses with a plain sentence: `raise ApiError("forbidden", "Only an admin can change this")` (`from crewhub_loops.api.errors import ApiError`; `forbidden` is 403, `not_found` 404, `conflict` 409, `validation_error` 400).
 - **A setting of the whole installation** (one value, not one per project) still gets its routes under `/projects/{slug}/...`: the switch then applies and nobody reaches it through a project where the plugin is off, and the value is one row.
 - `/api/plugins/<id>/secrets/<name>` belongs to the core (the Settings screen). A plugin does not register that path.
@@ -116,13 +123,14 @@ An update of crewhub does not stop the server over a plugin of your own that was
 | `ctx.project(slug)` | the project row (404 when none). Promised columns: `id`, `slug`, `key`, `name`, `archived_at` |
 | `ctx.ticket(ref)` | the ticket row (404 when none); its `project_id` is its project. Promised columns: `id`, `key`, `project_id`, `title`, `status`, `archived_at` |
 | `ctx.active_project(project_id)` | the project row (the same promised columns), 409 when the project is archived: call it before a write into a project |
-| `ctx.comment(ref, actor_id=..., text=...)` | adds one comment (plain text) on a ticket through the core's comment function, as `actor_id`; returns the row, of which only `id` is promised. **`actor_id` must be the person of the request** (`principal.id`): the server will check this, and will then refuse any other value. This is the ONLY way to write a comment. Call it OUTSIDE `with ctx.write()`: it opens its own write, and nesting it answers 409. |
+| `ctx.comment(ref, actor_id=..., text=...)` | adds one comment (plain text) on a ticket through the core's comment function, as `actor_id`; returns the row, of which only `id` is promised. **`actor_id` must be the person of the request** (`principal.id`): the server will check this, and will then refuse any other value. It already refuses `system`. This is the ONLY way to write a comment. Call it OUTSIDE `with ctx.write()`: it opens its own write, and nesting it answers 409. |
 | `ctx.this_machine()` | THIS computer (CL-768: crewhub runs on one device): a `ThisMachine` with its host `id` and `twg_installed` (what its latest report says; None: not known), or None when crewhub cannot ask it (no computer enrolled yet, or the container road, whose local key only reports folders). There is no label and no other computer. |
 | `ctx.twg_installed(host_id)` | whether a computer's latest report says `twg` is installed (None: not known). `this_machine()` already carries it. Not promised: use that one. |
 | `EnabledProject.folders_host_id` | Retired in CL-768. Reading this property in a route returns `409 conflict`. Use `ctx.this_machine()` to get the working host. SDK 2 has no `usable_machine`, `usable_machine_from`, `usable_machines` or `machine_label` methods. |
 | `ctx.first_repo(project_id)`, `ctx.user(user_id)`, `ctx.enabled_projects(limit)`, `ctx.enabled_by(project_id)` | the project and person facts the Git plugin needs, by name instead of SQL on `project_repos`, `users` and `project_plugins` (CL-713): a project's first live repository (owner, name, default branch; "first" is the release target when the project has one, else the one highest in the project's list), a person's account (role, disabled, display name), the live projects THIS plugin is on for (`id`; its `updated_by` is who last changed the switch and is not promised) and who LAST changed the switch for one project (`ctx.enabled_by(project_id)`: the person who switched it on, or off, most recently; `None` when there is no row), so never read it as "who switched it on". Not promised: `ctx.user` and `ctx.enabled_by`. |
 | `ctx.now()` | the current time, as the server writes it |
 | `ctx.person` | the dependency for the calling person (above). Promised of that person: `id`, `display_name` and `is_admin`. `is_admin` is about the whole installation: it does not say what the person may do in one project |
+| `ctx.settings(section)` | the values of a settings section of your `plugin.json` (section 7a): what an admin published last, and your defaults for the rest. Never a draft. Not promised |
 | `ctx.secret`, `ctx.http` | reserved interfaces with no permitted secret names or external hosts (section 7). Not promised |
 | `ctx.host_task(name, values, host=None, *, asked_by)` | asks THIS computer for one fixed task (section 7b); `host` is left out (this computer's id still works; any other id is `404 not_found` "No such host"). `asked_by` is the route's own principal (`Depends(ctx.person)`), always a person. Returns the task: `id`, `values`, `state`... Like `ctx.comment` and `ctx.host_task_result`, call it OUTSIDE `with ctx.write()` (each opens its own write; nesting answers 409). |
 | `ctx.host_task_result(task_id)` | one of THIS plugin's tasks as it stands now: `state` (open, claimed, answered), `answer` (the word), and with `ok` its `version` and `result`; None for an unknown id or another plugin's. |
@@ -131,8 +139,9 @@ An update of crewhub does not stop the server over a plugin of your own that was
 
 **What you can count on.** The names in [`docs/plugin-api/`](plugin-api/hook-api.json) stay as they are through hook API 2.x: the hooks, the commands and the names on `ctx` in `hook-api.json`, and the fields of `plugin.json` in `plugin-manifest.schema.json`. The table above adds a few columns and fields, each called promised there, and the list below adds what some names give. **Everything else can change or go at any time, without notice**, also when this page describes it or a plugin of crewhub uses it. The list is short on purpose. A name is added when a plugin from outside can really use it.
 
-- **Not promised, although `ctx` has them:** `enabled_by`, `http`, `id`, `manifest`, `secret`, `timers`, `twg_installed` and `user`.
-- **Promised of what a name gives.** A reviewer holds these, the check does not:
+- **Not promised, although `ctx` has them:** `enabled_by`, `http`, `id`, `manifest`, `secret`, `settings`, `timers`, `twg_installed` and `user`.
+- **Not promised, although `plugin.json` may have it:** `access`, `listens` and `settings`.
+- **Promised of what a name gives.** A test holds these, and what the table above calls promised (`services/api/tests/test_plugin_promise.py`):
   - `ctx.read`: `query` and `query_one`. Inside `ctx.write()`: `execute`, `query` and `query_one`.
   - `ctx.hooks.register`, and `from crewhub_loops.hooks import hookimpl`.
   - `ApiError(code, sentence)`, and `from crewhub_loops.api.errors import ApiError`.
@@ -155,7 +164,7 @@ An exception there leaves the plugin rules below in force.
 - Every statement must begin with `CREATE`, `ALTER`, `DROP`, `INSERT`, `REPLACE INTO`, `UPDATE` or `DELETE` (leading comments are fine) and its target must be named `p_<id>_...`. An index is named `p_<id>_...` too. After the run the loader compares what exists with what existed: any new table, index or trigger not named with the prefix stops the start, in the main and in the temp schema.
 - A migration may NOT contain: `PRAGMA`, `ATTACH`, `DETACH`, `VACUUM`, `REINDEX`, `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `RELEASE`; any `TEMP` or `TEMPORARY` object (a temp table is searched before the core table of the same name, and would shadow it); **any `CREATE TRIGGER` or `CREATE VIEW`** (plugins can define tables and indexes only); **any schema-qualified name** (`main.x`, `temp.x`, anything of the form `a.b` outside a string or a comment); and `ALTER TABLE ... RENAME TO` a name without the prefix (`RENAME COLUMN` is fine).
 - A column may `REFERENCES` a core table (hello's `project_id` does). Reading core tables in an `INSERT ... SELECT` is allowed; writing them is not.
-- Data stays: switching a plugin off, or deploying without it, keeps its tables and rows. So an id may not overlap the id of a plugin that was installed here before, also after its removal (`notes` and later `notes-v2`: the second is left out); a rename picks a name that does not begin with, or continue, the old one. This holds for a plugin without tables too. The one exception is a built-in this program ships, unchanged, that has no tables: today `automations`, `release-report` and `watchdog-nudge`. A plugin such as `automations-extra`, `release`, `release-report-extra` or `watchdog` starts next to it, with or without tables, and its kept tables do not stop the start. Tables it already named `p_release_report_...` stay its own. What a removed plugin left under the very name of such a built-in stays too, and the built-in starts beside it. A built-in that has tables collides again: `git`, `bitbucket` and `hello` do.
+- Data stays: switching a plugin off, or deploying without it, keeps its tables and rows. So an id may not overlap the id of a plugin that was installed here before, also after its removal (`notes` and later `notes-v2`: the second is left out); a rename picks a name that does not begin with, or continue, the old one. This holds for a plugin without tables too. The one exception is a built-in this program ships, unchanged, that has no tables: today `automations`, `deploy`, `milestones`, `release-report`, `releases`, `scheduled-tasks` and `watchdog-nudge`. A plugin such as `automations-extra`, `release`, `release-report-extra` or `watchdog` starts next to it, with or without tables, and its kept tables do not stop the start. Tables it already named `p_release_report_...` stay its own. What a removed plugin left under the very name of such a built-in stays too, and the built-in starts beside it. A built-in that has tables collides again: `git`, `bitbucket` and `hello` do.
 
 ## 5. The web part
 
@@ -178,14 +187,82 @@ Plain React, built into the web app at build time from `plugins/*/web/index.tsx`
 
 - **Installing is a deploy.** The folder is in the release: the API image copies `plugins/` to `/app/plugins`, the web build reads it. Nothing is installed at run time, and there is no upload. (`CHL_PLUGINS_DIR` points the loader at another folder, which is how a test builds a plugin in a temp folder.)
 - **Switching on is per project, by a human admin:** Settings > Plugins, one switch per project (anyone else sees On or Off). Off is the default. The API is `GET /api/plugins?project=<slug>` and `PUT /api/projects/<slug>/plugins/<id>` with `{enabled, revision}` (a compare-and-swap on the revision); it is audited as `plugins.enable` / `plugins.disable`.
-- **The project's Features table** (Settings > Projects > a project > Features) lists every switch of the project in one place: the built-in features, the plugins, Automations and Scheduled tasks, each with its version, channel, state, default and revision. It reads `GET /api/projects/<slug>/feature-states`; a switch is written through one route, `PUT /api/projects/<slug>/features/<id>` with `{enabled, revision}` (people only), which calls the service that owns the feature, so each keeps its own permission, revision check, audit row and disable guard. The four routes of the systems (`PUT /api/projects/<slug>/features`, `.../plugins/<id>`, `.../automations/settings`, `.../scheduled-tasks-settings`) stay for the CLI and for a lead's delegated write. "On, not working" means the switch is saved as on but something stops it (an archived project, the scheduled-tasks brake, the watchdog not in `nudge` mode, a feature it needs that is off). A plugin's `requires.features` is declared, not enforced, so it never makes a plugin "not working".
+- **The project's Features table** (Settings > Projects > a project > Features) lists every switch of the project in one place: the built-in features, the plugins, Automations and Scheduled tasks, each with its version, channel, state, default and revision. It reads `GET /api/projects/<slug>/feature-states`; a switch is written through one route, `PUT /api/projects/<slug>/features/<id>` with `{enabled, revision}` (people only), which calls the service that owns the feature, so each keeps its own permission, revision check, audit row and disable guard. The four routes of the systems (`PUT /api/projects/<slug>/features`, `.../plugins/<id>`, `.../automations/settings`, `.../scheduled-tasks-settings`) stay for the CLI and for a lead's delegated write. "On, not working" means the switch is saved as on but something stops it (an archived project, the scheduled-tasks brake, the watchdog not in `nudge` mode, a feature it needs that is off, a package that did not start). The table reports version compatibility for plugin dependencies. It can still show a plugin as on when a required feature or a missing approval blocks its project routes. Check the project's switches and **Plugin permissions** below.
 - Removing a plugin = delete the folder and deploy. Its tables and rows stay until someone drops them on purpose.
+
+### Review project permissions
+
+**The `access` field is not promised and may still change.** It works only once project access is active on the server, so a plugin of your own cannot use it yet.
+
+An SDK 2 plugin can request project permissions in the optional `access` field of its manifest. Each permission names an exact project action and may specify one ticket status. An omitted status describes a status-independent operation. The project still checks the person's own rights. Existing switches and stored data stay in place, and switching on never grants access.
+
+In **Settings > Plugins**, choose a project under **Plugin permissions**. Compare the requested scope with the approved scope. A signed-in human admin can approve a release channel once project access controls are active. A new channel needs its own review. A new action, a new status, a version that starts to listen (section 12), a wider version range, a removed prerequisite or a weaker required check also needs fresh approval. A narrower request stays within the existing decision.
+
+A check that can refuse a change needs a separate owner decision on every channel, including stable. The owner selects **Allow blocking checks** and confirms the project and channel. Ordinary third-party plugins cannot register a veto that the host will run. A missing required check prevents access. If the declaration changes while you review it, reload the details before deciding.
+
+Blocking checks remain unavailable in this release. Activation requires a trusted package, a host runner with a verified time limit and a recovery test that releases the write lock after a timeout. No plugin can supply its own runner.
+
+If an authorized switch-off check is missing, has no runner or times out, the switch stays on. In **Settings > Plugins**, choose the project under **Plugin permissions** and find the plugin and channel named in the error. Either of these actions allows a retry.
+
+- A signed-in admin can select **Revoke access** to end approval and permission to block changes for the selected project, plugin and channel. The admin can do this without the owner. Project routes and checked writes that need this approval stop working.
+- The owner can select **Withdraw blocking checks** to keep the admin approval and end permission to block changes. Operations that require those checks stop.
+
+Confirm the decision, then retry switching off the plugin. The decision alone leaves the switch and stored data in place. Old channels remain available for revocation after an upgrade or removal. Each decision has a revision and an audit entry.
+
+An approval stops working if the approving administrator loses that role or their account is disabled. Restoring the same account and role can reactivate an approval that is still current. A revoked approval stays revoked.
+
+**Reads remain possible.** A loaded plugin can still use `ctx.read`, `ctx.ticket`, `ctx.project` and `ctx.first_repo` to read data across projects, including a project where you revoked approval. To stop the code from running, remove the package and redeploy.
+
+### Changing the plugin or downgrading the server
+
+If a replacement plugin drops `access`, the server still checks for a recorded decision (a receipt). Revocation leaves a receipt in place.
+
+- In each project with a receipt for that plugin, the server blocks project routes and unscoped comments. A timer's `ctx.enabled_projects` list omits the project and `ctx.enabled_by` returns `None`.
+- Host tasks have no project scope. A receipt in any project blocks unscoped host task requests and results for that plugin across the installation.
+- In a project where nobody made a decision, there is no receipt. Keep `access` in the manifest when you update a plugin; without it the ordinary rules of plugins apply again.
+
+If an upgrade drops `access`, revoke any previous approval in **Plugin permissions** and switch it off. Restore a version with an explicit project declaration and review it again before switching on. A plugin that no longer needs project actions can declare an empty permissions list.
+
+**Before downgrading CrewHub** to a version that predates project permissions, follow these steps on the newer version, for every plugin that declares `access` or has ever had a permission decision:
+
+1. In **Settings > Plugins**, switch the plugin off in every project. Revoking access does not switch it off. An archived project is not in that list: open it again first. Archive it again afterwards.
+2. Look at the list again. No project is selected for that plugin.
+3. Remove the folder of the plugin from the deployment.
+4. Downgrade.
+
+The older server does not know project permissions. It does not start with a plugin that declares `access`. If a project switch is still on and the deployment holds a version of the plugin without `access`, that plugin runs in the project, and nobody is asked to approve access again.
+
+Prefer restoring a database backup from before the upgrade. The older server normally refuses a newer schema. The emergency rollback option `CHL_ALLOW_NEWER_SCHEMA=1` permits startup with that schema, but cannot enforce the missing permission checks. Keep the affected packages out of the deployment. Remove the override only after you have restored the backup or upgraded again.
 
 ## 7. Project and network boundaries
 
 > **Rule 2.** Keep credentials outside plugins. Never read credentials from core tables or files, log private values or open a network connection from a plugin.
 
 Every route must identify a project or a ticket. The loader refuses installation-wide routes and manifests with secret or host declarations. For a supported integration, use a fixed host task as described below. Ask for a reviewed extension to the SDK if the existing task list cannot serve your use case.
+
+## 7a. Settings with a draft
+
+> A plugin may declare settings in `plugin.json`. An admin prepares a change as a draft, and it counts only once the admin publishes it. This part is new and not promised yet: it can still change.
+
+```text
+"settings": [
+  {
+    "id": "texts",
+    "title": "Texts",
+    "fields": [
+      { "name": "greeting", "title": "Greeting", "type": "text", "default": "Hello", "maxLength": 80 },
+      { "name": "days", "title": "Days", "type": "number", "default": 7, "min": 1, "max": 30 },
+      { "name": "tone", "title": "Tone", "type": "choice", "default": "warm", "choices": ["warm", "dry"] }
+    ]
+  }
+]
+```
+
+- **Read them** with `ctx.settings("texts")`: `{"greeting": "Hello", "days": 7, "tone": "warm"}`. You get what was published last, and your defaults before that. You never get a draft. Read them each time you need them, not once at the start.
+- **The fields:** `text`, `number` (a whole number), `switch` (on or off) and `choice`, each with a default that fits. At most 8 sections of 20 fields. They hold no secret: a value that looks like a key is refused.
+- **A new version of your plugin** may change its fields. A published value that no longer fits gives the default. A draft or an earlier version with such a value cannot be published: the admin saves a new draft first.
+- **They are for the whole installation**, not per project. There is no screen for them yet. An admin's signed-in session uses these addresses, and never a key or an agent: `GET /api/plugin-settings/<id>`, `PUT .../<section>/draft`, and `POST .../<section>/discard`, `/publish` and `/back`. Each change names the draft and the version its page showed; when somebody else was first, it is refused.
+- **Publishing asks for a reason**, and every published version is kept. Going back to an earlier one makes a new version with the old values.
 
 ## 7b. Asking this computer for a fixed task (host tasks)
 
@@ -279,19 +356,19 @@ Make a new plugin by copying this shape, not by editing hello.
 
 ## 11. Outside the SDK
 
-A plugin panel on Settings > Plugins (a plugin's settings live in its own tab for now); a secret per project; events of a plugin on the event stream; CLI commands, chat or Team screens for a plugin; plugin-owned core tables or triggers; loading a plugin without a deploy; rotating the operator's key file. If a plugin needs one of these, stop and ask the lead: it is a new SDK version.
+A plugin panel on Settings > Plugins (settings that you declare have no screen yet, see section 7a); a secret per project; events of a plugin on the event stream; CLI commands, chat or Team screens for a plugin; plugin-owned core tables or triggers; loading a plugin without a deploy; rotating the operator's key file. If a plugin needs one of these, stop and ask the lead: it is a new SDK version.
 
 ## 12. SDK 2 and the hook API
 
 **Moving an older plugin to SDK 2.** crewhub no longer runs a plugin with `"sdk": 1`. It is left out: the server starts without it, Settings > Plugins says why, and its tables, project switches and secrets stay (section 2). Ask the new version beforehand with `crewhub-plugin-check` ([with Compose](compose.md)); the source installer asks it for you and stops ([how to go on](install-source.md)). Port the plugin to the manifest in section 2. Set the hook range and declare the exact commands it calls. Move database access out of registration and put each route under a project or ticket. `ctx.on_unload` is gone: its place is a function marked `@hookimpl("on_unload")` (from `crewhub_loops.hooks`), registered with `ctx.hooks.register`. That import is for a plugin in your own installation. In this repository only the built-ins listed in the import check may use it, so a plugin that is added here does without cleanup or asks for a place in that list first. A plugin that depends on installation-wide routes, secret declarations or direct access to an external host cannot run unchanged. Keep it out of the installation until it can use supported interfaces. Changing the version number alone cannot port it.
 
-Keep the plugin ID and the files of applied migrations unchanged. The ported plugin then finds its tables as they were, and it is on at once in every project where it was on. SDK 2 has no secrets, so a value that was entered for the old plugin stays stored, encrypted, and nothing reads it. **Remove a secret you no longer want to keep before the update**, in Settings > Plugins: afterwards that is not possible, also not when the plugin runs again. The generated list of the promised names is in `docs/plugin-api/`.
+Keep the plugin ID and the files of applied migrations unchanged. The ported plugin then finds its tables as they were, and it is on at once in every project where it was on. SDK 2 has no secrets, so a value that was entered for the old plugin stays stored, encrypted, and nothing reads it. An admin removes it in Settings > Plugins, under "Secrets nothing uses", before or after the update. The generated list of the promised names is in `docs/plugin-api/`.
 
-**What the server does with hooks.** The server has a typed hook registry and a dispatcher (`services/api/src/crewhub_loops/hooks/`). Every hook but one runs in `observe` mode: the dispatcher records which feature WOULD be called, compares that with what the hard-wired code did where there is such a candidate (`on_event`), and calls nobody. `after_event` is only observed, with no comparison, and `on_state_changed` has no call site yet. What was recorded is in memory and is written as one log line when the server stops (`hooks observation: ...`: counts by hook, mismatches, failures, errors), at INFO level where INFO is enabled (the desktop app logs warnings and above only, so there the line is not written). There is no table and no route for it, and the line is lost if the server is killed. The one hook that executes is `on_unload`, below.
+**What the server does with hooks.** The server has a typed hook registry and a dispatcher (`services/api/src/crewhub_loops/hooks/`). Every hook but one runs in `observe` mode: the dispatcher records which feature WOULD be called, compares that with what the hard-wired code did where there is such a candidate (`on_event`), and calls nobody. `on_state_changed` has no call site yet. `after_event` does not wait for a mode: the server calls it from the saved events (**What a plugin hears**, below). What was recorded is in memory and is written as one log line when the server stops (`hooks observation: ...`: counts by hook, mismatches, failures, errors), at INFO level where INFO is enabled (the desktop app logs warnings and above only, so there the line is not written). There is no table and no route for it, and the line is lost if the server is killed. Two hooks execute for every plugin: `on_unload` and `after_event`, below. A reserved hook is asked directly, and only when a setting says so (**Who decides**, below).
 
 **Plugin startup and shutdown.** The app calls `PluginLifecycle.open` to load plugins, enable `on_unload` and start timers. On shutdown it prints the observation line, stops timers and dispatches unload hooks with dependents first. Each exception counts as an error. The first exception class per feature is logged. Other callbacks can still run within the remaining budget.
 
-**Shutdown budget.** Return promptly from a timer or an unload hook. Avoid external waits. The server has four seconds from the first stop signal, including draining requests and stopping the watchdog shadow. Plugin shutdown gets at most two of those seconds, including up to one second for all running timers together. No new callback starts once its budget is exhausted. The outer stop limits are five seconds for Compose and twenty for systemd and launchd.
+**Shutdown budget.** Return promptly from a timer or an unload hook. Avoid external waits. The server has four seconds from the first stop signal, including draining requests and stopping the watchdog shadow. Plugin shutdown gets at most two of those seconds, including up to one second for all running timers together. No new callback starts once its budget is exhausted. The outer stop limits are fifteen seconds for Compose and the desktop app, twenty for systemd and launchd, and thirty for an installation from source on a Mac.
 
 A synchronous callback runs in a daemon thread. Timing out ends the wait. It cannot interrupt Python code that is already running. A timeout is logged by class only. If a worker could still use the database, the server logs an error and skips the final flush and close. A normal last close checkpoints SQLite's write-ahead log. At the next safe startup the server requests a truncating checkpoint before workers start and warns if SQLite reports a busy database. A nonempty log may prevent service purge until recovery.
 
@@ -309,9 +386,39 @@ Require `N + K = M`. A count mismatch fails the check.
 
 A rejected awaitable counts in N and in E (closed if it is a coroutine).
 
-**When observation happens.** Events are observed inside the write, in `Tx.emit`, BEFORE the commit: a transaction that is then rolled back can still have been counted, for `after_event` too. An event that belongs to no project is only checked against the declared event types: no subscriber is observed for it. This is how observation works today; it says nothing about how execution will work later (an `after_event` will run after the commit).
+**When observation happens.** Events are observed inside the write, in `Tx.emit`, BEFORE the commit: a transaction that is then rolled back can still have been counted, for `after_event` too. An event that belongs to no project is only checked against the declared event types: no subscriber is observed for it. This count says nothing about what a plugin was told.
 
-**SDK 2 registration.** Set `"sdk": 2` and a compatible range such as `"requires": {"hooks": ">=2.1.0 <3.0.0"}` in `plugin.json`. Use a lower bound that includes every API you call. Version 2.1.0 introduced the router, timers and database access on the SDK 2 context. The [hook API index](plugin-api/index.json) gives the server version for this checkout, currently `2.6.0`.
+**What a plugin hears.** `after_event` runs after the change was saved, within about five seconds, one event at a time and in the order they were saved. A change that is taken back is never told.
+
+- **Only after a person said yes.** The plugin says `"listens": true` in its `plugin.json`. Then a person reads this before it hears anything: "Hears what happens in this project, also the progress lines of agents and the titles of milestones". For a plugin with `access` it stands on the approval page, and an earlier approval of a version that did not listen does not count. For any other plugin it stands at the project switch. Switched on in another way, or on already when a new version starts to listen, the plugin works and hears nothing until a signed-in admin allows it there. Off and on again asks again.
+- **When.** Right before each call the server reads the switch of the project, what the plugin requires and, for a plugin with `access`, its approval. Off or revoked at that moment: the event is passed by, and is not told later. The moment of telling decides, not the moment of the event: what happened while it was off can still be told when it is on again within those seconds.
+- **What.** The payload is what the live stream gives to a reader who is nobody in particular. Mostly that is ids and which fields changed, but some events hold words: the progress line of an agent, or the title of a milestone. An edited comment gives `commentId` and `parentId`, not the text and not who was named. Chat, a notice for one person and administration reach no plugin, and neither does an event without a project.
+- **Again.** Keep the `seq`: after a crash the last event can come twice. When your function raises, the same event comes again, five times in all, and is then passed by. Meanwhile later events wait.
+- **What you write there.** Nobody is told of an event that your function makes itself, so two plugins cannot keep each other going.
+- **A new plugin** hears what happens from its first start. After more than seven days away it misses what is older.
+
+```python
+from typing import Any
+
+from crewhub_loops.hooks import hookimpl
+
+
+def register(ctx: Any) -> None:
+    @hookimpl("after_event")
+    def told(event_type: str, project: str, payload: dict[str, Any]) -> None:
+        ...  # short: it shares the shutdown budget with the timers
+
+    ctx.hooks.register(told)
+```
+
+**What a plugin asks an agent.** `ctx.briefs` gives the lead agent of a project one task, and only what belongs to it. It is not in the promised list yet.
+
+- `ctx.briefs.offer(project_id, task, instructions=..., data={"text": ...}, minutes=30)` returns an ID. Put what other people wrote in `data`, never in `instructions`. The same `task` again replaces the first.
+- In your routes: `waiting(agent, project_id)` gives the IDs, `read(agent, brief_id)` the brief, `finish(agent, brief_id)` takes the answer once and returns the `task`. `agent` is the principal of the route.
+- The server looks each time: the same lead with its own key, the time not over, the plugin on and approved as when the brief was made. Otherwise the answer is `not_found`, the same for everybody.
+- Check the answer yourself: it is text of an agent. Briefs are gone after a restart. A missing answer must never mean yes.
+
+**SDK 2 registration.** Set `"sdk": 2` and a compatible range such as `"requires": {"hooks": ">=2.1.0 <3.0.0"}` in `plugin.json`. Use a lower bound that includes every API you call. Version 2.1.0 introduced the router, timers and database access on the SDK 2 context. The [hook API index](plugin-api/index.json) gives the server version for this checkout, currently `2.10.0`.
 
 Before upgrading, check each SDK 2 range and the table prefixes of installed plugins and plugins whose tables you kept. A missing range stops startup with `hooks_invalid`. A range that excludes this version leaves the plugin out (section 2). Two installed plugins with overlapping prefixes stop startup with `prefix_overlap`, also when one of them has no tables; an overlap with kept tables leaves the plugin out. Section 4 gives the rule and its one exception, a built-in without tables. Resolve collisions before upgrading. Keep existing plugin data intact.
 
@@ -345,7 +452,7 @@ def register(ctx: Any) -> None:  # strict mypy runs on every plugin.py (scripts/
         return {"text": "Hello"}
 ```
 
-Hooks receive named arguments. Both event hooks take `event_type` and `ticket_id`. The state hook takes `feature_id` and `enabled`. The unload hook takes no arguments and a return value counts as a failure. The reserved decisions take one typed input and return an answer for core to validate; their types are in `hooks/nudge_views.py` of the server. Of all hooks only `on_unload` is in the [promised list](plugin-api/hook-api.json).
+Hooks receive named arguments. Both event hooks take `event_type` and `ticket_id`; `after_event` also takes `seq`, `project` (its ID) and `payload`. The state hook takes `feature_id` and `enabled`. The unload hook takes no arguments and a return value counts as a failure. The reserved decisions take one typed input and return an answer for core to validate; their types are in `hooks/nudge_views.py` of the server. Of all hooks only `on_unload` is in the [promised list](plugin-api/hook-api.json).
 
 **Hook availability**
 
@@ -354,19 +461,79 @@ Hooks receive named arguments. Both event hooks take `event_type` and `ticket_id
 | `on_state_changed` | isolate | a feature was switched on or off for a project | no: the server does not reach it yet |
 | `on_unload` | collect | the server is stopping | **yes**, with dependents first, within the shared shutdown budget above |
 | `on_event` | isolate | an event was emitted, in its transaction, before the commit | no: the server only counts the events of a project |
-| `after_event` | deferred | the same event, after the commit | no: the server only counts them; the durable worker comes in a later step |
-| `on_observation` | collect | evaluate a ticket stall | not for an outside plugin: reserved for `watchdog-nudge` comparison |
-| `on_planned_scan` | collect | choose eligible Planned notices | not for an outside plugin: reserved for `watchdog-nudge` comparison |
-| `delivery_check` | collect | check a queued notification | not for an outside plugin: reserved for `watchdog-nudge` comparison |
-| `compose_nudge` | collect | choose recipients and wording | not for an outside plugin: reserved for `watchdog-nudge` comparison |
-| `compose_release_report` | collect | format a release summary | not for an outside plugin: reserved for `release-report`, registered only |
-| `plan_automations` | collect | compare a proposed rule plan for one event | not for an outside plugin: reserved for `automations`, offline comparison only |
+| `after_event` | deferred | the same event, after it was saved | **yes**, as **What a plugin hears** says |
+| `on_observation` | collect | evaluate a ticket stall | not for an outside plugin: reserved for `watchdog-nudge` |
+| `on_planned_scan` | collect | choose eligible Planned notices | not for an outside plugin: reserved for `watchdog-nudge` |
+| `delivery_check` | collect | check a queued notification | not for an outside plugin: reserved for `watchdog-nudge` |
+| `compose_nudge` | collect | choose recipients and wording | not for an outside plugin: reserved for `watchdog-nudge` |
+| `compose_release_report` | collect | format a release summary | not for an outside plugin: reserved for `release-report` |
+| `plan_automations` | collect | plan what the rules do with one event | not for an outside plugin: reserved for `automations` |
+| `plan_scheduled_slot` | collect | judge one due slot of a scheduled task | not for an outside plugin: reserved for `scheduled-tasks` |
+| `check_scheduled_task` | collect | check the lengths and numbers of a task that is saved or proposed | not for an outside plugin: reserved for `scheduled-tasks` |
+| `plan_deploy` | collect | answer one step of a deploy: claim, cancel, report | not for an outside plugin: reserved for `deploy` |
+| `plan_release` | collect | answer a publish request, its withdrawal or a publication | not for an outside plugin: reserved for `releases` |
+| `plan_milestone` | collect | answer a change of a milestone's state, or whether one ticket can be handed off | not for an outside plugin: reserved for `milestones` |
 
-Core still sends notifications, creates release reports and runs automations. The watchdog can compare the built-in answers separately. The report package contributes no job, route or database writer.
+**Who decides.** Unless a setting says otherwise, the server decides everything itself and asks no built-in package. All these settings are off by default, and the server reads them once, at its start:
 
-The automation package can compare one event or quiet check offline. It receives local references in place of ticket, person, label and agent names. It returns rule indices and action choices. The host compares the entire answer with its own plan for the enabled rules in the same project. A missing, malformed or different answer never runs an action. The existing runner still checks the project switch and each rule's state. It handles up to 50 events per transaction, 50 rules per project, five actions per rule and 20 applied actions per event. It owns the savepoints and deduplication. During comparison, a failure in the package's own import or registration discards the package. The host keeps observing events and running enabled rules. If a stored rule is unreadable, the remaining rules can still be compared. Agreement on that subset counts as partial. A failed database read makes the comparison unavailable.
+| Setting | Default | Lets the package decide | Only compares |
+| --- | --- | --- | --- |
+| `CHL_AUTOMATIONS_PLUGIN` | `off` | `on` | `compare` |
+| `CHL_SCHEDULED_DECIDER` | `core` | `plugin` | `compare` |
+| `CHL_LIFECYCLE_DECIDER` (Deploy, Releases and Milestones together) | `core` | `plugin` | `CHL_DEPLOY_DECIDER`, `CHL_RELEASES_DECIDER` or `CHL_MILESTONES_DECIDER` on `compare` |
+| `CHL_BUILTIN_NUDGES_DECIDE` | `off` | `on` | `CHL_WATCHDOG_SHADOW=on` |
+| `CHL_BUILTIN_REPORT_DECIDES` | `off` | `on` | `CHL_BUILTIN_REPORT_SHADOW=on` |
 
-The offline replay check accepts the original event sequence only while the ticket version, assignee, labels, project switch and active rules still match. A previous run prevents a retry. The host must recompute quiet periods from current activity. These checks do not install a live observer, queue missed work or switch the running planner.
+With Docker Compose, put a setting in `.env` and run `docker compose up -d api`: `docker compose restart` does not read `.env` again. Then look at **Settings, Features, Who decides now**: an admin sees there what the server really uses. It says who is asked, not whether every answer is usable. The desktop app cannot change these settings yet.
+
+A package only answers. The server still does every write and every delivery, and it checks each answer. When a package that decides gives no usable answer, the server does not fall back to its own rules for new work: no nudge goes out, a release report stays due, and an event waits for its automation rules while the ticket change itself goes on. The paragraphs below say it for the others.
+
+**A package that decides and is not in the program does not stop the server.** It starts, the log and an admin's pages say what waits, and the server does not take over. When the package is back, after the next start:
+
+- **Automations:** each waiting event runs once, the oldest first, if its ticket and the rules that are on did not change. An event waits seven days at most; an older one is listed as missed and never runs.
+- **Watchdog nudges:** what was queued is still there, and each nudge is checked again before it goes. A ticket that still stands still gets one nudge.
+- **Release reports:** the report of each release is written then, one after the other. The report of a release published more than seven days before is given up; an admin can still have it written on the page of that release.
+
+**Nudges.** A nudge that is queued waits while the package gives no answer, and **Settings, Features** shows the feature as paused. When the answers come back, each nudge is checked again: one about a ticket that is finished in the meantime is dropped, a ticket gets at most one, and they go at most one a minute, after everything that is new. Switch nudges off in the project and the waiting ones are dropped. They do not come back when you switch nudges on again.
+
+**Scheduled tasks.** The server owns the clock, the emergency brake, the limits, the delivery and the history. For a due slot it gathers the facts (is the agent there and free, is a run still open, how many runs were made) and decides whether the slot runs or is skipped. `CHL_SCHEDULED_DECIDER` says who decides:
+
+- `core` (the default): the server itself. The built-in `scheduled-tasks` plugin is not asked.
+- `compare`: the server decides, asks the plugin the same question and logs a warning where the two differ.
+- `plugin`: the plugin decides. The server refuses an answer that the facts do not support, so a plugin can never start a run that a limit forbids.
+
+A task that is saved or proposed is always checked by the server. With `compare` and `plugin` it also asks the plugin for the rules of lengths and numbers, and logs a warning where the two differ. So a task can still be changed or switched off when the plugin does not work.
+
+With `plugin`, a package that fails, is missing or was removed starts no new run, and the Scheduled page says so. For a package that is there but gives no answer, the page names the tasks that start nothing, each from its first due time on, until an answer comes or the task is switched off. Tasks, history and started runs stay. When it is back, each task runs its newest due slot, and the slots before it are listed as missed. A server with a plugins folder of its own that never had this package goes on with the server's own rules.
+
+When a filter of an automation cannot be read, the automation does not run until its filters are chosen again; who wants no filter at all deletes the automation and makes it again.
+
+The automation package plans one event or quiet check at a time. It receives local references in place of ticket, person, label and agent names. It returns rule indices and action choices. The host compares the entire answer with its own plan for the enabled rules in the same project. A missing, malformed or different answer never runs an action. The existing runner still checks the project switch and each rule's state. It handles up to 50 events per transaction, 50 rules per project, five actions per rule and 20 applied actions per event. It owns the savepoints and deduplication. During comparison, a failure in the package's own import or registration discards the package. The host keeps observing events and running enabled rules. If a stored rule is unreadable, the remaining rules can still be compared. Agreement on that subset counts as partial. A failed database read makes the comparison unavailable.
+
+**Deploy, Releases and Milestones** each ship as a package of their own. One setting, `CHL_LIFECYCLE_DECIDER`, says who decides all three:
+
+- `core` (the default): the server itself. Nothing stops when a package is missing. With `compare` in `CHL_DEPLOY_DECIDER`, `CHL_RELEASES_DECIDER` or `CHL_MILESTONES_DECIDER` the server also asks that one package the same question and logs a warning where the two differ.
+- `plugin`: the packages decide, all three or none. The server keeps the clock, the rights, the revisions, the limits and every write, and refuses an answer that the facts do not support.
+
+**Handing them over.** Set `CHL_LIFECYCLE_DECIDER=plugin`, restart the server and stay with it. Settings > Features then says to an admin that the three packages decide, and since when.
+
+If one of the three could not be asked at that first start, none of them decides. The server goes on by itself, and the log and Settings > Features say in red which one it was. **Then set `CHL_LIFECYCLE_DECIDER` back to `core` at once.** Otherwise a later restart can hand the three over when nobody is there.
+
+**Going back.** Set it to `core` and restart: the server decides all three again, and what was under way goes on. An older version of crewhub does not know this setting and decides by itself. When you update again with the setting still on `plugin`, the packages decide at once.
+
+What follows is about `plugin`, once the packages decide. A server with a plugins folder of its own that never had these packages goes on with the server's own rules.
+
+A person who starts something new then reads that it could not start and whom to ask. The pages and what is on them stay.
+
+**Deploy:** if the package is missing or does not start, a new deploy and a new Ready mark are refused with a 503, and the project's Features table says why. A deploy under way can still be claimed, reported, cancelled and released by force, and the history stays readable.
+
+**Releases:** without its package, a new draft, a publish request, a forced publication and an edit of a draft nobody asked to publish are refused. So are a tag and an app note on a draft nobody asked to publish. What a person already asked to publish can be finished or withdrawn, and a draft can be deleted. The text of a published release can still be changed, its tag and app note recorded, and the release removed.
+
+**Milestones:** without its package, nothing new goes into a milestone: no new milestone, edit, held ticket, attached ticket or hand-off. A held ticket stays held and can still be released or detached, a hand-off can be withdrawn, and a milestone can be cancelled, archived, opened again, moved or deleted.
+
+Automations, Scheduled tasks, Deploy, Releases and Milestones can be switched off in each project, but they cannot be removed from the installation.
+
+The offline replay check accepts the original event sequence only while the ticket version, assignee, labels, project switch and the rules that are on still match. A new or changed draft, proposal or rule that is off makes no difference. An event that this version cannot read is listed as missed and holds up no other. A previous run prevents a retry. The host must recompute quiet periods from current activity. These checks do not install a live observer, queue missed work or switch the running planner.
 
 A hook's kind is its failure policy: `veto` (the exception reaches the write), `isolate` (one savepoint per implementation: a failing feature loses only its own writes), `collect` (caught per implementation), `deferred` (after the commit). A feature's hooks run only in a project where the feature is effective (on, and everything it requires on at a version it allows); an installation hook (`on_unload`) has no project.
 
@@ -390,5 +557,5 @@ A hook's kind is its failure policy: `veto` (the exception reaches the write), `
 
 Both questions are decided (19/12/2026).
 
-1. **Compatibility of the hook API: decided (CL-864 G3, the owner's answer to CL-852 question 1).** Within one major version (2.x) a change to the hook API is an ADDITION only (an optional argument, a new hook); a removal or a changed meaning is a new major version, and a removal comes only after a deprecation that shipped in one full release. `scripts/check_plugin_api_compat.py` (in `scripts/check.sh`) compares `docs/plugin-api/` with the committed baseline of the last release; it enforces the additions-only part, and the review holds a removal to the deprecation rule (the script lets a deprecated hook go within 2.x and does not check the deprecation behind a higher major). The check refuses every change of an existing field of `plugin.json`, also one that accepts more: a new command or a new host task first needs a deliberate change of the check. A new field, such as secrets one day, is an ordinary addition. Until a release holds that folder the baseline is the bootstrap marker and the check passes by saying so.
+1. **Compatibility of the hook API: decided (CL-864 G3, the owner's answer to CL-852 question 1).** Within one major version (2.x) a change to the hook API is an ADDITION only (an optional argument, a new hook); a removal or a changed meaning is a new major version, and a removal comes only after a deprecation that shipped in one full release. `scripts/check_plugin_api_compat.py` (in `scripts/check.sh`) compares `docs/plugin-api/` with the committed baseline of the last release; it enforces the additions-only part, and the review holds a removal to the deprecation rule (the script lets a deprecated hook go within 2.x and does not check the deprecation behind a higher major). The check refuses every change of an existing field of `plugin.json`, except two that only allow more: a list of allowed values that kept every value and got longer (a new command, a new host task), and a maximum that went up or away. A new field, such as secrets one day, is an ordinary addition. Until a release holds that folder the baseline is the bootstrap marker and the check passes by saying so.
 2. **A feature's own crash while it is switched off: decided (the owner's answer to CL-852 question 2).** A crash (a bug, not a deliberate refusal) in a feature's own check while an admin switches that feature off is logged and does not stop the switch-off; a deliberate refusal still does. CL-854 builds this rule; nothing calls such a hook yet.

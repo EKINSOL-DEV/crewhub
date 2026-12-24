@@ -154,7 +154,12 @@ def test_the_program_migrations_are_the_shipped_files_and_governed_writes_are_pi
         assert signatures, module
         assert all("directory: Path = MIGRATIONS_DIR" in sig for sig in signatures), module
     pinned = {
+        "001_init.sql",
+        "008_activity_seen.sql",
         "011_done_clears_waiting.sql",
+        "024_agents_schema.sql",
+        "028_admin_scope.sql",
+        "037_coordinator_operator.sql",
         "040_tutorial.sql",
         "046_waiting_asker.sql",
         "050_ticket_park.sql",

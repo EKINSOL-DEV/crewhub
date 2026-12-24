@@ -24,7 +24,7 @@ def test_shutdown_warns_only_for_pending_hits_without_exposing_viewer_data(
         (
             reader_log.log.name,
             logging.WARNING,
-            "Shutdown skipped the final viewer log flush (7 pending hits)",
+            "Shutdown could not confirm the final read log write (7 reads)",
         )
     ]
     assert [entry[0] for entry in pending.values()] == [5, 2]

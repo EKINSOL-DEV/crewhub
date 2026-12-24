@@ -9,10 +9,9 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from crewhub_loops.api.main import create_app
 from crewhub_loops.auth.deps import Principal, current_principal
-from crewhub_loops.settings import Settings
 from owner_id import OWNER_ID
+from shared_app import served, shared_app
 
 PERSON = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
 LEAD = Principal(
@@ -23,20 +22,17 @@ LEAD = Principal(
     agent_role="lead",
     operator=True,
 )
-CONFIG = Path(__file__).resolve().parents[3] / "config"
 
 
 @pytest.fixture
-def client(tmp_path: Path) -> Iterator[TestClient]:
-    settings = Settings(
-        state_dir=tmp_path,
-        db_path=Path(":memory:"),
-        uploads_dir=tmp_path / "uploads",
-        config_dir=CONFIG,
-        watchdog_mode="off",
-    )
-    app = create_app(settings)
-    with TestClient(app, base_url="http://localhost", headers={"origin": settings.public_url}) as c:
+def app(real_door: object, monkeypatch: pytest.MonkeyPatch) -> Iterator[FastAPI]:
+    """One app for the module (tests/shared_app.py): before every test its database is put back."""
+    yield from shared_app(real_door, monkeypatch)
+
+
+@pytest.fixture
+def client(app: FastAPI) -> Iterator[TestClient]:
+    with served(app, headers={"origin": app.state.chl.settings.public_url}) as c:
         yield c
 
 

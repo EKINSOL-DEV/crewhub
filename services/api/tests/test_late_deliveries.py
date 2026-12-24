@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from crewhub_loops.auth.deps import Principal
+from crewhub_loops.timeutil import to_iso
 from delivery_host import (  # noqa: F401  (`client` and `world` are fixtures)
     LEAD,
     OTHER,
@@ -108,7 +109,7 @@ def test_only_chat_waits_and_an_agent_hears_nothing_of_it(
     world.drain()
     assert [(one["agent"], one["count"]) for one in page["late"]] == sees
     if who is AGENT:
-        assert page == {"late": [], "apart": [], "coordinator": "nobody"}
+        assert (page["late"], page["apart"], page["coordinator"]) == ([], [], "nobody")
     assert "2 chat" in alarms(world)[0]  # the alarm counts it, and names nobody
     assert LEAD not in alarms(world)[0]
 
@@ -138,7 +139,7 @@ def test_a_full_field_is_said_with_a_name_only_where_it_may_be(world: World, cha
     world.now += timedelta(minutes=31)
     (one,) = call(world.client, OWNER, "GET", "/api/deliveries/late")["late"]
     world.drain()
-    assert (one["agent"], one["fieldFull"]) == (LEAD, True)
+    assert (one["agent"], one["inTheWay"]) == (LEAD, "input")
     said = "9 chat (a receiver's input field is full)"
     named = f"9 for {LEAD} (input field full, last delivered never)"
     assert (said if chat else named) in alarms(world)[0]
@@ -153,3 +154,112 @@ def test_the_postman_is_named_only_where_there_is_one(world: World) -> None:
     world.check(after=31)
     assert late(world) == [(LEAD, 1, "not_arriving")]
     assert alarms(world)[0].endswith("Look first at the receiver's input field.")
+
+
+def test_a_silent_watcher_is_said_within_thirty_minutes_also_when_nothing_waits(
+    world: World,
+) -> None:
+    def silent() -> Any:
+        return call(world.client, OWNER, "GET", "/api/deliveries/late")["watcherSilentSince"]
+
+    world.comments(1, to=LEAD)
+    world.check(after=1)
+    assert late(world) == [] and silent() is None
+    stopped = world.client.app.state.chl.watcher_asked_at  # type: ignore[attr-defined]
+    world.now = stopped + timedelta(minutes=14)
+    assert silent() is None  # a restart of the computer or a slow hand-out is no reason yet
+    world.now += timedelta(minutes=1)
+    assert late(world) == [] and silent() == to_iso(stopped)
+    leads = "UPDATE agents SET disabled = ? WHERE role = 'lead' AND disabled != ?"
+    try:
+        with world.db.write() as conn:
+            conn.execute(leads, (1, 1))
+        assert silent() is None  # nobody to deliver to
+    finally:
+        with world.db.write() as conn:
+            conn.execute(leads, (0, 0))
+    old = world.db.query("SELECT attempted_session, id FROM deliveries")
+    with world.db.write() as conn:
+        conn.execute("UPDATE deliveries SET attempted_session = NULL")
+    assert silent() is None  # nothing was ever handed out: this installation has no watcher
+    with world.db.write() as conn:
+        for row in old:
+            conn.execute("UPDATE deliveries SET attempted_session = ? WHERE id = ?", tuple(row))
+    world.check(after=1)
+    assert silent() is None
+
+
+def test_what_does_not_wait_for_the_postman_is_not_late(world: World) -> None:
+    world.obeys = False
+    world.comments(5, to=LEAD)
+    world.comments(1, to=OTHER)
+    ids = [r["id"] for r in world.db.query("SELECT id FROM deliveries WHERE state = 'pending'")]
+    world.now += timedelta(minutes=31)
+    write = "UPDATE deliveries SET {} WHERE id = ?"
+    with world.db.write() as conn:
+        conn.execute("PRAGMA ignore_check_constraints = 1")  # a run and a wake without own rows
+        for one, change in zip(ids, ("reason = 'scheduled'", "reason = 'lane'"), strict=False):
+            conn.execute(write.format(change), (one,))
+        conn.execute("PRAGMA ignore_check_constraints = 0")
+        conn.execute(write.format("attempt_started_at = 'x'"), (ids[2],))
+
+    def counts() -> dict[str, int]:
+        return {agent: n for agent, n, _ in late(world)}
+
+    assert counts() == {LEAD: 2, OTHER: 1}
+    with world.db.write() as conn:
+        conn.execute("INSERT INTO agent_login_state (agent_id, since) VALUES (?, 'x')", (LEAD,))
+    assert counts() == {OTHER: 1}  # an expired login has its own notice
+    with world.db.write() as conn:
+        conn.execute("DELETE FROM agent_login_state")
+        conn.execute("INSERT INTO meta VALUES ('dispatch_paused', '1', 'x')")
+    page = call(world.client, OWNER, "GET", "/api/deliveries/late")
+    assert (page["late"], {one["why"] for one in page["apart"]}) == ([], {"paused"})
+    with world.db.write() as conn:
+        conn.execute("DELETE FROM meta WHERE key = 'dispatch_paused'")
+        conn.execute("UPDATE deliveries SET attempted_session = NULL")
+    assert counts() == {}  # nothing was ever handed out: this installation has no watcher
+
+
+def test_an_agent_that_is_switched_off_is_not_late_but_a_renamed_one_is(world: World) -> None:
+    world.obeys = False
+    world.comments(2, to=LEAD)
+    world.comments(1, to=OTHER)
+    world.now += timedelta(minutes=31)
+    switch = "UPDATE agents SET disabled = ?, successor_id = ? WHERE principal_id = ?"
+    try:
+        for successor, left in ((None, 1), (OTHER, 3)):
+            with world.db.write() as conn:
+                conn.execute(switch, (1, successor, LEAD))
+            assert [(agent, n) for agent, n, _ in late(world)] == [(OTHER, left)]
+    finally:
+        with world.db.write() as conn:
+            conn.execute(switch, (0, None, LEAD))
+
+
+def test_only_an_operator_sees_it_and_an_agent_that_fetches_its_own_is_not_late(
+    real_door: Any,
+) -> None:
+    door = real_door
+    refused = {
+        "member": door.session("bob", "member"),
+        "lead": door.key("some-lead", "lead"),
+        "external": door.key("some-bot", "reader"),
+    }
+    for who, one in refused.items():
+        assert one.get("/api/deliveries/late").status_code == 403, who
+    owner = door.session(OWNER.id, "admin")
+    assert owner.get("/api/deliveries/late").json()["late"] == []
+    body = {"project": "acme-press", "title": "T", "assigneeId": "some-lead"}
+    headers = {"origin": door.state.settings.public_url}
+    made = owner.post("/api/tickets", json=body, headers=headers)
+    assert made.status_code == 201, made.text
+    with door.db.write() as conn:
+        old = "created_at = '2026-01-01T00:00:00.000Z', attempted_session = 's'"
+        conn.execute(f"UPDATE deliveries SET {old}")  # noqa: S608 - a constant
+    assert [one["agent"] for one in owner.get("/api/deliveries/late").json()["late"]] == [
+        "some-lead"
+    ]
+    with door.db.write() as conn:
+        conn.execute("UPDATE deliveries SET recipient_id = 'some-bot'")
+    assert owner.get("/api/deliveries/late").json()["late"] == []

@@ -25,6 +25,7 @@
 .block-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin-bottom: var(--space-3); }
 .block-title { font-size: var(--text-base); font-weight: var(--weight-semibold); display: flex; align-items: center; gap: var(--space-2); }
 .attachments { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: var(--space-2); list-style: none; margin: 0; padding: 0; }
+.attachments .attachment + .attachment-meta { margin: var(--space-1) 0 0; }
 /* Blockers and links (CL-113): one wrapping row of chips and the Add button; the lists are rows here, not the kit's column. */
 .connections { margin-top: var(--space-6); }
 .connections-row > .link-list { flex-direction: row; flex-wrap: wrap; align-items: center; max-width: 100%; }

@@ -92,3 +92,26 @@ it("an admin's notice that a plugin was left out names the plugin and opens the 
   expect(shown).toEqual([{ title: "deploy", body: "Not running" }]);
   expect(opened).toBe(1);
 });
+
+test("an Intake notice shows the number and what happened, and opens its page", () => {
+  const shown: string[][] = [];
+  const opened: (string | null)[][] = [];
+  const notifier = createNotifier({
+    enabled: () => true, background: () => true, shouldShow: () => true, setUnread: () => undefined, label: () => "", open: () => undefined,
+    show: ({ title, body, onClick }) => {
+      shown.push([title, body]);
+      onClick();
+    },
+    openIntake: (slug, page) => void opened.push([slug, page]),
+  });
+  const notice = (seq: number, what: string, key: string | null) => event({
+    seq, type: "intake.notice", notify: "intake", ticket: null, project: { slug: "alpha", key: "AL" }, actor: { id: "adam", kind: "user" }, payload: { recipientId: "nick", what, key },
+  } as Partial<Envelope>);
+  notifier.handle(notice(501, "request", "AL-5"));
+  notifier.handle(notice(502, "policy_published", null));
+  notifier.handle(notice(503, "unknown", "AL-5"));
+  notifier.handle(notice(504, "correction_erased", "AL-5"));
+  expect(shown).toEqual([["AL-5", "New request"], ["AL", "New guardrails, published by adam"],
+    ["AL-5", "An admin erased request AL-5, so the proposed change of its classes no longer counts. Nothing to decide any more"]]);
+  expect(opened).toEqual([["alpha", "inbox"], ["alpha", "policies"], ["alpha", null]]);
+});

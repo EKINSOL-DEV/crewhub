@@ -1,12 +1,15 @@
 """Shared by `crewhub-users` and `crewhub-agents`: open the API's database and seed it."""
 
+import sqlite3
 import sys
 from pathlib import Path
 
-from crewhub_loops import backup_gate, owner_lock
+from crewhub_loops import backup_gate, has_run, owner_lock
 from crewhub_loops.db.connection import Database
 from crewhub_loops.db.drain import DrainRequired
 from crewhub_loops.db.migrate import SchemaNewer, exit_newer
+from crewhub_loops.domain import journal_days
+from crewhub_loops.fault_record import FULL_MAYBE_SAVED, is_full
 from crewhub_loops.seed.config_loader import seed_all
 from crewhub_loops.settings import Settings
 
@@ -22,7 +25,10 @@ def open_db(settings: Settings | None = None) -> Database:
     except owner_lock.OwnerLockError as exc:
         raise SystemExit(f"{sys.argv[0].rsplit('/', 1)[-1]}: {exc}") from None
     try:
-        db = Database(settings.db_path, busy_timeout_ms=settings.busy_timeout_ms)
+        db = has_run.open_database(settings)
+    except has_run.NotThere as exc:  # CL-962: a command makes no empty one either
+        print(f"{sys.argv[0].rsplit('/', 1)[-1]}: {exc}", file=sys.stderr)
+        raise SystemExit(has_run.EXIT_NOT_THERE) from None
     except (
         SchemaNewer
     ) as exc:  # CL-292: an older program on a newer database, refused before a write
@@ -42,8 +48,24 @@ def open_db(settings: Settings | None = None) -> Database:
     except backup_gate.BackupGateRefused as exc:
         db.close()
         raise SystemExit(f"{sys.argv[0].rsplit('/', 1)[-1]}: {exc}") from None
+    journal_days.command_begins(db)
     seed_all(db, settings.config_dir)
     return db
+
+
+def close_db(db: Database) -> None:
+    """The end of a command that began with `open_db`: what it wrote is counted for the day."""
+    journal_days.command_ends(db)
+    db.close()
+
+
+def full_disk(fault: sqlite3.Error | OSError) -> int:
+    """The end of a command on a full disk: the sentence that the page has too, no Python error.
+    Any other fault goes on as it was."""
+    if not is_full(fault):
+        raise fault
+    print(f"error: {FULL_MAYBE_SAVED[1]}", file=sys.stderr)
+    return 1
 
 
 def read_secret(path: str | None, *, prompt: str) -> str:

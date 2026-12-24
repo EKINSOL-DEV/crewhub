@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from crewhub_loops.auth.deps import current_principal
 from crewhub_loops.plugins import bundled
 from crewhub_loops.plugins.errors import PluginError
-from crewhub_loops.plugins.loader import discover_plugins
+from crewhub_loops.plugins.loader import discover_plugins, leave_out
 from test_bundled_exemption import inventory, make
 from test_hooks_loading import app_for
 from test_plugins import ADMIN
@@ -56,7 +56,7 @@ def test_a_removal_is_a_recorded_state_that_cannot_be_replaced_and_absence_is_fa
     conn.row_factory = sqlite3.Row
     conn.executescript(MIGRATION.read_text())
     removal(conn, "r1", "release-report", 1)
-    assert set(bundled.live_removals(FakeDb(conn))) == {"release-report"}  # type: ignore[arg-type]
+    assert set(bundled.read_removals(FakeDb(conn)) or ()) == {"release-report"}  # type: ignore[arg-type]
     for (
         sql
     ) in (  # a REPLACE on the id, the revision or the LIVE key would silently restore the built-in
@@ -78,8 +78,8 @@ def test_a_removal_is_a_recorded_state_that_cannot_be_replaced_and_absence_is_fa
     )  # a restore, once
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute("UPDATE bundled_removals SET reason = 'again' WHERE id = 'r1'")
-    assert bundled.live_removals(FakeDb(conn)) == {}  # type: ignore[arg-type]
-    assert bundled.live_removals(BrokenDb()) == {}  # type: ignore[arg-type]  # an unreadable table removes nothing
+    assert bundled.read_removals(FakeDb(conn)) == {}  # type: ignore[arg-type]
+    assert bundled.read_removals(BrokenDb()) is None  # type: ignore[arg-type]  # an unreadable table removes nothing
     with pytest.raises(PluginError) as caught:  # L5: enforced and absent, no record
         bundled.require_present(["hello"], [], {"release-report"})
     assert caught.value.reason == "bundled_missing"
@@ -148,6 +148,10 @@ def test_a_discarded_bundled_builtin_is_never_silent(tmp_path, monkeypatch, capl
             "reason": "register_failed",
             "removedBy": "",
             "removedAt": "",
+            "removable": True,
+            "revision": 0,
+            "pending": None,
+            "waits": False,
         }
     ]
     assert "SECRET-PLUGIN-TEXT" not in str(listed)
@@ -272,8 +276,9 @@ def test_a_package_holding_a_cache_file_is_not_genuine(tmp_path, monkeypatch):
     assert [m.id for _, m in discover_plugins(program)] == ["release-report"]
     (folder / "__pycache__").mkdir()
     (folder / "__pycache__" / "plugin.cpython-313.pyc").write_bytes(b"stale")
-    with pytest.raises(PluginError, match="release-report"):
-        discover_plugins(program)  # not genuine: judged as any plugin (a reserved id)
+    found = discover_plugins(program)  # not genuine: left out, as any plugin with a reserved id
+    assert [(p.id, p.reason) for p in leave_out(found, ())] == [("release-report", "reserved_id")]
+    assert not found
 
 
 def test_a_sibling_module_runs_from_source_and_writes_no_bytecode(tmp_path, monkeypatch):
@@ -471,6 +476,16 @@ def test_an_absolute_import_of_a_sibling_makes_the_package_not_genuine(tmp_path,
     ):
         (folder / "plugin.py").write_text(source)
         assert bundled.absolute_imports_known(folder) is genuine, source
+
+
+def test_a_changed_list_of_allowed_modules_gets_no_answer_kept_from_before(
+    tmp_path, monkeypatch
+) -> None:
+    """conftest.py keeps the answers per content of the package and per list."""
+    (tmp_path / "plugin.py").write_text("import json\n")
+    assert bundled.absolute_imports_known(tmp_path) is True
+    monkeypatch.setattr(bundled, "_allowed_top_level", lambda: frozenset({"os"}))
+    assert bundled.absolute_imports_known(tmp_path) is False
 
 
 @pytest.mark.parametrize("body", ["pass", "raise ValueError('own')"])

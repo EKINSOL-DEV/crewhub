@@ -26,6 +26,8 @@ from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
 
+from crewhub_loops.fault_record import outside
+
 log = logging.getLogger(__name__)
 
 DEVICE_COOKIE_NAME = "chl_device"
@@ -53,6 +55,7 @@ def load_or_create_key(state_dir: Path) -> bytes:
     Creation is atomic: a fully written temp file is hard-linked into place, so a concurrent
     starter never reads a half-written key.
     """
+    outside()
     state_dir.mkdir(parents=True, exist_ok=True)
     path = state_dir / KEY_FILE
     for _ in range(3):

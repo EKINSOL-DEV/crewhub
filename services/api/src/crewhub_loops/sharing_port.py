@@ -28,6 +28,7 @@ from collections.abc import Callable, Iterator
 import uvicorn
 from starlette.types import ASGIApp
 
+from crewhub_loops.fault_record import outside
 from crewhub_loops.serve import AbortingHttpProtocol, bind_tcp
 from crewhub_loops.shutdown import DatabaseWorkers, run_daemon
 
@@ -90,7 +91,7 @@ class SharingPort:
             if self._workers is None:
                 wanted = await run_daemon(want)
             else:
-                wanted = await self._workers.offload(want)
+                wanted = await self._workers.run_sync(want)
             if self._closing:  # the engine began to stop while the database was read
                 await self._close()
                 return
@@ -118,6 +119,7 @@ class SharingPort:
             return
         if self._closing:
             return
+        outside()
         sock = self._bind(self.host, self.port)
         if self._closing:  # stopped while binding: nothing is left open
             sock.close()
@@ -176,6 +178,7 @@ class SharingPort:
             running.cancel()
 
     async def _close(self) -> None:
+        outside()
         _OPEN.discard(self)
         server, task, sock = self._server, self._task, self._sock
         self._server = self._task = self._sock = None

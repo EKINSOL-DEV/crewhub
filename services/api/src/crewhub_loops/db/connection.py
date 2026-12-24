@@ -15,6 +15,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
+from crewhub_loops import fault_record
 from crewhub_loops.db.migrate import check_opened
 from crewhub_loops.db.reading import ReadTx
 from crewhub_loops.shutdown import DatabaseWorkers
@@ -195,11 +196,15 @@ class WriteDropped(Exception):  # noqa: N818 (a signal, not an error)
 
 
 class Database:
-    def __init__(self, path: Path | str, *, busy_timeout_ms: int = 5000) -> None:
+    def __init__(
+        self, path: Path | str, *, busy_timeout_ms: int = 5000, must_exist: bool = False
+    ) -> None:
+        """`must_exist` (CL-962): never make the file; it is an error when it is not there."""
         self.path = str(path)
-        if self.path != ":memory:":
+        if self.path != ":memory:" and not must_exist:
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self.workers = DatabaseWorkers()
+        self.closed = False
         # CL-885: whether a write block of this connection is open (read and set only under
         # `lock`, so it is this thread's), and who opened it (`block_owner`)
         self._write_block = _WriteBlock()
@@ -209,11 +214,25 @@ class Database:
         self.event_observer: Callable[..., None] | None = None
         # isolation_level=None: autocommit, transactions are explicit (BEGIN IMMEDIATE).
         self._shared_conn = sqlite3.connect(
-            self.path, check_same_thread=False, isolation_level=None, timeout=busy_timeout_ms / 1000
+            f"{Path(self.path).resolve().as_uri()}?mode=rw" if must_exist else self.path,
+            check_same_thread=False,
+            isolation_level=None,
+            timeout=busy_timeout_ms / 1000,
+            **({"uri": True} if must_exist else {}),
         )
         self._shared_conn.row_factory = sqlite3.Row
         self._shared_conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")
         self._shared_conn.execute("PRAGMA foreign_keys = ON")
+        # What is deleted or overwritten is wiped in the file, so an erased text is really gone
+        self._shared_conn.execute("PRAGMA secure_delete = ON")
+        # The temporary tables (the write journal) stay in memory, 16 MB at most: in a
+        # file, with its folder full, SQLite refuses every write on this connection. The cache
+        # is larger than the limit, so nothing goes to a file. At the limit the journal gives way
+        # (`write_journal.is_full`). Sorting still uses the folder. CL-963: in a file it could find
+        # its disk full at a COMMIT that did save the change, and `not_saved` would not be true.
+        self._shared_conn.execute("PRAGMA temp.journal_mode = MEMORY")
+        self._shared_conn.execute("PRAGMA temp.cache_size = 8000")
+        self._shared_conn.execute("PRAGMA temp.max_page_count = 4000")
         if self.path != ":memory:":
             try:
                 # CL-292: a database made by a newer version is refused BEFORE the first statement
@@ -228,6 +247,7 @@ class Database:
     def close(self) -> None:
         with self.lock:
             self._shared_conn.close()
+            self.closed = True
 
     def close_if_idle(self, *, workers_stopped: bool) -> bool:
         """Only the shutdown coordinator knows whether every worker has stopped.
@@ -237,6 +257,16 @@ class Database:
             return False
         self.close()
         return True
+
+    def hold_for_exit(self, timeout: float) -> bool:
+        """For a process about to end itself: True when no write transaction is open. The lock is
+        then KEPT, so none can begin either. False: somebody still has the database."""
+        if not self.lock.acquire(timeout=max(0.0, timeout)):
+            return False
+        writing = not self.closed and self._shared_conn.in_transaction
+        if writing:  # a cancelled request of this same thread (the lock reenters)
+            self.lock.release()
+        return not writing
 
     def checkpoint_on_start(self) -> bool:
         """After schema checks and before workers start, reclaim any WAL left by an earlier exit."""
@@ -275,6 +305,7 @@ class Database:
         manages its own). `reason` says why this use may not go through `query` or `write`."""
         if not reason.strip():
             raise ValueError("exclusive() needs a reason")
+        fault_record.unsure()  # no transaction of ours: nobody knows here what stays
         with self.lock:
             yield self._shared_conn
 
@@ -347,6 +378,7 @@ class Database:
                 block.active = (owner, _safe_site())
                 # busy_timeout does the waiting; at most 2 retries on top of it.
                 _retry_locked(lambda: self._shared_conn.execute("BEGIN IMMEDIATE"), 3)
+                no_room = False
                 try:
                     pending = delegated_in_flight.get()
                     state = None if pending is None else pending.begin(self._shared_conn)
@@ -355,10 +387,18 @@ class Database:
                         pending.finish(
                             self._shared_conn, state
                         )  # CL-643: raises: the transaction rolls back
+                    mark = fault_record.unsure()  # it may be saved, also when COMMIT fails
                     guard = commit_guard.get()
                     if guard is not None:
                         guard(self._shared_conn)  # raises: the whole transaction rolls back below
-                    self._shared_conn.execute("COMMIT")
+                    try:
+                        self._shared_conn.execute("COMMIT")
+                    except sqlite3.OperationalError as exc:
+                        # CL-963: no room for it: SQLite took the whole transaction back itself
+                        if fault_record.is_full(exc) and not self._shared_conn.in_transaction:
+                            fault_record.not_saved(mark)
+                            no_room = True
+                        raise
                 except WriteDropped:
                     if self._shared_conn.in_transaction:
                         with suppress(sqlite3.Error):
@@ -366,9 +406,14 @@ class Database:
                     if outcome is not None:
                         outcome["dropped"] = True
                 except BaseException as exc:
+                    taken_back = False
                     if self._shared_conn.in_transaction:
                         with suppress(sqlite3.Error):  # never mask the original error
                             self._shared_conn.execute("ROLLBACK")
+                            taken_back = True
+                    # also when SQLite had ended the transaction by itself
+                    if not taken_back and not no_room:
+                        fault_record.unsure()
                     if isinstance(exc, sqlite3.IntegrityError) and str(exc) == "agent_renamed":
                         from crewhub_loops.api.errors import ApiError
 

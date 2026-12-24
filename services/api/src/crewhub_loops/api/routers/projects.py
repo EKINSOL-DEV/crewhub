@@ -54,6 +54,7 @@ from crewhub_loops.domain import features as feature_service
 from crewhub_loops.domain import labels as label_service
 from crewhub_loops.domain import project_type_store as type_store
 from crewhub_loops.domain import projects as project_service
+from crewhub_loops.domain.history_names import NamesThen
 from crewhub_loops.links import service as links_service
 from crewhub_loops.seed.config_loader import linear_team_keys
 
@@ -457,20 +458,28 @@ def project_history(
         before = int(cursor)
     rows, next_seq = project_service.project_history(state.db, slug, limit=limit, before_seq=before)
     lookup = Lookup(state.db)
+    payloads = [project_service.history_payload(row) for row in rows]
+    leads = [
+        {v for side in ("old", "new") if isinstance(v := p.get(side, {}).get("leadId"), str)}
+        for p in payloads
+    ]
+    names = NamesThen(state.db, {str(row["actor_id"]) for row in rows}.union(*leads))
     items = []
-    for row in rows:
-        payload = project_service.history_payload(row)
-        actor = lookup.principal(str(row["actor_id"]))
-        assert actor is not None
+    for row, payload, of_line in zip(rows, payloads, leads, strict=True):
         items.append(
             ProjectHistoryItem(
                 seq=row["seq"],
                 ts=row["ts"],
-                actor=actor,
+                actor=lookup.then(str(row["actor_id"]), row["ts"], names),
                 type=row["type"],
                 changed=[str(c) for c in payload.get("changed", [])],
                 old=payload.get("old", {}),
                 new=payload.get("new", {}),
+                leads={
+                    v: lookup.then(v, row["ts"], names)
+                    for v in sorted(of_line)
+                    if names.at(v, row["ts"])
+                },
             )
         )
     return ProjectHistoryResponse(

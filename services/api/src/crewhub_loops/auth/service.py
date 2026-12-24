@@ -37,12 +37,16 @@ from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerifyMismatchError
 
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth import ended_sessions
 from crewhub_loops.auth.agents import AgentKeys, BearerLimiter
 from crewhub_loops.auth.cli_logins import CliLogins
 from crewhub_loops.auth.device import DeviceCookies
 from crewhub_loops.auth.hosts import HostKeys
 from crewhub_loops.auth.store import AuthStore, LastAdminError, UserExistsError, UserRow
+from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.db.connection import Database
+from crewhub_loops.domain.tx import Tx
+from crewhub_loops.domain.write_journal import SETUP, approval
 from crewhub_loops.ids import PRINCIPAL_ID_RE
 from crewhub_loops.timeutil import iso_after, parse_iso, utcnow
 
@@ -51,6 +55,7 @@ log = logging.getLogger(__name__)
 SESSION_COOKIE = "chl_session"
 SESSION_TTL_DAYS = 30
 TOUCH_AFTER_S = 3600.0
+NOTE_AGAIN_S = 60.0  # CL-963: how long after a failed note about a session the next is tried
 MIN_PASSWORD_LEN = 8
 MAX_PASSWORD_LEN = 256
 MAX_LOGIN_ID_LEN = 64
@@ -205,6 +210,8 @@ class Host:
 
 
 HOST = Host()
+# For the write journal: a change of an ordinary person, and one to or from admin.
+USERS, ADMINS = approval("settings.users"), approval("settings.users_admin")
 
 
 def _via(acting: "Acting | Host") -> str:
@@ -284,6 +291,7 @@ class AuthService:
         self.keys = AgentKeys(db, clock)
         self.hosts = HostKeys(db)
         self.cli_logins = CliLogins(db)
+        self._note_again_at = 0.0
         self.bearer_limiter = BearerLimiter(clock)
         self.hasher = hasher or PasswordHasher()
         # A fixed, never-matching hash verified for an unknown or passwordless user, so a
@@ -466,21 +474,29 @@ class AuthService:
             raise ApiError("bad_credentials", _BAD_CREDENTIALS)
         return self.store.get_user(row.id) or row, token
 
-    def logout(self, token: str | None) -> None:
-        if token:
-            self.store.delete_session(token_hash(token))
+    def logout(self, token: str | None) -> bool:
+        """End this session. False: the database cannot write that now. The session is refused all
+        the same (`ended_sessions`) and its row goes when there is room."""
+        if not token:
+            return True
+        ended_sessions.remember(token_hash(token))
+        try:
+            return self.store.remove_ended(token_hash(token))
+        except sqlite3.Error:
+            self._note_again_at = time.monotonic() + NOTE_AGAIN_S
+            log.exception("The end of a session could not be written")
+            return False
 
     def _audit_update(
         self, actor: str, changed: list[str], via: str
-    ) -> Callable[[sqlite3.Connection, UserRow, UserRow], None]:
+    ) -> Callable[[Tx, UserRow, UserRow], None]:
         """The audit row of a change, written inside the store's transaction (CL-91)."""
 
-        def audit_row(conn: sqlite3.Connection, before: UserRow, after: UserRow) -> None:
+        def audit_row(tx: Tx, before: UserRow, after: UserRow) -> None:
             from crewhub_loops.domain.audit import record
-            from crewhub_loops.domain.tx import Tx
 
             record(
-                Tx(conn),
+                tx,
                 actor_id=actor,
                 action="users.update",
                 target_id=after.id,
@@ -570,9 +586,26 @@ class AuthService:
             return updated, token
 
     # -- session and key resolution ---------------------------------------------------
+    def _note(self, write: Callable[..., object], *args: str) -> None:
+        """Bookkeeping of a session, never what decides about the request: when the database cannot
+        write it, a good session goes on (it gets no longer) and an expired one stays refused."""
+        if time.monotonic() < self._note_again_at:
+            return
+        try:
+            write(*args)
+        except sqlite3.Error:
+            self._note_again_at = time.monotonic() + NOTE_AGAIN_S
+            log.exception("The last use or the end of a session could not be written")
+
+    def remove_ended_sessions(self) -> None:
+        """At every request with a session and on the app's timer, so it needs nobody."""
+        if ended_sessions.waiting():
+            self._note(self.store.remove_ended)
+
     def resolve_session(self, token: str) -> SessionUser | None:
         """The cookie's user, or `None` for no usable session. A disabled user still resolves
         (the caller answers 403 `user_disabled`)."""
+        self.remove_ended_sessions()
         th = token_hash(token)
         session = self.store.get_session(th)
         if session is None:
@@ -582,18 +615,18 @@ class AuthService:
         except ValueError:
             expired = True
         if expired:
-            self.store.delete_session(th)
+            self._note(self.store.delete_session, th)
             return None
         user = self.store.get_user(session.user_id)
         if user is None:
-            self.store.delete_session(th)
+            self._note(self.store.delete_session, th)
             return None
         try:
             age = (utcnow() - parse_iso(session.last_seen_at)).total_seconds()
         except ValueError:
             age = TOUCH_AFTER_S + 1
         if age >= TOUCH_AFTER_S:
-            self.store.touch_session(th, iso_after(SESSION_TTL_DAYS * 86400))
+            self._note(self.store.touch_session, th, iso_after(SESSION_TTL_DAYS * 86400))
         return SessionUser(user, th)
 
     # -- user management --------------------------------------------------------------
@@ -617,18 +650,19 @@ class AuthService:
         if not PRINCIPAL_ID_RE.match(user_id):
             raise ApiError("validation_error", "id must match ^[a-z0-9][a-z0-9-]{1,31}$")
         actor = acting.actor_id if isinstance(acting, Acting) else "system"
+        users = ADMINS if role == "admin" else USERS
+        action = users if isinstance(acting, Acting) else SETUP
 
-        def guard(conn: sqlite3.Connection) -> None:
-            from crewhub_loops.domain.tx import Tx
+        def guard(tx: Tx) -> None:
             from crewhub_loops.domain.user_access import authorize_create
 
             if isinstance(acting, Acting):
-                authorize_create(Tx(conn), acting.actor_id, acting.owner_user_id, user_id, role)
+                authorize_create(tx, acting.actor_id, acting.owner_user_id, user_id, role)
 
-        def audit_row(conn: sqlite3.Connection, created: UserRow) -> None:
+        def audit_row(tx: Tx, created: UserRow) -> None:
             from crewhub_loops.domain.agent_validation import validate_new_name
             from crewhub_loops.domain.audit import record
-            from crewhub_loops.domain.tx import Tx
+            from crewhub_loops.domain.restriction import standing_given
             from crewhub_loops.ids import OWNER_UNSET
 
             validate_new_name(created.id, field="id")  # CL-681: where the audit refuses it today
@@ -637,10 +671,11 @@ class AuthService:
                 from crewhub_loops.domain.restriction import write_event
                 from crewhub_loops.ids import new_id
 
-                write_event(Tx(conn), created.id, "set", new_id("op_"), actor)
+                write_event(tx, created.id, "set", new_id("op_"), actor)
                 evidence["restricted"] = True
+            standing_given(tx, created.id, actor_id=actor, action=action)
             record(
-                Tx(conn),
+                tx,
                 actor_id=actor,
                 action="users.create",
                 target_id=created.id,
@@ -684,14 +719,17 @@ class AuthService:
         if row is None:
             raise ApiError("not_found", f"user {user_id} not found")
         actor = acting.actor_id if isinstance(acting, Acting) else "system"
+        # a change of an account that is there, so not `setup`, also by the operator's command
+        # The roles follow only a change to or from admin, so that is the action, whatever else the
+        # same request changes.
+        action = ADMINS if isinstance(acting, Acting) else IDENTITY
 
-        def guard(conn: sqlite3.Connection, current: UserRow) -> None:
-            from crewhub_loops.domain.tx import Tx
+        def guard(tx: Tx, current: UserRow) -> None:
             from crewhub_loops.domain.user_access import authorize_update
 
             if isinstance(acting, Acting):
                 authorize_update(
-                    Tx(conn),
+                    tx,
                     acting.actor_id,
                     acting.owner_user_id,
                     current,
@@ -704,17 +742,20 @@ class AuthService:
                 # not the database trigger's raw abort
                 from crewhub_loops.domain.project_access import is_restricted
 
-                if is_restricted(Tx(conn), current.id):
+                if is_restricted(tx, current.id):
                     raise ApiError(
                         "convert_first",
                         "Convert this person first: a restricted person is no admin",
                         status=409,
                     )
 
-        def audit_row(conn: sqlite3.Connection, before: UserRow, after: UserRow) -> None:
+        def audit_row(tx: Tx, before: UserRow, after: UserRow) -> None:
             from crewhub_loops.domain.audit import record
-            from crewhub_loops.domain.tx import Tx
+            from crewhub_loops.domain.restriction import standing_given, standing_taken
 
+            if before.role != after.role:
+                follow = standing_given if after.role == "admin" else standing_taken
+                follow(tx, after.id, actor_id=actor, action=action)
             changed = [
                 name
                 for name, given in (
@@ -726,7 +767,7 @@ class AuthService:
                 if given is not None
             ]
             record(
-                Tx(conn),
+                tx,
                 actor_id=actor,
                 action="users.update",
                 target_id=after.id,

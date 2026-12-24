@@ -55,7 +55,9 @@ def _lanes(door, owner, o, n):  # type: ignore[no-untyped-def]
             "cwd": f"{os.environ['CHL_AGENT_HOME']}/{state['name']}",
             "accountId": 1,
         }
-        assert owner.put(_url(state, "/lane"), json=lane, headers=o).status_code == 200
+        made = owner.put(_url(state, "/lane"), json=lane, headers=o)
+        assert made.status_code == 200
+        state["lane"] = made.json()["revision"]
     return states
 
 
@@ -214,7 +216,9 @@ ROUTES: dict[str, Route] = {
     ),
     "lane-account": Route(  # a lane with the same account: the route's own no-op (`unchanged`)
         _lanes,
-        lambda c, o, s: c.put(_url(s, "/lane/account"), json={"accountId": 1}, headers=o),
+        lambda c, o, s: c.put(
+            _url(s, "/lane/account"), json={"accountId": 1, "revision": s["lane"]}, headers=o
+        ),
         check=lambda r: r.json()["outcome"] == "unchanged",
         open_to=("another admin",),
         extra_keys=(
@@ -225,7 +229,9 @@ ROUTES: dict[str, Route] = {
     "lane-model": Route(
         _lanes,
         lambda c, o, s: c.put(
-            _url(s, "/lane/model"), json={"model": "sonnet", "effort": "low"}, headers=o
+            _url(s, "/lane/model"),
+            json={"model": "sonnet", "effort": "low", "revision": s["lane"]},
+            headers=o,
         ),
         check=lambda r: r.json()["outcome"] == "changed",
         open_to=("another admin",),
@@ -238,7 +244,7 @@ ROUTES: dict[str, Route] = {
         _lanes,
         lambda c, o, s: c.put(
             _url(s, "/lane/permission-mode"),
-            json={"permissionMode": "bypassPermissions"},
+            json={"permissionMode": "bypassPermissions", "revision": s["lane"]},
             headers=o,
         ),
         check=lambda r: r.json()["outcome"] == "changed",

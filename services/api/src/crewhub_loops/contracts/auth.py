@@ -2,7 +2,7 @@
 
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, SerializerFunctionWrapHandler, model_serializer
+from pydantic import Field, SerializerFunctionWrapHandler, StringConstraints, model_serializer
 
 from crewhub_loops.contracts.common import (
     AgentRole,
@@ -156,6 +156,9 @@ class RestrictionPreviewProject(Response):
     ending: list[AccessRoleRef]
     granting: list[str] = []  # a conversion only
     visible: bool | None = None  # a conversion only: an ordinary person reads every project
+    # a conversion only, null while unseeded. false: nobody has a role here yet, so with the roles
+    # in force the person can do nothing in it
+    first_version: bool | None = None
 
 
 class RestrictionPreviewResponse(Response):
@@ -174,6 +177,318 @@ class RestrictionResultResponse(Response):
     seq: int
     operation_id: str
     revisions: dict[str, int]  # project slug -> the revision written there
+
+
+class RoleChangePreviewRequest(Request):
+    """Give an account a project role by hand, or take one away."""
+
+    change: Literal["give", "take"]
+    role: Annotated[str, Field(min_length=1, max_length=40)]
+
+
+class RoleChangeRequest(RoleChangePreviewRequest):
+    hash: PreviewHash
+
+
+class HeldRole(Response):
+    role: str
+    source: str
+    by_hand: bool  # a person decided it; otherwise it follows from what the account is
+    counts: bool  # false: stored, but it gives nothing now
+    can_be_taken: bool
+    why_not: str | None
+
+
+class RoleKind(Response):
+    id: str
+    summary: str
+    may_hold: list[Literal["person", "admin", "requester", "agent"]]  # empty: never by hand
+
+
+class RoleNotGiven(Response):
+    role: str
+    reason: Literal["never_by_hand", "wrong_kind", "account_off", "not_a_member", "has_it"]
+    text: str
+
+
+class RoleAccount(Response):
+    id: str
+    display_name: str
+    kind: Literal["person", "admin", "requester", "agent"] | None  # null: it can hold no role now
+    restricted: bool
+    disabled: bool
+    yourself: bool
+    owner: bool
+    roles: list[HeldRole]
+    may_be_given: list[str]
+    not_given: list[RoleNotGiven]
+
+
+class RoleHistoryChange(Response):
+    principal_id: str
+    display_name: str
+    role: str
+    source: str
+    change: Literal["began", "ended"]
+
+
+class RoleContentsHistory(Response):
+    what: Literal["role", "change"]
+    name: str
+    before: list[str] | None  # null: the standard
+    after: list[str] | None
+
+
+class RoleHistoryEntry(Response):
+    revision: int
+    kind: str
+    saved_by: str
+    saved_by_name: str
+    saved_at: str
+    note: str
+    changes: list[RoleHistoryChange]
+    contents: list[RoleContentsHistory]  # what a role contains, or a status rule
+
+
+class FirstVersionAccount(Response):
+    id: str
+    display_name: str
+    disabled: bool
+
+
+class FirstVersionGetting(FirstVersionAccount):
+    kinds: list[str]  # what the account is in this project: the roles follow from it
+    roles: list[str]
+
+
+class FirstVersionCannot(Response):
+    id: str
+    name: str
+    summary: str
+    more: bool  # the summary says more than the name
+    after: Literal["conditional", "deny"]  # conditional: it depends on the situation
+
+
+class FirstVersionLeftOut(FirstVersionAccount):
+    """An account that does not get all that it would get by what it is."""
+
+    reason: Literal["was_restricted", "role_taken"]
+    roles: list[str]  # what it does not get
+    cannot: list[FirstVersionCannot]  # what it therefore cannot do in this project
+    give_back: str
+
+
+class FirstVersionPreviewResponse(Response):
+    """What giving the project the first version of its roles would do. Nothing is written."""
+
+    project_id: str
+    slug: str
+    name: str
+    archived: bool
+    created_at: str
+    older_version: str  # why the project has no roles: a step back that whoever deploys must know
+    state: Literal["seeded", "active"]
+    in_force: bool | None
+    accounts: list[FirstVersionGetting]
+    left_out: list[FirstVersionLeftOut]
+    restricted: list[FirstVersionAccount]  # restricted now: they get nothing here
+    hash: str
+
+
+class FirstVersionRequest(Request):
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    hash: PreviewHash
+
+
+class RolesSwitchRequest(Request):
+    to: Literal["log", "on"]
+    revision: Annotated[int, Field(ge=0, strict=True)]
+
+
+class FirstVersionResponse(Response):
+    project_id: str
+    slug: str
+    operation_id: str
+    revision: int
+    granted: int
+    left_out: list[str]
+    in_force: bool | None
+
+
+class ProjectRolesResponse(Response):
+    """Every account with its roles in one project, and the newest changes (at most 50)."""
+
+    project_id: str
+    slug: str
+    state: Literal["unseeded", "seeded", "active"]
+    in_force: bool | None  # false: the roles allow and refuse nothing yet; null: it cannot be read
+    first_version: bool  # false: no role can be given in this project yet
+    closed: str | None  # why nobody can be given a role here now
+    lead_triage_missing: str | None  # Intake is on and the lead lacks its role: what to do
+    roles: list[RoleKind]
+    accounts: list[RoleAccount]
+    history: list[RoleHistoryEntry]
+
+
+class RoleActionChange(Response):
+    id: str
+    name: str
+    summary: str
+    more: bool  # the summary says more than the name
+    now: Literal["deny", "conditional", "allow"]
+    after: Literal["deny", "conditional", "allow"]
+
+
+class RoleContentsChange(Response):
+    id: str
+    now: Literal["deny", "conditional", "allow"]
+    after: Literal["deny", "conditional", "allow"]
+
+
+class RoleChangePreviewResponse(Response):
+    change: Literal["give", "take"]
+    role: str
+    project_id: str
+    slug: str
+    principal_id: str
+    display_name: str
+    yourself: bool
+    disabled: bool
+    state: Literal["unseeded", "seeded", "active"]
+    in_force: bool | None  # false: the roles allow and refuse nothing yet; null: it cannot be read
+    roles: list[HeldRole]
+    stays: bool  # taken away here, the account still has it: it also follows from what it is
+    actions: list[RoleActionChange] | None  # null: unavailable, only when taking away
+    transitions: list[RoleContentsChange]  # status changes with a rule of their own here
+    loses: list[str]
+    gains: list[str]
+    hash: str
+
+
+class RoleChangeResponse(Response):
+    principal_id: str
+    role: str
+    change: Literal["give", "take"]
+    operation_id: str
+    revision: int
+    in_force: bool | None
+
+
+_ActionId = Annotated[str, Field(min_length=1, max_length=64)]
+
+
+class RoleContentsPreviewRequest(Request):
+    """New contents for one or more roles, and for the status rules. Null is the standard for a
+    role. The rules are left alone when null, and `{}` puts all of them back to the standard."""
+
+    roles: Annotated[
+        dict[Annotated[str, Field(min_length=1, max_length=40)],
+             Annotated[list[_ActionId], Field(max_length=200)] | None],
+        Field(max_length=20),
+    ] = {}  # fmt: skip
+    rules: Annotated[dict[_ActionId, _ActionId], Field(max_length=40)] | None = None
+    contents_revision: Annotated[int, Field(ge=0, strict=True)]  # of the page it was made on
+
+
+class RoleContentsRequest(RoleContentsPreviewRequest):
+    hash: PreviewHash
+    reason: Annotated[str, Field(min_length=1, max_length=280, pattern=r"\S")]
+    accept_nobody: bool = False
+
+
+class PermissionAction(Response):
+    id: str
+    name: str
+    summary: str
+    more: bool  # the summary says more than the name
+
+
+class RoleContents(Response):
+    id: str
+    summary: str
+    can_change: bool
+    own: bool
+    actions: list[str]
+    locked: list[str]  # always in the role, never changed
+    standard: list[str]
+    may_contain: list[str]
+
+
+class StatusRule(Response):
+    id: str
+    from_: str = Field(alias="from")
+    to: str
+    effect: str
+    standard: str
+    needs: str  # an action, or `none`: nobody
+    own: bool
+    can_change: bool
+
+
+class UnknownContents(Response):
+    what: Literal["change", "change_action", "role", "role_action"]
+    name: str
+    within: str | None
+
+
+class RoleContentsResponse(Response):
+    """What every role contains in one project, and what every status change needs there."""
+
+    project_id: str
+    slug: str
+    state: Literal["unseeded", "seeded", "active"]
+    in_force: bool | None  # false: the roles allow and refuse nothing yet; null: it cannot be read
+    closed: str | None  # why nothing can be changed here now, except back to the standard
+    contents_revision: int  # goes along with a change that is made on this answer
+    actions: list[PermissionAction]
+    roles: list[RoleContents]
+    transitions: list[StatusRule]
+    rule_actions: list[str]
+    unknown: list[UnknownContents]  # stored, but this version does not count it
+
+
+class RoleContentsAccount(Response):
+    id: str
+    display_name: str
+    kind: Literal["person", "admin", "requester", "agent"] | None
+    disabled: bool
+    yourself: bool
+    actions: list[RoleContentsChange]
+    transitions: list[RoleContentsChange]
+    gains: list[str]
+    loses: list[str]
+
+
+class NobodyAnyMore(Response):
+    actions: list[str]
+    transitions: list[str]
+
+
+class StillHappens(Response):
+    change: str
+    what: str
+
+
+class RoleContentsPreviewResponse(Response):
+    project_id: str
+    slug: str
+    state: Literal["unseeded", "seeded", "active"]
+    in_force: bool | None  # false: the roles allow and refuse nothing yet; null: it cannot be read
+    roles: dict[str, list[str] | None]
+    rules: dict[str, str] | None
+    # only who gains or loses; null: unavailable, only when all goes back to the standard
+    accounts: list[RoleContentsAccount] | None
+    warning: str | None  # what to say when `accounts` is null
+    unchanged: int | None  # how many other accounts there are
+    nobody: NobodyAnyMore
+    still_happens: list[StillHappens]  # what crewhub itself still does under a new rule
+    hash: str
+
+
+class RoleContentsSaved(Response):
+    operation_id: str
+    revision: int
+    in_force: bool | None
 
 
 class AgentKeyOut(Response):
@@ -288,6 +603,130 @@ class LaneWakesHealth(Response):
     has_leads: bool = False
 
 
+class WriteJournalDays(Response):
+    """For the switch of the roles: `good` measured days in a row (seven are needed), what was not
+    covered on them and what was set up without a person. `stopped` and `why`: the day before them
+    that does not count. `differs`: on that day something outside crewhub wrote. Days are UTC."""
+
+    good: int
+    needed: int = 7
+    uncovered: int
+    setup: int
+    last: str | None
+    stopped: str | None
+    why: str | None
+    differs: str | None
+    too_slow: bool
+    enough: bool  # also: nobody names an action that crewhub does not know
+
+
+class RoleCountDay(Response):
+    """One day (UTC). `counts`; `quiet`: whole, with too few questions; `broken`: not whole, `why`
+    says it; `before`: the roles were not on Log all day; `running`: today."""
+
+    day: str
+    state: Literal["counts", "quiet", "broken", "before", "running"]
+    why: str | None
+    questions: int
+    refused: int
+    tied: int
+    faults: int
+
+
+class RoleCountRow(Response):
+    """Somebody the roles would refuse, somebody with a tie only, or a case that is counted apart
+    (`apart`: then `allowed` says whether the roles would let them)."""
+
+    project: str
+    action: str
+    account: str
+    roles: list[str]
+    allowed: bool
+    fault: bool
+    apart: str | None
+    tie: str | None
+    almost: str | None
+    times: int
+
+
+class RoleCountsResponse(Response):
+    """CL-853: the days on Log. `good` of the `needed` days count, each with `enough` questions."""
+
+    since: str | None
+    counting: bool
+    unreadable: bool
+    good: int
+    needed: int
+    enough: int
+    days: list[RoleCountDay]
+    refused: list[RoleCountRow]
+    tied: list[RoleCountRow]
+    apart: list[RoleCountRow]
+    roles_not_seen: list[str]
+    actions_not_seen: list[str]
+
+
+class WriteJournalHealth(Response):
+    """The write journal (CL-853), which records what a change touched and never refuses one.
+    `off`: by the setting. `failed`: a fault switched it off until the next start, `since` then,
+    at a change of `table` when that is known. Never a reason for `ok` to be false."""
+
+    state: Literal["on", "off", "failed"]
+    since: str | None = None
+    table: str | None = None
+    shape: bool = False  # `table` does not have the shape it expects: a restart does not help
+    unwatched: int = 0  # tables of plugins that do not have the shape it expects
+    # actions somebody named that crewhub does not know, a plugin mostly
+    unknown: list[str] = []
+    days: WriteJournalDays | None = None  # until the roles are switched on
+
+
+class RolesUnreadable(Response):
+    """The project roles cannot be read (CL-853): `on` refuses everybody but an admin meanwhile,
+    `log` nobody. `unreadable`: it cannot even be read whether they are on, and that refuses as `on`
+    does. Never a reason for `ok` to be false; no path, table or error text."""
+
+    since: str
+    position: Literal["log", "on", "unreadable"]
+
+
+class NamedProject(Response):
+    slug: str
+    name: str
+
+
+class NoFirstVersion(Response):
+    """The roles are on and these projects have no first version of their roles (CL-853): nobody but
+    an admin can work in them. A program of before the project roles makes such a project. The
+    first ones by name, and how many more there are."""
+
+    projects: list[NamedProject]
+    more: int
+
+
+class DatabaseFileLost(Response):
+    """The file of the database is gone, or another one stands there, while crewhub still has the
+    real one open (CL-964). `folder`: where the newest copy is. Never a reason for `ok` to be
+    false: that could restart the server, and then what is not in the copy is lost."""
+
+    kind: Literal["gone", "replaced"]
+    since: str
+    folder: str | None = None
+    copied_at: str | None = None
+    damaged: bool = False
+    failed: Literal["full", "failed"] | None = None
+
+
+class DiskLow(Response):
+    """A disk with crewhub's data is almost full (CL-963). Never a reason for `ok` to be false: a
+    restart is just what can fail then."""
+
+    free: int  # bytes
+    database: bool
+    uploads_refused: bool
+    no_room_for_copy: bool
+
+
 class HealthResponse(Response):
     ok: bool
     version: str
@@ -303,3 +742,9 @@ class HealthResponse(Response):
     lane_wakes: LaneWakesHealth | None = (
         None  # only for an operator (an admin, or an agent with the operator flag)
     )
+    write_journal: WriteJournalHealth | None = None  # only for a human admin
+    database_file: DatabaseFileLost | None = None  # only for a human admin, while it is so
+    disk_low: DiskLow | None = None  # only for a human admin, while it is so
+    roles_unreadable: RolesUnreadable | None = None  # only for a human admin, while it is so
+    # only for a human admin in their own browser, while it is so: it names projects
+    no_first_version: NoFirstVersion | None = None

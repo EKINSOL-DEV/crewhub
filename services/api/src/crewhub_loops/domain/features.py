@@ -22,7 +22,13 @@ from typing import Any, Literal
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import delegations, settings_store
+from crewhub_loops.domain import (
+    boundary_list,
+    delegations,
+    request_ends,
+    role_asks,
+    settings_store,
+)
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.delegations import delegated_write
 from crewhub_loops.domain.projects import get_project, require_active_project
@@ -91,7 +97,7 @@ REGISTRY: dict[str, Feature] = {
         maximum=3650,
     ),
     WATCHDOG_NUDGE: Feature(WATCHDOG_NUDGE, "bool", False, "Stall watchdog nudges"),
-    DEPLOY: Feature(DEPLOY, "bool", False, "Ready for deploy and Deploy"),
+    DEPLOY: Feature(DEPLOY, "bool", False, "Ready to put live, and Put live"),
     AGENT_LIMIT: Feature(
         AGENT_LIMIT, "int", None, "Simultaneous agents", minimum=0, maximum=AGENT_LIMIT_MAX
     ),
@@ -252,7 +258,7 @@ def _require_unused(reader: Reader, project_id: str, key: str) -> None:
         )
     if key == RELEASES and draft_release(reader, project_id) is not None:
         raise ApiError(
-            "draft_exists", "Publish or withdraw the draft release before switching Releases off"
+            "draft_exists", "Publish or delete the draft release before switching Releases off"
         )
     if key == MILESTONES:
         use = milestones_in_use(reader, project_id)
@@ -291,6 +297,50 @@ def set_feature(
     admin's open screen refreshes. A delegated write is left as it was: it emits even when the
     value did not change, because `delegations.emit` also holds its frozen-agent refusal and its
     audit row."""
+    return _set_feature(
+        db, bus, slug, key, value, revision=revision, actor_id=actor_id, authorization=authorization
+    )
+
+
+def switch_feature(
+    db: Database,
+    bus: Bus | None,
+    slug: str,
+    key: str,
+    enabled: bool,
+    *,
+    revision: int,
+    principal: Any,
+) -> None:
+    """`set_feature` for the one switch of a feature, which has a right of its own and is a
+    person's: no agent, a confirmed one included."""
+    if not principal.is_human:
+        raise ApiError("forbidden", "Only a person can do this", status=403)
+    _set_feature(
+        db,
+        bus,
+        slug,
+        key,
+        enabled,
+        revision=revision,
+        actor_id=principal.id,
+        authorization=principal,
+        switch=True,
+    )
+
+
+def _set_feature(
+    db: Database,
+    bus: Bus | None,
+    slug: str,
+    key: str,
+    value: Any,
+    *,
+    revision: int,
+    actor_id: str,
+    authorization: Any,
+    switch: bool = False,
+) -> list[FeatureState]:
     from crewhub_loops.domain import audit  # as in `set_global_feature`: the import cycle
     from crewhub_loops.domain.agent_access import require_human_admin
 
@@ -332,6 +382,11 @@ def set_feature(
             conflict="The feature was changed by someone else",
             before_write=check_switch,
         )
+        if switch:
+            role_asks.ask(tx, actor_id, "project.feature_switch", project_id)
+        else:
+            role_asks.ask(tx, actor_id, "project.features", project_id)
+        request_ends.setting_changed(tx, project_id, feature.key)
         if feature.key == RELEASES:
             # An admin decided: the one-time release seed must not overwrite it later.
             tx.execute(
@@ -556,6 +611,25 @@ def global_feature_mode(reader: Reader, key: str, *, owner_user_id: str) -> str:
     return str(state.value)
 
 
+def write_boundary_held(reader: Reader) -> Literal["roles", "unreadable"] | None:
+    """Why the setting of the agent write boundary does not decide now, for whoever shows it."""
+    from crewhub_loops.domain import project_access  # noqa: PLC0415 - import cycle
+
+    on = project_access.in_force(reader)
+    return "unreadable" if on is None else "roles" if on else None
+
+
+def write_boundary_mode(reader: Reader, *, owner_user_id: str) -> str:
+    """The mode the agent write boundary works in. While the project roles are on it is `on`: they
+    count on the rule per ticket, so neither the setting nor the state of the owner's account takes
+    it away. Raises `SwitchUnreadableError` when nobody can read whether the roles are on."""
+    from crewhub_loops.domain import project_access  # noqa: PLC0415 - import cycle
+
+    if project_access.position(reader) == "on":
+        return "on"
+    return global_feature_mode(reader, AGENT_WRITE_BOUNDARY, owner_user_id=owner_user_id)
+
+
 def require_global_feature(reader: Reader, key: str, *, owner_user_id: str) -> None:
     """409 `feature_off` while the flag is off."""
     if not global_feature_enabled(reader, key, owner_user_id=owner_user_id):
@@ -597,6 +671,7 @@ def set_global_feature(
     revision: int,
     actor_id: str,
     owner_user_id: str,
+    shown: boundary_list.Shown | None = None,
 ) -> FeatureState:
     """The owner sets one flag. Compare-and-swap on `revision` like `set_feature` (the seeded flags
     are at revision 1); the audit entry is written in the same transaction. A write that changes
@@ -604,7 +679,10 @@ def set_global_feature(
 
     CL-724: a write that CHANGES the value emits `feature.updated` without a project (key and
     revision, never the value; an admin-only type) in the same transaction, so a second admin's
-    open screen refreshes. An unchanged value emits none, though its revision still moves."""
+    open screen refreshes. An unchanged value emits none, though its revision still moves.
+
+    CL-315: the write boundary goes to `on` only with the list of agents that the owner was
+    `shown`. `off` and `log` never look at it, nor does any other flag."""
     from crewhub_loops.domain import audit  # as in `global_feature_enabled`: the import cycle
     from crewhub_loops.domain.agent_access import require_owner
 
@@ -616,9 +694,14 @@ def set_global_feature(
             "Nudge needs the held lane transport, which is not installed yet",
             {"field": "value", "reason": "transport_absent"},
         )
+    check = None
+    if key == AGENT_WRITE_BOUNDARY and value == "on":
+        check = boundary_list.before_on(db, shown)  # the long read, outside the write
     now = now_iso()
     with write_tx(db, bus) as tx:
         require_owner(tx, actor_id, owner_user_id)
+        if check is not None:
+            check.in_write(tx)
         before = _global_state(feature, _global_row(tx, key))
         settings_store.cas_write(
             tx,

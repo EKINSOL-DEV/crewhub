@@ -34,12 +34,15 @@ import no_plugins  # noqa: E402
 import release_env  # noqa: E402
 from caller_env import clear_caller_environment
 from child_env import set_safe_defaults, unwritable_root
+from crewhub_loops.domain import role_asks as _role_asks  # noqa: E402
 from order_switch import (  # noqa: F401  (CL-631: the --test-order hooks live in tests/order_switch.py; importing them here registers them)
     pytest_addoption,
     pytest_collection_modifyitems,
 )
 from owner_id import OWNER_ID  # CL-491: the owner's id in one name (tests/owner_id.py)
 from world_db import migrated
+
+_role_asks.strict = True  # CL-853: a write of a project that asks no role is an error in every test
 
 # CL-752 and CL-491.2 PR-2d: the repository's root config/ holds no register (users, agents, projects): an install seeds from
 # config/generic. The tests' world is in tests/fixtures: its users (the owner and two members named by role) in seed-users/users.yaml,
@@ -260,34 +263,49 @@ def _empty_memory_database(conn: sqlite3.Connection) -> bool:
 
 
 # CL-466: a test that wants "the database as it was at version N" copies the repo's first N files into a folder and migrates an empty database over it (70 ms for 70 files, per test).
-# The database at EVERY version is built once per run, from one chain (a file added at a time to one folder, the real runner applying only the new one), and kept as bytes; a
+# CL-923: a database at an old version is built when the first test of this worker asks for it (all of them took every worker 0.5 s and 180 MB, and few files use one), and kept as
+# bytes, which no test can write in. It is built one file at a time by the real runner: from an empty database, or from the nearest lower version that was built that way before. A
 # folder that holds exactly the repo's files up to some N, byte for byte, gets a copy. Any other folder (an added or changed file, a gap) still runs the real runner.
+_REPO_MIGRATIONS = runner.MIGRATIONS_DIR  # as it is before any test: a version is built during one
 _snapshots: dict[tuple[str, ...], tuple[int, bytes]] = {}
 
 
-def snapshots() -> dict[tuple[str, ...], tuple[int, bytes]]:
-    if not _snapshots:
-        import tempfile
+def _repo_names() -> tuple[str, ...]:
+    return tuple(sorted(p.name for p in _REPO_MIGRATIONS.glob("*.sql")))
 
-        conn = sqlite3.connect(":memory:", isolation_level=None)
+
+def snapshot(names: tuple[str, ...]) -> tuple[int, bytes]:
+    """The version that the first files of the repo make, and the database at it. `names` are those files."""
+    if names in _snapshots:
+        return _snapshots[names]
+    assert names and names == _repo_names()[: len(names)], "only the repo's own first files"
+    start = max((n for n in _snapshots if n == names[: len(n)]), key=len, default=())
+    import tempfile
+
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    quiet = runner.log.disabled
+    runner.log.disabled = True  # the lines are not of the test that asks
+    try:
+        if start:
+            conn.deserialize(_snapshots[start][1])
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
-            names: list[str] = []
-            for path in sorted(runner.MIGRATIONS_DIR.glob("*.sql")):
-                (folder / path.name).write_bytes(path.read_bytes())
-                names.append(path.name)
-                version = real_migrate(conn, folder)
-                _snapshots[tuple(names)] = (version, conn.serialize())
+            version = 0
+            for name in names:
+                (folder / name).write_bytes((_REPO_MIGRATIONS / name).read_bytes())
+                if name not in start:
+                    version = real_migrate(conn, folder)
+        _snapshots[names] = (version, conn.serialize())
+    finally:
+        runner.log.disabled = quiet
         conn.close()
-    return _snapshots
+    return _snapshots[names]
 
 
 def _is_repo_prefix(directory: Path) -> tuple[str, ...] | None:
     names = tuple(sorted(p.name for p in directory.glob("*.sql")))
-    if names and names in snapshots():
-        if all(
-            (directory / n).read_bytes() == (runner.MIGRATIONS_DIR / n).read_bytes() for n in names
-        ):
+    if names and names == _repo_names()[: len(names)]:
+        if all((directory / n).read_bytes() == (_REPO_MIGRATIONS / n).read_bytes() for n in names):
             return names
     return None
 
@@ -301,7 +319,7 @@ def migrate(
         names = _is_repo_prefix(directory)
         if names is None:
             return real_migrate(conn, directory)
-        version, data = snapshots()[names]
+        version, data = snapshot(names)
         conn.deserialize(data)
         return version
     template().backup(conn)
@@ -385,6 +403,7 @@ PROCESS_MODULES = frozenset(
         "test_app_keys_folder",  # the repo's own script run in a temp folder (`sh`)
         "test_build_env",  # the repo's own build script run in tmp (`bash`)
         "test_build_tmp",  # the same
+        "test_client_intake_box",  # CL-857: one program in the closed box of crewhub intake advise
         "test_child_env",  # CL-639: ONE child Python reports the variables it inherits
         "test_doctor_no_agent_key",  # the repo's own script run in tmp (`bash`)
         "test_live_paths_guard",  # CL-637: the guard is proven against `true` and a child
@@ -558,6 +577,35 @@ def _is_bitbucket_only(key: frozenset[tuple[str, tuple[str, ...]]]) -> bool:
     return bool(extra) and all(path.startswith(_BITBUCKET_ROUTES) for path, _ in extra)
 
 
+# CL-923: the schemas of the route sets built outside any test (`_warm_route_set`) are the same in every worker, so one worker builds each and the others read it from a file in
+# the folder of the run. Every worker reads its OWN copy, so nothing a test can change is shared. A schema that a test makes an app build is never written: it stays in its worker.
+_building_route_set = [False]
+_run_folder: list[Path] = []  # empty in a run without workers: it builds what it needs
+
+
+def _run_schema(
+    app: FastAPI, key: frozenset[tuple[str, tuple[str, ...]]], build: Any = _real_openapi
+) -> dict[str, Any]:
+    if not _run_folder:
+        return build(app)
+    import hashlib
+    import json
+
+    name = hashlib.sha256(json.dumps(sorted(key)).encode()).hexdigest()
+    file = _run_folder[0] / f"schema-{name}.json"
+    with (_run_folder[0] / f"schema-{name}.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # the second worker waits for the first, not builds too
+        if file.exists():
+            return json.loads(file.read_text())
+        schema = build(app)
+        text = json.dumps(schema)
+        if json.loads(text) == schema:  # what a file cannot hold is not shared
+            whole = file.with_suffix(".part")
+            whole.write_text(text)
+            whole.replace(file)
+        return schema
+
+
 def _cached_openapi(self: FastAPI) -> dict[str, Any]:
     key = _route_key(self)
     if _is_bitbucket_only(key) and not _building_bitbucket_only[0]:
@@ -577,7 +625,7 @@ def _cached_openapi(self: FastAPI) -> dict[str, Any]:
     if self.openapi_schema is not None:
         return self.openapi_schema
     if key not in _schemas:
-        _schemas[key] = _real_openapi(self)
+        _schemas[key] = _run_schema(self, key) if _building_route_set[0] else _real_openapi(self)
     self.openapi_schema = _schemas[key]
     return self.openapi_schema
 
@@ -586,9 +634,10 @@ FastAPI.openapi = _cached_openapi  # type: ignore[method-assign]
 
 
 def _warm_route_set(
-    state: Path, plugins_dir: Path | None
+    state: Path, plugins_dir: Path | None, *, schema: bool = True
 ) -> frozenset[tuple[str, tuple[str, ...]]]:
-    """CL-425: build one route set's schema outside any test (`plugins_dir=None`: the repository's plugins); returns its key."""
+    """CL-425: build one route set's schema outside any test (`plugins_dir=None`: the repository's plugins); returns its key.
+    `schema=False` (CL-923): start and stop the app only."""
     from fastapi.testclient import TestClient
 
     from crewhub_loops.api.main import create_app
@@ -605,7 +654,12 @@ def _warm_route_set(
         **({} if plugins_dir is None else {"plugins_dir": plugins_dir}),
     )
     with TestClient(create_app(settings), base_url="http://localhost") as client:
-        client.app.openapi()  # type: ignore[attr-defined]
+        if schema:
+            _building_route_set[0] = True
+            try:
+                client.app.openapi()  # type: ignore[attr-defined]
+            finally:
+                _building_route_set[0] = False
         return _route_key(client.app)  # type: ignore[arg-type]
 
 
@@ -742,9 +796,33 @@ def _cached_safe_load(stream: Any) -> Any:
 yaml.safe_load = _cached_safe_load  # type: ignore[assignment]
 
 
+# CL-923: at every app start the server reads all imports of its two built-in plugins (`bundled.absolute_imports_known`: every file of the package parsed, 30 ms), after it has
+# checked the hash of their whole content. The same content gives the same answer, so it is worked out once per content. A package that has no hash (a link in it, too large,
+# not readable) is always read again, and a changed byte or a renamed file is another content. A test that changes which modules are allowed (`_allowed_top_level`) never gets a
+# kept answer: that list is part of what an answer is kept under.
+from crewhub_loops.plugins import bundled as _bundled  # noqa: E402
+
+_real_imports_known = _bundled.absolute_imports_known
+_imports_known: dict[tuple[str, frozenset[str]], bool] = {}
+
+
+def _cached_imports_known(folder: Path) -> bool:
+    content = _bundled.package_sha256(folder)
+    if content is None:
+        return _real_imports_known(folder)
+    key = (content, frozenset(_bundled._allowed_top_level()))
+    if key not in _imports_known:
+        _imports_known[key] = _real_imports_known(folder)
+    return _imports_known[key]
+
+
+_bundled.absolute_imports_known = _cached_imports_known
+
+
 # CL-425: the first 400 answer of a route set makes the handler ask `app.openapi()` (above: built once per route set, 0.4 s). A test that happened to be the first
 # to answer a 400 on a route set paid it in its own time (the "slowest tests" list). The route sets the tests start (the default app; an app with no plugin; an app with the
 # bitbucket plugin only: what test_host_tasks, test_bitbucket_plugin and the plugin tests make) are built HERE, before the first test, so no test carries the build.
+# CL-923: the default app's schema is the exception: two test modules need it and ask for it (tests/full_schema.py).
 def pytest_sessionstart(session: Any) -> None:
     import tempfile
 
@@ -760,7 +838,7 @@ def pytest_sessionstart(session: Any) -> None:
     os.environ["CHL_OWNER_USER_ID"] = OWNER_ID
 
     # CL-756: under xdist the controller runs no test, and its workers start only after this hook (xdist's own `pytest_sessionstart` is trylast): the apps
-    # and the migration snapshots below are built in each worker, never in the controller (they were 2.8 s of every `-n` run before any worker started).
+    # below are built in each worker, never in the controller (they were 2.8 s of every `-n` run before any worker started).
     # xdist registers `dsession` only in a controller that distributes: one process (no `-n`, `-n 0`, `-p no:xdist`, --collect-only) still builds them once.
     if session.config.pluginmanager.has_plugin("dsession"):
         return
@@ -769,12 +847,20 @@ def pytest_sessionstart(session: Any) -> None:
     # written all the same (root), and the session stops before any test runs
     global _never_made
     _never_made = unwritable_root(session.config._tmp_path_factory.getbasetemp())
+    if hasattr(session.config, "workerinput"):  # a worker's folder lies in the one of the run
+        _run_folder[:] = [session.config._tmp_path_factory.getbasetemp().parent]
+
+    # CL-923: the collector is off from here on, not only after the warm-up: nothing built below is garbage before the one collection at the end
+    import gc
+
+    gc.disable()
 
     # CL-875: the bitbucket-only route set is no longer built here, on every worker: only a worker that runs a module asking for `bitbucket_only_schema` builds it
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "no-plugins").mkdir()
-        _warm_route_set(root / "default", None)
+        # CL-923: the default app is started, but its schema (0.5 s) is built only in a worker that runs a module asking for it: tests/full_schema.py.
+        _warm_route_set(root / "default", None, schema=False)
         _core_key[:] = [
             _warm_route_set(root / "no-plugins-state", root / "no-plugins")
         ]  # CL-875: the core route set the bitbucket-only identity is measured against
@@ -783,17 +869,12 @@ def pytest_sessionstart(session: Any) -> None:
     # INSIDE a test: a full collection walks the whole heap (160 ms here) and landed, by chance, in whichever test allocated at that moment: that was most of the
     # "slowest tests" list (re-measured with the collector off: no first request over 50 ms). The garbage of the tests is collected between tests, every
     # GC_EVERY tests, where no test's time is running.
-    snapshots()
-
-    import gc
-
     gc.collect()
     gc.freeze()
-    gc.disable()
 
 
 GC_EVERY = 60  # tests between two collections
-GC_FULL_EVERY = 10  # every 10th collection is a FULL one (see `collect_between_tests`)
+GC_FULL_EVERY = 20  # every 20th collection is a FULL one (see `collect_between_tests`; CL-923: 10 before, the memory of a whole run stayed the same)
 _finished = 0
 _collections = 0
 
@@ -831,7 +912,9 @@ from collections.abc import Iterator as _Iterator  # noqa: E402
 import pytest  # noqa: E402
 
 import crewhub_loops.auth.permission_observer as _observer  # noqa: E402
+import crewhub_loops.auth.role_counts as _role_counts  # noqa: E402
 import crewhub_loops.auth.write_boundary_record as _record  # noqa: E402
+from agent_table_recorder import agents_keep_out_of_these_tables  # noqa: E402, F401  (CL-853)
 
 _REAL_RECORD_MODULES = frozenset({"test_write_boundary", "test_cli_request_road"})
 
@@ -851,11 +934,30 @@ def _memory_observer_open(self: Any) -> sqlite3.Connection:
     return conn
 
 
+# CL-853: the same for the kept counts of the roles (`GET /api/permissions/role-counts` then finds no file).
+def _memory_role_counts_open(self: Any) -> sqlite3.Connection:
+    conn = sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)
+    _role_counts._prepare(conn)
+    return conn
+
+
 @pytest.fixture(autouse=True)
 def _record_in_memory(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     if request.module.__name__ not in _REAL_RECORD_MODULES:
         monkeypatch.setattr(_record.Recorder, "_open", _memory_record_open)
         monkeypatch.setattr(_observer.Observer, "_open", _memory_observer_open)
+        monkeypatch.setattr(_role_counts.RoleCounts, "_open", _memory_role_counts_open)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def intake_list() -> "_Iterator[Any]":
+    """CL-856: the tests of Intake switch it on, so for them nothing is open. Gives the list as it stands in the code (test_intake_open.py judges that one)."""
+    from crewhub_loops.domain import intake_open
+
+    with pytest.MonkeyPatch.context() as mp:
+        real = intake_open.OPEN
+        mp.setattr(intake_open, "OPEN", ())
+        yield real
 
 
 @_contextlib.contextmanager
@@ -865,6 +967,7 @@ def record_in_memory_for_module_app() -> "_Iterator[None]":
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(_record.Recorder, "_open", _memory_record_open)
         mp.setattr(_observer.Observer, "_open", _memory_observer_open)
+        mp.setattr(_role_counts.RoleCounts, "_open", _memory_role_counts_open)
         yield
 
 
@@ -885,7 +988,7 @@ def _no_write_boundary_file_left(
     yield
     if module in _RECORD_FILE_ALLOWED:
         return
-    names = (_record.FILE_NAME, _observer.FILE_NAME)
+    names = (_record.FILE_NAME, _observer.FILE_NAME, _role_counts.FILE_NAME)
     found = []
     for name in sorted(set(os.listdir(base)) - before):
         top = base / name
@@ -1346,7 +1449,7 @@ class RealDoor:
 
 def _end_read_log_timers() -> None:
     """A read-log flush timer is a `threading.Timer` whose function is `reader_log.flush`. `cancel` stops one that has not fired; one that HAS fired and is
-    running (it has taken the pending counts and cleared `_timer`, and waits for the database's write lock to write them) is not stopped by it. So every
+    running (it waits for the database's write lock to take and write the pending counts) is not stopped by it. So every
     such thread is cancelled AND joined: a running flush finishes into the database that is about to be put back, and nothing is left to write into it
     afterwards. (Holding the write lock across the restore would not do it: a flush waiting for the lock would then run right after the restore.)"""
     import threading
@@ -1461,9 +1564,13 @@ class _DoorWorld:
             )  # CL-836: the same never-made place as `_no_real_host_config`
             mp.setattr(_record.Recorder, "_open", _memory_record_open)
             mp.setattr(_observer.Observer, "_open", _memory_observer_open)
+            mp.setattr(_role_counts.RoleCounts, "_open", _memory_role_counts_open)
             mp.setattr(
                 "crewhub_loops.api.main.start_plugin_timers", _register_plugin_timers_only
             )  # no plugin timer is scheduled in a test world (see `RealDoor.plugin_timers`)
+            mp.setattr(
+                "crewhub_loops.api.main.PANE_SWEEP_S", 3600.0
+            )  # CL-923: a world outlives the real 3 s, so the sweep could run in the middle of a test; the tests call it themselves (read at the lifespan's start)
             before = desktop_proof._material  # noqa: SLF001  (a test's own secret, if it set one first, is put back)
             if proof_router:
                 desktop_proof.set_material(
@@ -1490,6 +1597,43 @@ class _DoorWorld:
         self.snapshot = _sqlite3.connect(":memory:")
         with self.db.exclusive("a test world: the snapshot copy") as conn:
             conn.backup(self.snapshot)
+
+    def remember(self) -> None:
+        """What the app holds in memory and in its folder as it was built, for `as_built`."""
+        self.memory = _app_memory(self.app)
+        self.files = set(self.tmp.rglob("*"))
+        self.marks = self._marks()
+
+    def _marks(self) -> tuple[Any, ...]:
+        """What no reset can put back. Another app that starts or stops in this process changes the last two."""
+        state = self.app.state.chl  # type: ignore[attr-defined]
+        return (
+            state.bus.closing,
+            state.settings.model_dump(),
+            len(self.app.router.routes),
+            _plugin_answers._armed,  # noqa: SLF001
+            _shadow_tap._armed,  # noqa: SLF001
+        )
+
+    def rest(self) -> None:
+        """The module that used the shared world is over: nothing of it goes on, and the pane sweep is the product's own again."""
+        self.reset()
+        self.app.state.chl.services["write_boundary_recorder"].stop()  # type: ignore[attr-defined]
+        self._gated = False
+        _ungate_sweeps()
+
+    def as_built(self) -> bool:
+        """For the next module: all the app remembers is as when it was built. False: that cannot be promised, so the caller builds a new one."""
+        if self._marks() != self.marks:
+            return False
+        _gate_sweeps()
+        self._gated = True
+        self.app.dependency_overrides.clear()
+        _put_back(self.memory)
+        for left in sorted(set(self.tmp.rglob("*")) - self.files, reverse=True):
+            left.rmdir() if left.is_dir() and not left.is_symlink() else left.unlink()
+        self.app.state.chl.watcher_asked_at = utcnow()  # type: ignore[attr-defined]  (as a server that just started)
+        return True
 
     def reset(self) -> None:
         """Before each test: what lives OUTSIDE the database is put back too, then the database. (1) The viewer-key read log counts in process-wide pending
@@ -1598,11 +1742,21 @@ def _require_idle_database_lock(lock: Any) -> None:
     assert not lock._block.refusals, "unflushed database diagnostics at reset"
 
 
+def _clear_report_input(waiting: Any) -> None:
+    """Not a limiter (it has a `take`), but a queue in memory that the next test must not find."""
+    while waiting._take() is not None:
+        pass
+    waiting._lost.clear()
+    waiting._pending.clear()
+    waiting._sampled = False
+
+
 def _limiter_clearers() -> dict[type, Any]:
     from crewhub_loops.api.stream import StreamLimiter
     from crewhub_loops.auth.agents import BearerLimiter, ReaderPacer
     from crewhub_loops.auth.service import AccountPacer
     from crewhub_loops.db.connection import _DatabaseLock
+    from crewhub_loops.domain.report_input import ReportInput
     from crewhub_loops.uploads.service import RateLimiter
 
     return {
@@ -1612,6 +1766,7 @@ def _limiter_clearers() -> dict[type, Any]:
         RateLimiter: _clear_upload_rate_limiter,
         StreamLimiter: _clear_stream_limiter,
         _DatabaseLock: _require_idle_database_lock,
+        ReportInput: _clear_report_input,
     }
 
 
@@ -1621,44 +1776,82 @@ def _looks_like_a_limiter(kind: type) -> bool:
     )
 
 
+# CL-923: what the scan does with an object depends on its class only, so that is worked out once per class (the scan runs before every door test). A plain value is a "leaf".
+_SCAN_SORTS: dict[type, str] = {}
+
+
+def _scan_sort(kind: type, known: tuple[type, ...]) -> str:
+    in_app = kind.__module__.startswith("crewhub_loops")
+    if issubclass(kind, known):
+        sort = "limiter"
+    elif in_app and _looks_like_a_limiter(kind):
+        sort = "unknown"
+    elif issubclass(kind, dict):
+        sort = "dict"
+    elif issubclass(kind, (list, tuple)):
+        sort = "list"
+    else:
+        sort = "object" if in_app else "leaf"
+    _SCAN_SORTS[kind] = sort
+    return sort
+
+
+# CL-923: most names of a module are its functions, classes and imported modules, and stay so: they are left out once per module. Every other name is looked at each time, also
+# one that is None now (a limiter is made on first use). A module with more or fewer names than before is read again.
+_SCAN_NAMES: dict[str, tuple[Any, int, tuple[str, ...]]] = {}
+
+
+def _names_to_scan(module: Any) -> tuple[str, ...]:
+    held = vars(module)
+    kept = _SCAN_NAMES.get(module.__name__)
+    if kept is None or kept[0] is not module or kept[1] != len(held):
+        names = tuple(
+            attr
+            for attr, value in list(held.items())
+            if not isinstance(value, (type, type(collections))) and not callable(value)
+        )
+        kept = _SCAN_NAMES[module.__name__] = (module, len(held), names)
+    return kept[2]
+
+
 def find_limiters(app: Any, depth: int = 7) -> list[tuple[str, Any]]:
     """Every limiter reachable from the app's state, and held by a global of a `crewhub_loops.api` module: (path, object). Fails, naming it, on a limiter-shaped type that has no clearing."""
     import sys
 
-    known = _limiter_clearers()
+    known = tuple(_limiter_clearers())
     found: list[tuple[str, Any]] = []
     unknown: list[str] = []
     seen: set[int] = set()
 
-    def walk(obj: Any, path: str, left: int) -> None:
-        if id(obj) in seen or left < 0:
+    def walk(obj: Any, path: tuple[Any, ...], left: int) -> None:
+        kind = type(obj)
+        sort = _SCAN_SORTS.get(kind) or _scan_sort(kind, known)
+        if sort == "leaf" or id(obj) in seen or left < 0:
             return
         seen.add(id(obj))
-        kind = type(obj)
-        if isinstance(obj, tuple(known)):
-            found.append((path, obj))
+        if sort == "limiter":
+            found.append((".".join(map(str, path)), obj))
             return
-        in_app = kind.__module__.startswith("crewhub_loops")
-        if in_app and _looks_like_a_limiter(kind):
-            unknown.append(f"{path}: {kind.__module__}.{kind.__name__}")
+        if sort == "unknown":
+            unknown.append(f"{'.'.join(map(str, path))}: {kind.__module__}.{kind.__name__}")
             return
-        if isinstance(obj, dict):
+        if sort == "dict":
             children = list(obj.items())
-        elif isinstance(obj, (list, tuple)):
+        elif sort == "list":
             children = list(enumerate(obj))
-        elif in_app and hasattr(obj, "__dict__"):
-            children = list(vars(obj).items())
         else:
-            return
+            children = list(getattr(obj, "__dict__", {}).items())
         for name, child in children:
-            walk(child, f"{path}.{name}", left - 1)
+            if _SCAN_SORTS.get(type(child)) != "leaf":
+                walk(child, (*path, name), left - 1)
 
-    walk(app.state._state, "app.state", depth)  # noqa: SLF001
+    walk(app.state._state, ("app.state",), depth)  # noqa: SLF001
     for name, module in list(sys.modules.items()):
         if name.startswith("crewhub_loops.api") and module is not None:
-            for attr, value in list(vars(module).items()):
-                if not isinstance(value, (type, type(sys))) and not callable(value):
-                    walk(value, f"{name}.{attr}", 3)
+            held = vars(module)
+            for attr in _names_to_scan(module):
+                if attr in held and _SCAN_SORTS.get(type(held[attr])) != "leaf":
+                    walk(held[attr], (name, attr), 3)
     assert not unknown, (
         f"a limiter-shaped type that tests/conftest.py (`_limiter_clearers`) does not clear between tests: {unknown}"
     )
@@ -1699,6 +1892,66 @@ def close_within(close: Any, seconds: float) -> bool:
     return True
 
 
+# CL-923: the memory of an app, for a world that goes from one test module to the next. Not a list of known places: every object of crewhub's own classes that is reachable from
+# `app.state`, and every dict, list, set and deque in one, with what it held. The database, the bus and the two recorders look after themselves (`reset`, `_marks`).
+from crewhub_loops.api.bus import Bus as _Bus  # noqa: E402
+from crewhub_loops.db.connection import Database as _Database  # noqa: E402
+from crewhub_loops.domain import plugin_answers as _plugin_answers  # noqa: E402
+from crewhub_loops.domain import shadow_tap as _shadow_tap  # noqa: E402
+from crewhub_loops.timeutil import utcnow  # noqa: E402
+
+_KEEP_THEIR_OWN = (
+    _Database,
+    _Bus,
+    _record.Recorder,
+    _observer.Observer,
+    _role_counts.RoleCounts,
+    threading.Thread,
+)
+
+
+def _app_memory(app: Any) -> list[tuple[Any, Any]]:
+    """(the object or container, a shallow copy of what it holds), each once."""
+    found: list[tuple[Any, Any]] = []
+    seen: set[int] = set()
+    todo: list[Any] = [app.state._state]  # noqa: SLF001
+    while todo:
+        item = todo.pop()
+        if id(item) in seen or isinstance(item, (type, *_KEEP_THEIR_OWN)):
+            continue
+        seen.add(id(item))
+        if isinstance(item, (dict, list, set, collections.deque)):
+            found.append((item, item.copy()))
+            todo.extend(item.values() if isinstance(item, dict) else item)
+        elif isinstance(item, (tuple, frozenset)):
+            todo.extend(item)
+        elif type(item).__module__.startswith("crewhub_loops") and hasattr(item, "__dict__"):
+            found.append((vars(item), dict(vars(item))))
+            todo.extend(vars(item).values())
+    return found
+
+
+def _put_back(memory: list[tuple[Any, Any]]) -> None:
+    for item, held in memory:
+        if isinstance(item, dict):  # never empty in between: a thread of the app may read it
+            item.update(held)
+            for name in item.keys() - held.keys():
+                del item[name]
+        elif len(item) != len(held) or any(a is not b for a, b in zip(item, held, strict=True)):
+            item.clear()
+            item.update(held) if isinstance(item, set) else item.extend(held)
+
+
+# CL-923: the standard world of the door tests is built once per worker and goes from module to module. Only a module that says nothing of its own about the app takes part.
+_standard_world: list[_DoorWorld] = []
+
+
+def _takes_the_standard_world(module: Any) -> bool:
+    return module.__name__.startswith("test_real_door") and not (
+        hasattr(module, "DOOR_CONFIG") or hasattr(module, "door_settings")
+    )
+
+
 class _DoorWorlds:
     """The worlds of one test module, one per app setting (a parametrized `real_door` asks for another), closed when the module ends."""
 
@@ -1706,8 +1959,24 @@ class _DoorWorlds:
         self, request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
     ) -> None:
         self.request, self.tmp_path_factory, self.worlds = request, tmp_path_factory, {}
+        self.shared: _DoorWorld | None = None
+
+    def share(self) -> None:
+        """Take the standard world as it was built; when it cannot be trusted any more, close it and build a new one."""
+        if _standard_world and not _standard_world[0].as_built():
+            self.worlds["the standard world"] = _standard_world.pop()
+            self.close()
+            self.worlds.clear()
+        if not _standard_world:
+            world = _DoorWorld(self.request, self.tmp_path_factory, {})
+            world.remember()
+            _standard_world.append(world)
+        self.shared = _standard_world[0]
 
     def get(self, param: dict[str, Any]) -> _DoorWorld:
+        if self.shared is not None and not param:
+            self.shared.reset()
+            return self.shared
         key = repr(sorted(param.items(), key=lambda item: item[0]))
         world = self.worlds.get(key)
         if world is None:
@@ -1716,13 +1985,13 @@ class _DoorWorlds:
             world.reset()
         return world
 
-    def close(self) -> None:
+    def close(self, module: str = "") -> None:
         """CL-638: bounded. A world's shutdown (`TestClient.__exit__`: `portal.call(wait_shutdown)`, then the portal's own stop and thread join) waits without a limit,
         so a lifespan that never ends held the whole run until the CI's own kill. Each world now closes in `close_within`; one that does not finish in
         `WORLD_CLOSE_SECONDS` is left (its daemon thread cannot stop the run) and the module's teardown FAILS with a message naming the module; the run goes on."""
         stuck: list[str] = []
         errors: list[BaseException] = []
-        module = self.request.module.__name__
+        module = module or self.request.module.__name__
         for (
             key,
             world,
@@ -1746,20 +2015,39 @@ class _DoorWorlds:
             raise errors[0]
 
 
+@pytest.fixture(scope="session")
+def _standard_world_closes(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[None]:
+    """The standard world's end, by the same bounded close as every other world's."""
+    yield
+    if _standard_world:
+        last = _DoorWorlds(request, tmp_path_factory)
+        last.worlds["the standard world"] = _standard_world.pop()
+        last.close("the end of the run")
+
+
 @pytest.fixture(scope="module")
 def _door_worlds(
     request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
 ) -> Iterator[_DoorWorlds]:
     worlds = _DoorWorlds(request, tmp_path_factory)
+    if _takes_the_standard_world(request.module):  # here, before any patch of a test is there
+        request.getfixturevalue("_standard_world_closes")
+        worlds.share()
     yield worlds
-    worlds.close()
+    try:
+        if worlds.shared is not None:
+            worlds.shared.rest()
+    finally:
+        worlds.close()
 
 
 @pytest.fixture
 def real_door(
     request: pytest.FixtureRequest, _door_worlds: _DoorWorlds, monkeypatch: pytest.MonkeyPatch
 ) -> RealDoor:
-    """The real door of an app built once per module. A test module may name another config folder with a module constant `DOOR_CONFIG` (e.g.
+    """The real door of an app built once per module, or once per worker for the `test_real_door_*` modules that ask for nothing of their own (`_standard_world`). A test module may name another config folder with a module constant `DOOR_CONFIG` (e.g.
     "generic": a fresh install whose lead is not named yet), and extra Settings (a desktop sidecar, a service profile, plugins) with a function
     `door_settings(tmp_path) -> dict`; a test may also parametrize the fixture indirectly (`@pytest.mark.parametrize("real_door", [{"service_profile":
     True}], indirect=True)`) to build another app setting (one app per setting, per module); `_proof_router` in that dict mounts the desktop proof route and `_config` names the config folder of that world (the module's `DOOR_CONFIG` is the default).
@@ -1773,8 +2061,8 @@ def real_door(
       the database is put back.
     - the uploads janitor: a daemon thread that sweeps once at the start and then every hour (`JANITOR_INTERVAL_SECONDS`), only in the world's own temp
       uploads folder and in-memory database; an hour is never reached by a module, and `close` joins it.
-    - `_pane_sweeper`: an asyncio task on the world's own loop that wakes every 3 s and returns at once unless a pane channel exists (none is made without a
-      view); it only touches the world's own in-memory state and is cancelled when the lifespan ends.
+    - `_pane_sweeper`: an asyncio task on the world's own loop. The real one wakes every 3 s, which a world outlives, and a sweep in the middle of a test would
+      end views that test still uses: a world is built with a sleep of an hour (CL-923), and it is cancelled when the lifespan ends.
     - the watchdog: `watchdog_mode="off"` starts no thread (a module that turns it on in `door_settings` owns the consequence); the service profile's
       provisioner and the sharing listener start only in a module whose settings ask for the service profile.
     - the TestClient's portal (an anyio event loop in a thread): the world's own infrastructure, closed with the world."""
@@ -1956,7 +2244,6 @@ def strict_on() -> "_Iterator[None]":
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(wj, "_strict_forced", [True])
         yield
-    wj.sandbox_clear()
 
 
 @pytest.fixture
@@ -1991,12 +2278,15 @@ def _strict_write_journal(request: pytest.FixtureRequest) -> "_Iterator[None]":
 
     _wj.revive()  # a test that switched the journal off must not hide the next test's writes
     mode = _wj_mode(request.config)
-    if not mode:
-        yield
-        return
     yield
+    _wj.sandbox_clear()  # after EVERY test: its planted rows and its database are nobody else's
+    if not mode:
+        return
     rows = _wj.strict_judge_take()
     off = _wj.strict_off_take()
+    # On again here too: what this module closes, and what a fixture of the next module or of the
+    # session opens, runs before the next test's own `revive` and must be watched as well.
+    _wj.revive()
     if mode == "report":
         report = os.environ.get("CHL_WRITE_JOURNAL_STRICT_REPORT")
         if rows and report:

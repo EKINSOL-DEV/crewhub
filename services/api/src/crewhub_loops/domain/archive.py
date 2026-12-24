@@ -16,7 +16,7 @@ from typing import Literal, get_args
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, version_conflict
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import table_sort
+from crewhub_loops.domain import role_asks, table_sort
 from crewhub_loops.domain.agent_access import is_human_admin
 from crewhub_loops.domain.board import DONE_WINDOW_DAYS
 from crewhub_loops.domain.common import (
@@ -37,7 +37,7 @@ from crewhub_loops.domain.tickets import (
     top_position,
 )
 from crewhub_loops.domain.tx import Tx, write_tx
-from crewhub_loops.domain.write_journal import Entry, note_unsupported
+from crewhub_loops.domain.write_journal import Entry, names
 from crewhub_loops.ids import new_id
 from crewhub_loops.timeutil import now_iso, to_iso, utcnow
 
@@ -123,23 +123,23 @@ class TutorialRemoval:
         self._members: set[str] = set()
         if not tx.write_journal_on:
             return
-        try:
-            if not is_human_admin(tx, actor_id):
-                return
-            rows = tx.query(
-                "SELECT t.id FROM tutorial_runs r"
-                " JOIN projects p ON p.id = r.project_id AND p.tutorial_run_id = r.id"
-                " JOIN tutorial_run_tickets rt ON rt.run_id = r.id"
-                " JOIN tickets t ON t.id = rt.ticket_id AND t.project_id = p.id"
-                " WHERE r.id = ? AND p.id = ? AND r.archived_at IS NULL AND t.archived_at IS NULL",
-                (run_id, project_id),
-            )
-        except sqlite3.Error:
-            if not tx.conn.in_transaction:
-                raise
-            note_unsupported("tutorial removal")
-            return
-        self._members = {str(row["id"]) for row in rows}
+        self._members = names(
+            tx, "tutorial removal", lambda: self._of(tx, actor_id, run_id, project_id), set()
+        )
+
+    @staticmethod
+    def _of(tx: Tx, actor_id: str, run_id: str, project_id: str) -> set[str]:
+        if not is_human_admin(tx, actor_id):
+            return set()
+        rows = tx.query(
+            "SELECT t.id FROM tutorial_runs r"
+            " JOIN projects p ON p.id = r.project_id AND p.tutorial_run_id = r.id"
+            " JOIN tutorial_run_tickets rt ON rt.run_id = r.id"
+            " JOIN tickets t ON t.id = rt.ticket_id AND t.project_id = p.id"
+            " WHERE r.id = ? AND p.id = ? AND r.archived_at IS NULL AND t.archived_at IS NULL",
+            (run_id, project_id),
+        )
+        return {str(row["id"]) for row in rows}
 
     def take(self, tx: Tx, ticket: sqlite3.Row, actor_id: str) -> bool:
         if (
@@ -315,6 +315,7 @@ def archive_done(
                 "The done tickets changed since you looked",
                 {"changed": changed, "count": current.count, "olderCount": current.older_count},
             )
+        role_asks.ask(tx, actor_id, "ticket.archive", str(project["id"]))
         batch_id = new_batch_id()
         for tid, _ in snapshot:
             archive_ticket_tx(
@@ -344,6 +345,7 @@ def archive_one(
         )
         if eligible is None:
             raise ApiError("conflict", "Only a Done ticket that is not archived can be archived")
+        role_asks.ask(tx, actor_id, "ticket.archive", str(ticket["project_id"]))
         archive_ticket_tx(tx, ticket, actor_id, reason="single")
         return get_ticket(tx, str(ticket["id"]))
 
@@ -373,6 +375,7 @@ def unarchive(
                     f"{parent['key']} is archived: unarchive it first",
                     {"parentKey": parent["key"]},
                 )
+        role_asks.ask(tx, actor_id, "ticket.unarchive", str(ticket["project_id"]))
         ticket_id = str(ticket["id"])
         _detach_from_draft(tx, ticket_id, actor_id)
         now = now_iso()

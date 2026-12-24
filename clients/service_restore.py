@@ -1,6 +1,6 @@
 """CL-536 slice 5: put a backup back (`crewhub service restore <file>`, and the update's recovery). Standard library only.
 
-NOTHING IS DELETED. What a restore replaces (the database, its -wal and -shm, the uploads folder) is MOVED to `XS/backup/replaced-<UTC>/` (0700, kept, never
+NOTHING IS DELETED. What a restore replaces (the database, its -journal, -wal and -shm, the uploads folder) is MOVED to `XS/backup/replaced-<UTC>/` (0700, kept, never
 removed by this program). Every file operation goes through `fs` (the `service_fs` interface: directory descriptors, no link followed anywhere on a path, the
 source's too; moves only by `rename`, never over an existing name) and every database question through `db`; every change is made DURABLE with the helpers of
 `service_fs` (the file and its parent folder; a new folder and its parent) before the next step depends on it.
@@ -343,7 +343,7 @@ def apply(fs, db, xs: Path, src: Source, *, now: float | None = None, checkpoint
             service_fs.d_sync(fs, item)
     if src.has_db:
         checkpoint("restore-new-written")  # every new part is staged and verified; nothing live has moved yet
-        for name in (DB, DB + "-wal", DB + "-shm"):
+        for name in (DB, DB + "-journal", DB + "-wal", DB + "-shm"):  # CL-962: an old -journal damages the one that comes
             if fs.exists(state / name):
                 service_fs.d_move(fs, state / name, aside / name)
         checkpoint("restore-db-moved")

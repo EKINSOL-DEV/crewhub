@@ -21,7 +21,7 @@ from typing import Any
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import write_boundary
 from crewhub_loops.auth.deps import key_scope_refusal
-from crewhub_loops.domain import audit, comments, host_tasks
+from crewhub_loops.domain import audit, comments, host_tasks, plugin_permissions, role_asks
 from crewhub_loops.domain.tickets import get_ticket
 from crewhub_loops.domain.tx import Tx
 
@@ -49,10 +49,15 @@ def comment_create(call: Any, *, ref: str, text: str) -> Any:
     ticket = get_ticket(call.tx, ref)
     if str(ticket["project_id"]) != call.project_id:
         raise ApiError("not_found", "Ticket not found")
+    if plugin_permissions.reviewed_before(call.tx, call.project_id, call.feature_id):
+        raise ApiError("forbidden", "Prior project access prevents unscoped comments")
     # the key's scope, by the one function the route's dependency uses (probe, admin, lane-watch)
     key_scope_refusal(call.actor, "POST", f"/api/tickets/{ticket['key']}/comments")
     write_boundary.enforce_comment_write(call.tx, call.actor, ticket, call.owner_user_id)
     body, body_text = comments.plugin_text_envelope(text)
+    role_asks.ask(
+        call.tx, call.actor.id, "comment.create", call.project_id, on=("ticket", str(ticket["id"]))
+    )
     return comments.create_comment_in_tx(
         call.tx,
         ref,
@@ -89,6 +94,9 @@ def audit_record(call: Any, *, target_id: str, outcome: str, command: str) -> in
     """One audit entry by the actor, naming the feature and a short command word. Every free
     value is a bounded identifier: this log is append-only, so no text or structure goes in."""
     _may_write(call)
+    # the same rule as a comment: after a review this plugin acts here only by its approved access
+    if plugin_permissions.reviewed_before(call.tx, call.project_id, call.feature_id):
+        raise ApiError("forbidden", "Prior project access prevents unscoped audit entries")
     return audit.record(
         call.tx,
         actor_id=call.actor.id,

@@ -24,6 +24,7 @@ NEEDS_PLUGINS: frozenset[str] = frozenset(
         "test_service_profile_routes",  # `iter_api_routes(app)`: the desktop-style routes of a service install, by route
         "test_probe_reads",  # `assert_plain_inclusions(app)` on today's app, plugin routers included
         "test_route_kinds",  # CL-615: today's app in its three settings through the lifespan, its 3 plugins loaded, every router's route lists frozen
+        "test_write_boundary",  # CL-315: every way to name a target is a mounted GET route of the app
     }
 )
 # Modules that read like a walk but do not walk an app that loads plugins (why each is exempt):
@@ -32,6 +33,13 @@ WALK_EXEMPT: dict[str, str] = {
     "test_hooks_loading": "its one walk is of an app it builds itself with `plugins_dir=` the real plugins (CL-858 S4): this switch's default never touches it",
     "test_watchdog_nudge_package": "its start tests build their own state with `plugins_dir=` the program folder or a missing one, and read the ROUTES of the built-in's own context only (CL-859 W3d): this switch's default never touches it",
     "test_bundled_builtins": "its one walk is of an app it builds itself with `plugins_dir=` a temporary program folder (CL-859 R1a): this switch's default never touches it",
+    "test_intake_api": "walks the router of Intake itself, not an app's",
+    "test_intake_asks": "walks the router of Intake itself, not an app's",
+    "test_intake_desk": "walks the router of Intake itself, not an app's",
+    "test_intake_host_endpoints": "walks the router of Intake itself, not an app's",
+    "test_intake_host_workflow": "walks the router of Intake itself, not an app's",
+    "test_intake_navigation": "walks the router of Intake itself, not an app's",
+    "test_intake_owner_notices": "walks the router of Intake itself, not an app's",
     "test_lane_routes_origin": "walks one module's own `router`, not an app's",
     "test_route_pattern_overlap": "extends one module's own `router.routes` for a start that must be refused (CL-606); walks no app's routes",
 }

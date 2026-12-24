@@ -375,9 +375,13 @@ fn cloexec_pipe(_held: &ForkGuard) -> std::io::Result<(std::os::fd::OwnedFd, std
     Ok((read, write))
 }
 
-/// Stop the child by the pid we hold: SIGTERM, up to 5 s for it to leave, then SIGKILL. Never by name.
+/// How long the server gets to leave (CL-917). A ceiling: an ordinary stop takes under a second, one with a job that does not listen 4.5 s; a write that is
+/// still open then gets the rest. The same as `stop_grace_period` in compose.yaml.
+pub const STOP_SERVER_S: u64 = 15;
+
+/// Stop the server by the pid we hold: SIGTERM, up to STOP_SERVER_S for it to leave, then SIGKILL. Never by name.
 pub fn stop(child: &mut Child, token: &StackToken) {
-    stop_for(child, 5, token);
+    stop_for(child, STOP_SERVER_S, token);
 }
 
 /// The same with a chosen number of seconds of grace (the supervisor needs longer: it stops its own jobs first).
@@ -1093,6 +1097,7 @@ mod tests {
         assert!(status_of(&mut command).unwrap().success(), "the child has descriptor 3");
         let mut plain = Command::new("/bin/sh");
         plain.args(["-c", "test -e /dev/fd/9"]);
+        harden(&mut plain, &[]); // as the app starts it: in a plain child another test's socket can be open at 9 (macOS)
         assert!(!status_of(&mut plain).unwrap().success(), "an unrelated descriptor number is not there");
     }
 
@@ -1204,7 +1209,7 @@ print "DONE $tried $found\n";"#;
     /// OPEN (no EOF), so a leaked read end would have the bytes waiting; (2) a child that is NOT given the secret runs the token probe on every descriptor it inherited (except the planted 100 and 200): none may
     /// yield the token, whatever its number (a `high_dup` that lost its close-on-exec would show up at 10 or higher); (3) only then the intended child drains the pipe to EOF and reports the token, which must equal it.
     /// The probe is proven able to find a leak: the same probe finds a token on descriptor 4 and on descriptor 12 of children that ARE given a (second) pipe. No inode (on macOS a pipe's inode seen through
-    /// `/dev/fd` in another process is not the one `fstat` gives here), and nothing is asserted about which other descriptors are open. The plain child is NOT `harden()`ed: every child here starts through
+    /// `/dev/fd` in another process is not the one `fstat` gives here), and nothing is asserted about which other descriptors are open in it. The plain child that runs the token probe is NOT `harden()`ed: every child here starts through
     /// `spawn_child`, which takes the spawn lock and nothing else, so only close-on-exec plus the lock decide what the plain child inherits. The wait for the intended child is bounded (10 s, then the child is killed),
     /// so a write end held open by another child fails the run instead of hanging it.
     #[test]
@@ -1221,7 +1226,14 @@ print "DONE $tried $found\n";"#;
         // (2) a child that is NOT given the secret: no inherited descriptor yields the token, before anything drains it
         let leaked = descriptors_that_yield_the_token(&mut Command::new("/usr/bin/perl"), &nonce);
         assert!(leaked.is_empty(), "a child that is not given the secret can read it on descriptors {leaked:?}");
-        assert_eq!(what_the_child_says_about_fd_4(&mut Command::new("/bin/sh")), "ebadf", "a child that is not given the secret has a descriptor 4");
+        // and no plain child can inherit an end of the pipe, whatever its number: all three have close-on-exec (the write end holds no token, so the probe above cannot see it)
+        for (what, fd) in [("read end", read.as_raw_fd()), ("high copy", copy.as_raw_fd()), ("write end", writer.as_raw_fd())] {
+            assert_eq!(unsafe { libc::fcntl(fd, libc::F_GETFD) }, libc::FD_CLOEXEC, "the {what} of the secret pipe has no close-on-exec");
+        }
+        // number 4 itself is asked of a child as the app starts it. In a plain one another test's socket can be open there: macOS sets close-on-exec on a socket only after it is made, and not under the spawn lock
+        let mut as_started = Command::new("/bin/sh");
+        harden(&mut as_started, &[]);
+        assert_eq!(what_the_child_says_about_fd_4(&mut as_started), "ebadf", "a child as the app starts it, not given the secret, has a descriptor 4");
         // the probe can find a token: a child given a second pipe's read end as 4, and as 12, shows it there
         let other = fresh_nonce();
         let (read2, copy2, mut writer2) = pipe_holding(&other);

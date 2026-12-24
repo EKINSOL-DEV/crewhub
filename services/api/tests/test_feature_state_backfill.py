@@ -32,7 +32,7 @@ from crewhub_loops.domain import plugins as plugin_service
 from crewhub_loops.domain.feature_inventory import BUILT_IN
 from crewhub_loops.domain.feature_state_compare import compare
 from crewhub_loops.domain.feature_state_store import missing_triggers
-from crewhub_loops.domain.projects import create_project_tx
+from crewhub_loops.domain.projects import CREATE_ARCHIVE, create_project_tx
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.seed.config_loader import ReleaseSeed, _seed_release
 from migration_snapshot import restore_prefix
@@ -233,7 +233,15 @@ def _by_scheduled(db: Database, check: Callable[..., int]) -> None:
 
 def _by_create_project(db: Database, check: Callable[..., int]) -> None:
     with write_tx(db, None) as tx:
-        create_project_tx(tx, slug="beta", key="BE", name="Beta", lead_id="leader", actor_id="ada")
+        create_project_tx(
+            tx,
+            slug="beta",
+            key="BE",
+            name="Beta",
+            lead_id="leader",
+            actor_id="ada",
+            action=CREATE_ARCHIVE,
+        )
     check()
 
 

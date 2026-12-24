@@ -11,7 +11,7 @@ import { useSession } from "../state/session";
 export default function LoginPage() {
   const { t } = useT();
   const { subtitle, markStyle } = useBrand();
-  const { status, login } = useSession();
+  const { status, login, signOutNotSaved } = useSession();
   const location = useLocation();
   const [id, setId] = useState("");
   const [password, setPassword] = useState("");
@@ -55,6 +55,7 @@ export default function LoginPage() {
             <h1 className="section-title" id="login-title">{t("login.title")}</h1>
             <p className="page-sub">{t("login.sub")}</p>
           </div>
+          {signOutNotSaved ? <p className="login-error" role="alert">{t("login.notSaved")}</p> : null}
           <div className="field">
             <label className="label" htmlFor="login-id">{t("login.id")}</label>
             <input className="input" id="login-id" name="id" autoComplete="username" autoCapitalize="none" required maxLength={64} value={id} onChange={(e) => setId(e.target.value)} />

@@ -1,6 +1,6 @@
 /* Comment composer (top level or inline reply). Ctrl+Enter sends; send is disabled while the editor reports an upload. */
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
-import type { CommentOut, Ticket } from "../../api/types";
+import type { CommentOut, CommentResponse } from "../../api/types";
 import { useT } from "../../i18n";
 import { ComposerForm, useCommentSend } from "./CommentParts";
 import RichTextEditor, { type RichDoc, type RichTextEditorHandle } from "../richtext/RichTextEditor";
@@ -9,7 +9,6 @@ import { usePostComment } from "../../api/tickets";
 
 interface Props {
   ticketRef: string;
-  ticket: Ticket;
   /** The comment being answered; its root becomes the thread. Null = a new top-level comment. */
   replyTo?: CommentOut | null;
   onDone?: () => void;
@@ -20,7 +19,7 @@ interface Props {
   draft?: { doc: RichDoc | null; setDoc: (doc: RichDoc | null) => void };
 }
 
-export function Composer({ ticketRef, ticket, replyTo = null, onDone, autoFocus, editorRef, draft }: Props) {
+export function Composer({ ticketRef, replyTo = null, onDone, autoFocus, editorRef, draft }: Props) {
   const { t } = useT();
   const { toast, toastError } = useToast();
   const post = usePostComment(ticketRef);
@@ -32,13 +31,13 @@ export function Composer({ ticketRef, ticket, replyTo = null, onDone, autoFocus,
   useEffect(() => {
     if (autoFocus) editor.current?.focus();
   }, [autoFocus]);
-  const send = useCommentSend({
+  const send = useCommentSend<CommentResponse>({
     doc, setDoc, pending: post.isPending,
     post: (body, handlers) => post.mutate({ body, parentId: replyTo?.id ?? null }, handlers),
-    posted: () => {
-      /* postman only forwards to an agent assignee; otherwise there is nothing to promise. */
-      const agent = ticket.assignee?.kind === "agent" ? ticket.assignee.displayName : null;
-      toast(t("ticket.composer.posted"), agent ? t("ticket.composer.postedText", { lead: agent }) : undefined);
+    posted: ({ staysInReview, askerGoesOn }) => {
+      /* Only what is known now (CL-930): it is stored. Whether an agent got it shows on its delivery, once that is confirmed. */
+      const said = [staysInReview ? t("ticket.composer.staysInReview") : null, askerGoesOn ? t("ticket.composer.askerGoesOn") : null].filter(Boolean);
+      toast(t("ticket.composer.posted"), said.join(" ") || undefined);
       onDone?.();
     },
     failed: toastError,

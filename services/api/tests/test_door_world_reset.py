@@ -57,6 +57,34 @@ def test_a_limiter_made_on_first_use_is_cleared_and_a_limiter_shaped_type_nobody
         del real_door.services["window"]
 
 
+def test_a_limiter_in_a_global_of_the_api_is_found_whenever_it_is_made(
+    real_door, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CL-923: the scan keeps which names of a module to look at. Made later in a name that was None, in a new name, or of a type nobody clears: it is found all the same."""
+    from collections import Counter
+
+    from crewhub_loops.api import origin_watch, stream
+
+    real_door.reset()  # the names are kept from here on
+    monkeypatch.setattr(stream, "_made_on_first_use", None, raising=False)
+    real_door.reset()
+    first, second = stream.StreamLimiter(), stream.StreamLimiter()
+    monkeypatch.setattr(stream, "_made_on_first_use", first)
+    monkeypatch.setattr(origin_watch, "_a_new_name", {"one": second}, raising=False)
+    assert first.acquire("person") and second.acquire("person")
+    real_door.reset()
+    assert (first.total, second.total) == (0, 0)
+
+    class Throttle(Counter):  # callable things and classes are left out; an object of one is not
+        __module__ = "crewhub_loops.api.fake"
+
+        def charge(self) -> None: ...
+
+    monkeypatch.setattr(stream, "_made_on_first_use", Throttle())
+    with pytest.raises(AssertionError, match="Throttle"):
+        real_door.reset()
+
+
 def test_reset_cannot_discard_a_held_database_lock(real_door) -> None:
     from conftest import clear_limiters
 

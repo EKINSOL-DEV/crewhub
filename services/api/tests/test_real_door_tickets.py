@@ -344,8 +344,8 @@ def test_a_member_answering_the_last_question_completes_the_grill(real_door) -> 
 @pytest.mark.parametrize("name", [n for n, route in ROUTES.items() if route.boundary])
 def test_in_boundary_mode_on_an_agent_writes_only_in_its_own_project(real_door, name) -> None:  # type: ignore[no-untyped-def]
     """The write boundary (docs/route-access.txt: `write-boundary covered:ticket`), switched `on` by the owner through the product's
-    `PUT /api/features/global/agent_write_boundary`. A lead agent that is not the project's lead and not a member is told the ticket does not exist (404
-    `not_found`, the very answer of a missing ticket); the project's own lead and an ordinary MEMBER agent (made a member through
+    `PUT /api/features/global/agent_write_boundary`. A lead agent that is not the project's lead and not a member is told why it is refused (404
+    `not_a_member`: it can read the ticket with the same key); the project's own lead and an ordinary MEMBER agent (made a member through
     `PUT /api/agents/{name}/projects/{slug}`) pass the boundary: they get the route's success, or, where the DOMAIN asks for more than membership (the
     grill's `may_ask`, a wait's `may_withdraw`), the domain's own `forbidden`. In `log` mode (the test above) the outsider passes too."""
     door, route = real_door, ROUTES[name]
@@ -357,16 +357,21 @@ def test_in_boundary_mode_on_an_agent_writes_only_in_its_own_project(real_door, 
     )
     assert owner.put("/api/agents/mem/projects/crewhub-loops", headers=o).status_code == 200
     seen = owner.get("/api/features/global/agent_write_boundary").json()["feature"]["revision"]
+    shown = owner.post("/api/write-boundary/before-on", headers=o).json()
     on = owner.put(
         "/api/features/global/agent_write_boundary",
-        json={"value": "on", "revision": seen},
+        json={
+            "value": "on",
+            "revision": seen,
+            "list": {"since": shown["since"], "mark": shown["mark"]},
+        },
         headers=o,
     )
     assert on.status_code == 200
     states = route.make(door, owner, o, 2)
     refused = route.send(outsider, o, states[0])
     assert refused.status_code == 404
-    assert error_code(refused) == "not_found"
+    assert error_code(refused) == "not_a_member"
     assert route.send(lead, o, states[0]).status_code == route.success
     status, code = route.member_agent or (route.success, "")
     got = route.send(member, o, states[1])
