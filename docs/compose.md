@@ -358,7 +358,11 @@ The log names the folder as the container sees it: `/data/uploads`. On your own 
 
 The log then says `crewhub ran here before, but its database is not there`, and where it looked. crewhub does not begin
 with an empty database by itself, because new work would then go into the wrong one. Nothing was changed. The path is the
-one in the container: `/state` is the folder `state` in your `CHL_STATE_HOME`. This shows the log:
+one in the container: `/state` is the folder `state` in your `CHL_STATE_HOME`.
+
+The command of step 4 does not say this itself: `up` goes on waiting, or ends and only says that the API did not start.
+Is it still waiting, then stop it with Ctrl+C. Is the database back in its place, then always give the command of step 4
+again: the web app starts only when the API runs. This shows the log:
 
 ```sh
 docker compose --project-name crewhub-loops --env-file ~/.config/crewhub/compose.env -f compose.yaml -f compose.local.yaml logs api
