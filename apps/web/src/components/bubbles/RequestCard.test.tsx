@@ -187,7 +187,7 @@ it("a text that was cut short is unread until it was open to its end; closing it
   const { scrollTo } = inBox(() => tall, { first: { facts: [{ name: "Description", value: "One...", full: "One\ntwo" }] } });
   expect(off("Confirm")).toBe(true);
   tall = 300;
-  tap(sentence()!);
+  tap(screen.getByText("Show the cut lines first"));
   expect(document.querySelector(".request-whole")?.textContent).toBe("One\ntwo");
   tall = 60;
   fireEvent.click(screen.getByRole("button", { name: /Show less/ }));

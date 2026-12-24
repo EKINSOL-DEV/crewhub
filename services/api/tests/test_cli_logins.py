@@ -1290,13 +1290,13 @@ def test_once_the_budget_is_spent_a_wrong_code_writes_nothing_to_the_failure_tab
 
 
 def test_the_stored_card_keeps_the_reading_order_and_nothing_else_changes(app: FastAPI) -> None:
-    """CL-299: the title, the warnings and the terminal come first for the owner, because the web shows the card as stored."""
+    """CL-299: the title, the warnings and the terminal come first for the owner, as a card without `lines` is read in the order it is stored."""
     from crewhub_loops.auth.service import token_hash
     from crewhub_loops.domain import owner_requests as engine
 
     order = [
-        "v", "title", "operation", "target", "warnings", "fields", "before", "after", "terminal",
-        "requestedAt", "expiresAt",
+        "v", "title", "lines", "operation", "target", "warnings", "fields", "before", "after",
+        "terminal", "requestedAt", "expiresAt",
     ]  # fmt: skip
     with served(app):
         db = app.state.chl.db

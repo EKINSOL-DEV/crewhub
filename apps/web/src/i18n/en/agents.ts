@@ -239,6 +239,7 @@ export default {
   "agents.request.noLines": "This card does not say what will change. Decline it and ask again with a new message.",
   "agents.request.whole": "Show all of it",
   "agents.request.readFirst": "Read to the end first",
+  "agents.request.openFirst": "Show the cut lines first",
   "agents.request.tooLarge": "Zoom out to read all of it",
   "agents.request.readDone": "You have read to the end. You can confirm now.",
   "agents.request.less": "Show less",

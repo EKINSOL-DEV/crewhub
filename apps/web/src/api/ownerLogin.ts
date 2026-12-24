@@ -8,8 +8,8 @@ export interface CodeOut { codeId: string; code: string; expiresAt: string }
 // LoginOut and LoginsResponse are generated from the contract (CL-610.2).
 export type { LoginOut, LoginsResponse } from "./types";
 
-/** The frozen card the server built at submit, kept as the object it is: `v`, `operation`, `title`, `target` (an OBJECT such as `{project: slug}` or `{agent: name}`), `fields`, `before`,
-    `after`, `warnings`, `terminal`, `requestedAt`, `expiresAt`, and what later operations add (`panePending`, ...). The web renders ALL of it, recursively, in the order received. */
+/** The frozen card the server built at submit. The page shows its `lines` (name, value, and `full` for a text that was cut) and the moments in `terminal` and `expiresAt`; the rest is what the
+    request was made of (`operation`, `target`, `fields`, `before`, `after`, ...) and is not shown. */
 export type OwnerCard = Record<string, unknown>
 // OwnerRequestOut is generated from the contract (CL-610.2); its `card` is an OwnerCard.
 export type { OwnerRequestOut } from "./types";

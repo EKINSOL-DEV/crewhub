@@ -673,7 +673,7 @@ def test_a_removal_that_left_roles_is_done_again_and_finishes(app: AppState) -> 
     with write_tx(db) as tx:
         wanted = AgentRemovePayload(name="temp")
         target, expect, card = owner_requests._agent_remove_prepare(tx, wanted)
-        assert card["title"] == "Finish the removal of the agent temp"
+        assert expect["finish"] and "its name is free again" in card["warnings"][0]
         row: Any = {"target": target, "expect": json.dumps(expect)}
         assert not owner_requests._agent_stale(tx, row)
         with tx.savepoint():

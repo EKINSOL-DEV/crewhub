@@ -615,6 +615,252 @@ NOT_SAID = {
 }
 
 
+# -- a request from a terminal login -------------------------------------------------------------
+# The same words for the other card: `owner_requests.submit` stores these lines with the request.
+# `known` is what that request froze (`expect`): what the click will be held against.
+
+SOFTWARE = {"claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode"}
+PLACES = {"split": "next to an agent", "tab": "in a new tab", "space": "in a new space"}
+
+
+def _software(value: Any) -> str:
+    return SOFTWARE.get(str(value), "software that crewhub does not know")
+
+
+def _place(value: Any) -> str:
+    return PLACES.get(str(value), "a place that crewhub does not know")
+
+
+def _account_line(tx: Reader, value: Any) -> str:
+    if value is None:
+        return NONE
+    row = tx.query_one("SELECT config_dir FROM claude_accounts WHERE id = ?", (value,))
+    if row is None:
+        return "an account that does not exist"
+    return "the standard account" if row["config_dir"] is None else _chosen(row["config_dir"])
+
+
+def _slugs(slugs: list[str]) -> str:
+    return ", ".join(f'"{slug}"' for slug in slugs if PROJECT_SLUG_RE.fullmatch(slug))
+
+
+def _key_lines(payload: dict[str, Any]) -> Lines:
+    from crewhub_loops.auth.agents import fingerprint_of
+
+    return [
+        ("Key", _chosen(fingerprint_of(payload["key_digest"]))),
+        ("What the key does", "Whoever holds this key can act as this agent."),
+    ]
+
+
+def lead_change_lines(tx: Tx, payload: dict[str, Any], known: dict[str, Any]) -> Lines:
+    """The card of `projects.patch`, with the lead as the only field that is asked for."""
+    asked: dict[str, Any] = {field: {"absent": True} for field in FIELDS["projects.patch"]}
+    asked |= {"extra_folders": None, "release": None}
+    return project_patch_lines(tx, asked | {"slug": payload["slug"], "lead_id": payload["lead_id"]})
+
+
+def lead_new_lines(tx: Tx, payload: dict[str, Any], known: dict[str, Any]) -> Lines:
+    asked = {
+        "name": payload["name"],
+        "display_name": payload["name"],
+        "herdr_session": payload["session"],
+        "role": "lead",
+        "external": False,
+        "reader": False,
+        "viewer": False,
+    }
+    account = known["account"]
+    lines = [
+        *agent_create_lines(tx, asked),
+        ("Agent software", _software(payload["kind"])),
+        ("Model", _chosen(payload["model"])),
+        ("Effort", _or_none(payload["effort"])),
+        ("Folder", _chosen(payload["cwd"])),
+        ("Where it starts", _place(payload["where"])),
+    ]
+    if account is not None:
+        lines.append(("Claude account", _account_line(tx, account["id"])))
+    if payload["program_dir"] is not None:
+        lines.append(("Settings folder", _chosen(payload["program_dir"])))
+    after = "This terminal may say one time, within 15 minutes, in which pane it runs."
+    return [*lines, *_key_lines(payload), ("After that", after)]
+
+
+def lead_key_lines(tx: Tx, payload: dict[str, Any], known: dict[str, Any]) -> Lines:
+    return [
+        ("Change", f"Give the agent {_agent(tx, payload['name'])} its first key."),
+        ("Now", "It has no key."),
+        *_key_lines(payload),
+    ]
+
+
+def lane_lines(tx: Tx, payload: dict[str, Any], known: dict[str, Any]) -> Lines:
+    agent = _agent(tx, payload["name"])
+    old = tx.query_one("SELECT * FROM agent_lanes WHERE agent_id = ?", (payload["name"],))
+    account = None if known["account"] is None else known["account"]["id"]
+    wanted: list[tuple[str, str, Any, Callable[[Any], str]]] = [
+        ("Herdr session", "session", payload["session"], _chosen),
+        ("Agent software", "kind", payload["kind"], _software),
+        ("Model", "desired_model", payload["model"], _or_none),
+        ("Effort", "desired_effort", payload["effort"], _or_none),
+        ("Folder", "cwd", payload["cwd"], _or_none),
+        ("Pane", "pane", payload["pane"], _or_none),
+        ("Where it starts", "placement", payload["where"], _place),
+        ("Claude account", "desired_account", account, lambda value: _account_line(tx, value)),
+    ]
+    if old is None:
+        lines = [("Change", f"Set for the first time how the agent {agent} runs.")]
+        lines += [
+            (label, show(new))
+            for label, field, new, show in wanted
+            if field != "desired_account" or new is not None
+        ]
+    else:
+        rows = [_row(label, old[field], new, show) for label, field, new, show in wanted]
+        names, changed = _changes(rows)
+        lines = [_change(f"how the agent {agent} runs", names), *changed]
+    if known["first"] is not None:
+        lines.append(("Take care", "crewhub made this agent itself when it was installed."))
+    return lines
+
+
+def _goes_off(rules: list[list[str]]) -> Lines:
+    """Counted: an agent can choose the name of a task or an automation."""
+    if not rules:
+        return []
+    kinds = [kind for kind, _name, _slug in rules]
+    counted = " and ".join(
+        f"{kinds.count(kind)} {kind}{'' if kinds.count(kind) == 1 else 's'}"
+        for kind in ("scheduled task", "automation")
+        if kind in kinds
+    )
+    where = _slugs(sorted({slug for _kind, _name, slug in rules}))
+    until = f"until somebody chooses who takes {'it' if len(kinds) == 1 else 'them'} over"
+    return [("Goes off", f"{counted}, in {where}, {until}.")]
+
+
+TOGETHER = ("Take care", "All of this happens at once, or nothing of it.")
+
+
+def _roles_end(projects: int) -> str:
+    return f"They end in {projects} project{'' if projects == 1 else 's'}."
+
+
+def _finish_lines(name: str, roles: int, known: dict[str, Any]) -> Lines:
+    """An earlier removal took the agent away and could not end its roles (`removal_rest`)."""
+    who = f'"{name}"' if PRINCIPAL_ID_RE.fullmatch(name) else "that is gone"
+    lines = [
+        ("Change", f"Finish the removal of the agent {who}."),
+        ("Gone already", "The agent itself, its keys and how it runs."),
+    ]
+    if roles:
+        lines.append(("Its roles", _roles_end(roles)))
+    free = "It is free again when nothing else points at it. Else it stays taken."
+    return [*lines, *_goes_off(known["rules"]), ("Its name", free), TOGETHER]
+
+
+def agent_remove_lines(tx: Tx, payload: dict[str, Any], known: dict[str, Any]) -> Lines:
+    from crewhub_loops.domain import dm
+
+    name = str(payload["name"])
+    roles = known["roleProjects"]
+    if known.get("finish"):
+        return _finish_lines(name, roles, known)
+    lines = [("Change", f"REMOVE the agent {_agent(tx, name)}.")]
+    led = [str(project["slug"]) for project in known["archive"]]
+    if led:
+        what, whom, whose = ("It leaves", "it", "Its") if len(led) == 1 else (
+            "They leave", "them", "Their"
+        )  # fmt: skip
+        said = f"{what} the lists and nobody can change {whom}. {whose} history stays."
+        lines.append(("Archived first", f"{_slugs(led)}. {said}"))
+    if known["memberships"]:
+        ends = f"It ends in {_slugs(known['memberships'])}, and does not come back when a project"
+        lines.append(("Its membership", f"{ends} is opened again."))
+    if roles:
+        lines.append(("Its roles", _roles_end(roles)))
+    lines += _goes_off(known["rules"])
+    live = known["liveKeys"]
+    keys = f"{live} key{' stops' if live == 1 else 's stop'} working."
+    lines.append(("Its keys", keys if live else "It has no key that works."))
+    if known["laneId"] is not None:
+        lines.append(("How it runs", "What is stored about how and where it runs is removed too."))
+    if known["assistant"]:
+        chosen = "This agent is chosen as the assistant. That choice is removed too."
+        lines.append(("Assistant", chosen))
+    pins = ", and it leaves the pinned chats" if dm.pinned_by(tx, name) else ""
+    lines.append(("Also", f"Requests from it or about it that still wait end{pins}."))
+    if not roles:
+        return [*lines, TOGETHER]
+    left = "When its roles cannot be ended, the rest is still done and its name stays taken."
+    return [*lines, ("Take care", f"{left} The same command finishes it.")]
+
+
+def checkout_lines(tx: Tx, payload: dict[str, Any], known: dict[str, Any]) -> Lines:
+    row, branch = _by_slug(tx, payload["slug"]), known["branch"]
+    return [
+        ("Change", f"Clone a repository into the folder of {_project(row)}."),
+        ("Repository", _chosen(f"{known['owner']}/{known['repo']}")),
+        ("Branch", _chosen(branch) if branch else "the default branch of the repository"),
+        ("Folder", _chosen(known["rootFolder"])),
+        (
+            "How",
+            "The computer of this terminal does it, with its own git login. Nothing of the"
+            " repository is run, and nothing changes on the server.",
+        ),
+        ("Take care", "The folder must be empty."),
+        *_name(row),
+    ]
+
+
+TERMINAL: dict[str, Callable[[Tx, dict[str, Any], dict[str, Any]], Lines]] = {
+    "project.lead": lead_change_lines,
+    "lead.new": lead_new_lines,
+    "lead.key": lead_key_lines,
+    "lane.set": lane_lines,
+    "agent.remove": agent_remove_lines,
+    "project.checkout": checkout_lines,
+}
+# As `FIELDS` and `NOT_SAID`, for these
+TERMINAL_FIELDS: dict[str, tuple[str, ...]] = {
+    "project.lead": ("slug", "lead_id"),
+    "lead.new": ("name", "session", "kind", "model", "effort", "cwd", "where", "account_dir",
+                 "account_id", "program_dir", "key_digest"),
+    "lead.key": ("name", "key_digest"),
+    "lane.set": ("name", "session", "pane", "kind", "model", "effort", "cwd", "where",
+                 "account_dir", "account_id"),
+    "agent.remove": ("name",),
+    "project.checkout": ("slug",),
+}  # fmt: skip
+TERMINAL_NOT_SAID = {
+    "revision": "the moment of the request, compared again when it is carried out",
+    "expected_revision": "the same",
+    "program_dir": "refused for an agent that is there; the card of a new one says it",
+}
+
+
+def _no_words() -> ApiError:
+    return ApiError(
+        "delegation_invalid",
+        "The owner's card has no words for this action, so it cannot be asked",
+        status=403,
+    )
+
+
+def terminal_lines(
+    tx: Tx, operation: str, payload: dict[str, Any], known: dict[str, Any], terminal: str
+) -> list[dict[str, Any]]:
+    """The stored lines of a new request of a terminal login; `terminal` is the name it chose. The
+    first one is the sentence that says what happens."""
+    said = {*TERMINAL_FIELDS.get(operation, ()), *TERMINAL_NOT_SAID}
+    if operation not in TERMINAL or not set(payload) <= said:
+        raise _no_words()
+    lines = TERMINAL[operation](tx, payload, known)
+    lines = [*lines, ("Terminal, by the name it gave itself", _chosen(terminal))]
+    return [{k: v for k, v in line.items() if k != "agent"} for line in json.loads(as_json(lines))]
+
+
 def target_shown(tx: Reader, action: str, target: str, asked: dict[str, Any] | None = None) -> str:
     """What the card shows behind "On". The click is checked with the stored target. `asked`: the
     stored content, which tells no project from a project with the short name "global"."""
@@ -785,11 +1031,7 @@ def lines_of_now(tx: Tx, action: str, payload: dict[str, Any]) -> str:
         or not set(payload) <= {*FIELDS.get(action, ()), *NOT_SAID}
         or (action not in MOMENTS and not {"revision", "project_revision"}.isdisjoint(payload))
     ):
-        raise ApiError(
-            "delegation_invalid",
-            "The owner's card has no words for this action, so it cannot be asked",
-            status=403,
-        )
+        raise _no_words()
     if action in MOMENTS:
         noun, now = MOMENTS[action](tx, payload)
         if _asked_revision(payload) not in (None, now):

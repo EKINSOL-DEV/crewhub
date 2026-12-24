@@ -137,6 +137,12 @@ def _live_rows(reader: Reader, principal_id: str) -> dict[str, list[tuple[str, s
     return out
 
 
+def count_role_projects(reader: Reader, principal_id: str) -> int:
+    """In how many projects the account holds a live role: for the card of a removal. Never which:
+    the terminal login that asked reads that card, and it cannot list projects."""
+    return len(_live_rows(reader, principal_id))
+
+
 def _projects(reader: Reader) -> list[Any]:
     return list(
         reader.query(

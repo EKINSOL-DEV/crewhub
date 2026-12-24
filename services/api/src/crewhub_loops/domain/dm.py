@@ -707,15 +707,21 @@ def set_bubbles(
         return bubbles(tx, actor_id, owner_user_id=owner_user_id)
 
 
-def unpin_removed_agent(tx: Tx, name: str) -> None:
-    """The removal of an agent takes it out of everyone's pinned chats (CL-952), in the transaction
-    of the removal. A stored value that is no list stays as it is and does not stop the removal."""
-    for user in tx.query(
+def pinned_by(reader: Reader, name: str) -> list[sqlite3.Row]:
+    """The users who have this agent among their pinned chats. A stored value that is no list
+    counts as none."""
+    return reader.query(
         "SELECT principal_id, pinned_bubbles FROM users WHERE CASE WHEN json_valid(pinned_bubbles)"
         " THEN json_type(pinned_bubbles) = 'array' AND EXISTS"
         " (SELECT 1 FROM json_each(users.pinned_bubbles) p WHERE p.value = ?) ELSE 0 END",
         (name,),
-    ):
+    )
+
+
+def unpin_removed_agent(tx: Tx, name: str) -> None:
+    """The removal of an agent takes it out of everyone's pinned chats (CL-952), in the transaction
+    of the removal. A stored value that is no list stays as it is and does not stop the removal."""
+    for user in pinned_by(tx, name):
         pins = [pin for pin in json.loads(user["pinned_bubbles"]) if pin != name]
         _store_pins(tx, user["principal_id"], pins)
 

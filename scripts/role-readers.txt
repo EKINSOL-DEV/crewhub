@@ -23,6 +23,7 @@ domain/role_changes.py::_stored | project_roles | shows an admin the roles of a 
 domain/restriction.py::end_roles | _live_rows | finds the roles that end when access is taken away
 domain/restriction.py::preview_conversion | _live_rows | shows what a conversion ends, allows nothing
 domain/restriction.py::preview_marking | _live_rows | shows what a marking ends, allows nothing
+domain/restriction.py::count_role_projects | _live_rows | counts, for the card of a removal, the projects where roles end, never says which, allows nothing
 domain/role_contents.py::decide_change | decide_by_roles | cuts a status rule to the ceilings, with the roles its caller hands it
 domain/status_rules.py::_judge | decide_change | allows or refuses a status change by the one right it needs, the standard one or the project's own rule in its place, with the kinds and roles of the shared reader
 domain/stood_then.py::_person | project_roles | says whether a person could work in a project at an earlier moment, only to refuse a tie, allows nothing by itself
