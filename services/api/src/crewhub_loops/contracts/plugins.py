@@ -247,6 +247,15 @@ class DecidesOut(Response):
     ]
 
 
+class KeptSecretOut(Response):
+    """CL-939: a stored secret that no running plugin reads: its plugin is left out, its folder is
+    gone, or it no longer declares the name. Its name only, never anything of the value."""
+
+    plugin_id: str
+    name: str
+    running: bool  # its plugin runs here, and does not declare this name
+
+
 class PluginsResponse(Response):
     plugins: list[PluginOut]
     left_out: list[LeftOutOut] = Field(default_factory=list)  # CL-915: installed, not running
@@ -260,6 +269,8 @@ class PluginsResponse(Response):
     hand_over: HandOverOut | None = None
     # Settings only, and only for an admin; left out of the answer for anybody else
     decides: list[DecidesOut] | None = None
+    # Settings only, and only for an admin; left out of the answer for anybody else
+    kept_secrets: list[KeptSecretOut] | None = None
 
     @model_serializer(mode="wrap")
     def _without_what_is_not_told(self, handler: SerializerFunctionWrapHandler):  # type: ignore[no-untyped-def]  # noqa: ANN202 - a return type would replace the schema
@@ -269,6 +280,9 @@ class PluginsResponse(Response):
             out.pop("hand_over", None)
         if self.decides is None:
             out.pop("decides", None)
+        if self.kept_secrets is None:
+            out.pop("keptSecrets", None)
+            out.pop("kept_secrets", None)
         return out
 
 

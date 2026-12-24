@@ -101,6 +101,7 @@ def _install(app: AppState) -> AccessRequest:
         )
     store = Mock(spec=SecretStore)
     store.status.return_value = []
+    store.stored.return_value = []
     app.services["plugin_secrets"] = store
     return AccessRequest("pr_1", loader_state.of(ctx).reviewed, (RULE,))
 

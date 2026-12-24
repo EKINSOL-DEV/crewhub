@@ -91,6 +91,13 @@ const plugins: Record<string, string> = {
   "plugins.secret.saved": "{name} saved",
   "plugins.secret.removed": "{name} removed",
   "plugins.secret.failed": "The secret could not be saved. Reload and try again.",
+  "plugins.kept.title": "Secrets nothing uses",
+  "plugins.kept.intro": "These secrets are still stored here, encrypted, but no running plugin reads them. Remove the ones you no longer need.",
+  "plugins.kept.of": "{name}, of the plugin {plugin}",
+  "plugins.kept.notRunning": "Plugin not running",
+  "plugins.kept.unused": "Not used by the plugin",
+  "plugins.kept.confirmTitle": "Remove the secret {name}?",
+  "plugins.kept.confirm": "The stored value of {name}, of the plugin {plugin}, is deleted. You cannot get it back here. An older backup can still hold it, encrypted. If the plugin needs it again later, you have to enter it again.",
   "plugins.switchFailed": "The plugin could not be switched. Reload and try again.",
 };
 export default plugins;

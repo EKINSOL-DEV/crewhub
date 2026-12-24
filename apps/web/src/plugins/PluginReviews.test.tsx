@@ -69,7 +69,7 @@ describe("project plugin permissions", () => {
   it("keeps older channels revocable without showing an empty permissions card", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
     const page = () => renderToStaticMarkup(
-      <QueryClientProvider client={client}><SessionProvider><SettingsPluginsPage /></SessionProvider></QueryClientProvider>
+      <QueryClientProvider client={client}><SessionProvider><ToastProvider><SettingsPluginsPage /></ToastProvider></SessionProvider></QueryClientProvider>
     );
     client.setQueryData(keys.me, { principal: { kind: "user", role: "admin" } });
     const archived = { slug: "old", name: "Archived", archivedAt: "2025-01-01" };

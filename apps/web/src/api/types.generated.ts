@@ -3662,6 +3662,14 @@ interface DecidesOut {
   by: 'server' | 'compare' | 'not_compared' | 'plugin' | 'slow' | 'too_late' | 'paused' | 'removed'
 }
 
+/** CL-939: a stored secret that no running plugin reads: its plugin is left out, its folder is gone, or it no longer declares the name. Its name only, never anything of the value. */
+interface KeptSecretOut {
+  pluginId: string
+  name: string
+  /** its plugin runs here, and does not declare this name */
+  running: boolean
+}
+
 export interface PluginsResponse {
   plugins: PluginOut[]
   /** CL-915: installed, not running */
@@ -3676,6 +3684,8 @@ export interface PluginsResponse {
   handOver: HandOverOut | null
   /** Settings only, and only for an admin; left out of the answer for anybody else */
   decides: DecidesOut[] | null
+  /** Settings only, and only for an admin; left out of the answer for anybody else */
+  keptSecrets: KeptSecretOut[] | null
 }
 
 export interface PluginSwitchRequest {

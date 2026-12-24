@@ -7,6 +7,7 @@ import { ApiError } from "../api/client";
 import { useProjectsAuthed } from "../components/board/queries";
 import { Button, Card, Chip, Field } from "../components/primitives";
 import { useToast } from "../components/Toast";
+import { KeptSecrets } from "../plugins/KeptSecrets";
 import { PluginSecrets } from "../plugins/PluginSecrets";
 import { PluginReviews, projectLabel } from "../plugins/PluginReviews";
 import { usePlugins, useSwitchPlugin } from "../api/plugins";
@@ -141,6 +142,7 @@ export default function SettingsPluginsPage() {
           </Card>
         ))
       )}
+      <KeptSecrets secrets={plugins.data?.keptSecrets ?? []} />
     </div>
   );
 }

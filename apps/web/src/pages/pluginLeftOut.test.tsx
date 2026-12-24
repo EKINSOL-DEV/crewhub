@@ -12,7 +12,7 @@ const leftOut = reasons.map((reason, n): LeftOutPlugin => ({
 const who = { isAdmin: true };
 vi.mock("../api/plugins", () => ({
   usePlugins: () => ({ isPending: false, data: { plugins: [], leftOut, builtins: [], secretsKey: "ready" } }),
-  useSwitchPlugin: () => ({}), useSetSecret: () => ({}), useRemoveSecret: () => ({}), pluginApi: () => ({}),
+  useSwitchPlugin: () => ({}), useSetSecret: () => ({}), useRemoveSecret: () => ({}), useRemoveKeptSecret: () => ({}), pluginApi: () => ({}),
 }));
 vi.mock("../components/board/queries", () => ({ useProjectsAuthed: () => ({ data: { projects: [{ slug: "demo", name: "Demo" }] } }) }));
 vi.mock("../state/session", () => ({ useSession: () => ({ isAdmin: who.isAdmin }) }));

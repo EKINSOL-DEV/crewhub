@@ -7,9 +7,10 @@
         only, audited (CL-859): two built-in plugins can be removed here, and restored
     PUT /api/builtin-plugins/{id}/retry      a human ADMIN's session only, audited: one that stays
         closed because it was too late three times is asked again
-    PUT, DELETE /api/plugins/{id}/secrets/{name}   a declared secret of a plugin (CL-259 step 3):
-        a human ADMIN only, audited WITHOUT the value; no route returns a value or anything
-        derived from it. `/secrets/...` under a plugin id is the core's: a plugin cannot take it.
+    PUT, DELETE /api/plugins/{id}/secrets/{name}   a declared secret of a plugin (CL-259 step 3);
+        DELETE also a stored one that no running plugin declares (CL-939). A human ADMIN only,
+        audited WITHOUT the value; no route returns a value or anything derived from it.
+        `/secrets/...` under a plugin id is the core's: a plugin cannot take it.
 
 Signed-in people only: not in `ADMIN_ROUTES`, not in the builder list. A plugin's own routes are
 under
@@ -28,6 +29,7 @@ from crewhub_loops.contracts.plugins import (
     DecidesOut,
     HandOverOut,
     Id,
+    KeptSecretOut,
     LeftOutOut,
     PluginDecisionOut,
     PluginDecisionRequest,
@@ -161,6 +163,16 @@ def _decides(state: StateDep, registry: PluginRegistry) -> list[DecidesOut]:
     ]
 
 
+def _kept_secrets(state: StateDep, registry: PluginRegistry) -> list[KeptSecretOut]:
+    """The stored secrets no running plugin declares: only an admin can still remove them."""
+    running = {i.manifest.id: i.manifest.secrets for i in registry.list()}
+    return [
+        KeptSecretOut(plugin_id=plugin_id, name=name, running=plugin_id in running)
+        for plugin_id, name in _store(state).stored(state.db)
+        if name not in running.get(plugin_id, [])
+    ]
+
+
 @router.get("/plugins")
 def list_plugins(
     state: StateDep,
@@ -177,6 +189,7 @@ def list_plugins(
             has_plugin_reviews=plugin_reviews.has_plugin_reviews(state, principal, registry),
             hand_over=_hand_over(registry) if principal.is_admin else None,
             decides=_decides(state, registry) if principal.is_admin else None,
+            kept_secrets=_kept_secrets(state, registry) if principal.is_admin else None,
         )
     project_id = str(get_project(state.db, project)["id"])
     out = []
@@ -290,8 +303,9 @@ def remove_secret(
     plugin_id: str,
     name: str,
     principal: Annotated[Principal, Depends(require_human)],
-) -> PluginOut:
+) -> PluginOut | None:
+    """The plugin as it is afterwards; null when it does not run (CL-939)."""
     require_human_admin(state.db, principal.id)
-    item = _declared(state, plugin_id, name)
     _store(state).remove(plugin_id, name, actor_id=principal.id)
-    return _out(state, item)
+    item = _registry(state).get(plugin_id)
+    return _out(state, item) if item is not None else None

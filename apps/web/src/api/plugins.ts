@@ -63,6 +63,15 @@ export function useRemoveSecret(id: string, name: string) {
   });
 }
 
+/** CL-939: a human admin removes a stored secret that no running plugin reads. One hook for the whole list: the row is gone when the answer is in. */
+export function useRemoveKeptSecret() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ pluginId, name }: { pluginId: string; name: string }) => api.del<PluginOut | null>(secretPath(encodeURIComponent(pluginId), encodeURIComponent(name))),
+    onSettled: () => qc.invalidateQueries({ queryKey: pluginKeys.all }),
+  });
+}
+
 /** CL-859: a human admin removes a built-in plugin for the whole installation, or restores it; the revision is the one seen. */
 export function useSetBuiltinRemoved() {
   const qc = useQueryClient();

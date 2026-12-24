@@ -230,6 +230,11 @@ class SecretStore:
             )
         return out
 
+    def stored(self, reader: Reader) -> list[tuple[str, str]]:
+        """Every stored secret as (plugin id, name), by name; nothing of a value is read."""
+        rows = reader.query("SELECT plugin_id, name FROM plugin_secrets ORDER BY plugin_id, name")
+        return [(str(r["plugin_id"]), str(r["name"])) for r in rows]
+
     def set(self, plugin_id: str, name: str, value: str, *, actor_id: str) -> None:
         """A human admin saves a value (the caller checked the name is declared)."""
         raw = value.encode("utf-8")

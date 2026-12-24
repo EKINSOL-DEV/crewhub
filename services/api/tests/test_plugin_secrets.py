@@ -346,3 +346,59 @@ def test_malformed_framing_is_unreadable_never_a_partial_value_and_too_long_is_4
         assert states(c) == {"token": "unreadable"}
     store_plain(good)
     assert store.value("vault", "token") == VALUE
+
+
+def test_a_secret_that_no_running_plugin_reads_is_named_to_an_admin_and_removed(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """CL-939: of a plugin that is left out, of one whose folder is gone, and a name a running
+    plugin no longer declares. Only names; a member is told nothing and removes nothing."""
+    caplog.set_level(logging.DEBUG)
+    plugins = tmp_path / "plugins"
+    make_plugin(plugins, "old", {"sdk": 1, "requires": {}, "secrets": ["token"]})
+    app = app_for(tmp_path, plugins, make_key(tmp_path / "plugin-secrets.key"))
+    with TestClient(
+        app, base_url="http://localhost", headers={"origin": Settings().public_url}
+    ) as c:
+        app.dependency_overrides[current_principal] = lambda: ADMIN
+        chl = app.state.chl
+        registry: PluginRegistry = chl.services["plugins"]
+        assert [p.id for p in registry.left_out] == ["old"]
+        for plugin, name in (("old", "token"), ("gone", "token"), ("runs", "before")):
+            seed_secret_owner(chl, plugin, name)
+            assert put(c, plugin=plugin, name=name).status_code == 200
+            del registry.installed[plugin]
+        seed_secret_owner(chl, "runs", "now")  # it runs, and declares another name
+        assert put(c, plugin="runs", name="now").status_code == 200
+
+        told = c.get("/api/plugins")
+        assert told.json()["keptSecrets"] == [
+            {"pluginId": "gone", "name": "token", "running": False},
+            {"pluginId": "old", "name": "token", "running": False},
+            {"pluginId": "runs", "name": "before", "running": True},
+        ]
+        assert VALUE not in told.text
+        assert put(c, plugin="gone").status_code == 404  # nothing is saved for it any more
+
+        app.dependency_overrides[current_principal] = lambda: MEMBER
+        assert "keptSecrets" not in c.get("/api/plugins").json()
+        assert c.delete("/api/plugins/old/secrets/token").status_code == 403
+        assert len(rows(c)) == 4
+
+        app.dependency_overrides[current_principal] = lambda: ADMIN
+        for plugin, name in (("old", "token"), ("gone", "token"), ("runs", "before")):
+            done = c.delete(f"/api/plugins/{plugin}/secrets/{name}")
+            assert done.status_code == 200, done.text
+            assert (done.json() or {}).get("id") == ("runs" if plugin == "runs" else None)
+            assert c.delete(f"/api/plugins/{plugin}/secrets/{name}").status_code == 404
+        assert c.get("/api/plugins").json()["keptSecrets"] == []
+        assert [r[0] for r in rows(c)] == ["now"]  # the one in use is still there
+        audit = chl.db.query(
+            "SELECT actor_id, evidence FROM audit_entries WHERE action = 'plugins.secret.remove'"
+        )
+        assert [(a["actor_id"], json.loads(a["evidence"])) for a in audit] == [
+            (OWNER_ID, {"plugin": "old", "name": "token"}),
+            (OWNER_ID, {"plugin": "gone", "name": "token"}),
+            (OWNER_ID, {"plugin": "runs", "name": "before"}),
+        ]
+    assert VALUE not in caplog.text
