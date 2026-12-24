@@ -670,13 +670,12 @@ def test_the_guide_says_what_cannot_be_reached_as_long_as_that_is_so(ready: Any)
     assert _guide_should_say(()) is None
 
 
-def test_as_it_is_now_neither_log_nor_on_can_be_reached(
+def test_as_it_is_now_log_can_be_reached_and_on_cannot(
     ready: Any, turn: Turn, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The list as it stands in the code. Whoever takes a line away does it here too, on purpose."""
     monkeypatch.undo()
     assert {line.id: line.holds for line in roles_open.OPEN} == {
-        "parts": "log",
         "confirmed": "on",
         "forms": "on",
         "links": "on",
@@ -691,10 +690,11 @@ def test_as_it_is_now_neither_log_nor_on_can_be_reached(
         "owner": "on",
     }
     assert len({line.id for line in roles_open.OPEN}) == len(roles_open.OPEN)
-    for to, stands in (("on", '"log"'), ("log", "false")):
-        _switch(ready.db, stands)
-        assert turn(to).status_code == 409
-        assert _stored(ready.db) == stands and _lines(ready.db) == []
+    _switch(ready.db, '"log"')
+    assert turn("on").status_code == 409
+    assert _stored(ready.db) == '"log"' and _lines(ready.db) == []
+    _switch(ready.db, "false")
+    assert turn("log").status_code == 200 and _stored(ready.db) == '"log"'
 
 
 def test_log_asks_neither_the_boundary_nor_an_earlier_log_nor_the_days(
