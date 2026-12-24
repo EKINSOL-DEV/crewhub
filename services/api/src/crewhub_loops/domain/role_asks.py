@@ -529,10 +529,10 @@ def asks_nothing(tx: Tx, why: str) -> None:
 
 def must_ask(method: str, template: str) -> bool:
     """Is this a road on which a write has to ask the roles? Only a road of the catalogue is
-    known here (`ROADS`): one that is missing there is not watched, nor is work without a
-    request."""
+    known here (`ROADS`, `PLUGIN_ROADS`): one that is missing there is not watched, nor is work
+    without a request."""
     road = (method, template)
-    actions = catalogue.ROADS.get(road, ())
+    actions = catalogue.ROADS.get(road) or catalogue.PLUGIN_ROADS.get(road, ())
     return road not in ASK_NOTHING and any(catalogue.action(a).scope == "project" for a in actions)
 
 

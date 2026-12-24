@@ -1419,6 +1419,14 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("PUT", "/api/team/snapshot"): "system_role",
 }
 
+# The writing roads of our own plugins that ask a right of the project. The road itself lets in
+# fewer accounts than that right does (people only, or an admin only), and that stays beside it. A
+# new writing road of ours is red in `test_permission_parity.py` until it stands here or there.
+PLUGIN_ROADS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("PUT", "/api/plugins/bitbucket/projects/{slug}/repo"): ("project.repos",),
+    ("PUT", "/api/plugins/hello/projects/{slug}/greeting"): ("project.configure",),
+}
+
 # The route objects the PLUGIN LOADER registers (`is_plugin_route`) are the only open-ended
 # family: a plugin declares its own permission actions in a later step (CL-845 step 9). A core
 # route under the same prefix (a plugin's secrets) is NOT covered: it is declared in `ROADS`.

@@ -140,6 +140,7 @@ The folder `plugins/intake` brings the tables of Intake and nothing else. Its sw
 **What you can count on.** The names in [`docs/plugin-api/`](plugin-api/hook-api.json) stay as they are through hook API 2.x: the hooks, the commands and the names on `ctx` in `hook-api.json`, and the fields of `plugin.json` in `plugin-manifest.schema.json`. The table above adds a few columns and fields, each called promised there, and the list below adds what some names give. **Everything else can change or go at any time, without notice**, also when this page describes it or a plugin of crewhub uses it. The list is short on purpose. A name is added when a plugin from outside can really use it.
 
 - **Not promised, although `ctx` has them:** `enabled_by`, `http`, `id`, `manifest`, `secret`, `settings`, `timers`, `twg_installed` and `user`.
+- **Not promised, although `ctx.write()` has it:** `ask`. It asks the project roles, and works only in the plugins of crewhub itself. Leave that line out when you copy Hello.
 - **Not promised, although `plugin.json` may have it:** `access`, `listens` and `settings`.
 - **Promised of what a name gives.** A test holds these, and what the table above calls promised (`services/api/tests/test_plugin_promise.py`):
   - `ctx.read`: `query` and `query_one`. Inside `ctx.write()`: `execute`, `query` and `query_one`.

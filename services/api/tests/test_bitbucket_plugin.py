@@ -4,6 +4,7 @@ failed refresh. CL-768: the plugin asks THIS computer (the install's working hos
 
 import shutil
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,8 @@ from fastapi.testclient import TestClient
 from crewhub_loops.api.main import create_app
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.auth.hosts import HostKeys, host_key_digest
+from crewhub_loops.auth.permission_roles import ROLES
+from crewhub_loops.domain import held_roles, project_access, role_asks
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
@@ -289,3 +292,36 @@ def test_project_b_never_sees_project_a_not_even_through_busy(world: World) -> N
     assert (
         world.as_(MEMBER).call("GET", f"/projects/{B}/pull-requests").json()["busy"] is False
     )  # nothing open for B's turn, it asks for itself
+
+
+def test_the_repo_asks_the_right_on_repositories_beside_the_admin(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CL-853: the role comes beside what the road asks today, so it lets in nobody new, also not
+    with every role there is."""
+    asked: list[str] = []
+    ask = role_asks.ask
+
+    def listen(tx: Any, who: str, action: str, project: str, **more: Any) -> None:
+        asked.append(action)
+        ask(tx, who, action, project, **more)
+
+    monkeypatch.setattr(role_asks, "ask", listen)
+    monkeypatch.setattr(project_access, "position", lambda _: "on")
+    monkeypatch.setattr(held_roles, "_held", lambda *_: ROLES)
+    lead = Principal(
+        id="web-lead",
+        kind="agent",
+        display_name="web-lead",
+        via="key",
+        agent_role="lead",
+        key_scope="agent",
+    )
+    body = {"workspace": "ws", "repo": "ra"}
+    agent = replace(lead, id="web-helper", agent_role=None)
+    for who, status in ((MEMBER, 403), (lead, 403), (agent, 403), (ADMIN, 200)):
+        got = world.as_(who).call("PUT", f"/projects/{A}/repo", json=body)
+        assert got.status_code == status, got.text
+        kept = world.db.query_one("SELECT repo FROM p_bitbucket_repos")
+        assert (kept is not None) == (status == 200)
+    assert asked == ["project.repos"]

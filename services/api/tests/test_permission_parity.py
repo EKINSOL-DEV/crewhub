@@ -58,6 +58,7 @@ from crewhub_loops.domain import (
     features,
     plugin_answers,
     plugins,
+    role_asks,
     roles_open,
 )
 from crewhub_loops.domain.in_time import InTime
@@ -4980,10 +4981,18 @@ _OWN = (
 PLUGIN_WRITE_ACTIONS: dict[tuple[str, str], tuple[str, ...]] = {}
 PLUGIN_WRITES_EXEMPT: dict[tuple[str, str], str] = {
     ("POST", "/api/plugins/bitbucket/projects/{slug}/refresh"): _OWN + " (re-reads the repo)",
-    ("PUT", "/api/plugins/bitbucket/projects/{slug}/repo"): _OWN + " (sets the repo link)",
+    (
+        "PUT",
+        "/api/plugins/bitbucket/projects/{slug}/repo",
+    ): "asks `project.repos` beside its own admin"
+    " check, so it lets in fewer than that right: test_bitbucket_plugin.py",
     ("POST", "/api/plugins/git/projects/{slug}/refresh"): _OWN + " (re-reads the repo)",
     ("POST", "/api/plugins/git/projects/{slug}/tickets/{ref}/git/search"): _OWN + " (a search)",
-    ("PUT", "/api/plugins/hello/projects/{slug}/greeting"): _OWN + " (the example plugin)",
+    (
+        "PUT",
+        "/api/plugins/hello/projects/{slug}/greeting",
+    ): "asks `project.configure`, but lets in people"
+    " only, so fewer than that right with the roles on: test_plugins.py",
 }
 
 
@@ -5155,6 +5164,18 @@ def test_every_plugin_write_route_is_declared_or_exempt(world: World) -> None:
     """A mounted plugin write route either performs a catalogue action (ROADS) or is in `PLUGIN_WRITES_EXEMPT` with
     a reason. Intake and the other plugins that come with steps 10-11 cannot slip past the checks below as `()`."""
     assert plugin_write_problems(plugin_writes(world.client.app)) == []
+    # a road that asks is mounted, stands on that list, and is watched for a question it forgets
+    assert set(cat.PLUGIN_ROADS) <= set(PLUGIN_WRITES_EXEMPT)
+    assert all(role_asks.must_ask(*road) for road in cat.PLUGIN_ROADS)
+
+
+def test_a_new_road_of_our_own_plugins_is_red(world: World) -> None:
+    """CL-853: beside a road that is listed, a new one is not covered by it."""
+    mounted, new = plugin_writes(world.client.app), "/api/plugins/hello/projects/{slug}/new"
+    found = plugin_write_problems([*mounted, ("POST", new)])
+    assert found == [f"POST {new}: a plugin write route with no action and no exemption"]
+    # the start lets it through: it is also what a road of somebody else's plugin looks like
+    assert cat.actions_for("POST", new, plugin_route=True) == ()
 
 
 def test_the_door_credentials_are_what_their_labels_say() -> None:
