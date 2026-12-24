@@ -1044,6 +1044,8 @@ export interface RoleAccount {
   yourself: boolean
   owner: boolean
   roles: HeldRole[]
+  /** of a person: ordinary roles that somebody took away here */
+  keptAway: string[]
   mayBeGiven: string[]
   notGiven: RoleNotGiven[]
 }

@@ -349,6 +349,7 @@ const settings: Record<string, string> = {
   "projectRoles.from.user": "From their account: {roles}",
   "projectRoles.from.agent": "From its place in the project: {roles}",
   "projectRoles.from.lead": "As the lead of this project: {roles}",
+  "projectRoles.keptAway": "Does not come back by itself: {roles}. Somebody took this away here. You can give it again.",
   "projectRoles.change": "Change the roles of {name}",
   "projectRoles.changeShort": "Change",
   "projectRoles.give": "Give",

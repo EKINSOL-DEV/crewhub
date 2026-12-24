@@ -220,6 +220,7 @@ class RoleAccount(Response):
     yourself: bool
     owner: bool
     roles: list[HeldRole]
+    kept_away: list[str]  # of a person: ordinary roles that somebody took away here
     may_be_given: list[str]
     not_given: list[RoleNotGiven]
 

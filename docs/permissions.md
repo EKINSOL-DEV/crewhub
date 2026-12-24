@@ -136,6 +136,8 @@ The rules:
   the overview says so and what to do.
 - Only a role that was given by hand is taken away here. A role that follows from what an account is
   (an ordinary person, a member, the lead) ends when that changes.
+- A role that somebody took away from a person stays away, also after that person was an admin for a
+  while. Only somebody gives it back.
 - An admin may give themselves a role. The preview and the history say so.
 - Only the owner can take a role of the owner away.
 - Every refusal carries a sentence and `detail.reason`.

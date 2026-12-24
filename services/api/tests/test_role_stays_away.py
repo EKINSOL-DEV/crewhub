@@ -4,24 +4,63 @@ for a while. Only somebody gives it back."""
 import pytest
 
 from crewhub_loops.api.bus import Bus
+from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import project_access as access
-from crewhub_loops.domain import restriction
+from crewhub_loops.domain import restriction, role_changes
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.domain.write_journal import approval
-from test_restriction_conversion import _seed
-from test_restriction_conversion import member as member
-from test_restriction_conversion import requester as requester
 
 ORDINARY = {"contributor", "planner", "reviewer"}
-ADMINS = approval("settings.users_admin")
+STANDARD = {(role, "standard") for role in ORDINARY}
+ADA = Principal("ada", "user", "", "session", role="admin")
+FILLED = "2026-12-01T00:00:00Z"
+
+
+@pytest.fixture
+def db(project_db: Database) -> Database:
+    """Two projects with their first roles; `pat` is an ordinary person in both."""
+    with project_db.write() as conn:
+        conn.execute("UPDATE projects SET created_at='2026-11-01T00:00:00Z'")
+        conn.execute(
+            "INSERT INTO principals (id,kind,display_name,created_at) VALUES ('pat','user','Pat','t')"
+        )
+        conn.execute("INSERT INTO users (principal_id,role,updated_at) VALUES ('pat','member','t')")
+        conn.execute("INSERT INTO project_access_seed VALUES (1,'seed1','ada',?)", (FILLED,))
+        _project(conn, "pr_1", None, "2026-11-01T00:00:00Z")
+        _project(conn, "pr_2", "beta", "2026-11-01T00:00:00Z")
+    return project_db
+
+
+def _project(conn: object, project: str, slug: str | None, made: str, *, pat: bool = True) -> None:
+    run = conn.execute  # type: ignore[attr-defined]
+    if slug:
+        run(
+            "INSERT INTO projects (id,slug,key,name,lead_id,created_at,updated_at)"
+            " VALUES (?,?,?,?,'leader',?,?)",
+            (project, slug, slug[:2].upper(), slug, made, made),
+        )
+    run(
+        "INSERT INTO project_access_revisions (project_id,revision,operation_id,plan_kind,"
+        "saved_by,saved_at) VALUES (?,1,?,'new_project','ada',?)",
+        (project, f"op_{project}", made),
+    )
+    for role in ORDINARY if pat else ():
+        run("INSERT INTO project_roles VALUES (?,'pat',?,'standard',1,NULL)", (project, role))
 
 
 def _roles(db: Database, project: str) -> set[tuple[str, str]]:
     return {(r.role, r.source) for r in access.live_roles(db, project) if r.principal_id == "pat"}
 
 
-def _convert(db: Database, *roles: str) -> None:
+def _restrict(db: Database) -> None:
+    shown = restriction.preview_marking(db, "pat", "ada", "ada")
+    restriction.mark(
+        db, Bus(), "pat", actor_id="ada", owner_user_id="ada", expected_hash=shown["hash"]
+    )
+
+
+def _lift(db: Database, *roles: str) -> None:
     grants = [restriction.Grant("beta", role) for role in roles]
     shown = restriction.preview_conversion(db, "pat", "ada", "ada", grants)
     restriction.convert(
@@ -35,33 +74,10 @@ def _convert(db: Database, *roles: str) -> None:
     )
 
 
-def _admin_and_back(db: Database) -> None:
-    for role, follow in (
-        ("admin", restriction.standing_given),
-        ("member", restriction.standing_taken),
-    ):
-        with write_tx(db, Bus()) as tx:
-            tx.execute("UPDATE users SET role = ? WHERE principal_id = 'pat'", (role,))
-            follow(tx, "pat", actor_id="ada", action=ADMINS)
-
-
-@pytest.mark.parametrize("roles", [("viewer",), ("contributor",), ()])
-def test_what_a_person_was_not_given_does_not_come_back(
-    requester: Database,  # noqa: F811
-    roles: tuple[str, ...],
-) -> None:
-    _seed(requester)
-    _convert(requester, *roles)
-    before = _roles(requester, "pr_1"), _roles(requester, "pr_2")
-    assert before == (set(), {(role, "conversion") for role in roles})
-    _admin_and_back(requester)
-    assert (_roles(requester, "pr_1"), _roles(requester, "pr_2")) == before
-
-
-def test_a_role_that_an_admin_took_by_hand_does_not_come_back(requester: Database) -> None:  # noqa: F811
-    _seed(requester)
-    _convert(requester, "contributor", "planner")
-    with write_tx(requester, Bus()) as tx:  # what the page does (`role_changes.apply`)
+def _by_hand(db: Database, role: str, *, give: bool) -> None:
+    """What the page saves (`role_changes.apply`)."""
+    with write_tx(db, Bus()) as tx:
+        ending = [(have, source) for have, source in _roles_in(tx, "pr_2") if have == role]
         restriction._revise(
             tx,
             "pr_2",
@@ -69,24 +85,102 @@ def test_a_role_that_an_admin_took_by_hand_does_not_come_back(requester: Databas
             "op_hand",
             "save",
             "ada",
-            [("planner", "conversion")],
-            (),
+            () if give else ending,
+            (role,) if give else (),
+            given_as="admin",
             action=approval("project.manage_access"),
         )
-    _admin_and_back(requester)
-    assert _roles(requester, "pr_2") == {("contributor", "conversion")}
 
 
-def test_who_nobody_decided_about_gets_the_ordinary_roles_back(member: Database) -> None:  # noqa: F811
-    with member.write() as conn:
-        conn.execute("INSERT INTO project_access_seed VALUES (1,'seed1','ada','t')")
-        conn.execute(
-            "INSERT INTO project_access_revisions (project_id,revision,operation_id,plan_kind,"
-            "saved_by,saved_at) VALUES ('pr_1',1,'seed1','seed','ada','t')"
-        )
-        for role in ORDINARY:
+def _roles_in(tx: object, project: str) -> list[tuple[str, str]]:
+    return restriction._live_rows(tx, "pat").get(project, [])  # type: ignore[arg-type]
+
+
+def _admin_and_back(db: Database) -> None:
+    for role, follow in (
+        ("admin", restriction.standing_given),
+        ("member", restriction.standing_taken),
+    ):
+        with write_tx(db, Bus()) as tx:
+            tx.execute("UPDATE users SET role = ? WHERE principal_id = 'pat'", (role,))
+            follow(tx, "pat", actor_id="ada", action=approval("settings.users_admin"))
+
+
+def _page(db: Database, slug: str) -> list[str]:
+    with db.reading() as reader:
+        shown = role_changes.overview(reader, slug, actor=ADA, owner_user_id="ada")
+    (pat,) = (a for a in shown["accounts"] if a["id"] == "pat")
+    kept: list[str] = pat["keptAway"]
+    assert set(kept) <= set(pat["mayBeGiven"])  # "You can give it again"
+    return kept
+
+
+@pytest.mark.parametrize("roles", [("viewer",), ("contributor",), ()])
+def test_what_was_not_given_after_a_restriction_does_not_come_back(
+    db: Database, roles: tuple[str, ...]
+) -> None:
+    _restrict(db)
+    _lift(db, *roles)
+    left = {(role, "conversion") for role in roles}
+    for _ in range(2):  # and not the second time either
+        assert (_roles(db, "pr_1"), _roles(db, "pr_2")) == (set(), left)
+        assert _page(db, "beta") == sorted(ORDINARY - set(roles))
+        _admin_and_back(db)
+    assert (_roles(db, "pr_1"), _roles(db, "pr_2")) == (set(), left)
+
+
+def test_a_project_made_during_the_restriction_gives_nothing_back_one_made_after_it_does(
+    db: Database,
+) -> None:
+    _restrict(db)
+    with db.write() as conn:  # nobody ever held anything here: only the lifting decided
+        _project(conn, "pr_3", "gamma", "2026-11-02T00:00:00Z", pat=False)
+    _lift(db)
+    with db.write() as conn:
+        _project(conn, "pr_4", "delta", "2999-01-01T00:00:00Z")
+    _admin_and_back(db)
+    assert (_roles(db, "pr_3"), _roles(db, "pr_4")) == (set(), STANDARD)
+    assert (_page(db, "gamma"), _page(db, "delta")) == (sorted(ORDINARY), [])
+
+
+def test_the_last_decision_by_hand_counts(db: Database) -> None:
+    _restrict(db)
+    _lift(db, "contributor", "planner")
+    _by_hand(db, "planner", give=False)
+    _admin_and_back(db)
+    assert _roles(db, "pr_2") == {("contributor", "conversion")}
+    _by_hand(db, "planner", give=True)
+    _admin_and_back(db)
+    assert _roles(db, "pr_2") == {("contributor", "conversion"), ("planner", "admin")}
+    assert _page(db, "beta") == ["reviewer"]
+
+
+def test_without_a_decision_the_ordinary_roles_come_back(db: Database) -> None:
+    _admin_and_back(db)
+    _admin_and_back(db)
+    assert _roles(db, "pr_1") == _roles(db, "pr_2") == STANDARD
+    assert _page(db, "beta") == []
+
+
+def test_a_restriction_from_before_the_first_filling_took_no_role_away(db: Database) -> None:
+    with db.write() as conn:
+        for seq, event in ((1, "set"), (2, "cleared")):
             conn.execute(
-                "INSERT INTO project_roles VALUES ('pr_1','pat',?,'standard',1,NULL)", (role,)
+                "INSERT INTO restriction_events VALUES (?,'pat',?,?,'ada','2026-11-15T00:00:00Z')",
+                (seq, event, f"op_{event}"),
             )
-    _admin_and_back(member)
-    assert _roles(member, "pr_1") == {(role, "standard") for role in ORDINARY}
+    _admin_and_back(db)
+    assert _roles(db, "pr_1") == _roles(db, "pr_2") == STANDARD
+
+
+def test_a_history_that_cannot_be_read_gives_no_role_and_stops_nobody(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unreadable(*_: object) -> None:
+        raise RuntimeError("the history")
+
+    monkeypatch.setattr(restriction, "_kept_away", unreadable)
+    _admin_and_back(db)
+    assert _roles(db, "pr_1") == _roles(db, "pr_2") == set()
+    (person,) = db.query("SELECT role FROM users WHERE principal_id = 'pat'")
+    assert person["role"] == "member"

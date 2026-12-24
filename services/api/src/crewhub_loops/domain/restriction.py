@@ -477,11 +477,43 @@ def end_roles(
     return done
 
 
+def _kept_away(reader: Reader, principal_id: str, project_id: str) -> Callable[[str], bool]:
+    """CL-853 F3: which ordinary roles of a PERSON do not come back here by themselves. The last
+    decision of somebody about a role counts: given (by hand, or when a restriction was lifted) or
+    taken away (by hand, or by a restriction). What only followed from the account is no decision.
+    A restriction lifted after the first filling also decided about every role that was not chosen
+    then, in every project that was there. The history holds all of it, and nobody can change it."""
+    last: dict[str, tuple[int, bool]] = {}
+    for row in reader.query(
+        "SELECT r.role, r.from_rev, r.to_rev, b.plan_kind AS began, e.plan_kind AS ended"
+        " FROM project_roles r JOIN project_access_revisions b"
+        " ON b.project_id = r.project_id AND b.revision = r.from_rev"
+        " LEFT JOIN project_access_revisions e"
+        " ON e.project_id = r.project_id AND e.revision = r.to_rev"
+        " WHERE r.project_id = ? AND r.principal_id = ?",
+        (project_id, principal_id),
+    ):
+        role, before = str(row["role"]), (0, False)
+        if row["began"] in ("save", "conversion"):
+            last[role] = max(last.get(role, before), (int(row["from_rev"]), False))
+        if row["ended"] in ("save", "marking"):
+            last[role] = max(last.get(role, before), (int(row["to_rev"]), True))
+    lifted = reader.query_one(
+        "SELECT 1 FROM restriction_events e"
+        " JOIN project_access_seed s ON e.recorded_at >= s.seeded_at"
+        " JOIN projects p ON p.id = ? AND p.created_at <= e.recorded_at"
+        " WHERE e.principal_id = ? AND e.event = 'cleared' LIMIT 1",
+        (project_id, principal_id),
+    )
+    return lambda role: last[role][1] if role in last else lifted is not None
+
+
 def _follow_standing(
     tx: Tx, principal_id: str, project_id: str, actor_id: str, action: Approval
 ) -> None:
     """Bring the stored roles of one account in one project in line with what it is there NOW: end
     each row that no longer counts, give what the mapping gives. Nothing to change writes nothing.
+    A person does not get back what somebody took away, nor a second row of a role held by hand.
     A project without a first revision has no roles yet, so nothing is written there either."""
     if not project_access.writes_access_rows(tx) or not tx.query_one(
         "SELECT 1 FROM project_access_revisions WHERE project_id = ?", (project_id,)
@@ -493,6 +525,10 @@ def _follow_standing(
     live = _live_rows(tx, principal_id).get(project_id, [])
     ending = [(role, source) for role, source in live if role not in now.carried[source]]
     granting = sorted(now.mapped - {role for role, source in live if source == now.source})
+    if granting and now.source == "standard":  # a person
+        away = _kept_away(tx, principal_id, project_id)
+        held = {role for role, source in live if role in now.carried[source]}
+        granting = [role for role in granting if role not in held and not away(role)]
     if ending or granting:
         _revise(
             tx,

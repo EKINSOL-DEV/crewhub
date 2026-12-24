@@ -121,6 +121,7 @@ function AccountRow({ account, inForce, firstVersion, closed, onChange }: { acco
           {standing.length > 0 ? <span className="subtle">{t(account.kind === "agent" ? "projectRoles.from.agent" : "projectRoles.from.user", { roles: names(standing) })}</span> : null}
           {lead.length > 0 ? <span className="subtle">{t("projectRoles.from.lead", { roles: names(lead) })}</span> : null}
           {account.roles.length === 0 ? <><span>{t("projectRoles.none")}</span>{without ? <span className="subtle">{t(`projectRoles.none.${without}`)}</span> : null}</> : null}
+          {account.keptAway.length > 0 ? <span className="subtle">{t("projectRoles.keptAway", { roles: account.keptAway.map(label).join(", ") })}</span> : null}
         </span>
       </td>
       <td>{items.length > 0 ? <Menu name={t("projectRoles.change", { name: account.displayName })} trigger={{ label: t("projectRoles.changeShort"), ariaLabel: t("projectRoles.change", { name: account.displayName }) }} items={items} /> : null}</td>

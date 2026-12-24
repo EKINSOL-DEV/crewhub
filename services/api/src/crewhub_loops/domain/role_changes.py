@@ -331,6 +331,12 @@ def overview(
             for role in MAY_HOLD
             if found is not None and now is not None
         }
+        missing = (
+            now.mapped - {role for role, source in live if role in now.carried[source]}
+            if first and kind == "person" and now is not None
+            else frozenset[str]()
+        )
+        away = restriction._kept_away(reader, name, project_id) if missing else None
         accounts.append(
             {
                 "id": name,
@@ -341,6 +347,7 @@ def overview(
                 "yourself": name == actor.id,
                 "owner": name == owner_user_id,
                 "roles": _roles(live, now, owners=name == owner_user_id != actor.id),
+                "keptAway": [r for r in sorted(missing) if away is not None and away(r)],
                 "mayBeGiven": [r for r, refused in refusals.items() if refused is None]
                 if closed is None
                 else [],
