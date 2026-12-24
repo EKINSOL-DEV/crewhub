@@ -25,8 +25,7 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
-from crewhub_loops import checked_copy, disk_room
-from crewhub_loops.db.connection import Database
+from crewhub_loops import checked_copy, disk_room, has_run
 from crewhub_loops.db.migrate import current_version, discover
 from crewhub_loops.owner_lock import OwnerLock
 from crewhub_loops.plugins.errors import PluginError
@@ -40,6 +39,11 @@ OUTSIDE = (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_FULL, sqli
 NAME = re.compile(
     r"(?:kept-(\d+)-)?(damaged-)?before-(\d+)-[a-z0-9-]+-(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)\d\dZ\.db",
     re.ASCII,
+)
+IN_USE = "Another program has it open. Start again when that is done."
+NOT_READ = (
+    "Look whether the disk is there, and whether this user may read and write in that folder."
+    " Without that a new start does not help."
 )
 WAY_BACK = (
     "The way back: check out the version you had and run the installer again (with Docker:"
@@ -238,9 +242,10 @@ def say_copies(settings: Settings) -> None:
     real, copies = settings.db_path, "backup"  # `CHL_DB_PATH` can be anywhere
     if real.parent != settings.state_dir:
         copies = shlex.quote(str(folder))
-    db, new, wal, shm = (shlex.quote(real.name + end) for end in ("", ".new", "-wal", "-shm"))
+    ends = ("", ".new", "-journal", "-wal", "-shm")
+    db, new, journal, wal, shm = (shlex.quote(real.name + end) for end in ends)
     how = f"`( cd {shlex.quote(str(real.parent))} && cp {copies}/COPY.db {new}"
-    how += f" && mkdir -m 700 {aside} && for f in {shm} {wal} {db};"
+    how += f" && mkdir -m 700 {aside} && for f in {journal} {shm} {wal} {db};"
     how += f' do if [ -e "$f" ]; then mv "$f" {aside}/ || exit 1; fi; done'
     how += f" && mv {new} {db} )`. It first moves the database of today to the folder"
     how += f" {aside} beside it; when that folder cannot be made, nothing is moved. If this stops"
@@ -286,11 +291,17 @@ def is_due(settings: Settings) -> bool:
                 " then put a copy from the folder `backup`, or your own backup, in place as"
                 " crewhub.db" + (": docs/compose.md has the steps." if docker else ".")
             ) from None
+        if getattr(exc, "sqlite_errorcode", 0) == sqlite3.SQLITE_READONLY_ROLLBACK:
+            return True  # CL-962: a start was cut off; only who may write can take that back: `run`
         if disk_room.is_why(exc, folders := [settings.db_path.parent]):
             raise BackupGateRefused(disk_room.sentence(folders, unchanged=True)) from None
+        busy = getattr(exc, "sqlite_errorcode", 0) & 0xFF in (
+            sqlite3.SQLITE_BUSY,
+            sqlite3.SQLITE_LOCKED,
+        )
         raise BackupGateRefused(  # else a plugin could migrate without a copy
-            f"migrations: REFUSED: could not look at the database ({exc}). Nothing was changed."
-            " Start again."
+            f"migrations: REFUSED: could not look at the database ({exc}). Nothing was changed. "
+            + (IN_USE if busy else NOT_READ)
         ) from None
 
 
@@ -304,7 +315,7 @@ def run(settings: Settings, lock: OwnerLock | None, *, damaged_ok: bool = False)
         raise ValueError("the owner lock is held through this step")
     if not is_due(settings):
         return
-    db = Database(settings.db_path, busy_timeout_ms=settings.busy_timeout_ms)
+    db = has_run.open_database(settings)
     try:
         with db.exclusive("the migration step before a start: no other thread") as conn:
             version = current_version(conn)

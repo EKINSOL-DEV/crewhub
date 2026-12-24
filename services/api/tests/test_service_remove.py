@@ -226,13 +226,15 @@ def test_purge_deletes_only_what_the_inventory_names_and_names_what_it_leaves() 
         XS / "state/crewhub.db",
         XS / "state/.owner-lock-v1",
         XS / "state/.owner.lock",
-        XS / "state",
         XC / "secrets",
         XC / "service.json",
         XC / "install-inventory.json",
         XD,
     ):
         assert not w.left(gone), gone
+    # CL-962: uploaded files stay, so one empty file says that the database went on purpose
+    assert w.fs.names(XS / "state") == ["removed-on-purpose"]
+    assert f"left in place: {XS / 'state/removed-on-purpose'}" in w.text()
     # an operator's file in uploads, an adopt.log nobody recorded, the host's own settings: left in place, and named
     for kept in (XS / "uploads/precious.txt", XS / "adopt.log", XC / "host.toml"):
         assert w.left(kept), kept

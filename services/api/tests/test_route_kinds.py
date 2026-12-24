@@ -237,6 +237,7 @@ def settings_of(setting: str, tmp_path: Path) -> Settings:
         "state_dir": tmp_path / "state",
         "db_path": Path(":memory:"),
         "uploads_dir": tmp_path / "uploads",
+        "has_run_file": Path(),  # off
         "config_dir": CONFIG,  # the repository's config: read only
         "plugin_secrets_key_file": tmp_path / "secrets" / "plugin-secrets-key",
         "plugins_dir": REPO

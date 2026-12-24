@@ -183,7 +183,7 @@ REVIEWED = {
 # matches exactly one site of `db/connection.py`.
 PINNED = {  # (class, method) -> [(number of the `with self.lock` block, statement text)], IN ORDER
     ("Database", "__init__"): [
-        (0, 'self._shared_conn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None, timeout=busy_timeout_ms / 1000)'),
+        (0, "self._shared_conn = sqlite3.connect(f'{Path(self.path).resolve().as_uri()}?mode=rw' if must_exist else self.path, check_same_thread=False, isolation_level=None, timeout=busy_timeout_ms / 1000, **{'uri': True} if must_exist else {})"),
         (0, 'self._shared_conn.row_factory = sqlite3.Row'),
         (0, "self._shared_conn.execute(f'PRAGMA busy_timeout = {int(busy_timeout_ms)}')"),
         (0, "self._shared_conn.execute('PRAGMA foreign_keys = ON')"),

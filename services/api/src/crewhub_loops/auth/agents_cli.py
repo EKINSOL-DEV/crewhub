@@ -28,6 +28,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import quote
 
+from crewhub_loops import has_run
 from crewhub_loops.auth.agents import AgentKeyError, AgentKeys
 from crewhub_loops.auth.cli_common import close_db, full_disk, open_db
 from crewhub_loops.db.connection import Database
@@ -187,7 +188,7 @@ def open_for_import(settings: Settings, *, dry_run: bool) -> Database:
             exit_newer(exc)
         return copy
     try:
-        db = Database(settings.db_path, busy_timeout_ms=settings.busy_timeout_ms)
+        db = has_run.open_database(settings)
     except SchemaNewer as exc:  # CL-292: refused before any write, exit 3
         exit_newer(exc)
     with db.exclusive("command line: one read of the schema version") as conn:

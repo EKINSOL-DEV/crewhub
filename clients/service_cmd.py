@@ -159,6 +159,15 @@ def names(deps: "Deps") -> Names:
     return Names(True, suffix)
 
 
+def _real_ran_before(lay: Layout, release: Path) -> str | None:
+    """CL-962: what to say when crewhub ran here before and its database is not there (or that cannot be told); None when nothing is wrong. Asked of the release."""
+    try:
+        code, said = service_release.ask_whether_it_ran(str(lay.home), lay.xc, lay.xs, release, "--say")
+    except (OSError, subprocess.TimeoutExpired):
+        return None  # a command that only wants to tell it: the start itself refuses
+    return said if code == service_release.NOT_THERE else None
+
+
 def _real_stage(source: Path, dest: Path, uv: str) -> None:
     shutil.copytree(source, dest, symlinks=True, dirs_exist_ok=True, ignore=shutil.ignore_patterns(".venv", ".venv-ok", ".venv-ok.tmp", ".tree-sha256", ".tree-sha256.tmp", "node_modules"))
     service_release.build_venv(dest, uv=uv)
@@ -615,6 +624,7 @@ class Deps:
     ports_open: Callable[[int], list[int]] = _real_ports_open
     minisign: Callable[[], str | None] = _real_minisign
     download: Callable[..., None] = field(default=lambda fs, url, dest, max_bytes: _real_download(fs, url, dest, max_bytes))  # `update --latest`: (fs, url, dest, max bytes); a test brings its own
+    ran_before: Callable[[Layout, Path], str | None] = _real_ran_before
     release_base: str = field(default_factory=lambda: os.environ.get("CREWHUB_RELEASE_BASE") or RELEASE_BASE)
     unit_state: Callable[..., str] | None = None
     unit_pid: Callable[..., int] | None = None  # CL-536: the pid of the service's own main process (0: none); the update waits for it to be gone after the stop
@@ -1231,6 +1241,19 @@ def _refuse_what_is_in_the_way(lay: Layout, keepalive: bool) -> None:
         plain(path, in_the_way.format(path.name))
 
 
+def left_by_a_removal(state: Path, uid: int) -> bool:
+    """CL-962: the state folder holds exactly one thing, the empty plain file that a removal with the data leaves (`service_remove.REMOVED`): no database, nothing hidden, no
+    link, no second name of a file. Then this install counts the folder as its own, so that a later removal with the data, after the typed install id, takes the database."""
+    import service_remove
+
+    try:
+        info, mark = os.lstat(state), os.lstat(state / service_remove.REMOVED)
+        alone = os.listdir(state) == [service_remove.REMOVED]
+    except OSError:
+        return False
+    return alone and stat.S_ISDIR(info.st_mode) and info.st_uid == uid and stat.S_ISREG(mark.st_mode) and (mark.st_size, mark.st_nlink, mark.st_uid) == (0, 1, uid)
+
+
 def cmd_install(deps: Deps, args: argparse.Namespace) -> int:
     if not (deps.platform.startswith("linux") or deps.platform == "darwin"):
         raise Refused("the service commands are for Linux (and WSL with systemd) and macOS: native Windows comes with its own slice")
@@ -1307,6 +1330,8 @@ def cmd_install(deps: Deps, args: argparse.Namespace) -> int:
                 made_dirs.append(str(folder))
             elif folder.stat().st_uid == deps.uid():
                 undo.chmod(folder, 0o700)  # CL-763: the old mode is put back by the rollback
+                if folder == lay.xs / "state" and left_by_a_removal(folder, deps.uid()):
+                    made_dirs.append(str(folder))  # named in the inventory only: a rollback of this install leaves the folder
         inv = {"v": 1, "install_id": "", "dirs": made_dirs, "releases": {}, "files": []}
         release = lay.xd / "releases" / version
         undo.make_tree(release)  # an exclusive create, and only then registered: whatever is in it after the staging is this run's
@@ -1334,7 +1359,7 @@ def cmd_install(deps: Deps, args: argparse.Namespace) -> int:
             **({"label_suffix": n.suffix} if n.darwin and n.suffix else {}),
         }  # fmt: skip
         undo.link(lay.xd / "current", f"releases/{version}")
-        db_present = any((lay.xs / "state" / n).exists() for n in ("crewhub.db", "crewhub.db-wal", "crewhub.db-shm"))
+        db_present = any((lay.xs / "state" / n).exists() for n in ("crewhub.db", "crewhub.db-journal", "crewhub.db-wal", "crewhub.db-shm"))
         marker = lay.xs / "state" / MARKER_NAME
         if os.path.lexists(marker) and not stat.S_ISREG(os.lstat(marker).st_mode):
             raise Refused("the owner-lock marker exists and is not a plain file (a link is in the way): move it away")  # CL-763: checked before the first change too; here only a race
@@ -1342,7 +1367,7 @@ def cmd_install(deps: Deps, args: argparse.Namespace) -> int:
             undo.create(marker, b"1\n", 0o600)  # the INSTALLER writes a fresh state folder's marker; the launcher never does
             inv["marker"] = str(marker)
         if str(lay.xs / "state") in made_dirs:  # CL-548: a state folder THIS install made: the database files the running service makes in it are named, so a purge can delete them (by name, type and identity: they change)
-            inv["data"] = [f"state/{name}" for name in ("crewhub.db", "crewhub.db-wal", "crewhub.db-shm")]
+            inv["data"] = [f"state/{name}" for name in ("crewhub.db", "crewhub.db-journal", "crewhub.db-wal", "crewhub.db-shm")]
         if not os.path.lexists(lay.units):
             undo.mkdir(lay.units, private=False)  # CL-763: registered, with its parents, so the rollback removes what it made; main's mode
         for name, text in units.items():
@@ -1370,6 +1395,7 @@ def cmd_install(deps: Deps, args: argparse.Namespace) -> int:
         undo.write(lay.xc / INVENTORY, inv_bytes, 0o600)
         manifest["inventory_sha256"] = hashlib.sha256(inv_bytes).hexdigest()
         undo.write(lay.xc / "service.json", json.dumps(manifest).encode(), 0o600)
+        waits = deps.ran_before(lay, release)  # CL-962: before the start, which itself refuses then
         for call in (["daemon-reload"], ["enable", "--now", *n.enable]):
             started = started or call[0] == "enable"
             try:
@@ -1426,6 +1452,10 @@ def cmd_install(deps: Deps, args: argparse.Namespace) -> int:
         if reload_unconfirmed:
             lines.append("the unit manager did not confirm its reload: run `systemctl --user daemon-reload`")
         raise Refused("\n".join(lines)) from None
+    if waits:
+        deps.out(f"crewhub is installed, but it does not start yet.{note}")
+        deps.out(waits)
+        return EXIT_REFUSED
     # launchctl bootstrap accepts a job before its server is ready. Keep the installation
     # available for diagnosis if the server never confirms this install and release.
     if n.darwin and not _wait_for_service(deps, manifest):
@@ -1671,10 +1701,13 @@ def cmd_start(deps: Deps, _args: argparse.Namespace) -> int:
     ours, n = _our_units(lay, deps.out), lay.names
     if n.server not in ours:
         raise Refused("the service's unit file is missing or is not the one this install wrote: install again")
+    waits = deps.ran_before(lay, lay.xd / "current")  # CL-962: it is started all the same: it tries again by itself until the database is there
     done = systemctl(deps, "start", n.server, *[j for j in n.jobs if j in ours], strict=n.darwin)
     if done.returncode != 0:
         raise Refused(f"the service did not start ({'launchd' if n.darwin else 'systemd'} said: {(done.stderr or '').strip().splitlines()[-1:] or ['nothing']}); see `crewhub service status` and `logs`")
     timers_ok = _start_timers(deps, n, ours)
+    if waits:
+        raise Refused(waits)
     if _wait_for_service(deps, manifest, launched=lay if n.darwin else None):
         deps.out(f"crewhub is running: http://127.0.0.1:{manifest['port']}")
         return EXIT_OK if timers_ok else EXIT_RED
@@ -1954,6 +1987,10 @@ def cmd_status(deps: Deps, _args: argparse.Namespace) -> int:
     out = [f"service: {state}"]
     if state != "active":
         red.append(f"the service is not running ({state})")
+        waits = deps.ran_before(lay, lay.xd / "current")
+        if waits:  # CL-962
+            red.append("the database is not there, or cannot be seen")
+            out.append(f"database: {waits}")
     body = deps.health(manifest["port"]) if state == "active" else None
     ok, install, answering = health_view(body)
     if state == "active":
@@ -2116,6 +2153,25 @@ def cmd_update(deps: Deps, args: argparse.Namespace) -> int:
     return service_update.cmd_update(sys.modules[__name__], deps, args)
 
 
+def cmd_begin_anew(deps: Deps, _args: argparse.Namespace) -> int:
+    """CL-962: begin with an empty database where crewhub ran before. The release's own `begin_anew` does it, at this terminal: it says what moves, wants BEGIN ANEW
+    typed, and removes the note last. Here only what the service adds: the units are stopped (one that tries again must not meet the lock, or it stops for good)."""
+    lay, _ = _installed(deps)
+    if not deps.isatty():
+        raise Refused("this command asks a question: run it in a terminal; nothing was changed")
+    if os.path.lexists(lay.xs / "update" / "IN-PROGRESS"):
+        raise Refused("an update is in progress or was interrupted: finish it with this:\n    crewhub service update")
+    running = deps.unit_state(lay.names.server) in ("active", "activating", "reloading")
+    # macOS: between two tries the job is not "active", but launchd still has it
+    if running or (deps.platform == "darwin" and _mac_loaded(deps, lay, lay.names.server)):
+        raise Refused("the service is running, or tries to: stop it first (`crewhub service stop`), then run this again; nothing was changed")
+    release = lay.xd / "current"
+    if not release.joinpath(*service_release.QUESTION).with_name("begin_anew.py").is_file():
+        raise Refused("the release that runs now does not know this command: update first (`crewhub service update`); nothing was changed")
+    env = service_release.question_env(str(lay.home), lay.xc, lay.xs, release)
+    return deps.run([str(release / ".venv" / "bin" / "python"), "-I", "-m", "crewhub_loops.begin_anew"], env=env, cwd="/", check=False).returncode
+
+
 def cmd_restore(deps: Deps, args: argparse.Namespace) -> int:
     import service_update
 
@@ -2208,7 +2264,7 @@ def cmd_owner(deps: Deps, args: argparse.Namespace) -> int:
                 return deps.ask_password("password of the admin: ")
 
         try:
-            db = Database(str(database))
+            db = Database(str(database), must_exist=True)  # CL-962: seen above; never a new one
             try:
                 code = owner_name.name_owner(
                     db, args.id, read_password=read, out=deps.out, sleep=deps.sleep, no_admin_sentence=no_admin, named_once_sentence=named_once
@@ -2241,7 +2297,7 @@ def cmd_adopt(deps: Deps, _args: argparse.Namespace) -> int:
         raise Refused("only the owner of the state folder may adopt it, and the folder must not be writable by others")
     if (state / MARKER_NAME).exists():
         raise Refused("this folder already carries the owner-lock marker: it is not adopted again")
-    files = [state / n for n in ("crewhub.db", "crewhub.db-wal", "crewhub.db-shm") if (state / n).exists()]
+    files = [state / n for n in ("crewhub.db", "crewhub.db-journal", "crewhub.db-wal", "crewhub.db-shm") if (state / n).exists()]
     if not files:
         raise Refused("this folder holds no database: a fresh folder is marked by `crewhub service install`")
     lock = os.open(state / LOCK_NAME, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
@@ -2304,6 +2360,7 @@ def build_parser() -> argparse.ArgumentParser:
     upd.add_argument("--leave-out", action="append", metavar="PLUGIN", help="go on although this plugin of the installed version is not in the new one (repeat for more); its data stays")
     res = service.add_parser("restore", help="put a backup back; what it replaces is moved aside, never deleted")
     res.add_argument("file", help="a snapshot folder, a crewhub-backup-*.tar archive or an uploads-*.tar archive")
+    service.add_parser("begin-anew", help="begin with an empty database where crewhub ran before: at a terminal, after you type BEGIN ANEW; what is there is moved aside, never deleted")
     service.add_parser("setup-code", help="show a new one-time setup code for the browser's first-run page (on a terminal only)")
     logs = service.add_parser("logs", help="the service's log")
     logs.add_argument("-f", "--follow", action="store_true")
@@ -2320,7 +2377,7 @@ def build_parser() -> argparse.ArgumentParser:
 COMMANDS = {
     "install": cmd_install, "start": cmd_start, "stop": cmd_stop, "restart": cmd_restart, "logs": cmd_logs, "status": cmd_status,
     "backup": cmd_backup, "update": cmd_update, "restore": cmd_restore, "setup-code": cmd_setup_code, "uninstall": cmd_uninstall,
-    "owner": cmd_owner, "purge-my-data": cmd_purge_my_data,
+    "owner": cmd_owner, "purge-my-data": cmd_purge_my_data, "begin-anew": cmd_begin_anew,
 }  # fmt: skip
 
 

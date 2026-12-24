@@ -251,6 +251,49 @@ def venv_ok(release: Path, *, deep: bool = False) -> Path:
     return python
 
 
+# ---------------------------------------------------------------------------------------------------- CL-962: whether crewhub ran here before
+HAS_RUN = "has-run.json"  # the note in XC, beside the manifest: outside the data, written by the server as soon as there is an account
+NOT_THERE = 7  # the server's own code for "it ran here before and its database is not there" (`crewhub_loops/has_run.py`): tried again, never an empty one
+QUESTION = ("services", "api", "src", "crewhub_loops", "has_run.py")
+
+
+def question_env(home: str, xc: Path, xs: Path, release: Path) -> dict[str, str]:
+    """What the question and `begin_anew` need, and nothing the caller exported."""
+    return {
+        "PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": home, "LANG": "C.UTF-8", "CHL_SERVICE_PROFILE": "1", "CHL_HAS_RUN_FILE": str(xc / HAS_RUN),
+        "CHL_STATE_DIR": str(xs / "state"), "CHL_UPLOADS_DIR": str(xs / "uploads"), "CHL_CONFIG_DIR": str(release / "config" / "generic"),
+    }  # fmt: skip
+
+
+def ask_whether_it_ran(home: str, xc: Path, xs: Path, release: Path, *words: str, run=subprocess.run) -> tuple[int, str]:  # noqa: ANN001
+    """The release's OWN question, so there is one judgement: (its exit code, what it said). It writes nothing in the data folder. A release from before CL-962
+    has no such question: 0, as it always was."""
+    python = release / ".venv" / "bin" / "python"
+    if not release.joinpath(*QUESTION).is_file() or not python.exists():
+        return 0, ""
+    done = run(
+        [str(python), "-I", "-m", "crewhub_loops.has_run", *words], env=question_env(home, xc, xs, release), cwd="/", stdin=subprocess.DEVNULL,
+        capture_output=True, text=True, timeout=120, check=False,
+    )  # fmt: skip
+    return done.returncode, (done.stdout + done.stderr).strip()
+
+
+def database_away(fs, xc: Path, xs: Path) -> str | None:  # noqa: ANN001
+    """CL-962: why a removal of the data stops: the note says that crewhub ran here, and its database is not there or is empty. Going on would remove the
+    note, the one thing that points to that database, and leave the person thinking that the data is gone. None: go on."""
+    database = xs / "state" / "crewhub.db"
+    if fs.lstat(xc / HAS_RUN) is None:
+        return None
+    st = fs.lstat(database)
+    if st is not None and (st.kind != "file" or st.size):
+        return None  # there; what is not a plain file is left and named by the plan itself
+    return (
+        f"crewhub ran here, but its database is not there: {database}. It may still stand somewhere else, with your data in it, and a removal does not reach it"
+        " there. So nothing was removed. Put it back and run this again. Is it lost, or do you want to keep it where it is? Then first run"
+        " `crewhub service stop` and `crewhub service begin-anew`, and after that this command again"
+    )
+
+
 def freeze(release: Path) -> None:
     """Make the staged release read-only (folders 0555, files 0444 or 0555). Links are left as they are."""
     for here, dirs, files in os.walk(release, topdown=False, followlinks=False):

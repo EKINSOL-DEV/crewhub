@@ -15,9 +15,11 @@ import sqlite3
 import sys
 from collections.abc import Sequence
 
+from crewhub_loops import has_run
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.cli_common import close_db, full_disk, open_db, read_secret
 from crewhub_loops.auth.service import HOST, AuthService
+from crewhub_loops.settings import Settings
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -71,6 +73,7 @@ def _run(argv: Sequence[str] | None) -> int:
             user = service.create_user(
                 args.id, args.name or args.id, args.role, password, acting=HOST
             )
+            has_run.remember(Settings(), db)  # CL-962
             print(f"created {user.id} ({user.role})")
     except ApiError as exc:
         print(f"error: {exc.code}: {exc.message}", file=sys.stderr)

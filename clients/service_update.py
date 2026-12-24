@@ -819,6 +819,9 @@ def _update(cmd, deps, args: argparse.Namespace, held: int | None) -> int:  # no
     old_rid = manifest["release"]
     if _tag_key(tag) <= _tag_key(old_rid.split("+", 1)[0]):
         raise cmd.Refused(f"{tag} is not newer than the installed {old_rid.split('+', 1)[0]}: a downgrade is a restore, not an update")
+    waits = deps.ran_before(lay, lay.xd / "releases" / old_rid.split("+", 1)[0])
+    if waits:  # CL-962: with nothing to back up and nothing to migrate
+        raise cmd.Refused(f"there is no database to update; nothing was changed. {waits}")
     uv = deps.which("uv")
     if uv is None:
         raise cmd.Refused("uv is needed to make the release's environment")
@@ -1077,7 +1080,7 @@ def _restore(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
     committed = _last_committed(deps, lay)
     rollback = bool(committed and manifest.get("previous") and committed[1].get("archive") and source.path.name == committed[1]["archive"] and tag == committed[1]["new"]["tag"])
     deps.out(f"restore from {source.path} ({source.kind}, " + (f"database schema {source.schema}" if source.has_db else "uploads only") + ")")
-    deps.out("this will MOVE ASIDE (into XS/backup/replaced-<time>/, never deleted): " + ", ".join((["crewhub.db, crewhub.db-wal, crewhub.db-shm"] if source.has_db else []) + (["the uploads folder"] if source.has_uploads else [])))
+    deps.out("this will MOVE ASIDE (into XS/backup/replaced-<time>/, never deleted): " + ", ".join((["crewhub.db, crewhub.db-journal, crewhub.db-wal, crewhub.db-shm"] if source.has_db else []) + (["the uploads folder"] if source.has_uploads else [])))
     if rollback and committed:
         rows = db.audit_since(lay.xs / "state" / "crewhub.db", committed[0]["at"])
         deps.out(f"this is the snapshot taken before the update to {tag}: the pointer goes back to {manifest['previous']} and that release is started. {rows} audit rows were written since the update was committed; they are in the database that is moved aside")

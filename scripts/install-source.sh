@@ -659,6 +659,12 @@ existing= # an installation, also when its launcher is gone: the macOS service d
 for path in crewhub source/services/api/.venv data/state/crewhub.db; do
   if [ -e "$install_dir/$path" ]; then existing=yes; fi
 done
+# CL-962: CrewHub ran here (its note says so) and its database is not there: an update has nothing
+# to copy and nothing to migrate. Without the start command the installer goes on: that makes it.
+if [ -x "$install_dir/crewhub" ] && [ -s "$install_dir/has-run.json" ] &&
+  ! grep -q '"quiet": true' "$install_dir/has-run.json" && [ ! -s "$install_dir/data/state/crewhub.db" ]; then
+  fail "CrewHub ran here before, but its database is not there: $install_dir/data/state/crewhub.db. The installed program and your data were not changed. Put it back first; $install_dir/crewhub start says more"
+fi
 # CL-926: an update is built in a folder of its own, and `source` points at it when it is whole.
 # `here`: a first installation, or the same version once more, is built in source/ itself.
 plan=here

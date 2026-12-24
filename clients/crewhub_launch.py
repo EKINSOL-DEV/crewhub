@@ -18,6 +18,7 @@ exit 6 and one sentence, at the first that fails:
      read-only and ours, RELEASE names this version and commit (the folder name is the version) and that is the manifest's `release` or
      `next`, `WEB-BUILT` is there, its venv was made for this very release (lock, id, tree hash) and its installed program is file for
      file the release's source (`service_release.venv_ok`). The folder is opened and kept open from here;
+     Then, when there is no database: ask the release whether crewhub ran here before (CL-962). If so nothing is made: exit 7, and the service tries again;
   4. take the DB-owner lock of the state folder (exclusive flock on `XS/state/.owner.lock`, the record naming this install and this
      pid). An existing database without the marker `.owner-lock-v1` is REFUSED ("run crewhub migrate --adopt once as the owner"): this
      program never adopts a database and never writes the marker (the installer or that command does);
@@ -237,7 +238,7 @@ def refuse_unmarked_database(dfd: int) -> None:
     """The adoption rule (plan section 4): a database that was last used by a server that does not take the owner lock cannot be
     protected from it. This program never adopts one and NEVER writes the marker; the installer (a fresh folder) or
     `crewhub migrate --adopt` (an existing one, slice 4) does."""
-    has_db = any(_exists(dfd, name) for name in ("crewhub.db", "crewhub.db-wal", "crewhub.db-shm"))
+    has_db = any(_exists(dfd, name) for name in ("crewhub.db", "crewhub.db-journal", "crewhub.db-wal", "crewhub.db-shm"))
     if has_db and not _exists(dfd, MARKER_NAME):
         raise Refused("this state folder holds a database that was not made under the owner lock: run crewhub migrate --adopt once as the owner")
 
@@ -344,6 +345,7 @@ def server_env(xd: Path, xc: Path, xs: Path, release: Path, install_id: str, rid
         "CHL_COOKIE_SECURE": "auto", "CHL_DISPATCH_INITIAL": "gated", "CHL_AGENT_HOME": home,
         # slice 6: where this install's program and configuration are (the service-only routes read them) and the file the jobs' state is written to
         "CHL_SERVICE_DIR": str(xd), "CHL_SERVICE_RELEASE_DIR": str(release), "CHL_SERVICE_CONFIG_DIR": str(xc), "CHL_JOBS_STATUS_FILE": str(run / "jobs-status.json"),
+        "CHL_HAS_RUN_FILE": str(xc / service_release.HAS_RUN),  # CL-962: the note that crewhub ran here, outside the data
     }  # fmt: skip
     if sys.platform == "darwin":
         env["CHL_DECODE_WATCHDOG"] = "1"  # macOS accepts no memory limit for the decode worker (CL-297 S2b)
@@ -420,6 +422,27 @@ def backup_gate(xs: Path, release: Path, install_id: str) -> Path | None:
         raise Refused(f"{exc}; no verified backup, no migration, no start") from None
 
 
+def it_ran_here(xc: Path, xs: Path, release: Path) -> int:
+    """CL-962: 0: go on. 7: crewhub ran here before and its database is not there, or that cannot be told (a disk that is not connected yet). Nothing is made then,
+    and the service tries again: 6 would stop it for good. A database that is there is not asked about here: the server looks at it itself."""
+    try:
+        info = os.stat(xs / "state" / "crewhub.db")
+        if stat.S_ISREG(info.st_mode) and info.st_size > 0:
+            return 0
+    except OSError:
+        pass  # not there, or it cannot be told: the release's own question says which
+    try:
+        code, said = service_release.ask_whether_it_ran(os.environ["HOME"], xc, xs, release)
+    except subprocess.TimeoutExpired:
+        code, said = service_release.NOT_THERE, "crewhub cannot see whether its database is there: the disk does not answer"
+    if code == service_release.NOT_THERE:
+        if said:  # nothing: the log said it less than an hour ago
+            say(said)
+    elif code:
+        raise Refused(f"the question whether crewhub ran here before did not end well (exit {code})")
+    return code
+
+
 def run_ordinary() -> int:
     xd, xc, xs = layout()
     if os.path.lexists(xs / "update" / "IN-PROGRESS"):
@@ -434,6 +457,9 @@ def run_ordinary() -> int:
         if rid not in (manifest["release"], manifest.get("next")):
             raise Refused("the pointer names another release than the manifest expects")
         logscrub = load_scrubber(release, rfd)
+        code = it_ran_here(xc, xs, release)  # CL-962: before the lock, which makes the state folder
+        if code:
+            return code
         lock_fd = take_lock(xs / "state", install_id, rid)  # before the ports: a second start must meet the OWNER, not a busy port
         problems = service_ports.ports_ok(port, bind="both", allow_sharing_target=True)
         if problems:

@@ -24,10 +24,17 @@ import uvicorn
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from uvicorn.protocols.http.httptools_impl import HttpToolsProtocol
 
-from crewhub_loops import backup_gate, desktop_proof, disk_room, migration_copy, owner_lock
+from crewhub_loops import (
+    backup_gate,
+    desktop_proof,
+    disk_room,
+    half_journal,
+    has_run,
+    migration_copy,
+    owner_lock,
+)
 from crewhub_loops.api.bus import close_all
 from crewhub_loops.api.stream import ABORT_KEY
-from crewhub_loops.db.connection import Database
 from crewhub_loops.db.migrate import (
     MIGRATIONS_DIR,
     SchemaNewer,
@@ -490,11 +497,13 @@ def refuse_newer_database(settings: Settings) -> int | None:
 EXIT_REFUSED = 6  # another owner holds the database, or a migration has no backup proof
 
 
-def migrate_only(settings: Settings, directory: Path = MIGRATIONS_DIR) -> int:
+def migrate_only(
+    settings: Settings, directory: Path = MIGRATIONS_DIR, *, anew: bool = False
+) -> int:
     """`--migrate-only` (CL-536): run the pending migrations behind the same gate and return. It
     binds NO socket and NO port; the lock is already held by `main`. For the updater, between the
-    backup and the switch of the release."""
-    db = Database(settings.db_path, busy_timeout_ms=settings.busy_timeout_ms)
+    backup and the switch of the release, and for `begin_anew`."""
+    db = has_run.open_database(settings, anew=anew)
     try:
         with db.exclusive("one-shot migrate behind the backup gate: no other thread") as conn:
             done = backup_gate.migrate(conn, settings, directory)
@@ -531,6 +540,11 @@ def main() -> None:
 
 def _start(settings: Settings, args: list[str], servers: list[Server]) -> None:
     """`servers` gets the server, for who must know whether it had started."""
+    try:  # CL-962: before the lock, which writes in the folder, and before any other line
+        has_run.look(settings)
+    except has_run.NotThere as exc:
+        has_run.tell(settings, exc, typed=bool(args) or sys.stderr.isatty())  # args: a command
+        sys.exit(has_run.EXIT_NOT_THERE)
     copies = migration_copy.wanted(settings)
     if copies and args and settings.db_path.is_file():
         try:
@@ -551,6 +565,11 @@ def _start(settings: Settings, args: list[str], servers: list[Server]) -> None:
         sys.exit(EXIT_REFUSED)
     started = False
     try:
+        try:
+            half_journal.take_back(settings)  # CL-962: before anything opens the database to write
+        except backup_gate.BackupGateRefused as exc:
+            log.error("%s", exc)
+            sys.exit(EXIT_REFUSED)
         have = refuse_newer_database(settings)
         try:
             if have is not None:
@@ -575,6 +594,9 @@ def _start(settings: Settings, args: list[str], servers: list[Server]) -> None:
         except backup_gate.BackupGateRefused as exc:
             log.error("%s", exc)
             sys.exit(EXIT_REFUSED)
+        except has_run.NotThere as exc:  # it went away after the look
+            log.error("%s", exc)
+            sys.exit(has_run.EXIT_NOT_THERE)
         try:
             unix = bind_unix(settings.socket_path)
         except SocketPathError as exc:

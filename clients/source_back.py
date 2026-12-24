@@ -206,7 +206,7 @@ def main(root: Path, argv: list[str]) -> int:
                     (
                         f"    ( cd {shlex.quote(str(state))} && [ ! -e {put} ] &&"
                         f" cp {kept}/COPY crewhub.db.new && mkdir -m 700 {put} &&"
-                        " for f in crewhub.db-shm crewhub.db-wal crewhub.db; do"
+                        " for f in crewhub.db-journal crewhub.db-shm crewhub.db-wal crewhub.db; do"
                         f' if [ -e "$f" ]; then mv "$f" {put}/ || exit 1; fi; done &&'
                         " mv crewhub.db.new crewhub.db )"
                     ),

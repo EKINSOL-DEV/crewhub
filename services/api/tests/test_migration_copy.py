@@ -317,7 +317,7 @@ def test_the_copy_from_before_the_update_outlives_every_failed_start(
     assert said.startswith(
         f"( cd '{elsewhere.db_path.parent}' && cp {before.parent}/COPY.db a.db.new"
     )
-    assert "for f in a.db-shm a.db-wal a.db;" in said
+    assert "for f in a.db-journal a.db-shm a.db-wal a.db;" in said
     assert said.endswith("&& mv a.db.new a.db )")
     assert (
         "the OLDEST copy that was made AFTER you last used the version you go back to"
@@ -441,12 +441,19 @@ def test_a_failure_says_its_cause_and_the_way_back_only_where_that_helps(
         step(current)
     assert "The way back" not in str(said.value)
 
-    def locked(_path: Path) -> None:
-        raise sqlite3.OperationalError("database is locked")
+    fault = sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setattr(migration_copy.checked_copy, "read_only", locked)
+    def refused(_path: Path) -> None:
+        raise fault
+
+    monkeypatch.setattr(migration_copy.checked_copy, "read_only", refused)
+    fault.sqlite_errorcode = sqlite3.SQLITE_BUSY
     with pytest.raises(BackupGateRefused, match="database is locked.*Start again"):
         step(current)  # and not: nothing to do, and a plugin that migrates without a copy
+    fault.sqlite_errorcode = sqlite3.SQLITE_CANTOPEN  # a new start alone never solves this one
+    with pytest.raises(BackupGateRefused, match="Look whether the disk is there") as said:
+        step(current)
+    assert "Start again" not in str(said.value)
 
 
 def version_of_program(database: Path) -> int:

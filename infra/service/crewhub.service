@@ -2,6 +2,7 @@
 # launcher of the install (outside every release). No shell, no flags: the launcher reads the install's manifest and the release pointer itself.
 # Exit 2 (usage) and 6 (a refusal: another owner holds the database, a port is busy, an update is in progress, a release that does not check out)
 # are not restarted: restarting cannot fix them and `crewhub service status` says why. A crash or a kill is restarted after 5 s.
+# So is exit 7 (crewhub ran here before and its database is not there): the disk can come later. `crewhub service status` says what to do.
 [Unit]
 Description=crewhub (the service: API + web on 127.0.0.1)
 After=network.target

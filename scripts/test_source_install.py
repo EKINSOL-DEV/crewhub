@@ -57,6 +57,10 @@ class RuntimeTests(unittest.TestCase):
         step = patch.object(runtime, "migrate_first")  # CL-926: a program of its own
         step.start()
         self.addCleanup(step.stop)
+        self.ran_before = runtime.ran_before
+        question = patch.object(runtime, "ran_before", return_value=0)  # CL-962: another one
+        question.start()
+        self.addCleanup(question.stop)
         own = patch.object(runtime, "OWN", self.root / "source")  # not this repository
         own.start()
         self.addCleanup(own.stop)
@@ -597,6 +601,38 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(execute.call_args.args[1][-1], "crewhub_loops.serve")
         self.assertNotIn("Setup code:", output.getvalue())
 
+    def test_without_the_database_nothing_starts_and_no_folder_takes_its_place(self):
+        """CL-962. A disk that comes later must not find a folder where it belongs."""
+        self.built_web()
+        for command, words in (("start", ["--say"]), ("serve", []), ("users", ["--say"])):
+            done = subprocess.CompletedProcess([], 7)
+            with (
+                patch.object(runtime, "ran_before", self.ran_before),
+                patch.object(runtime.subprocess, "run", return_value=done) as run,
+                patch.object(runtime.os, "execve") as execute,
+            ):
+                self.assertEqual(self.call(command), 7)
+            execute.assert_not_called()
+            self.assertEqual(run.call_args.args[0][1:], ["-m", "crewhub_loops.has_run", *words])
+            note = run.call_args.kwargs["env"]["CHL_HAS_RUN_FILE"]
+            self.assertEqual(Path(note), self.root / "has-run.json")
+            self.assertFalse((self.root / "data").exists())
+        with (
+            patch.object(runtime, "ran_before", self.ran_before),
+            patch.object(runtime.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)),
+            self.assertRaisesRegex(runtime.Refused, "nothing was started"),
+        ):
+            self.call("start")
+
+    def test_beginning_anew_is_the_programs_own_command(self):
+        with (
+            patch.object(runtime.os, "execve", side_effect=ReplacedProcess) as execute,
+            self.assertRaises(ReplacedProcess),
+        ):
+            self.call("begin-anew")
+        self.assertEqual(execute.call_args.args[1][-1], "crewhub_loops.begin_anew")
+        self.assertFalse((self.root / "data").exists())
+
     def test_fresh_setup_prints_code_only_to_terminal(self):
         done = subprocess.CompletedProcess([], 0, "test-only-code\n", "")
         with (
@@ -866,6 +902,18 @@ elif tool == 'curl':
         self.assertNotIn("curl", [call[0] for call in self.calls()])
         self.assertTrue(os.access(self.install / "crewhub", os.X_OK))
         self.assertFalse((self.install / ".install-lock").exists())
+
+    def test_an_update_without_the_database_changes_nothing(self):
+        """CL-962. Only what crewhub knows itself counts, not what its log wrote down."""
+        self.assertEqual(self.run_install("--owner", "test-owner").returncode, 0)
+        note, before = self.install / "has-run.json", len(self.calls())
+        note.write_text('{"v": 1, "database": "x", "since": "2026-12-01T00:00:00.000Z"}')
+        refused = self.run_install()
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("its database is not there", refused.stderr)
+        self.assertFalse(any(c[0] in ("uv", "npm") for c in self.calls()[before:]))
+        note.write_text('{"v": 1, "database": "x", "quiet": true}')
+        self.assertEqual(self.run_install().returncode, 0)
 
     def test_commit_install_fetches_and_checks_exact_revision(self):
         commit = "1" * 40
@@ -1747,7 +1795,7 @@ class PublicationTests(unittest.TestCase):
         original = before + move + common + legacy.split(b"\n", 1)[1] + build
         self.assertEqual(
             hashlib.sha256(original).hexdigest(),
-            "0c068075a2662219432fbe9ae5fef7398cd34cfcb156c1ffb95023d143d7a755",
+            "78840bc3207794a1eff1f8f12d42c63fdec9bf093af9f1bb59a08572da4bc8fb",
         )
 
 

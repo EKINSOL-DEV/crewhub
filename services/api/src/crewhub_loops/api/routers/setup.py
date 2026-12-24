@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import Field
 
+from crewhub_loops import has_run
 from crewhub_loops.api.body_cap import parse_capped
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.routers.auth import _user_out, cookie_secure
@@ -98,6 +99,7 @@ async def setup_admin(
             body.password,
             user_agent=user_agent,
         )
+        has_run.remember(state.settings, state.db)  # CL-962: from now on it can be missed
         return _user_out(user, state), token
 
     user, token = await asyncio.wrap_future(state.db.workers.submit(_POOL, create))

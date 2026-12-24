@@ -64,6 +64,7 @@ def environment(root: Path, owner: str, port: int) -> dict[str, str]:
         {
             "CHL_OWNER_USER_ID": owner,
             "CHL_STATE_DIR": str(root / "data/state"),
+            "CHL_HAS_RUN_FILE": str(root / "has-run.json"),  # CL-962: beside config.json
             "CHL_UPLOADS_DIR": str(root / "data/uploads"),
             "CHL_SOCKET_PATH": str(root / "run/api"),
             "CHL_CONFIG_DIR": str(OWN / "config/generic"),
@@ -208,6 +209,26 @@ def slow_down(root: Path) -> None:
         note.write_text(str(quick), encoding="ascii")
 
 
+NOT_THERE = 7  # what `crewhub_loops/has_run.py` ends with
+
+
+def ran_before(root: Path, env: dict[str, str], *, quiet: bool) -> int:
+    """CL-962: 0: go on. 7: crewhub ran here before and its database is not there, or that cannot
+    be told; the question said it. Asked before the data folder is made: a disk that comes later
+    must not find one in its place. `quiet`: the service, that tries again: the log keeps short."""
+    database = root / "data/state/crewhub.db"
+    try:
+        if database.is_file() and database.stat().st_size:
+            return 0  # the server looks at it itself
+    except OSError:
+        pass
+    argv = [program_python(), "-m", "crewhub_loops.has_run", *([] if quiet else ["--say"])]
+    code = subprocess.run(argv, env=env, check=False).returncode
+    if code not in (0, NOT_THERE):
+        raise Refused("cannot tell whether CrewHub ran here before; nothing was started")
+    return code
+
+
 def main(argv: list[str] | None = None) -> int:
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -237,6 +258,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     users = commands.add_parser("users", help="account recovery; stop the server first")
     users.add_argument("args", nargs=argparse.REMAINDER)
+    commands.add_parser(
+        "begin-anew",
+        help="begin with an empty database where CrewHub ran before; nothing is thrown away",
+    )
     back = commands.add_parser("go-back", help="go back to a version you had, or say why not")
     back.add_argument("args", nargs=argparse.REMAINDER)
     remove = commands.add_parser("remove-version", help="remove an older version")
@@ -287,6 +312,11 @@ def launch(root: Path, args: argparse.Namespace) -> int:
             flush=True,
         )
     env = environment(root, owner, port)
+    if args.command == "begin-anew":  # it asks on the terminal, and refuses while a server runs
+        os.execve(program_python(), [program_python(), "-m", "crewhub_loops.begin_anew"], env)
+        return 0
+    if ran_before(root, env, quiet=args.command == "serve"):
+        return NOT_THERE
     for path in (root / "data/state", root / "data/uploads", root / "run"):
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
     if after_backup:

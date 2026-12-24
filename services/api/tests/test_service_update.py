@@ -797,15 +797,17 @@ def test_restore_moves_aside_deletes_nothing_and_applies_the_verified_bytes() ->
     folder = snapshot_folder(world)
     world.fs.put(XS / "state/crewhub.db-wal", "wal")
     world.fs.put(XS / "state/crewhub.db-shm", "shm")
+    world.fs.put(XS / "state/crewhub.db-journal", "journal")  # it would damage the one that comes
     world.fs.sync_all()
     out: list[str] = []
     assert restore(world, folder, out=out.append) == 0
     assert world.database()["rows"] == ["snap"]
     aside = next(n for n in world.fs.listdir(XS / "backup") if n.startswith("replaced-"))
     kept = world.fs.tree_files(XS / "backup" / aside)
-    assert {"crewhub.db", "crewhub.db-wal", "crewhub.db-shm", "RESTORED-FROM"} <= set(
-        kept
-    ) and json.loads(kept["crewhub.db"])["rows"] == ["old"]
+    parts = {f"crewhub.db{tail}" for tail in ("", "-journal", "-wal", "-shm")}
+    assert parts | {"RESTORED-FROM"} <= set(kept) and json.loads(kept["crewhub.db"])["rows"] == [
+        "old"
+    ]
     assert world.starts() == 0 and any(
         "replaced-" in line for line in out
     )  # the service stays stopped

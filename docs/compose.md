@@ -191,14 +191,14 @@ API then makes no copy, and its log says so at every start.
    cd YOUR_CHL_STATE_HOME/state
    ls backup
    aside=set-aside-$(date +%Y%m%d-%H%M%S)
-   ( cp backup/COPY.db crewhub.db.new && mkdir -m 700 "$aside" && for f in crewhub.db-shm crewhub.db-wal crewhub.db; do if [ -e "$f" ]; then mv "$f" "$aside/" || exit 1; fi; done && mv crewhub.db.new crewhub.db )
+   ( cp backup/COPY.db crewhub.db.new && mkdir -m 700 "$aside" && for f in crewhub.db-journal crewhub.db-shm crewhub.db-wal crewhub.db; do if [ -e "$f" ]; then mv "$f" "$aside/" || exit 1; fi; done && mv crewhub.db.new crewhub.db )
    ```
 
    Your database of today is not removed: it moves to `state/set-aside-<time>/`. The newer version
    needs it when you come back to it. If that folder cannot be made, nothing is moved. **If this
    stops halfway, do not start crewhub and do not give these commands again: move the files in
    `set-aside-<time>` back first.** Keys, accounts and roles that you ended after the copy was made
-   work again too: see [putting a backup back](#back-up-and-put-a-backup-back).
+   work again too: see [putting a backup back](#putting-a-backup-back).
 
    Is your user id (`id -u`) not 1000, then first type `sudo sh`, give the commands in there, then
    `chown 1000:1000 crewhub.db` and `exit`. The folder `set-aside-<time>` is then of `root`: moving
@@ -233,7 +233,7 @@ the disk is full, who is signed in can still look, but nobody can sign in and no
 stays. **Free some space on the computer itself.** crewhub goes on by itself; a restart is not needed. Did it stop, then
 start it when there is room: a start on a full disk ends with a sentence that names the folder.
 
-- **Never remove** `crewhub.db`, `crewhub.db-wal` or `crewhub.db-shm` in the folder `state` of your `CHL_STATE_HOME`:
+- **Never remove** `crewhub.db`, `crewhub.db-wal`, `crewhub.db-shm` or `crewhub.db-journal` in the folder `state` of your `CHL_STATE_HOME`:
   your work is in there. Also leave the other files in that folder alone, and the uploaded files in `uploads` beside
   it.
 - `state/backup` holds the copies from before an update (`before-...` and `kept-...-before-...`), your way back.
@@ -260,13 +260,13 @@ a big database on a slow disk that can take a minute, and Docker can call the co
 1. Let nobody work in crewhub any more, and wait for the next copy. The notice says how old the newest one is.
 2. [Stop crewhub](#stop-it).
 3. Put the newest copy in place. What stands there now moves to `set-aside-<time>` and is not removed. The old
-   `crewhub.db-wal` must go too: it belongs to the file that is gone. Is your user id (`id -u`) not 1000, then first type
+   `crewhub.db-wal` and `crewhub.db-journal` must go too: they belong to the file that is gone. Is your user id (`id -u`) not 1000, then first type
    `sudo sh`, give the commands in there, then `chown 1000:1000 crewhub.db` and `exit`.
 
    ```sh
    cd YOUR_CHL_STATE_HOME/state && ls -d crewhub-rescued-*
    aside=set-aside-$(date +%Y%m%d-%H%M%S)
-   ( cp crewhub-rescued-TIME/crewhub.db crewhub.db.new && mkdir -m 700 "$aside" && for f in crewhub.db-shm crewhub.db-wal crewhub.db; do if [ -e "$f" ]; then mv "$f" "$aside/" || exit 1; fi; done && mv crewhub.db.new crewhub.db )
+   ( cp crewhub-rescued-TIME/crewhub.db crewhub.db.new && mkdir -m 700 "$aside" && for f in crewhub.db-journal crewhub.db-shm crewhub.db-wal crewhub.db; do if [ -e "$f" ]; then mv "$f" "$aside/" || exit 1; fi; done && mv crewhub.db.new crewhub.db )
    ```
 
 4. Start crewhub again, with the command of step 4 at the top.
@@ -275,16 +275,19 @@ The copy holds everything up to its own time. Uploaded files are not in it: they
 uploads are gone too, take them from a backup. Look around in crewhub before you remove the other `crewhub-rescued-...`
 folders: crewhub does not remove them after this.
 
-**Was it moved by mistake?** Then you can also move `crewhub.db`, with `crewhub.db-wal` and `crewhub.db-shm` when they were
+**Was it moved by mistake?** Then you can also move `crewhub.db`, with `crewhub.db-wal`, `crewhub.db-shm` and `crewhub.db-journal` when they were
 moved too, back to its place while crewhub still runs. The notice then goes away by itself.
 
 crewhub does not see it when somebody writes over the inside of the file (`cp other.db crewhub.db`): that damages the
 database. Stop crewhub first, always, before you put a database in its place.
 
-## Back up and put a backup back
+## Back up
 
 Stop it first, with the command above. Then copy the whole `CHL_STATE_HOME` folder to a private place.
-To put a backup back, stop it, move the current `CHL_STATE_HOME` folder aside instead of deleting it, and put the
+
+## Putting a backup back
+
+Stop crewhub, move the current `CHL_STATE_HOME` folder aside instead of deleting it, and put the
 copy in its place. Keep the owner of the folders (uid 1000, see step 3).
 
 A backup knows nothing of what happened after it was made. Keys, accounts and roles that you ended since then work again after a restore: end them again before you let anybody back in. Only the database you have now knows which ones, so keep it, even when it looks broken. If crewhub still starts, first write down which ones you ended: Settings shows ended keys and switched-off accounts. For roles and agents, write down who and what there is now. After the restore, whatever is there but not on your list was ended or removed later: end it again. A key or an account made after the backup is gone, so make it again.
@@ -349,3 +352,67 @@ docker compose --project-name crewhub-loops --env-file ~/.config/crewhub/compose
 
 The log names the folder as the container sees it: `/data/uploads`. On your own computer that is the
 `uploads` folder inside your `CHL_STATE_HOME`.
+
+## When crewhub does not start because its database is not there
+
+The log then says `crewhub ran here before, but its database is not there`, and where it looked. crewhub does not begin
+with an empty database by itself, because new work would then go into the wrong one. Nothing was changed. The path is the
+one in the container: `/state` is the folder `state` in your `CHL_STATE_HOME`. This shows the log:
+
+```sh
+docker compose --project-name crewhub-loops --env-file ~/.config/crewhub/compose.env -f compose.yaml -f compose.local.yaml logs api
+```
+
+1. **Is a disk not connected?** Connect it. Does crewhub not come up by itself, then give the command of step 4 again.
+2. **Was the file moved?** Put `crewhub.db` back, with `crewhub.db-wal`, `crewhub.db-shm` and `crewhub.db-journal` when they were moved too.
+3. **Is it lost?** Then the newest copy has to go in its place. Look first in `state` for a folder
+   `crewhub-rescued-...`: crewhub saved that itself, so it is usually the newest. Is there none, then
+   [put a backup back](#putting-a-backup-back), or take a copy from before an update out of `state/backup`.
+
+   Put a single `.db` file in its place only with the commands of step 3 in
+   [when the database file is gone](#when-the-database-file-is-gone), with the name of your copy in them. They first move
+   aside what is left of the old database: a copy beside an old `crewhub.db-wal` or `crewhub.db-journal` gets damaged. Is the file called
+   `damaged.db`, then that copy is damaged: take another one first.
+
+Never remove a `crewhub.db-wal` or `crewhub.db-journal` that is left: you can need it for your last changes. Those commands move it aside. Does the log say that crewhub **cannot see
+whether** its database is there? Then the database does not have to be gone: a disk is away, or crewhub may not read the
+folder. Solve that first.
+
+**Does crewhub still run while the file is gone? Do not restart it first.** It still has everything open until it stops:
+see [when the database file is gone](#when-the-database-file-is-gone).
+
+The log says all this once, and then at most one short line an hour. After `down` and `up` the log is new, and says it
+all again.
+
+**How it knows.** As soon as there is an account, crewhub writes a small note: where the database is, and since when.
+There is no secret in it. It stands apart from your data, in the Docker volume `chl-known`. When it cannot be written,
+crewhub works all the same and says so in the log. `down` keeps the volume. Without the note crewhub still sees it when
+there are copies or uploaded files of an earlier database.
+
+## Beginning anew
+
+Only when you really want to begin with nothing: no projects, tickets or accounts. Stop crewhub, and give this command in
+a terminal. It says what it will do and asks you to type `BEGIN ANEW`:
+
+```sh
+docker compose --project-name crewhub-loops --env-file ~/.config/crewhub/compose.env -f compose.yaml -f compose.local.yaml down
+docker compose --project-name crewhub-loops --env-file ~/.config/crewhub/compose.env -f compose.yaml -f compose.local.yaml run --rm --no-deps api python -m crewhub_loops.begin_anew
+```
+
+Nothing is thrown away. What is left of the old database moves to `state/before-anew-<time>`, the uploaded files to
+`uploads/before-anew-<time>`, and the copies in `state/backup` stay. crewhub does not remove these folders: you do, when
+you no longer need them. Is the folder `state` itself gone, then make it first (step 3).
+
+Then start crewhub with the command of step 4 and create the first admin again (step 5).
+
+## Remove it with all your data
+
+This deletes all accounts, tickets and uploads: keep a backup first if you need them.
+
+```sh
+docker compose --project-name crewhub-loops --env-file ~/.config/crewhub/compose.env -f compose.yaml -f compose.local.yaml down -v
+```
+
+`-v` also removes the note. Then remove your `CHL_STATE_HOME` folder yourself. After that you can install crewhub again
+as if it was never there. Did you leave out `-v`? Then crewhub says that it ran here before: use
+[Beginning anew](#beginning-anew).

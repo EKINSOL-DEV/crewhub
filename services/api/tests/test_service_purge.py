@@ -321,8 +321,9 @@ def test_the_full_run_deletes_exactly_the_list_in_order_and_leaves_the_service_s
     }
     code, asked = delete(w)
     assert code == 0, w.text()
-    removed = w.fs.removed
     state = XS / "state"
+    *removed, last = w.fs.removed
+    assert last == str(state / "removed-on-purpose")  # CL-962: made by this run, gone at its end
     assert removed[:5] == [
         str(state / n) for n in ("crewhub.db-wal", "crewhub.db", "write-boundary.db")
     ] + [str(XC / "secrets/host-x.key"), str(XS / "adopt.log")]

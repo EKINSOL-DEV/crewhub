@@ -4,7 +4,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
-from crewhub_loops import backup_gate, owner_lock
+from crewhub_loops import backup_gate, has_run, owner_lock
 from crewhub_loops.db.connection import Database
 from crewhub_loops.db.drain import DrainRequired
 from crewhub_loops.db.migrate import SchemaNewer, exit_newer
@@ -25,7 +25,10 @@ def open_db(settings: Settings | None = None) -> Database:
     except owner_lock.OwnerLockError as exc:
         raise SystemExit(f"{sys.argv[0].rsplit('/', 1)[-1]}: {exc}") from None
     try:
-        db = Database(settings.db_path, busy_timeout_ms=settings.busy_timeout_ms)
+        db = has_run.open_database(settings)
+    except has_run.NotThere as exc:  # CL-962: a command makes no empty one either
+        print(f"{sys.argv[0].rsplit('/', 1)[-1]}: {exc}", file=sys.stderr)
+        raise SystemExit(has_run.EXIT_NOT_THERE) from None
     except (
         SchemaNewer
     ) as exc:  # CL-292: an older program on a newer database, refused before a write

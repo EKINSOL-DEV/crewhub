@@ -196,9 +196,12 @@ class WriteDropped(Exception):  # noqa: N818 (a signal, not an error)
 
 
 class Database:
-    def __init__(self, path: Path | str, *, busy_timeout_ms: int = 5000) -> None:
+    def __init__(
+        self, path: Path | str, *, busy_timeout_ms: int = 5000, must_exist: bool = False
+    ) -> None:
+        """`must_exist` (CL-962): never make the file; it is an error when it is not there."""
         self.path = str(path)
-        if self.path != ":memory:":
+        if self.path != ":memory:" and not must_exist:
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self.workers = DatabaseWorkers()
         self.closed = False
@@ -211,7 +214,11 @@ class Database:
         self.event_observer: Callable[..., None] | None = None
         # isolation_level=None: autocommit, transactions are explicit (BEGIN IMMEDIATE).
         self._shared_conn = sqlite3.connect(
-            self.path, check_same_thread=False, isolation_level=None, timeout=busy_timeout_ms / 1000
+            f"{Path(self.path).resolve().as_uri()}?mode=rw" if must_exist else self.path,
+            check_same_thread=False,
+            isolation_level=None,
+            timeout=busy_timeout_ms / 1000,
+            **({"uri": True} if must_exist else {}),
         )
         self._shared_conn.row_factory = sqlite3.Row
         self._shared_conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout_ms)}")

@@ -292,7 +292,7 @@ which copy fits, and these commands with the names filled in:
 ```sh
 cd ~/.local/share/crewhub-source/data/state && ls backup
 aside=set-aside-$(date +%Y%m%d-%H%M%S)
-( cp backup/COPY.db crewhub.db.new && mkdir -m 700 "$aside" && for f in crewhub.db-shm crewhub.db-wal crewhub.db; do if [ -e "$f" ]; then mv "$f" "$aside/" || exit 1; fi; done && mv crewhub.db.new crewhub.db )
+( cp backup/COPY.db crewhub.db.new && mkdir -m 700 "$aside" && for f in crewhub.db-journal crewhub.db-shm crewhub.db-wal crewhub.db; do if [ -e "$f" ]; then mv "$f" "$aside/" || exit 1; fi; done && mv crewhub.db.new crewhub.db )
 ```
 
 Your database of today is not removed: it moves to `data/state/set-aside-<time>/`. The newer version
@@ -400,7 +400,7 @@ replace `COMMIT` and `COPY.db` by your own. Do the steps in this order:
    ```sh
    cd ~/.local/share/crewhub-source/data/state && ls ../crewhub-before-*.db
    aside=set-aside-$(date +%Y%m%d-%H%M%S)
-   ( cp ../COPY.db crewhub.db.new && mkdir -m 700 "$aside" && for f in crewhub.db-shm crewhub.db-wal crewhub.db; do if [ -e "$f" ]; then mv "$f" "$aside/" || exit 1; fi; done && mv crewhub.db.new crewhub.db )
+   ( cp ../COPY.db crewhub.db.new && mkdir -m 700 "$aside" && for f in crewhub.db-journal crewhub.db-shm crewhub.db-wal crewhub.db; do if [ -e "$f" ]; then mv "$f" "$aside/" || exit 1; fi; done && mv crewhub.db.new crewhub.db )
    ```
 
    The database of today moves to `data/state/set-aside-<time>/` and is not removed. If that folder
@@ -451,7 +451,7 @@ the disk is full, who is signed in can still look, but nobody can sign in and no
 stays. **Free some space on the computer itself.** crewhub goes on by itself; a restart is not needed. Did it stop, then
 start it when there is room: a start on a full disk ends with a sentence that names the folder.
 
-- **Never remove** `crewhub.db`, `crewhub.db-wal` or `crewhub.db-shm` in `data/state/`: your work is in there. Also
+- **Never remove** `crewhub.db`, `crewhub.db-wal`, `crewhub.db-shm` or `crewhub.db-journal` in `data/state/`: your work is in there. Also
   leave the other files in that folder alone, and the uploaded files in `data/uploads/`.
 - `data/state/backup/` holds the copies from before an update (`before-...` and `kept-...-before-...`), your way back.
   crewhub removes its own older copies by itself. Remove one by hand only when you see in crewhub that all your work
@@ -477,12 +477,12 @@ that nothing could be saved: make room, and wait for the next try.
 1. Let nobody work in crewhub any more, and wait for the next copy. The notice says how old the newest one is.
 2. Stop crewhub: Ctrl+C in its terminal, or `~/.local/share/crewhub-source/crewhub service stop`.
 3. Put the newest copy in place. What stands there now moves to `set-aside-<time>` and is not removed. The old
-   `crewhub.db-wal` must go too: it belongs to the file that is gone.
+   `crewhub.db-wal` and `crewhub.db-journal` must go too: they belong to the file that is gone.
 
    ```sh
    cd ~/.local/share/crewhub-source/data/state && ls -d crewhub-rescued-*
    aside=set-aside-$(date +%Y%m%d-%H%M%S)
-   ( cp crewhub-rescued-TIME/crewhub.db crewhub.db.new && mkdir -m 700 "$aside" && for f in crewhub.db-shm crewhub.db-wal crewhub.db; do if [ -e "$f" ]; then mv "$f" "$aside/" || exit 1; fi; done && mv crewhub.db.new crewhub.db )
+   ( cp crewhub-rescued-TIME/crewhub.db crewhub.db.new && mkdir -m 700 "$aside" && for f in crewhub.db-journal crewhub.db-shm crewhub.db-wal crewhub.db; do if [ -e "$f" ]; then mv "$f" "$aside/" || exit 1; fi; done && mv crewhub.db.new crewhub.db )
    ```
 
 4. Start crewhub again.
@@ -491,7 +491,7 @@ The copy holds everything up to its own time. Uploaded files are not in it: they
 uploads are gone too, take them from a backup. Look around in crewhub before you remove the other `crewhub-rescued-...`
 folders: crewhub does not remove them after this.
 
-**Was it moved by mistake?** Then you can also move `crewhub.db`, with `crewhub.db-wal` and `crewhub.db-shm` when they were
+**Was it moved by mistake?** Then you can also move `crewhub.db`, with `crewhub.db-wal`, `crewhub.db-shm` and `crewhub.db-journal` when they were
 moved too, back to its place while crewhub still runs. The notice then goes away by itself.
 
 crewhub does not see it when somebody writes over the inside of the file (`cp other.db crewhub.db`): that damages the
@@ -556,6 +556,53 @@ What you find afterwards depends on what you put back:
 
 The log is what CrewHub prints in the terminal where you started it. The macOS service shows it with
 `crewhub service logs`.
+
+### When crewhub does not start because its database is not there
+
+The log then says `crewhub ran here before, but its database is not there`, and where it looked. crewhub does not begin
+with an empty database by itself, because new work would then go into the wrong one. Nothing was changed. The command
+that starts it says the same. The log is what crewhub prints in its terminal; the macOS service shows it with
+`crewhub service logs`.
+
+1. **Is a disk not connected?** Connect it. Then start crewhub again; the macOS service tries again by itself.
+2. **Was the file moved?** Put `crewhub.db` back, with `crewhub.db-wal`, `crewhub.db-shm` and `crewhub.db-journal` when they were moved too.
+3. **Is it lost?** Then the newest copy has to go in its place. Look first in `data/state` and in your home folder for a folder
+   `crewhub-rescued-...`: crewhub saved that itself, so it is usually the newest. Is there none, then
+   [put a backup back](#putting-a-backup-back), or take a copy from before an update out of `data/state/backup`.
+
+   Put a single `.db` file in its place only with the commands of step 3 in
+   [when the database file is gone](#when-the-database-file-is-gone), with the name of your copy in them. They first move
+   aside what is left of the old database: a copy beside an old `crewhub.db-wal` or `crewhub.db-journal` gets damaged. Is the file called
+   `damaged.db`, then that copy is damaged: take another one first.
+
+Never remove a `crewhub.db-wal` or `crewhub.db-journal` that is left: you can need it for your last changes. Those commands move it aside. Does the log say that crewhub **cannot see
+whether** its database is there? Then the database does not have to be gone: a disk is away, or crewhub may not read the
+folder. Solve that first.
+
+**Does crewhub still run while the file is gone? Do not restart it first.** It still has everything open until it stops:
+see [when the database file is gone](#when-the-database-file-is-gone).
+
+The log says all this once, and then at most one short line an hour.
+
+**How it knows.** As soon as there is an account, crewhub writes a small note in the installation folder, beside
+`config.json`: where the database is, and since when. There is no secret in it. When it cannot be written, crewhub works
+all the same and says so in the log.
+
+### Beginning anew
+
+Only when you really want to begin with nothing: no projects, tickets or accounts. Stop crewhub, and give this command in
+a terminal. It says what it will do and asks you to type `BEGIN ANEW`:
+
+```sh
+~/.local/share/crewhub-source/crewhub begin-anew
+```
+
+Nothing is thrown away. What is left of the old database moves to `data/state/before-anew-<time>`, the uploaded files to
+`data/uploads/before-anew-<time>`, and the copies in `data/state/backup` stay. crewhub does not remove these folders: you
+do, when you no longer need them. Is the folder `data/state` itself gone, then make it first. Then start crewhub and
+create your account again.
+
+### Uninstall
 
 To uninstall, stop the server and remove the installation directory. **This also
 deletes all accounts, tickets and uploads**: keep a backup first if you need them.

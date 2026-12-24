@@ -15,7 +15,14 @@ from fastapi import APIRouter, FastAPI
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from crewhub_loops import __version__, backup_gate, desktop_proof, service_keys, service_provision
+from crewhub_loops import (
+    __version__,
+    backup_gate,
+    desktop_proof,
+    has_run,
+    service_keys,
+    service_provision,
+)
 from crewhub_loops.api import routers as routers_package
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.declare import router_modules
@@ -111,7 +118,7 @@ def _home() -> list[Path]:
 
 
 def build_state(settings: Settings) -> AppState:
-    db = Database(settings.db_path, busy_timeout_ms=settings.busy_timeout_ms)
+    db = has_run.open_database(settings)
     file = DatabaseFile(db, Path(db.path).parent, settings.state_dir, *_home())
     # CL-444: a database that did not exist keeps no seeded account row; CL-536: the service
     # profile migrates only with a backup proof (the container road is unchanged)

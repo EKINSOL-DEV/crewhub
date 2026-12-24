@@ -926,6 +926,7 @@ class ServiceTests(unittest.TestCase):
         with (
             patch.object(runtime.subprocess, "run") as token,
             patch.object(runtime.os, "execve") as execute,
+            patch.object(runtime, "ran_before", return_value=0),  # CL-962: a program of its own
             patch.object(runtime.socket, "socket"),
             patch.object(runtime, "OWN", self.root / "source"),  # not this repository
             contextlib.redirect_stdout(io.StringIO()) as output,

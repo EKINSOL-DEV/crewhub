@@ -99,6 +99,9 @@ class Settings(BaseSettings):
     state_dir: Path = Path("/state")
     db_path: Path = Path()  # empty = derive from state_dir
     uploads_dir: Path = Path("/data/uploads")
+    # CL-962: the note that crewhub ran here, outside the data folder: with it and without a
+    # database nothing starts (`has_run.py`). Empty = no note; what a database left still counts.
+    has_run_file: Path = Path()
     # CL-297 S2b: where the OS refuses the decode worker's memory limit (macOS), images are
     # REFUSED unless this is on. On: the parent reads the worker's resident size while a job
     # runs and kills it above its idle size + 1 GiB. Off by default: it is turned on for the

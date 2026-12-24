@@ -92,6 +92,9 @@ def _sync_dir(path: Path) -> None:
         os.close(fd)
 
 
+READONLY_ROLLBACK = 776  # SQLITE_READONLY_ROLLBACK: only who may write can take a half change back
+
+
 def user_version(db: Path) -> int | None:
     """The schema number of `db`, read-only; None when there is no database file yet."""
     if not db.is_file():
@@ -102,8 +105,32 @@ def user_version(db: Path) -> int | None:
             return int(conn.execute("PRAGMA user_version").fetchone()[0])
         finally:
             conn.close()
-    except sqlite3.Error:
+    except sqlite3.Error as exc:
+        if getattr(exc, "sqlite_errorcode", 0) == READONLY_ROLLBACK:
+            if _was_empty(db):
+                return 0
+            raise BackupFailed(
+                f"a start was cut off: {db.name}-journal lies beside the database, and it is not sure that it belongs to it. Nothing was changed. Put a backup back:"
+                " crewhub service restore (it moves both aside)"
+            ) from None
         raise BackupFailed("the database cannot be read to see its schema") from None
+
+
+def _was_empty(db: Path) -> bool:
+    """CL-962: a first start that was cut off leaves a `-journal`, and that says how many pages the database had before (SQLite's file format, section 3). None:
+    there was nothing in it yet. The server takes the half change back itself, through its own door; this program never opens it to write."""
+    try:
+        with open(f"{db.resolve()}-journal", "rb") as handle:  # SQLite puts it beside the file, not beside a link to it
+            head = handle.read(20)
+        conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
+        try:  # beside a copy that was put in place the same journal would empty it
+            if conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+                return False
+        finally:
+            conn.close()
+    except (OSError, sqlite3.Error):
+        return False
+    return len(head) == 20 and head[:8] == b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7" and head[16:20] == b"\0\0\0\0"
 
 
 def _sha(path: Path) -> tuple[str, int]:

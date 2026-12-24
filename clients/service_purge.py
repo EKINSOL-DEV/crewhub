@@ -27,7 +27,8 @@ WHAT IS LISTED (the person's data, the four groups of the ticket), from this HOM
   the `.gate-*` proofs and `last-*.json`: all named as files, none parsed);
 - adopt.log: the file `XS/adopt.log`;
 - database: the named files in `XS/state`: `crewhub.db`, the write-boundary record `write-boundary.db` and the permission observer's
-  record `permission-observer.db`, each with its `-wal` and `-shm`; and the empty file `intake-closed` beside them.
+  record `permission-observer.db`, each with its `-wal` and `-shm`; and the empty file `intake-closed` beside them. Also the note `XC/has-run.json`
+  that crewhub ran here (CL-962): it goes first, else the service would not start with an empty database.
 A file is listed only when it is a plain file owned by this user with ONE hard link. Everything else found under a root is LEFT and NAMED with its reason (a symbolic
 link is never followed, a socket, fifo or device, a second hard link, another owner, a folder deeper than MAX_DEPTH or not ours); anything else in `XS/state` (the owner
 lock and its marker included) is not the database and stays. The walk refuses as a whole (nothing listed) when a root or a folder on the way is a link, an entry vanishes
@@ -43,6 +44,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import service_fs
+import service_release
 import service_remove
 
 MAX_ENTRIES = service_remove.MAX_ENTRIES
@@ -50,12 +52,12 @@ MAX_DEPTH = service_remove.MAX_DEPTH
 SHOWN = service_remove.SHOWN
 CONFIRM_WORD = "DELETE MY DATA"  # the owner's answer (CL-568, 4/12): typed after the install id, exactly (case and spaces)
 DATABASES = service_remove.DATABASES
-DATABASE_FILES = tuple(f"{base}{tail}" for base in DATABASES for tail in ("", "-wal", "-shm")) + (service_remove.INTAKE_MARK,)
+DATABASE_FILES = tuple(f"{base}{tail}" for base in DATABASES for tail in ("", "-journal", "-wal", "-shm")) + (service_remove.INTAKE_MARK,)
 GROUPS = ("uploads", "backups", "adopt.log", "database")
 # the delete's order (P2): the database first, so a run cut short leaves a service that starts empty plus files a second run removes, never a database that names
 # uploads that are gone; within the database a write-ahead log and its index go before the file they belong to
 DELETE_ORDER = ("database", "service key", "adopt.log", "uploads", "backups")
-DATABASE_ORDER = tuple(f"{base}{tail}" for base in DATABASES for tail in ("-wal", "-shm", "")) + (service_remove.INTAKE_MARK,)
+DATABASE_ORDER = (service_release.HAS_RUN,) + tuple(f"{base}{tail}" for base in DATABASES for tail in ("-journal", "-wal", "-shm", "")) + (service_remove.INTAKE_MARK,)
 IN_FLIGHT = (  # (relative to XS, what it is): while any of these is there, nothing is stopped or removed
     ("update/IN-PROGRESS", "an update is in progress or was interrupted: finish it first with `crewhub service update`"),
     ("state/crewhub.db.restoring", "a restore was cut short: run `crewhub service restore` again or move its files away first"),
@@ -178,6 +180,13 @@ def build_plan(fs, lay, uid: int) -> Plan:  # noqa: ANN001
             fst = stat_of(path)
             if fst is not None:
                 keep("database", path, fst)
+    away = service_release.database_away(fs, lay.xc, lay.xs)
+    if away is not None:
+        raise PlanRefused(away)
+    note = lay.xc / service_release.HAS_RUN  # CL-962: that crewhub ran here; it goes with the database, and first
+    fst = stat_of(note)
+    if fst is not None:
+        keep("database", note, fst)
     plan.folders.sort(key=lambda p: (-len(p.parts), str(p)))
     return plan
 
@@ -443,6 +452,7 @@ def run_delete(cmd, deps, lay, manifest: dict, plan: Plan) -> int:  # noqa: ANN0
         deleting = Progress(deps, "deleting", len(ready), sum(t.want.size for t in ready))
         folders = [Target("folder", f, plan.folder_stats[f]) for f in plan.folders if f in plan.folder_stats]
         planned = confirmed | {t.path for t in keys} | set(plan.folders) | set(plan.roots)
+        marked = db_target is not None and service_remove.leave_mark(fs, lay)
         for target in [*ready, *folders]:
             if target.group != "folder":
                 deleting.before(target)
@@ -476,6 +486,8 @@ def run_delete(cmd, deps, lay, manifest: dict, plan: Plan) -> int:  # noqa: ANN0
                         left.append(f"{target.path}: {len(extra) - SHOWN} more entries not in the plan")
         else:
             deleting.say()
+        if marked:
+            service_remove.drop_mark(fs, lay)
     finally:
         lock.close()  # held to the last delete
     report(deps, lay, plan, deleted, left, gone, key_plan, keys, stopped_early)
