@@ -201,6 +201,54 @@ def test_off_and_on_again_keeps_the_data_and_the_switch_is_audited(client: TestC
     ]
 
 
+@pytest.mark.usefixtures("private_home")
+@pytest.mark.parametrize("road", ["plugins", "features"])
+def test_a_plugin_that_is_gone_can_be_switched_off_and_not_on(
+    client: TestClient, road: str
+) -> None:
+    """CL-854: its folder was taken away or it did not start. Taking access away always works."""
+    app = client.app.state.chl  # type: ignore[attr-defined]
+    switch(client, A, "demo", True)
+    del app.services["plugins"].installed["demo"]
+    url = f"/api/projects/{A}/{road}/demo"
+
+    def row() -> dict[str, Any] | None:
+        entries = client.get(f"/api/projects/{A}/feature-states").json()["entries"]
+        return next((e for e in entries if e["id"] == "demo"), None)
+
+    shown = row()
+    assert shown is not None
+    assert (shown["value"], shown["reason"], shown["canChange"]) == (True, "plugin_gone", True)
+
+    def put(enabled: bool, revision: int) -> Any:
+        return client.put(url, json={"enabled": enabled, "revision": revision})
+
+    client.app.dependency_overrides[current_principal] = lambda: MEMBER  # type: ignore[attr-defined]
+    assert put(False, 1).status_code == 403
+    client.app.dependency_overrides[current_principal] = lambda: ADMIN  # type: ignore[attr-defined]
+    assert put(True, 1).status_code == 404
+    assert put(False, 0).status_code == 409  # somebody else switched it meanwhile
+    off = put(False, 1)
+    assert off.status_code == 200, off.text
+    assert off.json()["revision"] == 2
+    project = app.db.query_one("SELECT id FROM projects WHERE slug = ?", (A,))["id"]
+    stands = app.db.query_one(
+        "SELECT enabled FROM project_plugins WHERE project_id = ? AND plugin_id = 'demo'",
+        (project,),
+    )
+    assert stands["enabled"] == 0
+    said = app.db.query("SELECT action FROM audit_entries WHERE action LIKE 'plugins.%'")
+    assert [r["action"] for r in said] == ["plugins.enable", "plugins.disable"]
+    assert row() is None  # nothing left to switch
+    assert put(False, 2).status_code == put(True, 2).status_code == 404
+    assert (
+        client.put(
+            f"/api/projects/{A}/{road}/never", json={"enabled": False, "revision": 0}
+        ).status_code
+        == 404
+    )
+
+
 def test_only_a_human_admin_switches_a_plugin(client: TestClient) -> None:
     client.app.dependency_overrides[current_principal] = lambda: LEAD  # type: ignore[attr-defined]
     r = client.put(f"/api/projects/{A}/plugins/demo", json={"enabled": True, "revision": 0})

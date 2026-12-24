@@ -5,7 +5,7 @@ The row stays
 when it is switched off: the plugin's data stays either way."""
 
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Container, Sequence
 from typing import Any
 
 from crewhub_loops.api.bus import Bus
@@ -17,6 +17,7 @@ from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import audit, intake_open, plugin_permissions, role_asks, settings_store
 from crewhub_loops.domain.agent_access import require_human_admin
 from crewhub_loops.domain.common import Reader
+from crewhub_loops.domain.feature_inventory import BUILT_IN
 from crewhub_loops.domain.projects import get_project, require_active_project
 from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.domain.write_journal import approval
@@ -59,6 +60,19 @@ def switch_row(reader: Reader, project_id: str, plugin_id: str) -> sqlite3.Row |
         "SELECT * FROM project_plugins WHERE project_id = ? AND plugin_id = ?",
         (project_id, plugin_id),
     )
+
+
+def gone_but_on(reader: Reader, project_id: str, installed: Container[str]) -> list[str]:
+    """The plugins that are on in this project and not here: the folder was taken away, or the
+    plugin did not start. An admin can only switch one off. Intake is crewhub's own and has a host
+    that checks its switch."""
+    rows = reader.query(
+        "SELECT plugin_id FROM project_plugins WHERE project_id = ? AND enabled = 1"
+        " ORDER BY plugin_id",
+        (project_id,),
+    )
+    ids = [str(row["plugin_id"]) for row in rows]
+    return [i for i in ids if i not in installed and i not in BUILT_IN and i != intake_guard.ID]
 
 
 def state_of(reader: Reader, project_id: str, plugin_id: str) -> tuple[bool, int]:

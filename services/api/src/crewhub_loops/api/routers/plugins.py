@@ -30,6 +30,7 @@ from crewhub_loops.auth.deps import Principal, require_admin, require_human
 from crewhub_loops.contracts.plugins import (
     BuiltinOut,
     Channel,
+    Contributes,
     DecidesOut,
     HandOverOut,
     Id,
@@ -258,8 +259,14 @@ def switch_plugin(
     body: PluginSwitchRequest,
     principal: Annotated[Principal, Depends(require_human)],
 ) -> PluginOut:
-    item = _registry(state).get(plugin_id)
-    if item is None:
+    registry = _registry(state)
+    item = registry.get(plugin_id)
+    gone = False
+    if item is None and not body.enabled:
+        project_id = str(get_project(state.db, slug)["id"])
+        installed = {i.manifest.id for i in registry.list()}
+        gone = plugin_id in plugin_service.gone_but_on(state.db, project_id, installed)
+    if item is None and not gone:
         raise ApiError("not_found", "No such plugin is installed")
     if plugin_id in BUNDLED_BUILT_INS:  # CL-859 R1a: switched on the Features page
         raise ApiError("not_found", "This is a built-in feature: switch it on the Features page")
@@ -272,6 +279,15 @@ def switch_plugin(
         principal=principal,
         listens=body.listens,
     )
+    if item is None:
+        return PluginOut(
+            id=plugin_id,
+            title=plugin_id,
+            version="",
+            contributes=Contributes(),
+            enabled=enabled,
+            revision=revision,
+        )
     return _out(state, item, enabled, revision, str(get_project(state.db, slug)["id"]))
 
 

@@ -50,6 +50,7 @@ from crewhub_loops.domain.feature_inventory import (
 )
 from crewhub_loops.domain.feature_states import FeatureState, FeatureStateStore
 from crewhub_loops.domain.plugin_permissions import asks_to_listen, may_listen
+from crewhub_loops.domain.plugins import gone_but_on, state_of
 from crewhub_loops.domain.projects import project_is_archived
 from crewhub_loops.domain.tx import dispatch_is_open
 from crewhub_loops.plugins.bundled import BUNDLED_BUILT_INS
@@ -295,7 +296,30 @@ def _project_switches(
                 listens=may_listen(item, reader, project_id),
             )
         )
+    titles = {p.id: p.title for p in registry.left_out}
+    for plugin_id in gone_but_on(reader, project_id, {i.manifest.id for i in registry.list()}):
+        enabled, revision = state_of(reader, project_id, plugin_id)
+        out.append(gone_entry(plugin_id, titles.get(plugin_id), enabled, revision, may_plugin))
     return out
+
+
+def gone_entry(
+    plugin_id: str, title: str | None, enabled: bool, revision: int, can_change: bool | None
+) -> CatalogueEntry:
+    """The switch of a plugin that is not here (`plugins.gone_but_on`)."""
+    return CatalogueEntry(
+        id=plugin_id,
+        system="plugins",
+        key=plugin_id,
+        label=title or plugin_id,
+        scope="project",
+        kind="switch",
+        value=enabled,
+        default=False,
+        revision=revision,
+        write_route=_PLUGIN_ROUTE,
+        can_change=can_change,
+    )
 
 
 def _project_settings(
@@ -494,6 +518,8 @@ def _own_reason(e: CatalogueEntry, stops: _Stops) -> CatalogueReason | None:
         return "project_archived"
     if e.id in stops.removed:
         return "plugin_removed"
+    if e.system == "plugins" and e.meta is None:
+        return "plugin_gone"
     if e.id == SCHEDULED_TASKS_ID:
         # `scheduled_tasks._skip_reason`: paused, then dispatch closed; with the watchdog off the
         # scheduling threads never start (`watchdog/runner.py`), `observe` still runs them
