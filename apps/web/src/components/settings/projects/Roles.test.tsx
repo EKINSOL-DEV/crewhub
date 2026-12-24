@@ -13,7 +13,7 @@ import type { ProjectRolesResponse } from "../../../api/types";
 import { Roles } from "./Roles";
 
 afterEach(() => { cleanup(); post.mockReset(); });
-const mira = { id: "mira", displayName: "Mira", kind: "person" as const, restricted: false, disabled: false, yourself: true, owner: false, roles: [{ role: "contributor", source: "standard", byHand: false, counts: true, canBeTaken: false, whyNot: "It follows from the account" }], keptAway: [], mayBeGiven: ["triager"] };
+const mira = { id: "mira", displayName: "Mira", kind: "person" as const, restricted: false, disabled: false, yourself: true, owner: false, roles: [{ role: "contributor", source: "standard", byHand: false, counts: true, canBeTaken: false, whyNot: "It follows from the account" }], keptAway: [] as string[], mayBeGiven: ["triager"] };
 const contents = {
   inForce: false, closed: null, unknown: [], ruleActions: [], actions: [{ id: "ticket.edit", name: "Edit a ticket" }, { id: "ticket.comment", name: "Write a comment" }],
   roles: [{ id: "reviewer", canChange: true, own: true, actions: ["ticket.edit"], locked: [], standard: ["ticket.comment"], mayContain: [] }],
@@ -142,7 +142,7 @@ it("without the contents of the roles it shows no internal name", async () => {
 });
 
 it("names the roles that somebody took away, and only there", async () => {
-  show({ accounts: [mira, { ...mira, id: "bob", displayName: "Bob", yourself: false, roles: [], keptAway: ["contributor", "planner"], mayBeGiven: ["contributor", "planner"] }] });
+  show({ accounts: [{ ...mira, notGiven: [] }, { ...mira, id: "bob", displayName: "Bob", yourself: false, roles: [], keptAway: ["contributor", "planner"], mayBeGiven: ["contributor", "planner"] }] as ProjectRolesResponse["accounts"] });
   expect(await screen.findByTestId("role-row-bob")).toHaveTextContent("Does not come back by itself: Contributor, Planner. Somebody took this away here. You can give it again.");
   expect(screen.getByTestId("role-row-mira")).not.toHaveTextContent(/come back/);
 });

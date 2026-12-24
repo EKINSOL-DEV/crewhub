@@ -155,6 +155,20 @@ def test_the_last_decision_by_hand_counts(db: Database) -> None:
     assert _page(db, "beta") == ["reviewer"]
 
 
+def test_a_role_given_back_by_hand_comes_back_after_a_fault_ended_everything(db: Database) -> None:
+    """`roles_taken` ends every role when they cannot be worked out. That is nobody's decision."""
+    _restrict(db)
+    _lift(db)
+    _by_hand(db, "planner", give=True)
+    with write_tx(db, Bus()) as tx:
+        assert restriction.end_roles(
+            tx, "pat", actor_id="ada", action=approval("settings.users_admin")
+        )
+    assert _page(db, "beta") == ["contributor", "reviewer"]
+    _admin_and_back(db)
+    assert _roles(db, "pr_2") == {("planner", "standard")}
+
+
 def test_without_a_decision_the_ordinary_roles_come_back(db: Database) -> None:
     _admin_and_back(db)
     _admin_and_back(db)
