@@ -8,6 +8,7 @@ comes after them, in a transaction of its own, and may fail.
 Log and On are the other way round: they look at everything first, in the transaction that writes,
 and one thing missing refuses. The answer names all that is missing, not only the first."""
 
+import json
 import logging
 import sqlite3
 from collections.abc import Callable, Iterator
@@ -32,7 +33,9 @@ from crewhub_loops.domain import (
     settings_store,
 )
 from crewhub_loops.domain.agent_access import require_owner
+from crewhub_loops.domain.feature_inventory import OUR_PLUGIN_IDS
 from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.plugins import fit
 from crewhub_loops.timeutil import now_iso
 
 log = logging.getLogger(__name__)
@@ -134,6 +137,20 @@ def _boundary_on(reader: Tx | ReadTx) -> bool:
     return features.get_global_feature(reader, features.AGENT_WRITE_BOUNDARY).value == "on"
 
 
+def _no_other_plugin(reader: Tx | ReadTx) -> bool:
+    """No plugin of somebody else is on in any project, archived or not. The switch counts, not
+    whether the plugin is loaded: it can be loaded again. The name says which plugins are ours."""
+    ours = json.dumps(sorted(fit.SHIPPED_PLUGINS | OUR_PLUGIN_IDS))
+    return (
+        reader.query_one(
+            "SELECT 1 FROM project_plugins WHERE enabled = 1"
+            " AND plugin_id NOT IN (SELECT value FROM json_each(?)) LIMIT 1",
+            (ours,),
+        )
+        is None
+    )
+
+
 def _looks(
     reader: Tx | ReadTx, counts: RoleCounts | None
 ) -> Iterator[tuple[str, To, Callable[[], str | None]]]:
@@ -193,6 +210,14 @@ def _looks(
         unless(
             lambda: _boundary_on(reader),
             "The agent write boundary is not On. Turn it on first.",
+        ),
+    )
+    yield (
+        "other_plugins",
+        "on",
+        unless(
+            lambda: _no_other_plugin(reader),
+            "It is not settled yet how plugins of somebody else work with the project roles.",
         ),
     )
     yield "log_days", "on", log_days

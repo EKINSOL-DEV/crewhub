@@ -25,6 +25,7 @@ from crewhub_loops.domain import (
     write_journal,
 )
 from crewhub_loops.domain.tx import Tx
+from crewhub_loops.plugins import fit
 from owner_id import OWNER_ID
 from test_real_door_roles_off import _away, _events, _lines, _stored, _switch, _tables_back
 
@@ -220,6 +221,55 @@ def test_on_is_refused_unless_the_boundary_itself_says_on(
 ) -> None:
     _boundary(ready.db, stored)
     assert "The agent write boundary is not On" in _refused(ready, turn, "boundary")
+
+
+OTHERS = "It is not settled yet how plugins of somebody else work with the project roles."
+
+
+def _plugin(db: Any, name: str, enabled: bool, project: str = "pr_newer") -> None:
+    """Its switch in a project, as it stays there when the plugin itself is not loaded."""
+    with db.write() as conn:
+        conn.execute(
+            "INSERT INTO project_plugins VALUES (?,?,?,1,'t',?)"
+            " ON CONFLICT DO UPDATE SET enabled=excluded.enabled",
+            (project, name, int(enabled), OWNER_ID),
+        )
+
+
+@pytest.mark.parametrize("archived", [False, True])
+def test_on_is_refused_only_while_a_plugin_of_somebody_else_is_on(
+    ready: Any, turn: Turn, archived: bool
+) -> None:
+    for slug in ("older", "newer"):
+        _project(ready.db, slug)
+    _first_versions(ready.db)
+    for name in (*fit.SHIPPED_PLUGINS, *fit.OUR_PLUGIN_IDS):
+        _plugin(ready.db, name, True)
+    _plugin(ready.db, "weather", False)
+    _plugin(ready.db, "weather", True, "pr_older")
+    if archived:
+        with ready.db.write() as conn:
+            conn.execute("UPDATE projects SET archived_at='t' WHERE id='pr_older'")
+    assert OTHERS in _refused(ready, turn, "other_plugins")
+    page = ready.session("ann").get(STATE, params={"missing": "true"}).json()["missing"]
+    assert page == [{"id": "other_plugins", "sentence": OTHERS, "holds": "on", "people": False}]
+    _plugin(ready.db, "weather", False, "pr_older")
+    assert turn().status_code == 200
+
+
+def test_a_plugin_of_somebody_else_does_not_hold_back_log(ready: Any, turn: Turn) -> None:
+    _switch(ready.db, "false")
+    _project(ready.db, "newer")
+    _first_versions(ready.db)
+    _plugin(ready.db, "weather", True)
+    assert turn("log").status_code == 200
+
+
+def test_on_is_refused_while_the_switches_of_the_plugins_cannot_be_read(
+    ready: Any, turn: Turn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _away("project_plugins")(ready, monkeypatch)
+    assert "could not look at everything" in _refused(ready, turn, "other_plugins")
 
 
 @pytest.mark.parametrize(
@@ -599,7 +649,6 @@ def test_as_it_is_now_neither_log_nor_on_can_be_reached(
     assert {line.id: line.holds for line in roles_open.OPEN} == {
         "parts": "log",
         "plugins": "on",
-        "other_plugins": "on",
         "confirmed": "on",
         "forms": "on",
         "links": "on",

@@ -27,12 +27,6 @@ OPEN: tuple[Line, ...] = (
     # was agreed is in.
     Line("parts", "log", "Not every part of the project roles is in this version yet."),
     Line("plugins", "on", "It is not settled yet in whose name a plugin writes."),
-    # What was agreed about plugins of somebody else is in, each with its test.
-    Line(
-        "other_plugins",
-        "on",
-        "It is not settled yet how plugins of somebody else work with the project roles.",
-    ),
     Line(
         "confirmed", "on", "A change that the owner confirmed was not tried with the roles on yet."
     ),
