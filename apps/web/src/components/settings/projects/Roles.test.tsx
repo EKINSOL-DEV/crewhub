@@ -141,8 +141,12 @@ it("without the contents of the roles it shows no internal name", async () => {
   expect(screen.queryByText(/ticket\.|move:/)).toBeNull();
 });
 
-it("names the roles that somebody took away, and only there", async () => {
-  show({ accounts: [{ ...mira, notGiven: [] }, { ...mira, id: "bob", displayName: "Bob", yourself: false, roles: [], keptAway: ["contributor", "planner"], mayBeGiven: ["contributor", "planner"] }] as ProjectRolesResponse["accounts"] });
+it("names the roles that somebody took away, only there and only where they can be given again", async () => {
+  const accounts = [{ ...mira, notGiven: [] }, { ...mira, id: "bob", displayName: "Bob", yourself: false, roles: [], keptAway: ["contributor", "planner"], mayBeGiven: ["contributor", "planner"] }] as ProjectRolesResponse["accounts"];
+  const view = show({ accounts });
   expect(await screen.findByTestId("role-row-bob")).toHaveTextContent("Does not come back by itself: Contributor, Planner. Somebody took this away here. You can give it again.");
   expect(screen.getByTestId("role-row-mira")).not.toHaveTextContent(/come back/);
+  view.unmount();
+  show({ accounts, closed: "This project is archived" }, true);
+  expect(await screen.findByTestId("role-row-bob")).not.toHaveTextContent(/come back|again/);
 });
