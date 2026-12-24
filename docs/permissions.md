@@ -1,9 +1,10 @@
 # Permission catalogue, proposed roles and owner preview
 
 The catalogue lists write actions and the upper bound on access for each kind of caller.
-The role definitions and the comparison below are advisory. Route dependencies, domain checks
-and the agent write boundary continue to decide access. The parity tests identify which
-catalogue entries match the actual guards.
+The comparison below is advisory. While the project roles are off or on Log, the roles refuse nothing:
+route dependencies, domain checks and the agent write boundary decide access. While the roles are on,
+they decide too (see "When the roles are on"). The parity tests identify which catalogue entries match
+the actual guards.
 
 ## What it adds
 
@@ -19,7 +20,7 @@ catalogue entries match the actual guards.
   write boundary's own classification.
 - **The proposed standard roles** (`auth/permission_roles.py`, ONE file): viewer, contributor, planner, reviewer, lead agent, kept
   agent work and project admin, and four explicit-only roles that only an explicit grant gives (intake, triager, sensitive reviewer, lead triage).
-  **They are proposed**; nothing enforces them. A role never widens a credential: what a role gives is cut to the caller
+  They decide only while the project roles are on. A role never widens a credential: what a role gives is cut to the caller
   kind's ceiling.
 - Human admins can read the catalogue, routes and proposed roles with `GET /api/permissions/catalogue`.
 - The installation owner can compare project permissions with `POST /api/permissions/preview`.
@@ -152,7 +153,9 @@ left, the page shows it, there is no button, and crewhub refuses it.
 
 - First read the comparison to the end. Above it stands everything that is in the way, and who gets
   which role in which project. Only when nothing is in the way, the button appears.
-- Nobody may gain or lose anything. If an account would, nothing is written for any project.
+- Nobody may gain or lose anything. If an account would, nothing is written for any project. While the
+  write boundary for agents is not on, what an agent from outside may do in a project counts as a loss,
+  so turn it on first.
 - Intake must be off in every project that is not archived.
 - You give a reason. It goes into the history of every project. Every admin can read it there, and it
   cannot be changed later.
