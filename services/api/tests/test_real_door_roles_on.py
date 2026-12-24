@@ -433,6 +433,30 @@ def test_no_write_since_the_day_that_log_counts_may_be_uncovered(
         assert NO_LOG_DAY in _refused(ready, turn, "log_days")  # then that day counts no more
 
 
+@pytest.mark.parametrize("ago", [1, 2, 3])
+@pytest.mark.parametrize("why", ["no row", "off"])
+def test_a_day_that_the_journal_did_not_watch_ends_the_day_of_log_before_it(
+    ready: Any, turn: Turn, counted: Counted, ago: int, why: str
+) -> None:
+    """Such a day has no uncovered write to show. It is no proof either, so Log's day goes."""
+    counted.click()
+    counted.keep(3)
+    today = datetime.now(UTC).date()
+    counted.file.execute(
+        "UPDATE role_counts SET n = 1 WHERE day > ?", (str(today - timedelta(days=3)),)
+    )
+    _same_on_the_page(ready, 1)
+    if why == "off":
+        mark = {"at": f"{today - timedelta(days=ago)}T01:00:00Z", "why": "off"}
+        _keep_days(ready.db, range(ago, ago + 1), broken=[mark])
+    else:
+        key = f"{journal_days.DAY}{today - timedelta(days=ago)}"
+        with ready.db.write() as conn:
+            assert conn.execute("DELETE FROM meta WHERE key = ?", (key,)).rowcount == 1
+    assert NO_LOG_DAY in _refused(ready, turn, "log_days")
+    _same_on_the_page(ready, 0)
+
+
 @pytest.mark.parametrize("file", ["missing", "damaged"])
 def test_a_file_of_the_counts_that_cannot_be_read_holds_no_day(
     ready: Any,
