@@ -40,6 +40,10 @@ SHIPPED_PLUGINS = frozenset(
     }
 )
 
+# Every plugin of our own. While the project roles are on, no other one may be on: the click on On
+# (`roles_switch`) and the switch of a plugin (`domain/plugins.py`) both ask this list.
+OURS = SHIPPED_PLUGINS | OUR_PLUGIN_IDS
+
 _NONE: Mapping[str, tuple[str, ...]] = MappingProxyType({})
 
 ISSUES = "https://github.com/EKINSOL-DEV/crewhub/issues"

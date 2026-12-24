@@ -33,7 +33,6 @@ from crewhub_loops.domain import (
     settings_store,
 )
 from crewhub_loops.domain.agent_access import require_owner
-from crewhub_loops.domain.feature_inventory import OUR_PLUGIN_IDS
 from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.plugins import fit
 from crewhub_loops.timeutil import now_iso
@@ -140,7 +139,7 @@ def _boundary_on(reader: Tx | ReadTx) -> bool:
 def _no_other_plugin(reader: Tx | ReadTx) -> bool:
     """No plugin of somebody else is on in any project, archived or not. The switch counts, not
     whether the plugin is loaded: it can be loaded again. The name says which plugins are ours."""
-    ours = json.dumps(sorted(fit.SHIPPED_PLUGINS | OUR_PLUGIN_IDS))
+    ours = json.dumps(sorted(fit.OURS))
     return (
         reader.query_one(
             "SELECT 1 FROM project_plugins WHERE enabled = 1"

@@ -243,7 +243,7 @@ def test_on_is_refused_only_while_a_plugin_of_somebody_else_is_on(
     for slug in ("older", "newer"):
         _project(ready.db, slug)
     _first_versions(ready.db)
-    for name in (*fit.SHIPPED_PLUGINS, *fit.OUR_PLUGIN_IDS):
+    for name in (*fit.SHIPPED_PLUGINS, "intake"):
         _plugin(ready.db, name, True)
     _plugin(ready.db, "weather", False)
     _plugin(ready.db, "weather", True, "pr_older")

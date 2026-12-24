@@ -14,17 +14,25 @@ from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.plugins import Channel
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit, intake_open, plugin_permissions, role_asks, settings_store
+from crewhub_loops.domain import (
+    audit,
+    intake_open,
+    plugin_permissions,
+    project_access,
+    role_asks,
+    settings_store,
+)
 from crewhub_loops.domain.agent_access import require_human_admin
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.feature_inventory import BUILT_IN
 from crewhub_loops.domain.projects import get_project, require_active_project
 from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.domain.write_journal import approval
-from crewhub_loops.plugins import intake_guard
+from crewhub_loops.plugins import fit, intake_guard
 from crewhub_loops.timeutil import now_iso
 
 SWITCH = approval("plugin.switch")  # for the write journal
+OTHERS_WAIT = "A plugin of somebody else cannot be switched on while the project roles are on."
 LEFT_OUT_TOLD = "plugin_left_out"  # meta key: `plugin_left_out:<id>@<version>`, value "1"
 
 
@@ -106,6 +114,11 @@ def _intake_channel(app: AppState, tx: Tx, project: str, enabling: bool) -> Chan
     return reviewed.channel
 
 
+def _roles_surely_not_on(tx: Tx) -> bool:
+    """Off, or on Log, which refuses nothing: the click on On asks which plugins are on."""
+    return project_access.position_or_none(tx) in ("off", "log")
+
+
 def set_enabled(
     app: AppState,
     slug: str,
@@ -145,6 +158,8 @@ def set_enabled(
             plugin_permissions.check_switch(
                 app, tx, project_id, plugin_id, enabling=enabled, disabling=current and not enabled
             )
+            if enabled and plugin_id not in fit.OURS and not _roles_surely_not_on(tx):
+                raise ApiError("conflict", OTHERS_WAIT)
 
         new_revision = settings_store.cas_write(
             tx,
