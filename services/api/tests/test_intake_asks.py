@@ -96,7 +96,7 @@ class Uploads:
         row = AttachmentRow(
             "at_1", None, uploader, "a.txt", "text/plain", 1, None, None, "k", intake=True
         )
-        await to_thread.run_sync(add, row, "0" * 64)
+        await to_thread.run_sync(add, row)
         return row
 
 
