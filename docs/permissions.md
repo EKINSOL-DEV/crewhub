@@ -206,6 +206,10 @@ and when its agent, the lead or an operator asks a person something in a comment
 person: both also when the project took the rights for that out of the roles. An automation does what
 the admin of crewhub who saved it set up, and does not ask the rights of whoever sets it off.
 
+A plugin of crewhub itself writes in the name of the person who clicked, and that person's roles
+decide; what crewhub does by itself stands in the name of crewhub, and no plugin can write a comment
+in that name.
+
 ### Putting the roles on Log, and turning them on
 
 `POST /api/project-access/enforcing` takes `{"to": "log" | "on", "revision": n}`. Only the owner can

@@ -26,7 +26,6 @@ OPEN: tuple[Line, ...] = (
     # The settings say what the write boundary does while the roles are on, and every sentence that
     # was agreed is in.
     Line("parts", "log", "Not every part of the project roles is in this version yet."),
-    Line("plugins", "on", "It is not settled yet in whose name a plugin writes."),
     Line(
         "confirmed", "on", "A change that the owner confirmed was not tried with the roles on yet."
     ),
