@@ -27,23 +27,24 @@ def db(project_db: Database) -> Database:
         )
         conn.execute("INSERT INTO users (principal_id,role,updated_at) VALUES ('pat','member','t')")
         conn.execute("INSERT INTO project_access_seed VALUES (1,'seed1','ada',?)", (FILLED,))
-        _project(conn, "pr_1", None, "2026-11-01T00:00:00Z")
-        _project(conn, "pr_2", "beta", "2026-11-01T00:00:00Z")
+        _project(conn, "pr_1", None, FILLED)
+        _project(conn, "pr_2", "beta", FILLED)
     return project_db
 
 
-def _project(conn: object, project: str, slug: str | None, made: str, *, pat: bool = True) -> None:
+def _project(conn: object, project: str, slug: str | None, first: str, *, pat: bool = True) -> None:
+    """`first`: when it got its first version. The project itself is older."""
     run = conn.execute  # type: ignore[attr-defined]
     if slug:
         run(
             "INSERT INTO projects (id,slug,key,name,lead_id,created_at,updated_at)"
             " VALUES (?,?,?,?,'leader',?,?)",
-            (project, slug, slug[:2].upper(), slug, made, made),
+            (project, slug, slug[:2].upper(), slug, *["2026-11-01T00:00:00Z"] * 2),
         )
     run(
         "INSERT INTO project_access_revisions (project_id,revision,operation_id,plan_kind,"
         "saved_by,saved_at) VALUES (?,1,?,'new_project','ada',?)",
-        (project, f"op_{project}", made),
+        (project, f"op_{project}", first),
     )
     for role in ORDINARY if pat else ():
         run("INSERT INTO project_roles VALUES (?,'pat',?,'standard',1,NULL)", (project, role))
@@ -129,18 +130,34 @@ def test_what_was_not_given_after_a_restriction_does_not_come_back(
     assert (_roles(db, "pr_1"), _roles(db, "pr_2")) == (set(), left)
 
 
-def test_a_project_made_during_the_restriction_gives_nothing_back_one_made_after_it_does(
+def test_a_first_version_from_before_the_lifting_gives_nothing_back_a_later_one_does(
     db: Database,
 ) -> None:
     _restrict(db)
     with db.write() as conn:  # nobody ever held anything here: only the lifting decided
-        _project(conn, "pr_3", "gamma", "2026-11-02T00:00:00Z", pat=False)
+        _project(conn, "pr_3", "gamma", FILLED, pat=False)
     _lift(db)
     with db.write() as conn:
         _project(conn, "pr_4", "delta", "2999-01-01T00:00:00Z")
     _admin_and_back(db)
     assert (_roles(db, "pr_3"), _roles(db, "pr_4")) == (set(), STANDARD)
     assert (_page(db, "gamma"), _page(db, "delta")) == (sorted(ORDINARY), [])
+
+
+def test_a_lifting_is_a_newer_decision_than_an_older_gift(db: Database) -> None:
+    """Found by the reader: a fault had ended the gift, so the restriction had no row to end."""
+    _restrict(db)
+    _lift(db)
+    _by_hand(db, "contributor", give=True)
+    with write_tx(db, Bus()) as tx:
+        assert restriction.end_roles(
+            tx, "pat", actor_id="ada", action=approval("settings.users_admin")
+        )
+    _restrict(db)
+    _lift(db, "planner")
+    assert _page(db, "beta") == ["contributor", "reviewer"]
+    _admin_and_back(db)
+    assert _roles(db, "pr_2") == {("planner", "conversion")}
 
 
 def test_the_last_decision_by_hand_counts(db: Database) -> None:

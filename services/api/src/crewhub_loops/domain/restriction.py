@@ -481,12 +481,19 @@ def _kept_away(reader: Reader, principal_id: str, project_id: str) -> Callable[[
     """CL-853 F3: which ordinary roles of a PERSON do not come back here by themselves. The last
     decision of somebody about a role counts: given (by hand, or when a restriction was lifted) or
     taken away (by hand, or by a restriction). What only followed from the account is no decision.
-    A restriction lifted after the first filling also decided about every role that was not chosen
-    then, in every project that was there. The history holds all of it, and nobody can change it."""
+    Lifting a restriction decides about every role, chosen or not, in each project that had its
+    first version by then, so it goes before every older gift. Nobody can change this history."""
+    lifted = reader.query_one(
+        "SELECT e.operation_id, e.recorded_at FROM restriction_events e"
+        " JOIN project_access_revisions f ON f.project_id = ? AND f.revision = 1"
+        " AND f.saved_at <= e.recorded_at"
+        " WHERE e.principal_id = ? AND e.event = 'cleared' ORDER BY e.seq DESC LIMIT 1",
+        (project_id, principal_id),
+    )
     last: dict[str, tuple[int, bool]] = {}
     for row in reader.query(
-        "SELECT r.role, r.from_rev, r.to_rev, b.plan_kind AS began, e.plan_kind AS ended"
-        " FROM project_roles r JOIN project_access_revisions b"
+        "SELECT r.role, r.from_rev, r.to_rev, b.plan_kind AS began, e.plan_kind AS ended,"
+        " b.saved_at, b.operation_id FROM project_roles r JOIN project_access_revisions b"
         " ON b.project_id = r.project_id AND b.revision = r.from_rev"
         " LEFT JOIN project_access_revisions e"
         " ON e.project_id = r.project_id AND e.revision = r.to_rev"
@@ -494,17 +501,14 @@ def _kept_away(reader: Reader, principal_id: str, project_id: str) -> Callable[[
         (project_id, principal_id),
     ):
         role, before = str(row["role"]), (0, False)
-        if row["began"] in ("save", "conversion"):
+        if row["began"] in ("save", "conversion") and (
+            lifted is None
+            or row["operation_id"] == lifted["operation_id"]
+            or row["saved_at"] >= lifted["recorded_at"]
+        ):
             last[role] = max(last.get(role, before), (int(row["from_rev"]), False))
         if row["ended"] in ("save", "marking"):
             last[role] = max(last.get(role, before), (int(row["to_rev"]), True))
-    lifted = reader.query_one(
-        "SELECT 1 FROM restriction_events e"
-        " JOIN project_access_seed s ON e.recorded_at >= s.seeded_at"
-        " JOIN projects p ON p.id = ? AND p.created_at <= e.recorded_at"
-        " WHERE e.principal_id = ? AND e.event = 'cleared' LIMIT 1",
-        (project_id, principal_id),
-    )
     return lambda role: last[role][1] if role in last else lifted is not None
 
 
