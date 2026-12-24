@@ -547,6 +547,7 @@ def test_the_switch_asks_the_days_that_the_write_journal_kept(
 ) -> None:
     monkeypatch.setattr(roles_switch.journal_days, "judged", JUDGED)  # the real one
     monkeypatch.setattr(write_journal, "whole", lambda: "on")
+    monkeypatch.setattr(write_journal, "_unknown", {})  # another test may have named one
     now = datetime.now(UTC)
     since = now.replace(hour=0, minute=0, second=0, microsecond=0)
     watch = SimpleNamespace(_since=since, _pending=[], _base={"uncovered": 0})
