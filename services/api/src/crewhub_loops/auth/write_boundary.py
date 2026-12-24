@@ -171,13 +171,14 @@ MENTION_TEXT_MAX = 20_000  # characters of one body that are searched
 MENTION_JSON_MAX = 60_000  # a larger comment document is read by itself, within the next total
 MENTION_LARGE_JSON_TOTAL = 1_200_000  # shared by all larger documents, newest first in each group
 MENTION_COMMENTS_WINDOW = 200  # the newest comments that are searched at all
-MENTION_COMMENTS_MAX = 20  # of those, at most this many matching ones are read
+MENTION_COMMENTS_MAX = 20  # of those, at most this many that hold the name are read, and as many
+#                            that seem to hold only a longer one
 MENTION_BODY_REVISIONS = 200  # earlier descriptions read, one by one, to find who wrote the name
 # worst case per outsider COMMENT write, in CHARACTERS (not bytes: a character is up to 4 bytes):
 # the ticket body (<= 20k text + 60k json, already in the row) + its earlier texts (1.2 million) and
-# 20 comments, each (20k text + 60k json) + the larger documents (1.2 million) = about 4.1 million
+# 40 comments, each (20k text + 60k json) + the larger documents (1.2 million) = about 5.7 million
 # characters read into Python, and at most 200 x 20k = 4 million characters scanned INSIDE SQLite by
-# `substr`/`instr`; no count
+# `substr`/`instr`, and again by `GLOB` where the name was found; no count
 
 
 def _text_names(agent_id: str, text: str, raw: Any) -> str | None:
@@ -352,7 +353,9 @@ def mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, boo
     comment from before this agent was made, whose `@name` meant an earlier agent. These comments
     still count in the window and cap. A copied label or quote cannot grant standing either.
     Bounded: the ticket body, and of its newest `MENTION_COMMENTS_WINDOW` comments at most
-    `MENTION_COMMENTS_MAX` that hold the handle, each cut to `MENTION_TEXT_MAX`. Only a comment's
+    `MENTION_COMMENTS_MAX` that hold the handle, each cut to `MENTION_TEXT_MAX`. A comment that
+    seems to hold only a longer handle (`@name-two`) takes none of those places: it has as many of
+    its own, because code right behind a real one looks the same in plain text. Only a comment's
     document tells a mention from a quote, so a larger one is read too, never its plain text
     instead, until `MENTION_LARGE_JSON_TOTAL` is used up. Search previews that may contain a
     complete name, including clipped previews, have first claim on that allowance."""
@@ -386,15 +389,15 @@ def mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, boo
     # ONE query. `idx_comments_ticket (ticket_id, created_at)` serves "this ticket, newest first":
     # the scan walks it backwards and stops after `MENTION_COMMENTS_WINDOW + 1` qualifying rows (no
     # count over the ticket). The extra row only says "there were more"; of the window, the rows
-    # that hold the handle are kept (at most `MENTION_COMMENTS_MAX`, one more says "more matches").
-    kept = 0
+    # that hold the handle get a place, apart from those with only a longer one (`longer`). At most
+    # `MENTION_COMMENTS_MAX` of each are read, one more says "more matches".
     # Code before a mention disappears from the authored text but touches
     # the handle in this preview. Only use the right edge to set priority.
     complete_name = re.compile(re.escape(needle) + r"(?![a-z0-9-])")
     priority: list[sqlite3.Row] = []
     ambiguous: list[sqlite3.Row] = []
     for row in reader.query(
-        "SELECT n, id, author_id, created_at, coalesce(edited_at, created_at) AS wrote_at,"
+        "SELECT n, place, id, author_id, created_at, coalesce(edited_at, created_at) AS wrote_at,"
         " length(body_json) AS json_length,"
         " CASE WHEN n > ? THEN NULL ELSE substr(body_text, 1, ?) END AS t,"
         " CASE WHEN n > ? THEN NULL ELSE length(body_text) END AS full_length,"
@@ -402,12 +405,15 @@ def mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, boo
         " CASE WHEN created_at < ? OR EXISTS (SELECT 1 FROM grill_summaries g"
         "  WHERE g.comment_id = o.id AND g.ticket_id = ?) THEN 'no'"
         "  WHEN author_id = 'system' THEN 'automation' END AS generated FROM ("
-        "  SELECT id, author_id, body_text, body_json, created_at, edited_at,"
-        "         row_number() OVER (ORDER BY created_at DESC) AS n"
-        "  FROM (SELECT id, author_id, body_text, body_json, created_at, edited_at FROM comments"
-        "        WHERE ticket_id = ? AND deleted_at IS NULL AND kind = 'normal'"
-        "        ORDER BY created_at DESC LIMIT ?)) o"
-        " WHERE n > ? OR (author_id <> ? AND instr(substr(body_text, 1, ?), ?) > 0) LIMIT ?",
+        "  SELECT hit, n, row_number() OVER (PARTITION BY n > ?, longer ORDER BY n) AS place FROM ("
+        "   SELECT id AS hit, n, length(body_text) <= ?"
+        "          AND body_text || ' ' NOT GLOB ? AND body_text || ' ' NOT GLOB ? AS longer FROM ("
+        "    SELECT id, author_id, body_text, row_number() OVER (ORDER BY created_at DESC) AS n"
+        "    FROM (SELECT id, author_id, body_text, created_at FROM comments"
+        "          WHERE ticket_id = ? AND deleted_at IS NULL AND kind = 'normal'"
+        "          ORDER BY created_at DESC LIMIT ?))"
+        "   WHERE n > ? OR (author_id <> ? AND instr(substr(body_text, 1, ?), ?) > 0)))"
+        " JOIN comments o ON o.id = hit WHERE place <= ? ORDER BY n",
         (
             MENTION_COMMENTS_WINDOW,
             MENTION_TEXT_MAX,
@@ -416,20 +422,23 @@ def mentions(reader: Any, agent_id: str, ticket: sqlite3.Row) -> tuple[bool, boo
             MENTION_JSON_MAX,
             born,
             ticket["id"],  # the summary mark
+            MENTION_COMMENTS_WINDOW,
+            MENTION_TEXT_MAX,  # a clipped one may hold the name further on
+            f"*{needle}[^a-z0-9-]*",
+            f"*{needle}-[^a-z0-9]*",  # a hyphen at the end is no part of a name
             ticket["id"],
             MENTION_COMMENTS_WINDOW + 1,
             MENTION_COMMENTS_WINDOW,
             agent_id,  # its own comments: no evidence, and they use up no place
             MENTION_TEXT_MAX,
             needle,
-            MENTION_COMMENTS_MAX + 2,
+            MENTION_COMMENTS_MAX + 1,
         ),
     ):
         if int(row["n"]) > MENTION_COMMENTS_WINDOW:
             bounded = True  # a 201st comment exists: the window cut the ticket
             continue
-        kept += 1
-        if kept > MENTION_COMMENTS_MAX:
+        if int(row["place"]) > MENTION_COMMENTS_MAX:
             bounded = True  # more matches than are read
             continue
         clipped = int(row["full_length"]) > MENTION_TEXT_MAX

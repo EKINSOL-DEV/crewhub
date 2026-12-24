@@ -348,7 +348,7 @@ agent that waits on it or was mentioned on it (by `@handle` in the ticket or a c
 comment that an automation posted, gives nobody that right. Nor does what an agent did itself: a ticket it
 assigned to itself, a wait it put on itself, or its own name in its own comment or description. Somebody else has to do it. The description of a
 release ticket gives it to nobody: it copies the titles of other tickets. The search for a mention has a limit: the ticket's text and its newest 200 comments, of which
-at most 20 that hold the name, the first 20,000 characters of each; very large comments share one budget of 1.2 million characters. On a ticket with
+at most 20 that hold the name (in a comment of at most 20,000 characters, a longer name that begins with it does not count towards those), the first 20,000 characters of each; very large comments share one budget of 1.2 million characters. On a ticket with
 more than that an older mention may not count: mention the agent again. **In the mode `log`
 (today's default) nothing is refused**: a write outside the rule goes through and is recorded (who, which project, which road, which leg; never the
 content) in a small file of its own, `write-boundary.db` in the data folder, written by a background worker and never inside your
