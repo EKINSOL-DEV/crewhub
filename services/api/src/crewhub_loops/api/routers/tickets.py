@@ -48,7 +48,15 @@ from crewhub_loops.contracts.tickets import (
 from crewhub_loops.domain import board as board_service
 from crewhub_loops.domain import checklists as checklist_service
 from crewhub_loops.domain import history as history_service
-from crewhub_loops.domain import lifecycle, outside, scheduled_tasks, table_sort, typed_text, waits
+from crewhub_loops.domain import (
+    lifecycle,
+    outside,
+    plugin_status,
+    scheduled_tasks,
+    table_sort,
+    typed_text,
+    waits,
+)
 from crewhub_loops.domain import park as park_service
 from crewhub_loops.domain import progress as progress_service
 from crewhub_loops.domain import ready_for_deploy as ready_service
@@ -97,6 +105,7 @@ router = APIRouter(prefix="/api", dependencies=[Depends(require_user), Depends(w
 
 
 def list_filter(
+    app: StateDep,
     principal: PrincipalDep,
     status: Annotated[list[Status] | None, Query()] = None,
     assignee: Annotated[list[str] | None, Query()] = None,
@@ -111,6 +120,7 @@ def list_filter(
     q: Annotated[str | None, Query(max_length=200)] = None,
     closed_since: Annotated[AwareDatetime | None, Query(alias="closedSince")] = None,
     updated_since: Annotated[AwareDatetime | None, Query(alias="updatedSince")] = None,
+    words: Annotated[list[str] | None, Query(alias="pluginStatus", max_length=20)] = None,
 ) -> TicketFilter:
     """The `GET /api/tickets` and `GET /api/board/{slug}` filters; `me` is the caller."""
 
@@ -135,6 +145,7 @@ def list_filter(
         q=q or None,
         closed_since=closed_since,
         updated_since=updated_since,
+        plugin_status=plugin_status.filter_clause(app.db, words) if words else None,
     )
 
 
@@ -415,11 +426,13 @@ def move_ticket(
         resolution=body.resolution if "resolution" in body.model_fields_set else KEEP_RESOLUTION,
         reason=body.reason,
         waiting_on_id=body.waiting_on_id if "waiting_on_id" in body.model_fields_set else KEEP_WAIT,
+        word=body.plugin_status if "plugin_status" in body.model_fields_set else plugin_status.KEEP,
     )
     return MoveTicketResponse(
         ticket=MovedTicket(
             id=row["id"],
             status=row["status"],
+            plugin_status=plugin_status.by_ticket(state.db, [row["id"]]).get(row["id"]),
             resolution=row["resolution"],
             resolution_reason=row["resolution_reason"],
             position=row["position"],

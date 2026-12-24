@@ -3,7 +3,8 @@
 import sqlite3
 from dataclasses import dataclass, field
 
-from crewhub_loops.domain import outside
+from crewhub_loops.contracts.tickets import PluginStatusOut
+from crewhub_loops.domain import outside, plugin_status
 from crewhub_loops.domain.comments import comment_counts
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.progress import working_tickets
@@ -42,6 +43,7 @@ class CardExtras:
     open_questions: dict[str, int] = field(
         default_factory=dict
     )  # a ticket's id -> its questions nobody answered yet (CL-272)
+    plugin_status: dict[str, PluginStatusOut] = field(default_factory=dict)  # CL-854
     outside: frozenset[str] = frozenset()  # ids of tickets that began as a request (CL-856)
     unread: set[str] = field(
         default_factory=set
@@ -85,6 +87,7 @@ def card_extras(
         return out
     out.labels = labels_by_ticket(reader, ids)
     out.outside = outside.tickets(reader, ids)
+    out.plugin_status = plugin_status.by_ticket(reader, ids)
     if person_id is not None:
         out.unread = unread_ids(reader, person_id, ids)
     out.comment_counts = {tid: n for tid, n in comment_counts(reader, ids).items()}

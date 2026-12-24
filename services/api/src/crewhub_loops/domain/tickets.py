@@ -1228,6 +1228,8 @@ class TicketFilter:
     # only them (`only`); `parent_id` lists the subtasks of one ticket whatever `subtasks` says.
     subtasks: str = "hide"
     parent_id: str | None = None
+    # CL-854: the clause of `plugin_status.filter_clause` and its values
+    plugin_status: tuple[str, list[str]] | None = None
 
 
 def _in(column: str, values: list[str], params: list[object]) -> str:
@@ -1304,6 +1306,10 @@ def filter_clauses(flt: TicketFilter, params: list[object], alias: str = "t") ->
         out.append(f"{a}parent_id IS NULL")
     if flt.status:
         out.append(_in(f"{a}status", flt.status, params))
+    if flt.plugin_status is not None:
+        clause, values = flt.plugin_status
+        out.append(clause.format(ticket_id=f"{a}id"))
+        params.extend(values)
     if flt.resolution:
         want = []
         if "rejected" in flt.resolution:

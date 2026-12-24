@@ -43,7 +43,13 @@ from crewhub_loops.contracts.plugins import (
     PluginManifest,
 )
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import intake_mark, lifecycle, plugin_answers, plugin_permissions
+from crewhub_loops.domain import (
+    intake_mark,
+    lifecycle,
+    plugin_answers,
+    plugin_permissions,
+    plugin_status,
+)
 from crewhub_loops.domain.feature_inventory import AUTOMATIONS_ID, default_of
 from crewhub_loops.domain.plugins import tell_admins_left_out
 from crewhub_loops.domain.projects import get_project
@@ -927,6 +933,8 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
         )
         for hearer in registry.after_events:
             hearer.begin()
+        # only a plugin that runs has words: one that is left out, removed or gone brings none
+        plugin_status.declare(state.db, [item.manifest for item in registry.list()])
         mode = state.settings.automations_plugin
         # a left-out folder of that name is told, and its events wait: as after a removal
         known = {b.id for b in registry.builtins} | {p.id for p in registry.left_out}

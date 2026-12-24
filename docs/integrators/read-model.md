@@ -42,14 +42,14 @@ the lead).
 | `GET /api/labels` | `scope` | `LabelsResponse` | yes | The global labels (`scope=global`, the only value and the default). |
 | `GET /api/projects/{slug}/repos` | `includeRetired` | `ReposResponse` | yes | The repositories of the project and which one is the release target. |
 | `GET /api/links/types` | none | `LinkTypesResponse` | yes | The link types a ticket can carry. |
-| `GET /api/tickets` | `project`, `limit`, `cursor`, `status`, `assignee`, `label`, `priority`, `kind`, `waitingOn`, `state`, `milestone`, `subtasks`, `parent`, `resolution`, `q`, `closedSince`, `updatedSince` | `TicketsResponse` | yes | Ticket summaries, most recently updated first, 50 per page (max 200). `assignee=me` and `waitingOn=me` mean the caller. `state` filters on watchdog state. `resolution` is `rejected` and/or `none` (done as planned; any of). Archived tickets are left out. Subtasks (a ticket with a `parentKey`, key `CL-111.2`) are left out unless `subtasks=include` (with the tickets) or `subtasks=only`; `parent=<key or id>` lists the subtasks of one ticket. |
+| `GET /api/tickets` | `project`, `limit`, `cursor`, `status`, `assignee`, `label`, `priority`, `kind`, `waitingOn`, `state`, `milestone`, `subtasks`, `parent`, `resolution`, `pluginStatus`, `q`, `closedSince`, `updatedSince` | `TicketsResponse` | yes | Ticket summaries, most recently updated first, 50 per page (max 200). `assignee=me` and `waitingOn=me` mean the caller. `state` filters on watchdog state. `resolution` is `rejected` and/or `none` (done as planned; any of). `pluginStatus` is a plugin's word on the status (`demo:parts`; any of). Archived tickets are left out. Subtasks (a ticket with a `parentKey`, key `CL-111.2`) are left out unless `subtasks=include` (with the tickets) or `subtasks=only`; `parent=<key or id>` lists the subtasks of one ticket. |
 | `GET /api/tickets/lookup` | `keys` | `TicketLookupResponse` | yes | The title and state behind ticket keys (a comma list of at most 1150 characters: fifty maximal keys), for the link and card of a key in a text. The first 50 distinct valid keys are answered and the rest left out (never an error). EXACTLY these fields per ticket: `key`, `title`, `status`, `resolution` (rejected or null), `priority`, `archived`: never a body, comments, links, a person or a project. A key that does not exist, is not a key or cannot be read is absent, so a caller cannot tell the two apart. A read: it changes nothing and refreshes nothing. |
 | `GET /api/tickets/{ref}` | none | `TicketResponse` | yes | One ticket: body (rich and Markdown), links, attachments, relations, stall detail. `ref` is the key (`CL-85`) or the id (`tk_…`). A ticket, a comment or a history line with text from outside needs a header, or the answer is 409 `client_too_old`: "Text from outside" in `../external-bot.md`. |
 | `GET /api/tickets/{ref}/grill` | | `GrillResponse` | yes | CL-245: the questions of a `grill` ticket in order, each with its answer (a reply comment) and whether it was sent. |
 | `GET /api/tickets/{ref}/comments` | `limit`, `cursor` | `CommentsResponse` | yes | Comments, oldest first (50, max 100). |
 | `GET /api/tickets/{ref}/history` | `limit`, `cursor` | `HistoryResponse` | yes | Field changes of the ticket. The `displayName` of an agent is the one it had at that moment, or its `id` when that is not known; `now` is its id of today when it was given another one. |
 | `GET /api/tickets/{ref}/progress` | `limit`, `cursor` | `ProgressResponse` | yes | The `ticket.progress` lines of the ticket (see `agents-and-states.md`). |
-| `GET /api/board/{slug}` | `status`, `assignee`, `label`, `priority`, `kind`, `waitingOn`, `state`, `milestone`, `subtasks`, `resolution`, `q`, `closedSince`, `updatedSince` | `BoardResponse` | yes | The five columns of a project, each with its tickets in board order. Not paged; the filters are those of `GET /api/tickets`. The Done column holds the last 30 days unless `closedSince` says otherwise. |
+| `GET /api/board/{slug}` | `status`, `assignee`, `label`, `priority`, `kind`, `waitingOn`, `state`, `milestone`, `subtasks`, `resolution`, `pluginStatus`, `q`, `closedSince`, `updatedSince` | `BoardResponse` | yes | The five columns of a project, each with its tickets in board order. Not paged; the filters are those of `GET /api/tickets`. The Done column holds the last 30 days unless `closedSince` says otherwise. |
 | `GET /api/activity` | `limit`, `cursor`, `project`, `types`, `actorKind`, `excludeSystem` | `ActivityFeed` | yes | A readable feed of what happened, for people. Prefer events for machines. |
 | `GET /api/projects/{slug}/milestones` | `state`, `archived`, `limit`, `cursor` | `MilestonesResponse` | yes | Milestones of a project. 409 `feature_off` unless the project has `milestones` on. |
 | `GET /api/projects/{slug}/milestones/progress` | `archived` | `MilestonesProgressResponse` | yes | Counts per milestone. Same flag. |
@@ -409,6 +409,7 @@ key: string
 title: string
 kind: "task" | "feature" | "bug" | "question"
 status: "backlog" | "planned" | "in_progress" | "review" | "done"
+pluginStatus?: { id: string, title: string, color: "coral" | "tangerine" | "circle" | "mist" | "ink" } | null
 resolution?: "rejected" | null
 resolutionReason?: string | null
 priority: "urgent" | "high" | "normal" | "low"
@@ -521,6 +522,7 @@ key: string
 title: string
 kind: "task" | "feature" | "bug" | "question"
 status: "backlog" | "planned" | "in_progress" | "review" | "done"
+pluginStatus?: { id: string, title: string, color: "coral" | "tangerine" | "circle" | "mist" | "ink" } | null
 resolution?: "rejected" | null
 resolutionReason?: string | null
 priority: "urgent" | "high" | "normal" | "low"
@@ -743,6 +745,7 @@ key: string
 title: string
 kind: "task" | "feature" | "bug" | "question"
 status: "backlog" | "planned" | "in_progress" | "review" | "done"
+pluginStatus?: { id: string, title: string, color: "coral" | "tangerine" | "circle" | "mist" | "ink" } | null
 resolution?: "rejected" | null
 resolutionReason?: string | null
 priority: "urgent" | "high" | "normal" | "low"

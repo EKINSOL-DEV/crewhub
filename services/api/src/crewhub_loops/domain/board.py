@@ -16,7 +16,7 @@ from crewhub_loops.api.errors import ApiError, version_conflict
 from crewhub_loops.auth.permission_transitions import actions_for_move, what_it_does
 from crewhub_loops.contracts.common import STATUSES
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import role_asks, status_rules, waits
+from crewhub_loops.domain import plugin_status, role_asks, status_rules, waits
 from crewhub_loops.domain.common import (
     Reader,
     auto_assign_lead,
@@ -125,6 +125,7 @@ def move_ticket(
     resolution: str | None = KEEP_RESOLUTION,
     reason: str | None = None,
     waiting_on_id: str | None = KEEP_WAIT,
+    word: str | None = plugin_status.KEEP,
 ) -> sqlite3.Row:
     """Move to `status` below `after_id` (`None` = top). 409 stale version, 400 `bad_anchor`.
 
@@ -137,6 +138,9 @@ def move_ticket(
     writes history. `resolution="rejected"` (CL-89, only with Done) closes it as won't do: the
     reason is required, and a move out of Done clears both. `resolution=None` on a ticket that is
     already Done makes it a plain Done; left out (`KEEP_RESOLUTION`) a reorder keeps it.
+
+    `word` (CL-854) lays a plugin's word on `status`, `None` takes it off (`plugin_status`). On the
+    status the ticket has, without `after_id`, it keeps its place.
     """
     if status not in STATUSES:
         raise ApiError("validation_error", "Unknown status")
@@ -161,6 +165,10 @@ def move_ticket(
                 role_asks.ask(tx, actor_id, "ticket.set_wait", str(before["project_id"]), on=on)
                 record = waits.check_agent_wait_change(tx, actor_id, before, waiting_on_id)
         stood = get_ticket(tx, ref)
+        words = plugin_status.words_of(db)
+        speaks = word != plugin_status.KEEP
+        had = plugin_status.current(tx, words, str(stood["id"])) if speaks else None
+        stays = speaks and after_id is None and stood["status"] == status
         ticket, _ = move_ticket_in_tx(
             tx,
             ref,
@@ -170,8 +178,11 @@ def move_ticket(
             after_id=after_id,
             resolution=resolution,
             reason=reason,
+            place=float(stood["position"]) if stays else None,
         )
         status_rules.require_move(tx, actor_id, stood, ticket)
+        if speaks:
+            plugin_status.follow_move(tx, words, actor_id, (stood, had), ticket, word)
         if waiting_on_id != KEEP_WAIT:
             ticket = waits.set_wait(tx, ticket, actor_id, waiting_on_id, record, explicit_move=True)
         return ticket

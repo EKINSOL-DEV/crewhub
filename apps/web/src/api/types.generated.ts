@@ -3728,6 +3728,14 @@ export interface PermissionPreviewResponse {
   fillingObstacles: FillingObstacle[]
 }
 
+/** CL-854: a word on top of ONE built-in status (`on`). The ticket itself keeps that status. */
+interface PluginStatus {
+  id: string
+  title: string
+  on: Status
+  color: LabelColor
+}
+
 /** One declared secret: whether it is there, never what it is (no value, length or digest). */
 export interface SecretOut {
   name: string
@@ -3753,6 +3761,8 @@ export interface PluginOut {
   asksToListen: boolean
   /** it hears this project now, only with `?project=<slug>` */
   listens: boolean
+  /** CL-854: the words it brings */
+  statuses: PluginStatus[]
 }
 
 /** CL-859: the state of a built-in feature that ships as a plugin (`unavailable` means it failed in its own import or `register(ctx)`, `left_out` that the folder is not crewhub's own package; `reason` is then the loader's fixed word, and the admin's own words for `removed`). */
@@ -4967,12 +4977,21 @@ export interface SubtaskCounts {
   done: number
 }
 
+/** CL-854: a plugin's word on top of the ticket's own `status`. */
+export interface PluginStatusOut {
+  /** `<plugin>:<id>` */
+  id: string
+  title: string
+  color: LabelColor
+}
+
 export interface TicketCard {
   id: string
   key: string
   title: string
   kind: Kind
   status: Status
+  pluginStatus: PluginStatusOut | null
   resolution?: Resolution | null
   resolutionReason?: string | null
   priority: Priority
@@ -5008,6 +5027,7 @@ export interface TicketSummary {
   title: string
   kind: Kind
   status: Status
+  pluginStatus: PluginStatusOut | null
   resolution?: Resolution | null
   resolutionReason?: string | null
   priority: Priority
@@ -5046,6 +5066,7 @@ export interface Ticket {
   title: string
   kind: Kind
   status: Status
+  pluginStatus: PluginStatusOut | null
   resolution?: Resolution | null
   resolutionReason?: string | null
   priority: Priority
@@ -5177,6 +5198,8 @@ export interface MoveTicketRequest {
   reason?: string
   /** CL-139: change the wait in the same step (`crewhub ticket done`): an id, or an explicit null for nobody; left out it stays. Refused as a whole when the wait is refused; not with `done`. */
   waitingOnId?: string | null
+  /** CL-854: a plugin's word (`<plugin>:<id>`) on this `status`, or an explicit null for none. Left out, a change of the order keeps the word, and a change of status ends it. */
+  pluginStatus?: string | null
 }
 
 /** Mark (`ready` true) or unmark a ticket for the next deploy (CL-128). `version` is the one the caller saw. */
@@ -5188,6 +5211,7 @@ export interface ReadyForDeployRequest {
 export interface MovedTicket {
   id: string
   status: Status
+  pluginStatus: PluginStatusOut | null
   resolution?: Resolution | null
   resolutionReason?: string | null
   position: number
@@ -5241,6 +5265,7 @@ export interface ArchivedTicket {
   title: string
   kind: Kind
   status: Status
+  pluginStatus: PluginStatusOut | null
   resolution?: Resolution | null
   resolutionReason?: string | null
   priority: Priority

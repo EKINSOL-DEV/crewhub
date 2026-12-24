@@ -129,6 +129,7 @@ def _out(
         asks_to_listen=plugin_permissions.asks_to_listen(item),
         listens=project_id is not None
         and plugin_permissions.may_listen(item, state.db, project_id),
+        statuses=item.manifest.statuses,
     )
 
 

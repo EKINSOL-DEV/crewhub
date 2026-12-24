@@ -141,7 +141,7 @@ The folder `plugins/intake` brings the tables of Intake and nothing else. Its sw
 
 - **Not promised, although `ctx` has them:** `enabled_by`, `http`, `id`, `manifest`, `secret`, `settings`, `timers`, `twg_installed` and `user`.
 - **Not promised, although `ctx.write()` has it:** `ask`. It asks the project roles, and works only in the plugins of crewhub itself. Leave that line out when you copy Hello.
-- **Not promised, although `plugin.json` may have it:** `access`, `listens` and `settings`.
+- **Not promised, although `plugin.json` may have it:** `access`, `listens`, `settings` and `statuses`.
 - **Promised of what a name gives.** A test holds these, and what the table above calls promised (`services/api/tests/test_plugin_promise.py`):
   - `ctx.read`: `query` and `query_one`. Inside `ctx.write()`: `execute`, `query` and `query_one`.
   - `ctx.hooks.register`, and `from crewhub_loops.hooks import hookimpl`.
@@ -275,6 +275,24 @@ Some facts only exist on THIS COMPUTER, where crewhub's agents run (a CLI with t
 - **The words of an answer:** `ok` (with the result), `no_twg`, `not_signed_in`, `timeout`, `too_big`, `failed`, `unknown_task`, `bad_values`, and the server's own `expired`. Give each a plain sentence for the person and name what to do (which command, on this computer). **What is promised is the name of a task:** a `plugin.json` that names it stays accepted. **What it answers is not.** `twg.bitbucket.prs` uses a program of somebody else, so it may answer that it is not available (`no_twg`, or another word) at any time, also for good. Your plugin must go on without the answer, as Bitbucket does.
 - **`asked_by` is not proof against a hostile plugin: plugins are trusted code.** The result is never in a log, an audit row or an event.
 - **No secret of ours.** twg's login stays on this computer; the plugin declares no secret and no outside host for this, and the settings text must say whose reach it uses ("twg acts with the reach of the person signed in on this computer: everyone who may open this tab sees the repository's pull requests through that login").
+
+## 7c. A status of its own
+
+> A plugin may bring words for a ticket's status in `plugin.json`. This part is new and not promised yet: it can still change.
+
+```text
+"requires": { "hooks": ">=2.11.0 <3.0.0" },
+"statuses": [
+  { "id": "parts", "title": "Waiting for parts", "on": "in_progress", "color": "tangerine" }
+]
+```
+
+- **It lies on a built-in status** (`on`: `backlog`, `planned`, `in_progress`, `review` or `done`). The ticket keeps that status, so the board, the counts, the rules and the reminders work as before. The word is a coloured chip on the ticket, a choice in the status menu and a filter.
+- **At most 8 words**, each with a colour of the labels (`coral`, `tangerine`, `circle`, `mist` or `ink`). A word has 2 to 30 characters: Latin letters, digits, spaces and `- ' & / . ,`. It never reads like a status or a mark of crewhub itself ("Done", "In-progress", "Blocked").
+- **A person or an agent chooses it**, never your plugin. With a move, whoever may make that move may choose it. On the status the ticket has already, it also takes the permission to change the kind, the priority and the labels.
+- **Another status ends it.** A ticket that moves on, and comes back later, has no word until somebody chooses it again.
+- **A plugin that is off or gone leaves every ticket where it stands.** The word is not shown. It is there again once the plugin is on, if the ticket kept its status.
+- **In the API:** `pluginStatus` on a ticket (`id`, such as `demo:parts`, `title` and `color`), in `POST /api/tickets/<key>/move`, and as a filter of the ticket list and the board. On the command line: `crewhub ticket move <key> in_progress --plugin-status demo:parts`.
 
 ## 8. Testing a plugin
 

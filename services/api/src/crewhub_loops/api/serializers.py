@@ -358,6 +358,7 @@ class TicketBatch:
             "title": row["title"],
             "kind": ticket_kind.shown(row),
             "status": row["status"],
+            "plugin_status": self.extras.plugin_status.get(tid),
             "resolution": row["resolution"],
             "resolution_reason": row["resolution_reason"],
             "priority": row["priority"],
