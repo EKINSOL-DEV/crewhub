@@ -555,7 +555,6 @@ def test_as_it_is_now_neither_log_nor_on_can_be_reached(
         "off_again": "on",
         "losses": "on",
         "review": "on",
-        "first_days": "on",
         "owner": "on",
     }
     assert len({line.id for line in roles_open.OPEN}) == len(roles_open.OPEN)
