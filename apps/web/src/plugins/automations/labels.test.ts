@@ -18,6 +18,16 @@ describe("placeLabels", () => {
   });
 });
 
+it("the graph says of a removed agent that it was removed, and of a new one with that name that it is of this project", () => {
+  const hint = (agentRemoved: AutomationOut["agentRemoved"]) => {
+    const a = { id: "au_1", name: "One", state: "on", when: { type: "created" }, filters: {}, actions: [{ type: "ask", agent: "web-lead", instruction: "Look." }], deletedAt: null, agentRemoved } as unknown as AutomationOut;
+    return deriveGraph((key) => key, [a]).nodes.find((n) => n.id === "w:agent-web-lead")?.hint;
+  };
+  expect(hint({ name: "web-lead", again: false })).toBe("automations.graph.agent.removed");
+  expect(hint({ name: "web-lead", again: true })).toBe("automations.graph.agent.hint");
+  expect(hint(null)).toBe("automations.graph.agent.hint");
+});
+
 describe("an action of which a part is missing or of the wrong kind", () => {
   const t = (key: string, vars?: Record<string, string | number>) => [key, ...Object.values(vars ?? {}).map(String)].join(" ");
   const types = ["add_label", "ask", "send_to", "ask_person", "add_checklist", "write_report"];

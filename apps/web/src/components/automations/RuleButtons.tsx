@@ -41,22 +41,23 @@ export function ProposalButtons<R>({ target, testIds, words, open, decline, open
   );
 }
 
-/** CL-952: a rule that is not on and names an agent that was removed. When there is an agent of that name again, switching it on asks first: it is another one. */
-export function useSwitchOn(removed: { again: boolean } | null | undefined, write: (on: boolean) => void) {
+/** CL-952, CL-953: a rule that names an agent that was removed. Switching it on asks first who does it now. */
+export function useSwitchOn(removed: object | null | undefined, write: (on: boolean) => void) {
   const [asking, setAsking] = useState(false);
   return {
-    asking: asking && !!removed?.again,
-    toggle: (on: boolean) => (on && removed?.again ? setAsking(true) : write(on)),
+    asking: asking && !!removed,
+    toggle: (on: boolean) => (on && removed ? setAsking(true) : write(on)),
     answer: (yes: boolean) => { setAsking(false); if (yes) write(true); },
   };
 }
 
-/** The question of `useSwitchOn`, in the place of `DeleteConfirm`. */
-export function SwitchOnConfirm({ className, words, testId, answer }: { className: string; words: { ask: string; confirm: string; cancel: string }; testId: string; answer: (yes: boolean) => void }) {
+/** The question of `useSwitchOn`, in the place of `DeleteConfirm`. `edit` is where another agent is chosen; without `confirm` that is the only way to switch it on. */
+export function SwitchOnConfirm({ className, words, edit, testId, answer }: { className: string; words: { ask: string; confirm?: string; choose: string; cancel: string }; edit: string; testId: string; answer: (yes: boolean) => void }) {
   return (
     <div className={className} role="group" aria-label={words.ask}>
       <span>{words.ask}</span>
-      <Button variant="primary" size="sm" data-testid={testId} onClick={() => answer(true)}>{words.confirm}</Button>
+      <Button variant="primary" size="sm" to={edit} data-testid={`${testId}-choose`}>{words.choose}</Button>
+      {words.confirm ? <Button size="sm" data-testid={testId} onClick={() => answer(true)}>{words.confirm}</Button> : null}
       <Button size="sm" onClick={() => answer(false)}>{words.cancel}</Button>
     </div>
   );

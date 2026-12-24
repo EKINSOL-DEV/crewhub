@@ -20,7 +20,7 @@ export function FormFields({ f }: { f: ScheduledForm }) {
     <>
       <Field label={t("scheduled.form.name")} value={draft.name} maxLength={60} disabled={readOnly} onChange={(e) => set("name", e.target.value)} data-testid="scheduled-name" />
       <Field control="select" label={t("scheduled.form.agent")} hint={isBuilder ? t("scheduled.form.agent.builder.rule") : t("scheduled.form.agent.hint")} value={isBuilder ? BUILDER_OPTION : draft.agent} disabled={readOnly} onChange={(e) => pickAgent(e.target.value)} data-testid="scheduled-agent">
-        {known ? null : <option value={draft.agent}>{draft.agent}</option>}
+        {known ? null : <option value={draft.agent}>{draft.agent || t("scheduled.form.agent.choose")}</option>}
         {agentChoices.map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}
         <option value={BUILDER_OPTION}>{t("scheduled.form.agent.builder")}</option>
       </Field>

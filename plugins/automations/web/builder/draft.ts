@@ -16,8 +16,12 @@ export interface Draft {
 
 export const emptyDraft = (): Draft => ({ name: "", when: null, filters: {}, actions: [], stopAfter: false, state: "on" });
 
+/** The place of a removed agent starts empty (CL-953), so that a person chooses who does it now, also when a new agent has the name. */
+const chosenAgain = (a: AutomationOut): AutomationAction[] =>
+  readableActions(a).map((x) => ("agent" in x && a.agentRemoved && x.agent === a.agentRemoved.name ? { ...x, agent: "" } : x));
+
 export const draftOf = (a: AutomationOut): Draft => ({
-  name: a.name, when: a.when, filters: readableFilters(a), actions: readableActions(a), stopAfter: a.stopAfter, state: a.state === "off" ? "off" : "on",
+  name: a.name, when: a.when, filters: readableFilters(a), actions: chosenAgain(a), stopAfter: a.stopAfter, state: a.state === "off" ? "off" : "on",
 });
 
 /** The rule as the server's validator reads it (`POST .../validate {automation}`): no id, version or moment. */

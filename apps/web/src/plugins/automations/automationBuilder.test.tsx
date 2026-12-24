@@ -82,3 +82,13 @@ it("an automation with a damaged filter opens with the filters that can be read,
   expect(putOne.mock.calls[0][0]).toMatchObject({ body: { filters: { priority: "high" } } });
   Object.assign(automation, { filters: {}, unreadableFilters: [] });
 });
+
+it("a draft for a removed agent asks who does it now, also when a new agent has the name", () => {
+  session.isAdmin = true;
+  const { actions } = opened;
+  Object.assign(opened, { actions: [{ type: "ask", agent: "web-lead", instruction: "Check it." }], agentRemoved: { name: "web-lead", again: true } });
+  open("au_000000000002");
+  expect(screen.getByRole("combobox", { name: "Agent" })).toHaveValue("");
+  expect(screen.getByTestId("builder-agent-removed")).toHaveTextContent("web-lead was removed");
+  Object.assign(opened, { actions, agentRemoved: null });
+});

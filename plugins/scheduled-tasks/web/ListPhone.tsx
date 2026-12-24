@@ -37,7 +37,7 @@ function TaskRow({ task, slug, canWrite, meta, onConflict, onMore }: { task: Sch
         </>
       ) : <Chip>{state}</Chip>}
     </li>
-    {asking && canWrite ? <li className="phone-row"><SwitchOnConfirm className="scheduled-confirm" words={switchOnWords(t, task)} testId="scheduled-switch-on" answer={answer} /></li> : null}
+    {asking && canWrite ? <li className="phone-row"><SwitchOnConfirm className="scheduled-confirm" words={switchOnWords(t, task)} edit={`/p/${slug}/scheduled/${task.id}/edit`} testId="scheduled-switch-on" answer={answer} /></li> : null}
     </>
   );
 }

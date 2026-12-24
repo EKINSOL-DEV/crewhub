@@ -48,7 +48,7 @@ function AutomationCard({ a, slug, canWrite, onConflict }: { a: AutomationOut; s
           ) : (
             <div className="automation-controls"><Button size="sm" variant="ghost" to={`/p/${slug}/automations/${a.id}/edit`} data-testid="automation-view">{t("automations.view")}</Button></div>
           )}
-          {askOn && canWrite ? <SwitchOnConfirm className="automation-confirm" words={switchOnWords(t, a)} testId="automation-switch-on" answer={answer} /> : null}
+          {askOn && canWrite ? <SwitchOnConfirm className="automation-confirm" words={switchOnWords(t, a)} edit={`/p/${slug}/automations/${a.id}/edit`} testId="automation-switch-on" answer={answer} /> : null}
           {asking && canWrite ? (
             <DeleteConfirm className="automation-confirm" ask={t("automations.delete.ask", { name: a.name })} testId="automation-delete-confirm" del={del} target={{ id: a.id, version: a.version }} fail={fail}
               words={{ confirm: t("automations.delete.confirm"), cancel: t("automations.delete.cancel"), deleted: t("automations.deleted") }} onClose={() => setAsking(false)} />

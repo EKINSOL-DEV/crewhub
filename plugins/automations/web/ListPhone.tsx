@@ -34,7 +34,7 @@ function AutomationRow({ a, slug, canWrite, onConflict, onMore }: { a: Automatio
         </>
       ) : <Chip>{state}</Chip>}
     </li>
-    {asking && canWrite ? <li className="phone-row"><SwitchOnConfirm className="automation-confirm" words={switchOnWords(t, a)} testId="automation-switch-on" answer={answer} /></li> : null}
+    {asking && canWrite ? <li className="phone-row"><SwitchOnConfirm className="automation-confirm" words={switchOnWords(t, a)} edit={`/p/${slug}/automations/${a.id}/edit`} testId="automation-switch-on" answer={answer} /></li> : null}
     </>
   );
 }

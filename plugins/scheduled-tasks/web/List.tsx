@@ -60,7 +60,7 @@ function TaskCard({ task, slug, zone, timing, canWrite, agentName, onConflict }:
               />
             ) : null}
           </div>
-          {askOn && canWrite ? <SwitchOnConfirm className="scheduled-confirm" words={switchOnWords(t, task)} testId="scheduled-switch-on" answer={answer} /> : null}
+          {askOn && canWrite ? <SwitchOnConfirm className="scheduled-confirm" words={switchOnWords(t, task)} edit={`/p/${slug}/scheduled/${task.id}/edit`} testId="scheduled-switch-on" answer={answer} /> : null}
           {asking && canWrite ? (
             <DeleteConfirm className="scheduled-confirm" ask={t("scheduled.delete.ask", { name: task.name })} testId="scheduled-delete-confirm" del={del} target={{ id: task.id, version: task.version }} fail={fail}
               words={{ confirm: t("scheduled.delete.confirm"), cancel: t("scheduled.delete.cancel"), deleted: t("scheduled.deleted") }} onClose={() => setAsking(false)} />

@@ -35,8 +35,10 @@ type T = ReturnType<typeof useT>["t"];
 
 /** CL-952: the agent this names was removed. It is still on only when that was before a removal switched it off (CL-943). In the form also that the name is in use again. */
 export const removedText = (t: T, task: ScheduledTaskOut, form = false) =>
-  !task.agentRemoved ? "" : [t(task.state === "on" ? "scheduled.agentRemoved.on" : "scheduled.agentRemoved", { name: task.agentRemoved.name }), form && task.agentRemoved.again ? t("scheduled.agentRemoved.again") : ""].filter(Boolean).join(". ");
+  !task.agentRemoved ? "" : [t(task.state === "on" ? "scheduled.agentRemoved.on" : "scheduled.agentRemoved", { name: task.agentRemoved.name }), form && task.agentRemoved.again ? t("scheduled.agentRemoved.again") : ""].filter(Boolean).join(" ");
 
-/** The question before a task goes on for a new agent with the name of a removed one. */
-export const switchOnWords = (t: T, task: ScheduledTaskOut) =>
-  ({ ask: t("scheduled.switchOn.ask", { name: task.agentRemoved?.name ?? "" }), confirm: t("scheduled.switchOn.confirm"), cancel: t("scheduled.switchOn.cancel") });
+/** The question before this goes on, when its agent was removed: who does it now. Only when there is a new agent with that name can it go on as it is. */
+export const switchOnWords = (t: T, task: ScheduledTaskOut) => ({
+  ask: t(task.agentRemoved?.again ? "scheduled.switchOn.ask" : "scheduled.switchOn.who", { name: task.agentRemoved?.name ?? "" }), choose: t("scheduled.switchOn.choose"), cancel: t("scheduled.switchOn.cancel"),
+  confirm: task.agentRemoved?.again ? t("scheduled.switchOn.confirm", { name: task.agentRemoved.name }) : undefined,
+});

@@ -70,12 +70,14 @@ export const inMoment = (list: AutomationOut[], moment: AutomationMoment): Autom
 
 /** CL-952: the agent this names was removed. It is still on only when that was before a removal switched it off (CL-943). In the builder also that the name is in use again, because saving a draft there switches it on. */
 export const removedText = (t: T, a: AutomationOut, builder = false) =>
-  !a.agentRemoved ? "" : [t(a.state === "on" ? "automations.agentRemoved.on" : "automations.agentRemoved", { name: a.agentRemoved.name }), builder && a.agentRemoved.again ? t("automations.agentRemoved.again") : ""].filter(Boolean).join(". ");
+  !a.agentRemoved ? "" : [t(a.state === "on" ? "automations.agentRemoved.on" : "automations.agentRemoved", { name: a.agentRemoved.name }), builder && a.agentRemoved.again ? t("automations.agentRemoved.again") : ""].filter(Boolean).join(" ");
 
 /** Why this automation does nothing now, beside its sentence and on its own page: "" when there is nothing to say. */
 export const noticeOf = (t: T, a: AutomationOut, builder = false) =>
-  [a.unreadableFilters?.length ? t("automations.filterUnreadable") : "", a.unreadableActions?.length ? t("automations.actionsUnreadable") : "", removedText(t, a, builder)].filter(Boolean).join(". ");
+  [a.unreadableFilters?.length ? t("automations.filterUnreadable") : "", a.unreadableActions?.length ? t("automations.actionsUnreadable") : "", removedText(t, a, builder)].filter(Boolean).join(" ");
 
-/** The question before an automation goes on for a new agent with the name of a removed one. */
-export const switchOnWords = (t: T, a: AutomationOut) =>
-  ({ ask: t("automations.switchOn.ask", { name: a.agentRemoved?.name ?? "" }), confirm: t("automations.switchOn.confirm"), cancel: t("automations.switchOn.cancel") });
+/** The question before this goes on, when its agent was removed: who does it now. Only when there is a new agent with that name can it go on as it is. */
+export const switchOnWords = (t: T, a: AutomationOut) => ({
+  ask: t(a.agentRemoved?.again ? "automations.switchOn.ask" : "automations.switchOn.who", { name: a.agentRemoved?.name ?? "" }), choose: t("automations.switchOn.choose"), cancel: t("automations.switchOn.cancel"),
+  confirm: a.agentRemoved?.again ? t("automations.switchOn.confirm", { name: a.agentRemoved.name }) : undefined,
+});

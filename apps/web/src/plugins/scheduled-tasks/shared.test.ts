@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import { translate, type Vars } from "../../i18n";
-import { scheduledTiming } from "@plugins/scheduled-tasks/web/shared";
+import { removedText, scheduledTiming } from "@plugins/scheduled-tasks/web/shared";
+import { agentToStart } from "@plugins/scheduled-tasks/web/useForm";
 
 const t = (key: string, vars?: Vars) => translate("en", `plugin.scheduled-tasks.${key}`, vars);
 const zone = "Europe/Brussels";
@@ -53,4 +54,15 @@ test("only the tasks without an answer are named, and the others keep their next
   expect(some.notice).not.toContain("Weekly report");
   expect(some.next(slot, "a")).not.toContain("Next run");
   expect(some.next(slot, "b")).toContain("Next run");
+});
+
+test("a task of a removed agent starts with no agent, also when a new one has the name", () => {
+  expect(agentToStart({ agent: "web-lead", agentRemoved: { name: "web-lead", again: true } })).toBe("");
+  expect(agentToStart({ agent: "web-lead", agentRemoved: null })).toBe("web-lead");
+});
+
+test("what is said of a removed agent ends with one full stop, alone and before the next sentence", () => {
+  const task = { state: "off", agentRemoved: { name: "web-lead", again: true } } as Parameters<typeof removedText>[1];
+  expect(removedText(t, task)).toBe("web-lead was removed. Choose who takes this over and switch the task on.");
+  expect(removedText(t, task, true)).toBe("web-lead was removed. Choose who takes this over and switch the task on. There is a new agent with that name: it is another one.");
 });

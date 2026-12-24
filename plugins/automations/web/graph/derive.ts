@@ -101,13 +101,14 @@ export function deriveGraph(t: T, automations: AutomationOut[], kept: string[] =
   };
 
   /* where a step leads, and the short words of it */
-  const target = (a: AutomationAction): { to: string; does: string } => {
+  const target = (a: AutomationAction, removed: AutomationOut["agentRemoved"]): { to: string; does: string } => {
     if (a.type === "add_label") return { to: label(slugOf(a.label), a.label, t("automations.graph.label.hint")), does: t("automations.graph.does.addLabel") };
     if (a.type === "add_checklist") return { to: label("_checklist", t("automations.graph.checklist"), t("automations.graph.checklist.hint")), does: t("automations.graph.does.addChecklist") };
     if (a.type === "write_report") return { to: label("_report", t("automations.graph.report"), t("automations.graph.report.hint")), does: t("automations.graph.does.writeReport") };
     if (a.type === "ask_person") return { to: who("person", t("automations.graph.person"), t("automations.graph.person.hint")), does: t("automations.graph.does.askPerson") };
     const lead = a.agent === "@lead";
-    const to = lead ? who("lead", t("automations.graph.lead"), t("automations.graph.lead.hint")) : who(`agent-${slugOf(a.agent)}`, a.agent, t("automations.graph.agent.hint"));
+    const gone = removed?.name === a.agent && !removed.again; // a new agent with the name is an agent of this project
+    const to = lead ? who("lead", t("automations.graph.lead"), t("automations.graph.lead.hint")) : who(`agent-${slugOf(a.agent)}`, a.agent, t(gone ? "automations.graph.agent.removed" : "automations.graph.agent.hint"));
     return { to, does: t(a.type === "ask" ? "automations.graph.does.ask" : "automations.graph.does.sendTo") };
   };
 
@@ -128,7 +129,7 @@ export function deriveGraph(t: T, automations: AutomationOut[], kept: string[] =
       first = false;
     }
     readableActions(a).forEach((act, i) => {
-      const { to, does } = target(act);
+      const { to, does } = target(act, a.agentRemoved);
       arrows.push({ ...base, id: `${a.id}:${i}`, from: start, to, step: first ? "primary" : "secondary", does });
       first = false;
     });

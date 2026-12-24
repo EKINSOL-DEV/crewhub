@@ -1,7 +1,7 @@
 /* The state of the scheduled-task form (CL-497 S6/S7), one hook for the desktop page and the phone page: the draft, the template or the saved task it is filled from, the leads it may name, the
    server's own refusals, a 409, and Save (POST, or PUT with the version read). Chrome (the project header, the app bar) and the fields' layout are the callers'. */
 import {
-  ApiError, isConflict, type ScheduledProduce, type ScheduledTaskBody, type ScheduleSpec, useEffect, useNavigate, useParams, useProjectLeads, useProjectState,
+  ApiError, isConflict, type ScheduledProduce, type ScheduledTaskBody, type ScheduledTaskOut, type ScheduleSpec, useEffect, useNavigate, useParams, useProjectLeads, useProjectState,
   useSearchParams, useSession, useState, useT, useToast,
 } from "@crewhub/plugin-sdk/pages";
 import { scheduledTiming } from "./shared";
@@ -21,6 +21,9 @@ const messagesOf = (e: unknown): string[] => {
   const found = e instanceof ApiError ? (e.detail as { errors?: { message?: string }[] } | null)?.errors : undefined;
   return (found ?? []).map((x) => x.message ?? "").filter((m) => m !== "");
 };
+
+/** The place of a removed agent starts empty (CL-953), so that a person chooses who does it now, also when a new agent has the name. */
+export const agentToStart = (task: Pick<ScheduledTaskOut, "agent" | "agentRemoved">) => (task.agentRemoved?.name === task.agent ? "" : task.agent);
 
 export function useScheduledForm() {
   const { t } = useT();
@@ -52,7 +55,7 @@ export function useScheduledForm() {
         setFilled(`tpl:${tpl.id}`);
       }
     } else if (stored && filled !== `${stored.id}:${stored.version}` && !conflict) {
-      setDraft({ name: stored.name, agent: stored.agent, instruction: stored.instruction, schedule: stored.schedule, mayProduce: stored.mayProduce.filter((p) => p !== "chat"), state: stored.state === "on" || stored.state === "off" ? stored.state : "draft" });
+      setDraft({ name: stored.name, agent: agentToStart(stored), instruction: stored.instruction, schedule: stored.schedule, mayProduce: stored.mayProduce.filter((p) => p !== "chat"), state: stored.state === "on" || stored.state === "off" ? stored.state : "draft" });
       setFilled(`${stored.id}:${stored.version}`);
     }
   }, [editing, params, stored, filled, conflict, t]);
@@ -80,7 +83,7 @@ export function useScheduledForm() {
     setDraft((d) => (value === BUILDER_OPTION ? { ...d, agent: BUILDER, mayProduce: [] } : { ...d, agent: value }));
   const heading = readOnly && editing ? t("scheduled.form.view") : editing ? t("scheduled.form.edit") : t("scheduled.form.new");
   const gone = editing && !!list.data && !stored;
-  const canSave = !readOnly && !saving && draft.name.trim() !== "" && draft.instruction.trim() !== "";
+  const canSave = !readOnly && !saving && draft.agent !== "" && draft.name.trim() !== "" && draft.instruction.trim() !== "";
   return { slug, editing, project, list, stored, timing, draft, set, setDraft, problems, conflict, readOnly, saving, save, canSave, agentChoices, isBuilder, known, pickAgent, heading, gone };
 }
 export type ScheduledForm = ReturnType<typeof useScheduledForm>;
