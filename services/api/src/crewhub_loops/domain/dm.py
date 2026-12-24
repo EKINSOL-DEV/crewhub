@@ -110,7 +110,7 @@ def _thread(reader: Reader, agent_id: str) -> sqlite3.Row | None:
     return reader.query_one("SELECT * FROM dm_threads WHERE agent_id = ?", (agent_id,))
 
 
-def _ensure_thread(tx: Tx, agent_id: str) -> sqlite3.Row:
+def ensure_thread(tx: Tx, agent_id: str) -> sqlite3.Row:
     """The agent's thread, made when it is missing."""
     thread = _thread(tx, agent_id)
     if thread is None:
@@ -536,7 +536,7 @@ def _terminal_wait_thread(tx: Tx, actor_id: str) -> sqlite3.Row:
     ):
         raise ApiError("forbidden", "Only an enabled agent of a project may ask for its terminal")
     if agent["role"] == "lead":
-        return _ensure_thread(tx, actor_id)
+        return ensure_thread(tx, actor_id)
     leads = {
         str(r["lead_id"])
         for r in tx.query(
@@ -551,7 +551,7 @@ def _terminal_wait_thread(tx: Tx, actor_id: str) -> sqlite3.Row:
         )
     lead = next(iter(leads))
     _agent(tx, lead)  # the lead must be an enabled lead
-    return _ensure_thread(tx, lead)
+    return ensure_thread(tx, lead)
 
 
 def terminal_wait(
@@ -620,7 +620,7 @@ def send(
         _agent(tx, agent_id)
         if not tx.dispatch_open():  # O1a: nothing would deliver it, so nothing is stored
             raise ApiError("dispatch_gated", "Agents are not connected yet")
-        thread = _ensure_thread(tx, agent_id)
+        thread = ensure_thread(tx, agent_id)
         row = _insert(tx, thread, actor_id, sanitized, client_id, None)
         return message_out(tx, row)
 

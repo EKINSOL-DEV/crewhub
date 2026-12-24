@@ -30,6 +30,7 @@ from crewhub_loops.contracts.permission_preview import PermissionPreviewRequest
 from crewhub_loops.db.connection import Database, delegated_in_flight
 from crewhub_loops.domain import delegations, project_access, project_access_seed, projects
 from crewhub_loops.domain.permission_preview import preview_page
+from crewhub_loops.domain.request_cards import FIELDS, WORDS
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import now_iso
@@ -517,7 +518,9 @@ def throwaway(consume: bool, bare: bool = False) -> Callable[..., Any]:
 
 def attempt(function: Callable[..., Any], db: Database) -> None:
     call = standard(function, db, ASK, "ops-lead", name="x")
-    with pytest.raises(ApiError) as waiting:
+    with pytest.raises(ApiError) as waiting, pytest.MonkeyPatch.context() as words:
+        words.setitem(WORDS, "test.throwaway", lambda *_: [("Change", "A test.")])
+        words.setitem(FIELDS, "test.throwaway", ("name",))
         function(**call)
     with write_tx(db, None) as tx:
         delegations.confirm(tx, waiting.value.detail["delegationId"], OWNER_P, OWNER)  # type: ignore[index]

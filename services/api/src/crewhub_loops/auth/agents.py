@@ -562,10 +562,10 @@ class AgentKeys:
 
     def update_agent(self, agent: str, *, disabled: bool | None, herdr_session: str | None) -> bool:
         with self.db.write() as conn:
-            if (
-                conn.execute("SELECT 1 FROM agents WHERE principal_id = ?", (agent,)).fetchone()
-                is None
-            ):
+            row = conn.execute(
+                "SELECT disabled FROM agents WHERE principal_id = ?", (agent,)
+            ).fetchone()
+            if row is None:
                 return False
             if (
                 disabled is False
@@ -588,6 +588,11 @@ class AgentKeys:
                 conn.execute(
                     "UPDATE agents SET disabled = ? WHERE principal_id = ?", (int(disabled), agent)
                 )
+                from crewhub_loops.domain.request_ends import agent_switched
+                from crewhub_loops.domain.tx import Tx as RequestTx
+
+                if bool(row["disabled"]) != disabled:
+                    agent_switched(RequestTx(conn), agent, on=not disabled)
             if herdr_session is not None:
                 conn.execute(
                     "UPDATE agents SET herdr_session = ? WHERE principal_id = ?",

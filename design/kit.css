@@ -1024,8 +1024,8 @@ body:has(.dock) .main { padding-bottom: calc(3.5rem + var(--space-4) + var(--spa
 .dock-dot[data-presence="blocked"] .icon { width: 0.75rem; height: 0.75rem; }
 @media (prefers-reduced-motion: reduce) { .dock-dot.spinner { background: var(--accent-strong); } }
 .dock-badge { position: absolute; left: -0.375rem; top: -0.375rem; box-shadow: 0 0 0 2px var(--surface); pointer-events: none; }
-/* A request that waits for the owner's click (CL-240): the same badge at the bottom left, an alert mark instead of a count. */
-.dock-request { position: absolute; left: -0.375rem; bottom: -0.375rem; box-shadow: 0 0 0 2px var(--surface); pointer-events: none; }
+/* A request that waits for the owner's click (CL-240): the same badge at the bottom left, an alert mark, and beside it the count from two on. */
+.dock-request { grid-auto-flow: column; gap: 0.125rem; position: absolute; left: -0.375rem; bottom: -0.375rem; box-shadow: 0 0 0 2px var(--surface); pointer-events: none; }
 .dock > .menu-wrap > .menu { top: auto; bottom: calc(100% + var(--space-2)); left: auto; right: 0; }
 
 /* The chat window (Card variant `card-chat`, AG10b): a Card fixed above the page, above the dock and at the right edge, that takes the focus and

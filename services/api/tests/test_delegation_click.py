@@ -63,7 +63,15 @@ def bind(db: Database) -> str:
             action="agents.create",
             target_id="fs-x",
             target_name="fs-x",
-            payload={"name": "fs-x"},
+            payload={
+                "name": "fs-x",
+                "display_name": "fs-x",
+                "herdr_session": "s",
+                "role": "lead",
+                "external": False,
+                "reader": False,
+                "viewer": False,
+            },
             revision=None,
         )
         return str(row["id"])

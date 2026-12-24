@@ -24,7 +24,7 @@ from crewhub_loops.auth.agents import DIGEST_RE, fingerprint_of
 from crewhub_loops.contracts.models import ModelOut
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import agent_validation as rules
-from crewhub_loops.domain import audit, delegations, inventory
+from crewhub_loops.domain import audit, delegations, inventory, request_ends
 from crewhub_loops.domain import models as model_list
 from crewhub_loops.domain.agent_access import (
     is_human_admin,
@@ -308,6 +308,7 @@ def set_membership(
                 "DELETE FROM agent_projects WHERE agent_id = ? AND project_id = ?",
                 (name, project_id),
             )
+        request_ends.membership_changed(tx, name, project_id, given=member)
         evidence: dict[str, Any] = {"projectId": project_id, "projectSlug": slug}
         if (
             not member
@@ -1564,6 +1565,7 @@ def remove_agent_in_tx(
         from crewhub_loops.auth.agents import revoke_keys_in_conn
 
         revoked = len(revoke_keys_in_conn(tx.conn, name, actor_id=actor.id, tx=tx))
+    request_ends.agent_made_or_removed(tx, name, made=False)
     try:
         removed, _rows = _delete_agent_rows(tx, name, lane, principal=False)
     except sqlite3.IntegrityError:

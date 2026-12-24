@@ -29,6 +29,7 @@ the right to take it back because it is no longer a member), a wait ON the agent
 result, for the audit), milestone owner, release carrier and the agent-action queue.
 """
 
+import sqlite3
 from dataclasses import dataclass, field
 
 from crewhub_loops.domain import delegations, subtasks
@@ -128,20 +129,27 @@ def hand_lead_report_comments(
     return handed
 
 
-def reassign_open_tickets(tx: Tx, actor_id: str, project_id: str, agent_id: str) -> Handoff:
-    """Hand the agent's open tickets of the project to its lead, or unassign them (module text)."""
-    result = Handoff()
+def open_tickets_of(tx: Tx, project_id: str, agent_id: str) -> tuple[list[sqlite3.Row], str | None]:
+    """The tickets a removal hands over, and who gets them (None: nobody). The owner's card counts
+    with it too (CL-949), so it says what the removal does."""
     project = tx.query_one("SELECT lead_id FROM projects WHERE id = ?", (project_id,))
     lead_id = _enabled_lead(tx, None if project is None else project["lead_id"], agent_id)
-    lead = load_party(tx, lead_id)
-    actor = require_party(tx, actor_id)
-    grant = delegations.attribution(tx, actor_id)  # a removal an agent made for a person (AG6)
-    attribution = {} if grant is None else {"onBehalfOf": grant.user_id, "delegationId": grant.id}
-    open_tickets = tx.query(
+    tickets = tx.query(
         "SELECT * FROM tickets WHERE project_id = ? AND assignee_id = ?"
         " AND archived_at IS NULL AND status != 'done' ORDER BY rowid",
         (project_id, agent_id),
     )
+    return tickets, lead_id
+
+
+def reassign_open_tickets(tx: Tx, actor_id: str, project_id: str, agent_id: str) -> Handoff:
+    """Hand the agent's open tickets of the project to its lead, or unassign them (module text)."""
+    result = Handoff()
+    open_tickets, lead_id = open_tickets_of(tx, project_id, agent_id)
+    lead = load_party(tx, lead_id)
+    actor = require_party(tx, actor_id)
+    grant = delegations.attribution(tx, actor_id)  # a removal an agent made for a person (AG6)
+    attribution = {} if grant is None else {"onBehalfOf": grant.user_id, "delegationId": grant.id}
 
     for ticket in open_tickets:
         ticket_id = str(ticket["id"])

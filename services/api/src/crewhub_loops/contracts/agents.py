@@ -125,6 +125,19 @@ class AgentDetailResponse(Response):
     agent: AgentDetailOut
 
 
+class StillThereOut(Response):
+    """A right or a membership that a request would have taken away; the request has ended."""
+
+    kind: Literal["right", "membership"]
+    agent: str
+    project: str | None = None  # null = every project
+    archived: bool = False  # the project has to be opened again before it can be taken away
+
+
+class AgentPatchedResponse(AgentDetailResponse):
+    still_there: list[StillThereOut]
+
+
 class LaneOut(AgentLane):
     """A lane of the inventory. `cwd`, `resumeIds` and `env` are for admins (null otherwise)."""
 

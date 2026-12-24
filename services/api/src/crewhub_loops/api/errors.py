@@ -191,6 +191,7 @@ STATUS_BY_CODE: dict[str, int] = {
     "running": 409,
     "self_change": 403,
     "send_busy": 409,
+    "request_outdated": 409,  # CL-947: the card of a request does not say what is there now
     "sha_mismatch": 409,
     "sha_unavailable": 503,
     "slow_down": 429,

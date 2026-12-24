@@ -5,11 +5,16 @@ import { api, request } from "./client";
 import { keys, waitingKeys, activityKeys, healthKeys } from "./keys";
 import { projectKeys } from "./projects";
 import { useAuthed } from "./session";
+import { usePendingRequests } from "./dm";
+import { useSession } from "../state/session";
 import type { WatchdogResponse, ActivityFeed, ActivitySeenRequest, ActivitySeenResponse, MeResponse, QuickAskRequest, TicketContextResponse, TicketResponse, WaitingResponse } from "./types";
 import { activityQuery, type ActivityFilters } from "../components/dashboard/filters";
 
-/* How many open tickets wait on me (CL-134): the badge on "Waiting on you" and on the phone's menu button. Same query as the list. */
-export const useWaitingCount = (): number => useWaiting().data?.tickets.length ?? 0;
+/* How many open tickets wait on me (CL-134), and for the owner the requests that wait for a click (CL-958): the badge on "Waiting on you" and on the phone's menu button. Same queries as the page. */
+export const useWaitingCount = (): number => {
+  const requests = usePendingRequests(useSession().isOwner);
+  return (useWaiting().data?.tickets.length ?? 0) + (requests.data?.length ?? 0);
+};
 export const countLabel = (n: number): string => (n > 99 ? "99+" : String(n));
 
 export const useWaiting = () => useQuery({ queryKey: waitingKeys.all, queryFn: () => api.get<WaitingResponse>("/api/me/waiting"), enabled: useAuthed() });

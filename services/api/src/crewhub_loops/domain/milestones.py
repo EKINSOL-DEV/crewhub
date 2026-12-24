@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, revision_conflict
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import delegations, schedule
+from crewhub_loops.domain import delegations, request_ends, schedule
 from crewhub_loops.domain.common import (
     Reader,
     decode_cursor,
@@ -509,6 +509,7 @@ def archive_milestone(
             " updated_at = ? WHERE id = ?",
             (now, actor_id, now, row["id"]),
         )
+        request_ends.name_removed(tx, "milestone", str(row["project_id"]), str(row["title"]))
         updated = get_milestone(tx, str(row["id"]))
         _emit(tx, "milestone.archived", updated, actor_id, _key_of(tx, updated))
     return updated
@@ -584,4 +585,5 @@ def delete_milestone(
         key = _key_of(tx, row)
         tx.execute("DELETE FROM milestone_progress_days WHERE milestone_id = ?", (mid,))
         tx.execute("DELETE FROM milestones WHERE id = ?", (mid,))
+        request_ends.name_removed(tx, "milestone", str(row["project_id"]), str(row["title"]))
         _emit(tx, "milestone.deleted", row, actor_id, key)

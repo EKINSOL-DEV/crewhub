@@ -7,7 +7,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit, delegations
+from crewhub_loops.domain import audit, delegations, request_ends
 from crewhub_loops.domain.agent_access import require_owner
 from crewhub_loops.domain.agent_validation import (
     validate_lane_name,
@@ -147,6 +147,7 @@ def create_agent_rows(
         " VALUES (?, ?, ?, ?, ?, ?)",
         (name, role, herdr_session, int(external), int(reader), int(viewer)),
     )
+    request_ends.agent_made_or_removed(tx, name, made=True)
     validate_new_name(
         name
     )  # CL-681: where the audit below refuses it today, with the kind sentence
@@ -187,8 +188,12 @@ def patch_agent(
     revision: int,
     changes: dict[str, Any],
     authorization: Any = None,
-) -> None:
+) -> list[request_ends.StillThere]:
+    """Answers what an open request would have taken away and is still there, now that the agent
+    was switched off or on and the request has ended with it."""
     from crewhub_loops.domain.agent_validation import validate_ident
+
+    kept: list[request_ends.StillThere] = []
 
     if not changes or set(changes) - {"display_name", "disabled", "herdr_session"}:
         raise ApiError("validation_error", "Unknown or empty agent edit")
@@ -243,6 +248,8 @@ def patch_agent(
                 "UPDATE agents SET disabled = ? WHERE principal_id = ?",
                 (int(changes["disabled"]), name),
             )
+            if bool(row["disabled"]) != changes["disabled"]:
+                kept = request_ends.agent_switched(tx, name, on=not changes["disabled"])
         if "herdr_session" in changes:
             if tx.query_one("SELECT 1 FROM agent_lanes WHERE agent_id = ?", (name,)):
                 tx.execute(
@@ -264,6 +271,7 @@ def patch_agent(
             outcome="changed",
         )
         delegations.emit(tx, "agent.updated", actor_id=actor_id, payload={"agentId": name})
+    return kept
 
 
 def _refuse_external(row: Any) -> None:
@@ -301,6 +309,10 @@ def set_lead(
             )
         if row["revision"] != revision:
             raise ApiError("version_conflict", "Agent revision changed", status=409)
+        before = tx.query(
+            "SELECT principal_id FROM agents WHERE is_crewhub_lead = 1 AND principal_id != ?",
+            (name,),
+        )
         tx.execute(
             "UPDATE agents SET is_crewhub_lead = 0, revision = revision + 1 WHERE"
             " is_crewhub_lead = 1 AND principal_id != ?",
@@ -310,6 +322,9 @@ def set_lead(
             "UPDATE agents SET is_crewhub_lead = 1, revision = revision + 1 WHERE principal_id = ?",
             (name,),
         )
+        for old in before:
+            request_ends.lead_changed(tx, str(old["principal_id"]), appointed=False)
+            request_ends.lead_changed(tx, name, appointed=True)
         audit.record(
             tx,
             actor_id=principal.id,

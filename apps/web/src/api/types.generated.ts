@@ -265,6 +265,7 @@ export type ApiErrorCode =
   | 'running'
   | 'self_change'
   | 'send_busy'
+  | 'request_outdated'
   | 'sha_mismatch'
   | 'sha_unavailable'
   | 'slow_down'
@@ -524,6 +525,21 @@ export interface AgentsDetailResponse {
 
 export interface AgentDetailResponse {
   agent: AgentDetailOut
+}
+
+/** A right or a membership that a request would have taken away; the request has ended. */
+export interface StillThereOut {
+  kind: 'right' | 'membership'
+  agent: string
+  /** null = every project */
+  project: string | null
+  /** the project has to be opened again before it can be taken away */
+  archived: boolean
+}
+
+export interface AgentPatchedResponse {
+  agent: AgentDetailOut
+  stillThere: StillThereOut[]
 }
 
 /** A lane of the inventory. `cwd`, `resumeIds` and `env` are for admins (null otherwise). */
@@ -1164,8 +1180,34 @@ export interface Page {
   nextCursor: string | null
 }
 
+interface PendingFact {
+  name: string
+  value: string
+  /** the whole text, when `value` is a shortened one: the card opens it */
+  full: string | null
+}
+
+/** A request the owner confirmed and nobody has used. `expires_at` is when it stops being valid; `overdue`: that has passed, and the owner can still withdraw it. */
+interface ConfirmedRequestOut {
+  id: string
+  messageId: string
+  agent: string
+  agentName: string
+  action: string
+  target: string
+  expiresAt: string
+  text: string
+  facts: PendingFact[] | null
+  onlyDecline: 'no_lines' | 'unclear' | 'changed' | null
+  project: string | null
+  messageAt: string | null
+  confirmedAt: string
+  overdue: boolean
+}
+
 export interface PendingRequestsResponse {
   requests: PendingRequest[]
+  confirmed: ConfirmedRequestOut[]
 }
 
 export interface DeliveryOut {

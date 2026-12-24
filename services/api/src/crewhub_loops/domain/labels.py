@@ -9,7 +9,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, revision_conflict
 from crewhub_loops.auth.permission_transitions import EDGE_TABLE, READY
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import delegations
+from crewhub_loops.domain import delegations, request_ends
 from crewhub_loops.domain.common import Reader, strip_control
 from crewhub_loops.domain.delegations import delegated_write
 from crewhub_loops.domain.projects import get_project, require_active_project
@@ -385,6 +385,7 @@ def delete_label(
         if used:
             raise ApiError("label_in_use", "This label is on tickets", {"count": used})
         tx.execute("DELETE FROM labels WHERE id = ?", (label_id,))
+        request_ends.name_removed(tx, "label", project_id, str(label["name"]))
         delegations.emit(
             tx,
             "label.deleted",

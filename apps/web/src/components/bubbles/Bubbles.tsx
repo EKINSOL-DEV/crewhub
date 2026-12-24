@@ -14,10 +14,14 @@ import { BIG_STEP, type Size } from "./chatSize";
 import { ChatGrip } from "./ChatGrip";
 import { useChatSize } from "./useChatSize";
 import { useChat } from "./queries";
-import { useBubblesData, useBubblesFeature, refusalShownInChat, usePendingRequests, usePins } from "../../api/dm";
+import { useBubblesData, useBubblesFeature, refusalShownInChat, useConfirmedRequests, usePendingRequests, usePins } from "../../api/dm";
 import { useOpenChatRequests } from "./openChat";
+import { ConfirmedRequests } from "./ConfirmedRequests";
 import { PendingRefusal, RequestCard } from "./RequestCard";
+import { whoAsks } from "./whoAsks";
+import { WhoName } from "./WhoName";
 import { useMessageViewport } from "./useMessageViewport";
+import { useShowRequest } from "./useShowRequest";
 import { fmtSize } from "../ticket/format";
 import { WithTicketKeys } from "../ticket/TicketKeyLink";
 import { uploadErrorKey } from "../richtext/RichTextEditor";
@@ -44,6 +48,7 @@ function EnabledBubbles({ narrow, bare }: { narrow: boolean; bare?: boolean }) {
   const { pins, threads, agents } = useBubblesData();
   const save = usePins();
   const [active, setActive] = useState<string | null>(null);
+  const [wanted, setWanted] = useState<{ requestId: string } | null>(null); // the request card another page asked to see
   const dock = useRef<HTMLElement>(null);
   const [dockHeight, setDockHeight] = useState(96);
   const opener = useRef<HTMLElement | null>(null);
@@ -58,19 +63,23 @@ function EnabledBubbles({ narrow, bare }: { narrow: boolean; bare?: boolean }) {
   const unread = (id: string) => threads.data?.threads.find((th) => th.agentId === id)?.unreadCount ?? 0;
   /* CL-240: the requests that wait for the owner's click, per lead: said on the dock (a mark and the name of the button), so a closed chat is not a hidden one. */
   const requests = usePendingRequests(true);
+  const confirmed = useConfirmedRequests();
+  const unused = (id: string) => { const count = confirmed.data?.filter((r) => r.agent === id).length ?? 0; return count > 0 ? t(count === 1 ? "agents.request.unused.one" : "agents.request.unused.other", { count }) : ""; };
   const waiting = (id: string) => requests.data?.filter((r) => r.agent === id).length ?? 0;
+  /* CL-949: a lead that asks something, or may still use what was confirmed, goes by its fixed name first, here, in the phone's list and at the top of its chat, as on the card. */
+  const nameNow = (a: AgentOut) => { const asks = [...(requests.data ?? []), ...(confirmed.data ?? [])].find((r) => r.agent === a.id); return asks ? whoAsks(t, asks.agent, asks.agentName) : a.displayName; };
   /* CL-285 C: a lead whose pane waits on a question of its own (a fresh team snapshot says `blocked`): the dot, and the sentence in the button's name. */
   const blocked = useBlockedSentence();
-  const openName = (a: AgentOut) => waiting(a.id) > 0 ? t("agents.bubbles.openRequests", { name: a.displayName, count: unread(a.id), requests: waiting(a.id) }) : t("agents.bubbles.open", { name: a.displayName, count: unread(a.id) });
-  const nameOf = (a: AgentOut) => [openName(a), blocked(a.id)].filter(Boolean).join(". ");
+  const openName = (a: AgentOut) => waiting(a.id) > 0 ? t("agents.bubbles.openRequests", { name: nameNow(a), count: unread(a.id), requests: waiting(a.id) }) : t("agents.bubbles.open", { name: nameNow(a), count: unread(a.id) });
+  const nameOf = (a: AgentOut) => [openName(a), unused(a.id), blocked(a.id)].filter(Boolean).join(". ");
   const total = pinned.reduce((n, a) => n + unread(a.id), 0);
-  const open = (id: string) => { const focused = document.activeElement as HTMLElement; opener.current = focused.closest(".menu-wrap")?.querySelector("button") ?? focused; setActive(id); };
+  const open = (id: string, requestId?: string) => { setWanted(requestId ? { requestId } : null); const focused = document.activeElement as HTMLElement; opener.current = focused.closest(".menu-wrap")?.querySelector("button") ?? focused; setActive(id); };
   /* The focus goes back to what opened the chat; if that is gone (the phone's chat can switch who you talk to from a menu that unmounts), to the menu-bar's Chat item. */
   const giveFocusBack = () => (opener.current?.isConnected ? opener.current : document.querySelector<HTMLElement>("[data-chat-item]"))?.focus();
   /* The phone's screen makes the page under it inert until its cleanup has run (after this commit), so its focus goes back one frame later; the window's is immediate, as before. */
   const close = () => { setActive(null); setFocus(false); if (narrow && bare) requestAnimationFrame(giveFocusBack); else giveFocusBack(); };
   /* Choosing another lead from INSIDE the phone's chat keeps the original opener (the menu that chose it goes away with the old chat). */
-  const switchTo = (id: string) => setActive(id);
+  const switchTo = (id: string) => { setWanted(null); setActive(id); };
   /* CL-281 B: another page asks to open a chat (`openChat(agentId)`), or the address does (`?chat=<agent id>`, L1: a page that frames the app):
      only an agent of this chat's own list opens; nothing else travels (`openChat.ts`). */
   const openRef = useRef(open);
@@ -106,11 +115,11 @@ function EnabledBubbles({ narrow, bare }: { narrow: boolean; bare?: boolean }) {
       <Menu name={t("agents.bubbles.pin")} trigger={{ label: "…", ariaLabel: t("agents.bubbles.pin"), variant: "ghost" }} items={pinItems} />
     </aside>, document.body)}
     {save.isError && <span role="alert">{t("agents.bubbles.pinError")}</span>}
-    {agent && createPortal(<Chat key={`${agent.id}-${narrow}`} agent={agent} narrow={narrow} screen={narrow && bare === true} leads={available} onSwitch={switchTo} hintOf={(a) => [unread(a.id) > 0 ? t("agents.bubbles.hintUnread", { count: unread(a.id) }) : "", waiting(a.id) > 0 ? t("agents.bubbles.hintRequests", { count: waiting(a.id) }) : ""].filter(Boolean).join(" · ")} dockHeight={dockHeight} dock={dock} keys={keys} focus={focus && !narrow} setFocus={setFocus} pinned={ids.includes(agent.id)} onClose={close} onPin={() => save.mutate({ agentId: agent.id, pinned: !ids.includes(agent.id) })} />, document.body)}
+    {agent && createPortal(<Chat key={`${agent.id}-${narrow}`} agent={agent} narrow={narrow} screen={narrow && bare === true} leads={available} onSwitch={switchTo} nameNow={nameNow} hintOf={(a) => [unread(a.id) > 0 ? t("agents.bubbles.hintUnread", { count: unread(a.id) }) : "", waiting(a.id) > 0 ? t("agents.bubbles.hintRequests", { count: waiting(a.id) }) : "", unused(a.id)].filter(Boolean).join(" · ")} dockHeight={dockHeight} dock={dock} keys={keys} focus={focus && !narrow} setFocus={setFocus} wanted={wanted} pinned={ids.includes(agent.id)} onClose={close} onPin={() => save.mutate({ agentId: agent.id, pinned: !ids.includes(agent.id) })} />, document.body)}
   </>;
 }
 
-function Chat({ agent, narrow, screen, leads, hintOf, onSwitch, dockHeight, dock, keys, focus, setFocus, pinned, onClose, onPin }: { agent: AgentOut; narrow: boolean; screen: boolean; leads: AgentOut[]; hintOf: (a: AgentOut) => string; onSwitch: (id: string) => void; dockHeight: number; dock: RefObject<HTMLElement | null>; keys: MutableRefObject<((e: KeyboardEvent<HTMLElement>) => void) | null>; focus: boolean; setFocus: (on: boolean) => void; pinned: boolean; onClose: () => void; onPin: () => void }) {
+function Chat({ agent, narrow, screen, leads, nameNow, hintOf, onSwitch, dockHeight, dock, keys, focus, setFocus, wanted, pinned, onClose, onPin }: { agent: AgentOut; narrow: boolean; screen: boolean; leads: AgentOut[]; nameNow: (a: AgentOut) => string; hintOf: (a: AgentOut) => string; onSwitch: (id: string) => void; dockHeight: number; dock: RefObject<HTMLElement | null>; keys: MutableRefObject<((e: KeyboardEvent<HTMLElement>) => void) | null>; focus: boolean; setFocus: (on: boolean) => void; wanted: { requestId: string } | null; pinned: boolean; onClose: () => void; onPin: () => void }) {
   const { t } = useT();
   const { principal, isOwner } = useSession();
   const navigate = useNavigate();
@@ -123,6 +132,7 @@ function Chat({ agent, narrow, screen, leads, hintOf, onSwitch, dockHeight, dock
   const terminalOf = (id: string) => isOwner && authors.data?.agents.find((a) => a.id === id)?.terminal === true;
   const { messages, summary, draft, updateDraft, submit, read, attach, removeFile } = useChat(agent.id, principal!.id);
   const pendingList = usePendingRequests(true);
+  const confirmed = useConfirmedRequests().data?.filter((r) => r.agent === agent.id) ?? [];
   const pending = pendingList.data?.filter((r) => r.agent === agent.id) ?? [];
   /* CL-281: the oldest waiting request is pinned above the message field. The list has no creation time; every request lives the same time, so the earliest expiry is the oldest. */
   const oldest = [...pending].sort((a, b) => Date.parse(a.expiresAt) - Date.parse(b.expiresAt));
@@ -234,6 +244,7 @@ function Chat({ agent, narrow, screen, leads, hintOf, onSwitch, dockHeight, dock
   }, [narrow]);
   const all = useMemo(() => [...(messages.data?.pages ?? [])].reverse().flatMap((p) => p.messages), [messages.data?.pages]);
   const { bodyRef, readingHistory } = useMessageViewport(all, read.mutate, draft.text);
+  useShowRequest(bodyRef, wanted, messages.isPending);
   const deliveryLabels = { queued: t("agents.bubbles.queued"), delivered: t("agents.bubbles.delivered"), answered: t("agents.bubbles.answered") };
   // These are the agent's activity tickets, not links inferred from the conversation.
   const activityTickets = new Map((summary.data?.tickets ?? []).map((ticket) => [ticket.key, { key: ticket.key, url: ticket.url, title: ticket.title }]));
@@ -245,14 +256,14 @@ function Chat({ agent, narrow, screen, leads, hintOf, onSwitch, dockHeight, dock
   const contents = <><Card variant="chat" bleed={narrow} className="bubble-chat" style={{ "--bubble-dock-height": `${dockHeight}px`, ...(sized ? { "--chat-w": `${sized.w}px`, "--chat-h": `${sized.h}px` } : {}) } as CSSProperties} data-sized={sized ? "" : undefined} data-resizing={resizing ? "" : undefined} data-focus={focus ? "" : undefined} role={narrow ? undefined : "dialog"} aria-modal={narrow ? undefined : focus} aria-labelledby="bubble-chat-title" tabIndex={-1} ref={card} aria-owns={focus ? "bubble-dock" : undefined} onKeyDown={onKey}>
     {screen ? <header className="appbar phone-chat-bar">
       <Button variant="ghost" size="sm" iconOnly icon={<Icon name="arrow-left" />} aria-label={t("agents.bubbles.close")} onClick={close} />
-      <span className="sr-only" id="bubble-chat-title">{agent.displayName}</span>
-      <Menu className="phone-chat-who" name={t("agents.bubbles.chats")} trigger={{ label: <><Avatar kind="agent" name={agent.displayName} size="sm" /><span>{agent.displayName}</span><Icon name="chevron-down" size="sm" /></>, variant: "ghost", ariaLabel: t("agents.bubbles.talkTo", { name: agent.displayName }) }} initialFocus="checked" items={leads.map((a) => ({ label: a.displayName, hint: hintOf(a) || undefined, checked: a.id === agent.id, onSelect: () => onSwitch(a.id) }))} />
+      <span className="sr-only" id="bubble-chat-title">{nameNow(agent)}</span>
+      <Menu className="phone-chat-who" name={t("agents.bubbles.chats")} trigger={{ label: <><Avatar kind="agent" name={agent.displayName} size="sm" /><span><WhoName id={agent.id} name={nameNow(agent)} /></span><Icon name="chevron-down" size="sm" /></>, variant: "ghost", ariaLabel: t("agents.bubbles.talkTo", { name: nameNow(agent) }) }} initialFocus="checked" items={leads.map((a) => ({ label: nameNow(a), hint: hintOf(a) || undefined, checked: a.id === agent.id, onSelect: () => onSwitch(a.id) }))} />
       {canTerminal && <Button variant="ghost" size="sm" iconOnly aria-label={t("terminal.open")} title={t("terminal.open")} aria-pressed={terminal !== null} icon={<Icon name="terminal" />} onClick={() => setTerminal((on) => (on ? null : { id: agent.id, name: agent.displayName }))} />}
       <Menu name={t("agents.bubbles.options")} align="end" trigger={{ label: "…", ariaLabel: t("agents.bubbles.options"), variant: "ghost" }} items={[
         { label: t(pinned ? "agents.bubbles.unpin" : "agents.bubbles.pin"), onSelect: onPin },
         { label: t("agents.bubbles.settings"), onSelect: () => { close(); void navigate("/settings/agents"); } },
       ]} />
-    </header> : <Card.Header title={<Chip.Person person={{ kind: "agent", displayName: agent.displayName }} />} titleId="bubble-chat-title" action={<div className="bubble-chat-actions">
+    </header> : <Card.Header title={<Chip.Person person={{ kind: "agent", displayName: agent.displayName }}><WhoName id={agent.id} name={nameNow(agent)} /></Chip.Person>} titleId="bubble-chat-title" action={<div className="bubble-chat-actions">
       <Menu name={t("agents.bubbles.options")} trigger={{ label: "…", ariaLabel: t("agents.bubbles.options"), variant: "ghost" }} items={[
         { label: t(pinned ? "agents.bubbles.unpin" : "agents.bubbles.pin"), onSelect: onPin },
         ...(narrow ? [] : [
@@ -297,6 +308,7 @@ function Chat({ agent, narrow, screen, leads, hintOf, onSwitch, dockHeight, dock
         </li>)}
       </ol>
       {pending.filter((r) => !all.some((m) => m.id === r.messageId)).map((r) => <RequestCard key={r.id} request={r} />)}
+      <ConfirmedRequests requests={confirmed} />
     </Card.Body>
     {refusalShownInChat(pendingList.error, (agent as AgentOut & { isCrewhubLead?: boolean }).isCrewhubLead === true) ? <div className="chat-pinned" data-testid="chat-pinned"><PendingRefusal error={pendingList.error} /></div> : null}
     {oldest.length > 0 && (

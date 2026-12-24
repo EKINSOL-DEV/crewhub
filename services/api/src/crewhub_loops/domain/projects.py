@@ -9,7 +9,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, revision_conflict
 from crewhub_loops.contracts.common import STATUSES
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import delegations
+from crewhub_loops.domain import delegations, request_ends
 from crewhub_loops.domain.common import (
     Reader,
     get_principal,
@@ -728,6 +728,7 @@ def archive_in_tx(tx: Tx, row: sqlite3.Row, actor_id: str, *, emit: bool = True)
         (now, actor_id, now, row["id"]),
     )
     if emit:
+        request_ends.project_switched(tx, str(row["id"]), on=False)
         delegations.emit(
             tx,
             "project.archived",
@@ -800,6 +801,7 @@ def restore_project(
             " updated_at = ? WHERE id = ?",
             (now_iso(), row["id"]),
         )
+        request_ends.project_switched(tx, str(row["id"]), on=True)
         delegations.emit(
             tx,
             "project.restored",

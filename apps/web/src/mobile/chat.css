@@ -14,6 +14,8 @@ html:has(.phone-chat) { overflow: hidden; }
 .phone-chat-bar .phone-chat-who { flex: 1; min-width: 0; }
 .phone-chat-bar .phone-chat-who .btn { max-width: 100%; justify-content: flex-start; font-size: var(--text-md); font-weight: var(--weight-semibold); }
 .phone-chat-bar .phone-chat-who .btn > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* CL-949: a fixed name that is wider than the line goes on below: the button grows with it, and the bar with the button. */
+.phone-chat-bar .phone-chat-who .btn:has(.who-fixed) { height: auto; min-height: var(--control-h); text-align: start; }
 /* The chat is the open destination: the page's own item gives up its mark. */
 .menu-bar[data-chat] .menu-bar-item:not([data-chat-item])[aria-current="page"] { color: var(--text-muted); font-weight: var(--weight-medium); }
 .menu-bar[data-chat] .menu-bar-item:not([data-chat-item])[aria-current="page"] .icon { color: inherit; }

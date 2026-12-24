@@ -1059,6 +1059,7 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("POST", "/api/cli-logins/{login_id}/revoke"): "identity_and_host",
     ("POST", "/api/delegations/{ident}/confirm"): "identity_and_host",
     ("POST", "/api/delegations/{ident}/decline"): "identity_and_host",
+    ("POST", "/api/delegations/{ident}/withdraw"): "identity_and_host",
     ("POST", "/api/desktop/assistant/setup"): "identity_and_host",
     ("POST", "/api/desktop/claude-install"): "identity_and_host",
     ("POST", "/api/desktop/claude-install/retry"): "identity_and_host",

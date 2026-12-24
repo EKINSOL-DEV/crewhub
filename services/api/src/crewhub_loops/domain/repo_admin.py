@@ -20,7 +20,7 @@ from typing import Any
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, revision_conflict
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import delegations
+from crewhub_loops.domain import delegations, request_ends
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.delegations import delegated_write
 from crewhub_loops.domain.projects import (
@@ -401,6 +401,7 @@ def retire_repo(
             (now, now, repo_id),
         )
         _settle(tx, repo.project_id)  # after the live ones
+        request_ends.name_removed(tx, "repository", repo.project_id, repo.full_name)
         changed = ["retiredAt", *(["isReleaseTarget"] if repo.is_release_target else [])]
         delegations.emit(
             tx,

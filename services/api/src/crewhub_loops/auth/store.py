@@ -308,6 +308,16 @@ class AuthStore:
                 f"UPDATE users SET {', '.join(sets)} WHERE principal_id = ?",  # noqa: S608
                 (*params, user_id),
             )
+            changed = _get_user(conn, user_id)
+            was, may = (
+                account is not None and account.role == "admin" and not account.disabled
+                for account in (row, changed)
+            )
+            if was != may:  # only an admin's own requests count, so both ways end them
+                from crewhub_loops.domain.request_ends import account_switched
+                from crewhub_loops.domain.tx import Tx
+
+                account_switched(Tx(conn), user_id, on=may)
             if password_hash is not None or disabled:
                 _purge_sessions(conn, user_id, keep_session)
             if new_session is not None:  # (token_hash, expires_at, user_agent)

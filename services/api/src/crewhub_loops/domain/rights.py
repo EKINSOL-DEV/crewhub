@@ -10,7 +10,7 @@ from typing import Any
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import delegations
+from crewhub_loops.domain import delegations, request_ends
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.delegations import delegated_write
 from crewhub_loops.domain.tx import Tx, write_tx
@@ -184,6 +184,7 @@ def grant_right(
             )
         except sqlite3.IntegrityError:
             raise ApiError("exists", "This agent already holds this right") from None
+        request_ends.right_changed(tx, agent_id, project_id, given=True)
         evidence = {"rightId": right_id, "right": right, "projectId": project_id}
         audit.record(
             tx,
@@ -230,6 +231,7 @@ def revoke_right(
             "UPDATE agent_rights SET revoked_at = ?, revoked_by = ? WHERE id = ?",
             (now_iso(), actor_id, right_id),
         )
+        request_ends.right_changed(tx, str(row["agent_id"]), row["project_id"], given=False)
         evidence = {"rightId": right_id, "right": row["right"], "projectId": row["project_id"]}
         audit.record(
             tx,

@@ -9509,7 +9509,7 @@ DELEGATION_HINTS = {
     "delegation_invalid": "pass --message <the id of the owner's chat message to you>; a message fits only the exact request it was first used for, so for another request the owner sends a new line and clicks Confirm",
     "owner_only": "only the owner's own chat line counts for this",
     "delegation_used": f"that chat message was carried out already: {DELEGATED_CHAT_LINE}, for a new one",
-    "delegation_expired": "a chat message works for 24 hours: the owner sends a new line and clicks Confirm",
+    "delegation_expired": "a chat message works for 24 hours, and one hour after the owner's click: the owner sends a new line and clicks Confirm",
     "request_stale": "something changed while you waited: nothing was changed, run the command again",
 }
 

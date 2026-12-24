@@ -23,7 +23,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.common import Kind, Priority, Status
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import delegations
+from crewhub_loops.domain import delegations, request_ends
 from crewhub_loops.domain.archive import TutorialRemoval, archive_ticket_tx
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.projects import all_keys, create_project_tx, project_busy
@@ -301,6 +301,7 @@ def remove(db: Database, bus: Bus | None, *, actor_id: str) -> dict[str, Any]:
             " updated_at = ? WHERE id = ?",
             (now, actor_id, now, project_id),
         )
+        request_ends.project_switched(tx, project_id, on=False)
         delegations.emit(
             tx,
             "project.archived",

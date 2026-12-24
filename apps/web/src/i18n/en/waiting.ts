@@ -1,5 +1,18 @@
 /* The Waiting on you page (/waiting). */
 const waiting: Record<string, string> = {
+  "requestList.title": "Requests from your agents",
+  "requestList.empty": "No request waits for you.",
+  "requestList.waiting": "Waiting for your click",
+  "requestList.confirmed": "Confirmed and not used yet",
+  "requestList.project": "Project: {project}",
+  "requestList.noProject": "Not about one project",
+  "requestList.message": "Asked after your message of {time}",
+  "requestList.confirmedAt": "Confirmed {time}",
+  "requestList.until": "You can confirm it until {time}",
+  "requestList.chat": "Show in the chat",
+  "requestList.chatOf": "Show in the chat with {agent}: {target}",
+  "requestList.loadError": "The requests from your agents could not be loaded.",
+
   "waitingPage.title": "Waiting on you",
   "waitingPage.subtitle": "Open tickets that need an answer or a decision from you.",
   "waitingPage.filters": "Filter the waiting tickets",

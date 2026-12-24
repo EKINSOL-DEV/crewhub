@@ -44,7 +44,12 @@ from crewhub_loops.contracts.auth import (
     PatchAgentRequest,
 )
 from crewhub_loops.contracts.common import ProjectRef, Request
-from crewhub_loops.contracts.delegations import PendingRequestOut, PendingRequestsResponse
+from crewhub_loops.contracts.delegations import (
+    ConfirmedRequestOut,
+    PendingRequestOut,
+    PendingRequestsResponse,
+    WithdrawnResponse,
+)
 from crewhub_loops.contracts.images import image_url
 from crewhub_loops.contracts.vocab import LanePlacement, ProgramKind
 from crewhub_loops.domain import agent_admin, audit, delegations, reader_log
@@ -125,6 +130,7 @@ BOUNDARY_EXEMPT = {  # CL-592.1: write routes the boundary does not judge, by re
         ("PUT", "/api/agents/{name}/projects/{slug}"),
         ("POST", "/api/delegations/{ident}/confirm"),
         ("POST", "/api/delegations/{ident}/decline"),
+        ("POST", "/api/delegations/{ident}/withdraw"),
     ],
 }
 ACCESS = {  # CL-592.1: routes this router opens to a key class (api/declare.py ACCESS_KINDS)
@@ -400,7 +406,7 @@ def patch_agent(
     if body.revision is None:
         raise ApiError("revision_required", "Agent revision is required", status=428)
     changes = body.model_dump(exclude_unset=True, exclude={"revision"})
-    agent_admin.patch_agent(
+    kept = agent_admin.patch_agent(
         state.db,
         state.bus,
         actor_id=principal.id,
@@ -410,7 +416,7 @@ def patch_agent(
         revision=body.revision,
         changes=changes,
     )
-    return _edited(name, principal, service, state)
+    return {**_edited(name, principal, service, state), "stillThere": kept}
 
 
 class KeyRegisterRequest(Request):
@@ -843,7 +849,11 @@ def pending_delegations(principal: PrincipalDep, state: StateDep) -> PendingRequ
         requests=[
             PendingRequestOut.model_validate(row)
             for row in delegations.pending_for_owner(state.db, owner)
-        ]
+        ],
+        confirmed=[
+            ConfirmedRequestOut.model_validate(row)
+            for row in delegations.confirmed_for_owner(state.db, owner)
+        ],
     )
 
 
@@ -855,3 +865,13 @@ def confirm_delegation(ident: str, principal: PrincipalDep, state: StateDep) -> 
 @router.post("/delegations/{ident}/decline")
 def decline_delegation(ident: str, principal: PrincipalDep, state: StateDep) -> dict[str, object]:
     return _answer_delegation(ident, principal, state, decline=True)
+
+
+@router.post("/delegations/{ident}/withdraw")
+def withdraw_delegation(ident: str, principal: PrincipalDep, state: StateDep) -> WithdrawnResponse:
+    """The owner takes a confirmed request back that nobody has used yet. The answer says what is
+    so now; a second click says the same."""
+    outcome = delegations.withdraw_request(
+        state.db, state.bus, ident, principal, state.settings.owner_user_id
+    )
+    return WithdrawnResponse.model_validate({"outcome": outcome})

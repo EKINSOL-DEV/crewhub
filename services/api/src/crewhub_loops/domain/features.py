@@ -22,7 +22,7 @@ from typing import Any, Literal
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import delegations, settings_store
+from crewhub_loops.domain import delegations, request_ends, settings_store
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.delegations import delegated_write
 from crewhub_loops.domain.projects import get_project, require_active_project
@@ -332,6 +332,7 @@ def set_feature(
             conflict="The feature was changed by someone else",
             before_write=check_switch,
         )
+        request_ends.setting_changed(tx, project_id, feature.key)
         if feature.key == RELEASES:
             # An admin decided: the one-time release seed must not overwrite it later.
             tx.execute(

@@ -2,8 +2,9 @@ import { addAgentToProjectWrite, patchAgentWrite, removeAgentFromProjectWrite } 
 import { useId, useState, type ReactNode } from "react";
 import { useAgentWrite } from "../../api/agents";
 import { useProjects } from "../../api/projects";
-import type { AgentDetailOut } from "../../api/types";
-import { projectsOf } from "./AgentFacts";
+import type { AgentDetailOut, AgentPatchedResponse } from "../../api/types";
+import { Link } from "react-router-dom";
+import { agentPath, projectsOf } from "./AgentFacts";
 import { Rights } from "./Rights";
 import { Keys } from "./Keys";
 import { NewKeyDialog } from "./ExternalBot";
@@ -36,13 +37,22 @@ export function AgentProjectsDialog({ agent, onClose }: { agent: AgentDetailOut;
   </AgentDialog>;
 }
 
+/** A request that would have taken something away ended with this switch: what is still there, and the page where it can be taken away by hand. */
+function StillThere({ kept }: { kept: AgentPatchedResponse["stillThere"] }) {
+  const { t } = useT();
+  if (!kept.length) return null;
+  return <div role="alert"><p>{t("agents.controls.stillThere")}</p>
+    <ul>{kept.map((k, i) => <li key={i}>{t(k.kind === "right" ? "agents.controls.stillRight" : k.archived ? "agents.controls.stillArchived" : "agents.controls.stillMember", { name: k.agent, scope: k.project ?? t("agents.controls.allProjects") })} <Link to={agentPath(k.agent)}>{t("agents.controls.stillOpen", { name: k.agent })}</Link></li>)}</ul>
+  </div>;
+}
+
 export function DisableDialog({ agent, onClose }: { agent: AgentDetailOut; onClose: () => void }) {
   const { t } = useT();
-  const control = useAgentWrite();
+  const control = useAgentWrite<AgentPatchedResponse>();
   // An admin confirms this target and intent (any admin may disable, only the owner enables); refetches cannot reinterpret a retry.
   const [bound] = useState(() => ({ id: agent.id, name: agent.displayName, revision: agent.revision, disabled: !agent.disabled }));
   return <AgentDialog title={t(bound.disabled ? "users.disable" : "users.enable")} onClose={onClose}><p>{t("agents.controls.disableConfirm", { name: bound.name })}</p><ControlError error={control.error} />
-    <Button disabled={control.isPending || control.isSuccess || bound.revision == null} onClick={() => control.mutate(patchAgentWrite(bound.id, { revision: bound.revision, disabled: bound.disabled }))}>{t("agents.controls.confirm")}</Button>{control.isSuccess ? <p role="status">{t("agents.controls.updated")}</p> : null}
+    <Button disabled={control.isPending || control.isSuccess || bound.revision == null} onClick={() => control.mutate(patchAgentWrite(bound.id, { revision: bound.revision, disabled: bound.disabled }))}>{t("agents.controls.confirm")}</Button>{control.isSuccess ? <><p role="status">{t("agents.controls.updated")}</p><StillThere kept={control.data.stillThere} /></> : null}
   </AgentDialog>;
 }
 

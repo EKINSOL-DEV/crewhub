@@ -12,7 +12,7 @@ from weakref import WeakKeyDictionary
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
-from crewhub_loops.db.connection import delegated_in_flight
+from crewhub_loops.db.connection import Database, delegated_in_flight
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.tx import Tx
 from crewhub_loops.domain.write_journal import net_changes
@@ -226,18 +226,17 @@ def protected_ticket(tx: Tx, target: str, ticket_ref: str | None, owner_user_id:
     return True
 
 
-def _facts_json(tx: Tx, action: str, payload: dict[str, Any]) -> str | None:
-    """The plain lines the owner's card shows for the body this request is bound to (an archive's
-    running lead, CL-542). None for an action that needs none."""
-    if action == "projects.archive":
-        # CL-542: the running lead of other projects, named before the click (nothing otherwise)
-        from crewhub_loops.domain.projects import archive_lead_note
+def _require_as_shown(tx: Tx, row: sqlite3.Row) -> None:
+    from crewhub_loops.domain.request_cards import only_decline
 
-        note = archive_lead_note(tx, str(payload.get("slug", "")))
-        if note is None:
-            return None
-        return json.dumps([{"name": "lead", "value": note}], separators=(",", ":"))
-    return None
+    reason = only_decline(tx, row)
+    if reason is not None:
+        raise ApiError(
+            "request_outdated",
+            "This is not what the owner's card says (any more), so nothing was changed. Ask the"
+            " owner again with a new message",
+            {"reason": reason},
+        )
 
 
 def bind(
@@ -276,7 +275,7 @@ def bind(
     if row is not None:
         if row["consumed_at"] is not None:
             raise ApiError("delegation_used", "This message has already been used", status=409)
-        if row["declined_at"] is not None or (
+        if (
             row["action"],
             row["target_id"],
             row["payload_hash"],
@@ -285,7 +284,11 @@ def bind(
             raise ApiError(
                 "delegation_invalid", "The delegation does not match this request", status=403
             )
+        if row["declined_at"] is not None:
+            raise _ended(tx, row)
         return row
+    from crewhub_loops.domain.request_cards import lines_of_now
+
     # CL-240: EVERY bound request waits for the owner's CLICK (a card in the chat). The old shortcut
     # (the owner's message names the target and holds `create`, `add`, `restart` ... = confirmed at
     # once) is gone: reading words in a message confirms nothing. (`target_name` is no longer read).
@@ -305,12 +308,45 @@ def bind(
             to_iso(parse_iso(message["created_at"]) + timedelta(hours=24)),
             None,
             None,
-            _facts_json(tx, action, payload),
+            lines_of_now(tx, action, payload),
         ),
     )
     row = tx.query_one("SELECT * FROM delegations WHERE id = ?", (ident,))
     assert row is not None
     return row
+
+
+CONFIRMED_FOR = timedelta(hours=1)
+
+
+def ends_at(row: sqlite3.Row) -> str:
+    """When a request stops being valid, and the ONE place that says so: 24 hours after the message
+    (`expires_at`, which the database never lets change) and one hour after the click, whichever
+    comes first."""
+    until = str(row["expires_at"])
+    if row["confirmed_at"] is None:
+        return until
+    return min(until, to_iso(parse_iso(row["confirmed_at"]) + CONFIRMED_FOR))
+
+
+def _ended(tx: Tx, row: sqlite3.Row) -> ApiError:
+    """Why this request can no longer be carried out, as the line in the chat said it."""
+    said = {
+        str(line["client_id"]).rpartition("_")[2]
+        for line in tx.query(
+            "SELECT client_id FROM dm_messages WHERE author_id = 'system' AND thread_id ="
+            " (SELECT thread_id FROM dm_messages WHERE id = ?) AND client_id IN (?, ?, ?)",
+            (row["message_id"], *(f"cf_{row['id']}_{key}" for key in ("end", "withdrawn", "no"))),
+        )
+    }
+    why = "This request was declined or has ended"  # its line could not be written
+    if "no" in said:
+        why = "The owner declined this request"
+    elif "withdrawn" in said:
+        why = "The owner withdrew this request"
+    elif "end" in said:
+        why = "This request has ended: what it is about was changed since"
+    return ApiError("delegation_invalid", f"{why}. Ask again with a new message", status=403)
 
 
 def verify(
@@ -331,9 +367,14 @@ def verify(
     if row["consumed_at"] is not None:
         raise ApiError("delegation_used", "Delegation already used", status=409)
     if row["declined_at"] is not None:
-        raise ApiError("delegation_invalid", "Delegation declined", status=403)
-    if row["expires_at"] <= now_iso():
-        raise ApiError("delegation_expired", "Delegation expired", status=403)
+        raise _ended(tx, row)
+    if ends_at(row) <= now_iso():
+        raise ApiError(
+            "delegation_expired",
+            "This request has expired: it counts for 24 hours after the message and for one hour"
+            " after the owner's click. Ask again with a new message",
+            status=403,
+        )
     if require_confirmation and (
         row["confirmed_at"] is None
         or ((protected or is_protected(tx, row["target_id"])) and not row["confirmation_clicked"])
@@ -361,34 +402,79 @@ def _retired_request() -> ApiError:
     return ApiError("delegation_expired", "This request is no longer offered", status=403)
 
 
+def confirmed_for_owner(reader: "Reader", owner_user_id: str) -> list[dict[str, Any]]:
+    """The confirmed requests that nobody has used yet, each with when it was confirmed and when it
+    stops being valid. One whose hour has passed (`overdue`) stays in the list until its 24 hours
+    have, so that the owner can still withdraw it."""
+    now = now_iso()
+    return [
+        {**card, "confirmed_at": r["confirmed_at"], "expires_at": end, "overdue": end <= now}
+        for r, card in _cards(reader, owner_user_id, confirmed=True)
+        for end in (ends_at(r),)
+    ]
+
+
 def pending_for_owner(reader: "Reader", owner_user_id: str) -> list[dict[str, Any]]:
     """The owner's bound requests that wait for a click (CL-240): not confirmed, not declined,
     not used, not expired. For each: the request id, the message it is bound to (the card sits
     next to it), the lead that asks, the action and its target, when it lapses and a short
     excerpt of the owner's own message, and `facts`: the plain lines of the bound body that the
     action's card shows (only a few actions have them; never a key or a command output)."""
+    return [card for _, card in _cards(reader, owner_user_id, confirmed=False)]
+
+
+def _asked(row: sqlite3.Row) -> dict[str, Any] | None:
+    """The content a request was made for, as it is stored with its first line."""
+    return next((line.get("asked") for line in json.loads(row["facts"] or "[]")), None)
+
+
+def _cards(
+    reader: "Reader", owner_user_id: str, *, confirmed: bool
+) -> list[tuple[sqlite3.Row, dict[str, Any]]]:
+    from crewhub_loops.domain.request_cards import only_decline, project_of, target_shown
+    from crewhub_loops.domain.request_words import one_short_line
+
     rows = reader.query(
         "SELECT d.id, d.message_id, d.action, d.target_id, d.expires_at, d.facts, m.body_text,"
+        " m.created_at AS message_at,"
+        " d.expected_revision, d.confirmed_at,"
         " t.agent_id, p.display_name FROM delegations d"
         " JOIN dm_messages m ON m.id = d.message_id JOIN dm_threads t ON t.id = m.thread_id"
         " JOIN principals p ON p.id = t.agent_id"
-        " WHERE d.user_id = ? AND d.confirmed_at IS NULL AND d.declined_at IS NULL"
+        " WHERE d.user_id = ? AND (d.confirmed_at IS NOT NULL) = ? AND d.declined_at IS NULL"
         " AND d.consumed_at IS NULL AND d.expires_at > ?"
         " AND d.action NOT IN (SELECT value FROM json_each(?)) ORDER BY d.rowid",
-        (owner_user_id, now_iso(), json.dumps(sorted(RETIRED_ACTIONS))),
+        (owner_user_id, confirmed, now_iso(), json.dumps(sorted(RETIRED_ACTIONS))),
     )
     return [
-        {
-            "id": r["id"],
-            "message_id": r["message_id"],
-            "agent": r["agent_id"],
-            "agent_name": r["display_name"],
-            "action": r["action"],
-            "target": r["target_id"],
-            "expires_at": r["expires_at"],
-            "text": " ".join(str(r["body_text"]).split())[:PENDING_TEXT_MAX],
-            "facts": None if r["facts"] is None else json.loads(r["facts"]),
-        }
+        (
+            r,
+            {
+                "id": r["id"],
+                "message_id": r["message_id"],
+                # the agent whose key asked: `bind` takes only a message in its own thread
+                "agent": r["agent_id"],
+                "agent_name": one_short_line(r["display_name"]),
+                "action": r["action"],
+                "target": target_shown(
+                    reader,
+                    r["action"],
+                    r["target_id"],
+                    _asked(r),
+                ),
+                "project": project_of(reader, r["action"], _asked(r)),
+                "message_at": r["message_at"],
+                "expires_at": r["expires_at"],
+                "text": " ".join(str(r["body_text"]).split())[:PENDING_TEXT_MAX],
+                "facts": None
+                if r["facts"] is None
+                else [
+                    {k: v for k, v in fact.items() if k in ("name", "value", "full")}
+                    for fact in json.loads(r["facts"])
+                ],
+                "only_decline": only_decline(reader, r),
+            },
+        )
         for r in rows
     ]
 
@@ -424,6 +510,7 @@ def confirm(
     if decline:
         tx.execute("UPDATE delegations SET declined_at = ? WHERE id = ?", (now_iso(), ident))
     else:
+        _require_as_shown(tx, row)
         tx.execute(
             "UPDATE delegations SET confirmed_at = ?, confirmed_by = ?,"
             " confirmation_clicked = 1 WHERE id = ?",
@@ -433,6 +520,79 @@ def confirm(
     assert result is not None
     tell_the_lead(tx, result, confirmed=not decline)
     return result
+
+
+def withdraw(tx: Tx, ident: str, principal: Principal, owner_user_id: str) -> str:
+    """The owner takes a confirmed request back: `withdrawn`, also a second time, or `used` or
+    `expired` when there is nothing left to take back."""
+    from crewhub_loops.domain.agent_access import require_owner
+
+    require_owner(tx, principal.id, owner_user_id)
+    row = tx.query_one("SELECT * FROM delegations WHERE id = ?", (ident,))
+    if row is None:
+        raise ApiError("not_found", "Delegation not found")
+    if row["consumed_at"] is not None:
+        return "used"
+    if row["declined_at"] is not None:
+        return "withdrawn"
+    if row["expires_at"] <= now_iso() or row["action"] in RETIRED_ACTIONS:
+        return "expired"
+    tx.execute("UPDATE delegations SET declined_at = ? WHERE id = ?", (now_iso(), ident))
+    return "withdrawn"
+
+
+def withdraw_request(
+    db: Database, bus: Any, ident: str, principal: Principal, owner_user_id: str
+) -> str:
+    """`withdraw` in a transaction of its own, and only then the line to the lead and the history:
+    whatever goes wrong with those, the request has ended."""
+    from crewhub_loops.domain import audit
+    from crewhub_loops.domain.features import require_owner_ready
+    from crewhub_loops.domain.request_ends import log, tell
+    from crewhub_loops.domain.tx import write_tx
+
+    with write_tx(db, bus) as tx:
+        require_owner_ready(tx, owner_user_id)
+        row = tx.query_one("SELECT * FROM delegations WHERE id = ?", (ident,))
+        outcome = withdraw(tx, ident, principal, owner_user_id)
+    if outcome != "withdrawn" or row is None or row["declined_at"] is not None:
+        return outcome
+    try:
+        with write_tx(db, bus) as tx:
+            tell(tx, row, "withdrawn", "was withdrawn by the owner")
+            audit.record(
+                tx,
+                actor_id=principal.id,
+                action="delegation.decline",
+                target_id=row["target_id"],
+                outcome="withdrawn",
+                evidence={
+                    "messageId": row["message_id"],
+                    "author": row["user_id"],
+                    "payloadHash": row["payload_hash"],
+                    "revision": row["expected_revision"],
+                },
+            )
+    except Exception:
+        log.exception("the chat or the history could not take the withdrawal of a request")
+    return outcome
+
+
+def line_to_the_lead(tx: Tx, row: sqlite3.Row, key: str, what: str, kept: str = "") -> None:
+    """One line of `system` in the lead's chat about a request that ended without being used.
+    `kept`: what it would have taken away and still is there; the owner reads this chat too."""
+    from crewhub_loops.domain import dm  # noqa: PLC0415 - as in `tell_the_lead`
+    from crewhub_loops.textsafe import shown
+
+    message = tx.query_one("SELECT thread_id FROM dm_messages WHERE id = ?", (row["message_id"],))
+    if message is None:
+        return
+    text = (
+        f"Your request {row['id']} ({row['action']} on {shown(row['target_id'])}) {what}. Nothing"
+        f" was changed by it.{kept} Do not run it again; if it is still needed, ask again with a"
+        " new message of the owner."
+    )
+    dm.notice(tx, str(message["thread_id"]), text, f"cf_{row['id']}_{key}")
 
 
 def tell_the_lead(tx: Tx, row: sqlite3.Row, *, confirmed: bool) -> None:
@@ -451,8 +611,9 @@ def tell_the_lead(tx: Tx, row: sqlite3.Row, *, confirmed: bool) -> None:
     if confirmed:
         text = (
             f"The owner confirmed your request {row['id']} ({what}). Run the exact same command"
-            f" again, once, with the same --message {row['message_id']}. This message authorises"
-            " nothing by itself: the server checks the retry."
+            f" again, once, within one hour, with the same --message"
+            f" {row['message_id']}. This message authorises nothing by itself: the server checks"
+            " the retry."
         )
     else:
         text = (
@@ -545,6 +706,12 @@ def delegated_write(
                 raise ApiError("delegation_invalid", "Authenticated actor mismatch", status=403)
             owner = arguments.arguments.get("owner_user_id") or Settings().owner_user_id
             target = str(arguments.arguments.get(target_argument) or "global")
+            if target_argument == "ref":
+                # A milestone's key can go to a milestone of another project: from here the
+                # request, its card and the write itself hold the stored id
+                from crewhub_loops.domain.milestones import get_milestone
+
+                arguments.arguments["ref"] = str(get_milestone(db, target)["id"])
             excluded = {
                 "db",
                 "bus",
@@ -712,6 +879,7 @@ def authorize_mutation(tx: Tx, authorization: Any, actor_id: str) -> dict[str, s
     grant = verify(
         tx, authorization.principal, authorization.owner_user_id, row, protected=protected
     )
+    _require_as_shown(tx, row)
     # Self rights revocations resolve an id to its agent, rather than trusting request text.
     if authorization.action == "rights.revoke":
         right = tx.query_one(
