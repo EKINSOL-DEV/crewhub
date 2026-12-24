@@ -599,7 +599,6 @@ def test_as_it_is_now_neither_log_nor_on_can_be_reached(
     assert {line.id: line.holds for line in roles_open.OPEN} == {
         "parts": "log",
         "checks": "log",
-        "who_decides": "on",
         "plugins": "on",
         "other_plugins": "on",
         "confirmed": "on",
