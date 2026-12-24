@@ -38,6 +38,18 @@ describe("stream reconnect (CL-378)", () => {
   });
 });
 
+it("asks every time without the browser's cache: in Firefox a second window on the same address waits until the first one ends", async () => {
+  const ctl = new AbortController();
+  const asked: (RequestCache | undefined)[] = [];
+  const fetchFn = (async (_url: string, init: RequestInit) => {
+    asked.push(init.cache);
+    if (asked.length === 2) ctl.abort();
+    return body(line(1));
+  }) as unknown as typeof fetch;
+  await followStream({ signal: ctl.signal, onEvent: () => {}, fetchFn, sleep: async () => {}, random: () => 0 });
+  expect(asked).toEqual(["no-store", "no-store"]);
+});
+
 describe("the sealed cursor (CL-406)", () => {
   const beat = (seq: number, cursor?: string) => `${JSON.stringify({ v: 1, type: "heartbeat", seq, ts: "t", ...(cursor ? { cursor } : {}) })}\n`;
   const event = (seq: number) => `${JSON.stringify({ v: 1, type: "ticket.updated", seq, ts: "t", payload: {}, recipientIds: [] })}\n`;

@@ -186,6 +186,7 @@ export async function followStream(opts: FollowOptions): Promise<void> {
       const res = await fetchFn(base + qs, {
         credentials: "same-origin",
         headers: { Accept: "application/x-ndjson" },
+        cache: "no-store", // Firefox lets a second window on the same address wait until the first one ends
         signal: ctl.signal,
       });
       if (ctl.signal.aborted) return "error";
