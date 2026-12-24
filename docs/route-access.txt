@@ -636,6 +636,15 @@ GET	/api/permissions/catalogue	guard	auth.deps.bound_principal, auth.deps.curren
 GET	/api/permissions/observed	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
 POST	/api/permissions/preview	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.require_owner_session, auth.deps.scoped_principal	all
 POST	/api/permissions/preview	write-boundary	person-only	all
+GET	/api/plugin-settings/{plugin_id}	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/plugin-settings/{plugin_id}/{section}/back	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/plugin-settings/{plugin_id}/{section}/back	write-boundary	person-only	all
+POST	/api/plugin-settings/{plugin_id}/{section}/discard	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/plugin-settings/{plugin_id}/{section}/discard	write-boundary	person-only	all
+PUT	/api/plugin-settings/{plugin_id}/{section}/draft	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+PUT	/api/plugin-settings/{plugin_id}/{section}/draft	write-boundary	person-only	all
+POST	/api/plugin-settings/{plugin_id}/{section}/publish	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
+POST	/api/plugin-settings/{plugin_id}/{section}/publish	write-boundary	person-only	all
 GET	/api/plugins	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
 GET	/api/plugins/bitbucket/projects/{slug}/machine	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.loader._enforced(plugin_id='bitbucket', title='Bitbucket')	all
 GET	/api/plugins/bitbucket/projects/{slug}/pull-requests	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.loader._enforced(plugin_id='bitbucket', title='Bitbucket')	all

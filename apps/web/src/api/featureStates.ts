@@ -20,15 +20,15 @@ export function useFeatureStates(slug: string) {
 }
 
 /** One switch, written through the ONE route with the revision the row showed (a stale one is the server's 409). The server finds the system that owns the feature. */
-function write(slug: string, entry: CatalogueEntryOut, enabled: boolean): Promise<unknown> {
-  const body: PutFeatureStateRequest = { enabled, revision: entry.revision ?? 0 };
+function write(slug: string, entry: CatalogueEntryOut, enabled: boolean, listens: boolean): Promise<unknown> {
+  const body: PutFeatureStateRequest = { enabled, revision: entry.revision ?? 0, listens };
   return api.put(`/api/projects/${enc(slug)}/features/${enc(entry.id)}`, body);
 }
 
 export function useSwitchFeatureState(slug: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ entry, enabled }: { entry: CatalogueEntryOut; enabled: boolean }) => write(slug, entry, enabled),
+    mutationFn: ({ entry, enabled, listens }: { entry: CatalogueEntryOut; enabled: boolean; listens: boolean }) => write(slug, entry, enabled, listens),
     /* The promise is returned: the mutation stays pending (the row stays disabled) until the table has reloaded, so it never shows the old value as clickable. */
     onSettled: () => {
       // the screens that read a source themselves

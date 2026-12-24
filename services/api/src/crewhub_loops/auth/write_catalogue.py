@@ -255,6 +255,25 @@ EXEMPT: dict[str, Exempt] = {
         ("id", "feature_id", "reason", "day", "boot_id", "created_at"),
     ),
     "sqlite_sequence": Exempt("SQLite's own counter table", ("name", "seq")),
+    "plugin_event_marks": Exempt(
+        "CL-936: how far each plugin was told of saved events; only raised, by the server",
+        ("plugin_id", "seq"),
+    ),
+    "plugin_setting_drafts": Exempt(
+        "CL-936: an admin's draft: it counts nowhere; only `domain/plugin_settings.py` writes it",
+        (
+            "plugin_id", "section", "project_id", "draft_rev",
+            "body_json", "based_on", "saved_by", "saved_at",
+        ),
+    ),
+    "plugin_setting_revisions": Exempt(
+        "CL-936: published settings of a plugin, no right of anybody; append-only by trigger;"
+        " only `domain/plugin_settings.py` writes it, for an admin's own session",
+        (
+            "plugin_id", "section", "project_id", "revision", "body_json",
+            "plugin_version", "back_to", "reason", "published_by", "published_at",
+        ),
+    ),
     "events": Exempt(
         "the event log: written only by `Tx.emit`, never a decision of a person",
         ("seq", "ts", "type", "project_id", "ticket_id", "actor_id", "payload"),

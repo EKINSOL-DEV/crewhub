@@ -40,7 +40,7 @@ from crewhub_loops.hooks.commands import (
     WriteScope,
 )
 from crewhub_loops.hooks.errors import HookError, classify
-from crewhub_loops.hooks.events import EVENT_HOOKS, ON_EVENT, EventDecl
+from crewhub_loops.hooks.events import AFTER_EVENT, EVENT_HOOKS, ON_EVENT, EventDecl
 from crewhub_loops.hooks.nudge_views import ANSWER_TYPES, DECISION_HOOKS, owns_decision
 from crewhub_loops.hooks.observe import Failure, Observation
 from crewhub_loops.hooks.registry import Impl, Registry
@@ -185,6 +185,20 @@ class Dispatcher:
             except Exception:  # noqa: BLE001
                 self.record_lost()
             return 0
+
+    def deliver(self, feature_id: str, /, **kwargs: Any) -> None:
+        """One saved event to every `after_event` of ONE feature. The caller looked whether it may
+        hear it. Whatever goes wrong is raised: the caller keeps the event and tries again."""
+        if set(kwargs) != set(AFTER_EVENT.args):
+            raise HookError(f"hook {AFTER_EVENT.name}: a call passes {list(AFTER_EVENT.args)}")
+        session = Session(self, _InstallationUnit())
+        for impl in self.registry.table.impls.get(AFTER_EVENT.name, ()):
+            if impl.feature_id == feature_id and not impl.wrapper:
+                session._run(AFTER_EVENT, impl, kwargs)
+
+    def hearers(self) -> frozenset[str]:
+        """The features that want to hear of saved events."""
+        return frozenset(i.feature_id for i in self.registry.table.impls.get(AFTER_EVENT.name, ()))
 
     def describe_api(self, version: str) -> dict[str, Any]:
         """The hook API for a generated page: the registry's specs, commands and job limits, plus

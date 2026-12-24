@@ -43,6 +43,7 @@ PREFIXES = {
     "scheduled_run": "sr_",  # CL-497 S4: one slot of a scheduled task
     "checklist": "ck_",  # CL-373 b: the list an automation puts on a ticket
     "checklist_item": "ci_",  # CL-373 b: one line of it
+    "brief": "br_",  # CL-936: what a plugin gives an agent to do, in memory only
     "project_link": "pl_",  # CL-546: a link on a project's Overview
 }
 

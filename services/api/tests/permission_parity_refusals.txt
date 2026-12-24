@@ -110,6 +110,13 @@ plugin.secrets member | 403 forbidden | Admin only
 plugin.secrets operator | 403 forbidden | Humans only
 plugin.secrets router | 403 forbidden | Humans only
 plugin.secrets service | 403 forbidden | The probe key may only write the team snapshot
+plugin.settings admin_key | 403 forbidden | This route is outside the admin key scope
+plugin.settings agent | 403 forbidden | Humans only
+plugin.settings designated_lead | 403 forbidden | Humans only
+plugin.settings member | 403 forbidden | Admin only
+plugin.settings operator | 403 forbidden | Humans only
+plugin.settings router | 403 forbidden | Humans only
+plugin.settings service | 403 forbidden | The probe key may only write the team snapshot
 plugin.switch admin_key | 403 forbidden | This route is outside the admin key scope
 plugin.switch agent | 403 forbidden | Humans only
 plugin.switch designated_lead | 403 forbidden | Humans only

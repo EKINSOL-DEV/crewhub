@@ -502,7 +502,7 @@ database. Stop crewhub first, always, before you put a database in its place.
 Stop the server first. Move the current `data/` folder aside instead of deleting it, and put the whole
 `data/` folder of the backup in its place. Use the source version that belongs to it.
 
-A backup knows nothing of what happened after it was made. Keys, accounts and roles that you ended since then work again after a restore: end them again before you let anybody back in. Only the database you have now knows which ones, so keep it, even when it looks broken. If crewhub still starts, first write down which ones you ended: Settings shows ended keys and switched-off accounts. For roles and agents, write down who and what there is now. After the restore, whatever is there but not on your list was ended or removed later: end it again. A key or an account made after the backup is gone, so make it again.
+A backup knows nothing of what happened after it was made. Keys, accounts and roles that you ended since then work again after a restore: end them again before you let anybody back in. What you switched off since then is on again too, also a plugin that listens. Only the database you have now knows which ones, so keep it, even when it looks broken. If crewhub still starts, first write down which ones you ended: Settings shows ended keys and switched-off accounts. For roles and agents, write down who and what there is now. After the restore, whatever is there but not on your list was ended or removed later: end it again. A key or an account made after the backup is gone, so make it again.
 
 After you put a backup back, the database you had is `state/crewhub.db` in the `data` folder you moved aside: keep that whole folder.
 

@@ -8,10 +8,10 @@ here. A subscriber is declared with a hook, a `phase` and a priority like any ot
 
 - `on_event` runs BEFORE the commit, in the emitting transaction, isolated (one savepoint per
   subscriber), so a failing feature loses only its own writes;
-- `after_event` is `deferred`: it runs after the commit, in a worker that does not exist yet
-  (step 14); until then it can be declared and observed, never executed.
+- `after_event` is `deferred`: it runs after the commit, from the saved events, one plugin at a time
+  (`plugins/after_events.py`, through `Dispatcher.deliver`).
 
-Nothing calls either hook for real: the dispatcher OBSERVES an event (records which subscribers
+`on_event` is not called for real: the dispatcher OBSERVES an event (records which subscribers
 would run in the project of the event, and compares that with what the hard-wired path did), calls
 nobody, and never raises into the write. This package imports nothing of the server."""
 
@@ -29,11 +29,11 @@ ON_EVENT = HookSpec(
 AFTER_EVENT = HookSpec(
     "after_event",
     Kind.DEFERRED,
-    args=("event_type", "ticket_id"),
-    caller="hooks.dispatch.Dispatcher.observe_event",
+    args=("event_type", "ticket_id", "seq", "project", "payload"),
+    caller="hooks.dispatch.Dispatcher.deliver",
     doc=(
-        "An event of the project of the call was committed."
-        " Not executed yet: the server observes it."
+        "An event of a project where the plugin is on was saved. It gets the payload as the live"
+        " stream gives it to a reader who is nobody in particular. The same seq can come twice."
     ),
 )
 EVENT_HOOKS = (ON_EVENT, AFTER_EVENT)

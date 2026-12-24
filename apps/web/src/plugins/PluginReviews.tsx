@@ -33,6 +33,7 @@ function Scope({ scope, heading }: { scope: PluginScopeOut; heading: string }) {
         </ul>
       )}
       {scope.beforeDisable && <p>{t("plugins.review.disable", { guard: scope.beforeDisable })}</p>}
+      {scope.listens && <p>{t("plugins.review.listens")}</p>}
       {scope.hooksRange && <p>{t("plugins.review.hooks", { range: scope.hooksRange })}</p>}
       {Object.entries(scope.prerequisites).map(([feature, range]) => (
         <p key={feature}>{t("plugins.review.requires", { feature, range })}</p>

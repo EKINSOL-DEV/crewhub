@@ -75,7 +75,7 @@ def test_an_event_about_a_link_never_says_its_address() -> None:
         assert [e.payload for e in envelopes(db, rows, "", viewer_id=viewer)] == [said]
 
 
-def test_a_ticket_event_keeps_its_values_and_a_plugin_is_handed_no_payload() -> None:
+def test_a_ticket_event_keeps_its_values_and_no_plugin_code_runs_for_on_event() -> None:
     db = _database()  # the web reads the two milestones of a moved ticket from the event
     moved = {"changed": ["milestone"], "milestone": {"old": "ms_1", "new": "ms_2"}}
     with db.write() as conn:
@@ -87,5 +87,6 @@ def test_a_ticket_event_keeps_its_values_and_a_plugin_is_handed_no_payload() -> 
         fetch_events(db, after=0, limit=1, flt=EventFilter(viewer_id="bob"))[0][0]["payload"]
         == moved
     )
-    assert all(hook.args == ("event_type", "ticket_id") for hook in EVENT_HOOKS)
+    # `after_event` gets the payload of the stream: test_plugin_after_events holds what is in it
+    assert [h.name for h in EVENT_HOOKS if "payload" in h.args] == ["after_event"]
     assert not {"old", "new"} & SAID_TO_ALL

@@ -11,6 +11,10 @@
         DELETE also a stored one that no running plugin declares (CL-939). A human ADMIN only,
         audited WITHOUT the value; no route returns a value or anything derived from it.
         `/secrets/...` under a plugin id is the core's: a plugin cannot take it.
+    GET /api/plugin-settings/{id}            the settings a plugin declares (CL-936): what counts,
+        the draft and the history
+    PUT .../{section}/draft, POST .../discard, .../publish, .../back
+        all five: a human ADMIN's session only. Only what is published counts.
 
 Signed-in people only: not in `ADMIN_ROUTES`, not in the builder list. A plugin's own routes are
 under
@@ -37,6 +41,12 @@ from crewhub_loops.contracts.plugins import (
     PluginRemovalRequest,
     PluginReviewsResponse,
     PluginSecretRequest,
+    PluginSettingBackRequest,
+    PluginSettingDraftRequest,
+    PluginSettingPublishRequest,
+    PluginSettingSectionOut,
+    PluginSettingSeen,
+    PluginSettingsResponse,
     PluginsResponse,
     PluginSwitchRequest,
 )
@@ -44,7 +54,9 @@ from crewhub_loops.domain import (
     automation_decider,
     builtin_plugins,
     plugin_answers,
+    plugin_permissions,
     plugin_reviews,
+    plugin_settings,
 )
 from crewhub_loops.domain import plugins as plugin_service
 from crewhub_loops.domain.agent_access import require_human_admin
@@ -66,8 +78,12 @@ AUDIT = {  # CL-592.1: audit actions of this router's writes, with their evidenc
     "plugins.review": {"plugin", "channel", "revision"},
     "plugins.disable": {"plugin", "revision"},
     # CL-259: a human admin switches a plugin on or off for one project (target: the project)
-    "plugins.enable": {"plugin", "revision"},
+    # CL-936 `listens`: true when a person said yes to what it hears, and only then there
+    "plugins.enable": {"listens", "plugin", "revision"},
     "plugins.secret.remove": {"name", "plugin"},
+    # CL-936: an admin throws a draft of settings away, or publishes one (target: the plugin)
+    "plugins.settings.discard": {"plugin", "section"},
+    "plugins.settings.publish": {"backTo", "plugin", "revision", "section"},
     # CL-259 step 3: a human admin sets or removes a plugin's secret (target: the plugin, no value)
     "plugins.secret.set": {"name", "plugin"},
     # CL-852 S4: a feature's `audit.record` command (target: what the caller names, by the actor)
@@ -94,7 +110,11 @@ def _plugins(registry: PluginRegistry) -> list[Installed]:
 
 
 def _out(
-    state: StateDep, item: Installed, enabled: bool | None = None, revision: int | None = None
+    state: StateDep,
+    item: Installed,
+    enabled: bool | None = None,
+    revision: int | None = None,
+    project_id: str | None = None,
 ) -> PluginOut:
     return PluginOut(
         id=item.manifest.id,
@@ -104,6 +124,10 @@ def _out(
         enabled=enabled,
         revision=revision,
         secrets=_store(state).status(state.db, item.manifest.id, item.manifest.secrets),
+        has_settings=bool(item.manifest.settings),
+        asks_to_listen=plugin_permissions.asks_to_listen(item),
+        listens=project_id is not None
+        and plugin_permissions.may_listen(item, state.db, project_id),
     )
 
 
@@ -195,7 +219,7 @@ def list_plugins(
     out = []
     for item in _plugins(registry):
         enabled, revision = plugin_service.state_of(state.db, project_id, item.manifest.id)
-        out.append(_out(state, item, enabled, revision))
+        out.append(_out(state, item, enabled, revision, project_id))
     return PluginsResponse(
         plugins=out,
         left_out=_left_out(registry),
@@ -246,8 +270,9 @@ def switch_plugin(
         body.enabled,
         revision=body.revision,
         principal=principal,
+        listens=body.listens,
     )
-    return _out(state, item, enabled, revision)
+    return _out(state, item, enabled, revision, str(get_project(state.db, slug)["id"]))
 
 
 @router.put("/builtin-plugins/{plugin_id}/removal")
@@ -309,3 +334,70 @@ def remove_secret(
     _store(state).remove(plugin_id, name, actor_id=principal.id)
     item = _registry(state).get(plugin_id)
     return _out(state, item) if item is not None else None
+
+
+Human = Annotated[Principal, Depends(require_human)]
+
+
+@router.get("/plugin-settings/{plugin_id}")
+def get_settings(state: StateDep, plugin_id: Id, principal: Human) -> PluginSettingsResponse:
+    return PluginSettingsResponse(sections=plugin_settings.sections(state, principal, plugin_id))
+
+
+@router.put("/plugin-settings/{plugin_id}/{section}/draft")
+def save_settings_draft(
+    state: StateDep, plugin_id: Id, section: str, body: PluginSettingDraftRequest, principal: Human
+) -> PluginSettingSectionOut:
+    return plugin_settings.save_draft(
+        state,
+        principal,
+        plugin_id,
+        section,
+        body.values,
+        draft_rev=body.draft_rev,
+        revision=body.revision,
+    )
+
+
+@router.post("/plugin-settings/{plugin_id}/{section}/discard")
+def discard_settings_draft(
+    state: StateDep, plugin_id: Id, section: str, body: PluginSettingSeen, principal: Human
+) -> PluginSettingSectionOut:
+    return plugin_settings.discard(
+        state, principal, plugin_id, section, draft_rev=body.draft_rev, revision=body.revision
+    )
+
+
+@router.post("/plugin-settings/{plugin_id}/{section}/publish")
+def publish_settings(
+    state: StateDep,
+    plugin_id: Id,
+    section: str,
+    body: PluginSettingPublishRequest,
+    principal: Human,
+) -> PluginSettingSectionOut:
+    return plugin_settings.publish(
+        state,
+        principal,
+        plugin_id,
+        section,
+        body.reason,
+        draft_rev=body.draft_rev,
+        revision=body.revision,
+    )
+
+
+@router.post("/plugin-settings/{plugin_id}/{section}/back")
+def go_back_to_settings(
+    state: StateDep, plugin_id: Id, section: str, body: PluginSettingBackRequest, principal: Human
+) -> PluginSettingSectionOut:
+    return plugin_settings.go_back(
+        state,
+        principal,
+        plugin_id,
+        section,
+        body.to,
+        body.reason,
+        draft_rev=body.draft_rev,
+        revision=body.revision,
+    )

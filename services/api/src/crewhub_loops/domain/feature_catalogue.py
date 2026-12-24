@@ -49,6 +49,7 @@ from crewhub_loops.domain.feature_inventory import (
     feature_id,
 )
 from crewhub_loops.domain.feature_states import FeatureState, FeatureStateStore
+from crewhub_loops.domain.plugin_permissions import asks_to_listen, may_listen
 from crewhub_loops.domain.projects import project_is_archived
 from crewhub_loops.domain.tx import dispatch_is_open
 from crewhub_loops.plugins.bundled import BUNDLED_BUILT_INS
@@ -290,6 +291,8 @@ def _project_switches(
                 meta=manifest_meta(item.manifest, available),
                 write_route=_PLUGIN_ROUTE,
                 can_change=may_plugin,
+                asks_to_listen=asks_to_listen(item),
+                listens=may_listen(item, reader, project_id),
             )
         )
     return out

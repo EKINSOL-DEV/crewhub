@@ -17,13 +17,14 @@ from collections.abc import (
 )
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import feature_graph, lifecycle
+from crewhub_loops.domain import feature_graph, lifecycle, plugin_permissions
 from crewhub_loops.domain.feature_enablement import Graph, effective_ids
 from crewhub_loops.domain.feature_inventory import AUTOMATIONS_ID
 from crewhub_loops.domain.feature_states import FeatureStateStore
@@ -33,7 +34,7 @@ from crewhub_loops.domain.tx import Tx
 from crewhub_loops.hooks.dispatch import Dispatcher
 from crewhub_loops.hooks.dispatch import UnloadProgress as UnloadProgress
 from crewhub_loops.hooks.errors import HookRegistrationError, classify
-from crewhub_loops.hooks.events import EventDecl
+from crewhub_loops.hooks.events import AFTER_EVENT, EventDecl
 from crewhub_loops.hooks.nudge_views import DECISION_HOOKS, DECISION_OWNERS, owns_decision
 from crewhub_loops.hooks.registry import (
     Registration,
@@ -44,6 +45,7 @@ from crewhub_loops.hooks.registry import (
 from crewhub_loops.hooks.spec import MARK, ImplMark, Mode, hookimpl, spec_key
 from crewhub_loops.hooks.specs import ON_UNLOAD, SPECS
 from crewhub_loops.plugins import automation_host, lifecycle_setup, loader_state
+from crewhub_loops.plugins.after_events import AfterEvents, new_echoes
 from crewhub_loops.plugins.contributions import registration
 from crewhub_loops.plugins.errors import CoreRefusal, PluginError, PluginOwnFailure
 from crewhub_loops.plugins.hook_context import SDK2_CTX_NAMES, Sdk2Context
@@ -167,9 +169,19 @@ def collect(
             plugin=manifest.id,
         )
     reviewed = loader_state.of(ctx).reviewed
-    if reviewed.access is not None and (impls or ctx.timers):
+    # `after_event` asks the approval of the project before each call; no other hook or timer does
+    unscoped = [fn for fn in impls if spec_key(getattr(fn, MARK, None)) != AFTER_EVENT.name]
+    if reviewed.access is not None and (unscoped or ctx.timers):
         raise PluginError(
             f"plugin {reviewed.id}: project access cannot use unscoped hooks or timers",
+            reason="hooks_invalid",
+            plugin=reviewed.id,
+        )
+    if not reviewed.listens and any(
+        spec_key(getattr(fn, MARK, None)) == AFTER_EVENT.name for fn in impls
+    ):
+        raise PluginError(
+            f"plugin {reviewed.id}: it uses after_event, so its plugin.json must say listens",
             reason="hooks_invalid",
             plugin=reviewed.id,
         )
@@ -578,6 +590,37 @@ def activate(
     services[HOOKS_SERVICE_KEY] = dispatcher
     if db is not None and states is not None:
         _observe_events(dispatcher, db, states, prepared.graph)
+
+
+def after_events(
+    services: Mapping[str, object],
+    db: Database,
+    states: FeatureStateStore,
+    may_use: Callable[[str, str], bool],
+) -> list[AfterEvents]:
+    """Who is told of saved events from here on. `may_use`: the switch and the approval, as the
+    plugin's routes read them; what it requires must be on there too."""
+    dispatcher = services.get(HOOKS_SERVICE_KEY)
+    if not isinstance(dispatcher, Dispatcher):
+        return []
+    graph, echoes = dispatcher.enablement_graph, new_echoes()
+
+    def hears(plugin_id: str, project_id: str) -> bool:
+        if not isinstance(graph, Graph) or not may_use(project_id, plugin_id):
+            return False
+        registry: Any = services.get("plugins")
+        item = registry.get(plugin_id) if registry is not None else None
+        with db.reading() as reader:
+            return plugin_permissions.may_listen(
+                item, reader, project_id
+            ) and plugin_id in effective_ids(reader, states, project_id, graph, original=True)
+
+    return [
+        AfterEvents(
+            db, plugin_id, partial(dispatcher.deliver, plugin_id), partial(hears, plugin_id), echoes
+        )
+        for plugin_id in sorted(dispatcher.hearers())
+    ]
 
 
 def install_automations(

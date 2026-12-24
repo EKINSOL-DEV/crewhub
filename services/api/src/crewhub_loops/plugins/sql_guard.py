@@ -7,7 +7,8 @@ SQL is read here. Everything not named below is refused: the rule fails closed.
 
 A plugin statement may
 
-- read ordinary tables (private Intake records stay behind the host interface);
+- read ordinary tables (private Intake records stay behind the host interface, and a draft of
+  settings is nobody's before it is published);
 - through `ctx.write()` only: insert into, update and delete from a table named `p_<id>_...`.
 
 Anything else (a write to another table, DDL, ATTACH, PRAGMA, a transaction or savepoint command)
@@ -74,7 +75,8 @@ def deny_private(
 ) -> int:
     """SQLite resolves aliases and views before invoking this rule, including in migrations."""
     if action in _WRITES or action == sqlite3.SQLITE_READ:
-        if (arg1 or "").lower().startswith("p_intake_"):
+        table = (arg1 or "").lower()
+        if table.startswith("p_intake_") or table == "plugin_setting_drafts":  # not published yet
             return _DENY
     return _OK
 

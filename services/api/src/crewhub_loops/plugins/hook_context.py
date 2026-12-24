@@ -18,6 +18,7 @@ from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain.feature_states import FeatureStateStore
 from crewhub_loops.plugins import loader_state
+from crewhub_loops.plugins.briefs import Briefs
 from crewhub_loops.plugins.context import ContextBase, core_refusal
 from crewhub_loops.plugins.errors import PluginError
 
@@ -79,6 +80,7 @@ class HookCollector:
 # deliberate change of the hook API, not an accident of inheritance.
 SDK2_CTX_NAMES: tuple[str, ...] = (
     "active_project",
+    "briefs",
     "comment",
     "enabled_by",
     "enabled_projects",
@@ -96,6 +98,7 @@ SDK2_CTX_NAMES: tuple[str, ...] = (
     "read",
     "router",
     "secret",
+    "settings",
     "ticket",
     "this_machine",
     "timers",
@@ -120,11 +123,13 @@ class Sdk2Context(ContextBase):
         secret: Callable[[str], str | None],
         transport: httpx.BaseTransport | None = None,
         feature_states: FeatureStateStore | None = None,
+        may_use: Callable[[str], bool] = lambda _: False,
     ) -> None:
         super().__init__(
             manifest.model_copy(deep=True), db, bus, router, secret, transport, feature_states
         )
         access = loader_state.of(self).reviewed.access
+        self.briefs = Briefs(db, manifest.id, manifest.channel, may_use)
         self.hooks = HookCollector(
             manifest.id,
             lambda message: core_refusal(loader_state.of(self), message, "hooks_invalid"),

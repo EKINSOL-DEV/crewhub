@@ -94,6 +94,7 @@ def _switch_and_read(
             revision=body.revision,
             principal=principal,
             installed=installed,
+            listens=body.listens,
         )
     except ApiError as exc:
         if exc.code == "version_conflict":

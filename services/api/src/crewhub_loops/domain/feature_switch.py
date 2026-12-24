@@ -35,7 +35,14 @@ def _features(app: AppState, slug: str, key: str, enabled: bool, revision: int, 
 
 def _plugins(app: AppState, slug: str, key: str, enabled: bool, revision: int, **w: Any) -> None:
     plugin_service.set_enabled(
-        app, slug, key, enabled, revision=revision, principal=w["principal"], switch=True
+        app,
+        slug,
+        key,
+        enabled,
+        revision=revision,
+        principal=w["principal"],
+        switch=True,
+        listens=w["listens"],
     )
 
 
@@ -71,6 +78,7 @@ def switch(
     revision: int,
     principal: Principal,
     installed: Container[str],
+    listens: bool = False,
 ) -> None:
     """Switch one feature of a project: compare-and-swap on `revision` in the owning service.
     An ID that is no switch of a project is a 404; a service's own refusal (403, 404, 409) stays."""
@@ -78,4 +86,4 @@ def switch(
     if found is None:
         raise ApiError("not_found", "No such feature")
     system, key = found
-    ADAPTERS[system](app, slug, key, enabled, revision, principal=principal)
+    ADAPTERS[system](app, slug, key, enabled, revision, principal=principal, listens=listens)

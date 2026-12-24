@@ -9,6 +9,7 @@ import { ToastProvider } from "../components/Toast";
 import SettingsPluginsPage from "../pages/SettingsPlugins";
 import { filterFor, invalidationsFor } from "../state/events";
 import { SessionProvider } from "../state/session";
+import { Listening, useListening } from "./Listening";
 import { PluginReview, PluginReviews } from "./PluginReviews";
 
 afterEach(() => {
@@ -24,6 +25,7 @@ const scope: PluginScopeOut = {
   version: "2.0.0",
   permissions: [{action: "ticket.create", status: "review", guards: ["check_label"], required: ["check_label"]}],
   beforeDisable: "finish_work",
+  listens: false,
   prerequisites: { labels: ">=1.0.0" },
   hooksRange: ">=2.0.0",
   hosts: [],
@@ -64,6 +66,38 @@ describe("project plugin permissions", () => {
     expect(changed).toContain("Requires labels");
     expect(changed).toContain("Approve access");
     expect(changed).not.toContain("Allow blocking checks");
+  });
+
+  it("says in plain words that a plugin listens, before the approval", () => {
+    const said = "ears what happens in this project, also the progress lines of agents and the titles of milestones";
+    const asks = markup({ ...row, requested: { ...scope, listens: true }, state: "stale", actions: ["approve", "revoke"] });
+    expect(asks.split(said)).toHaveLength(2);
+    expect(asks).toContain("Approve access");
+    expect(markup(row)).not.toContain(said);
+  });
+
+  it("says at the switch what a plugin hears before it goes on, and saves nothing until the yes", () => {
+    const said = "Hears what happens in this project, also the progress lines of agents and the titles of milestones";
+    const write = vi.fn();
+    function Switch({ on, hears = false }: { on: boolean; hears?: boolean }) {
+      const asked = useListening({ asksToListen: true, listens: hears }, on, write);
+      return <><button onClick={() => asked.toggle(!on)}>switch</button><Listening asked={asked} admin busy={false} testId="listening" /></>;
+    }
+    const page = render(<Switch on={false} />);
+    expect(page.queryByText(said)).toBeNull();
+    fireEvent.click(page.getByText("switch"));
+    expect(page.getByText(said)).toBeTruthy();
+    expect(write).not.toHaveBeenCalled();
+    fireEvent.click(page.getByText("Switch it on"));
+    expect(write.mock.calls).toEqual([[true, true]]);
+    page.rerender(<Switch on />); /* it is on, and its new version asks for the first time */
+    expect(page.getByText(said)).toBeTruthy();
+    fireEvent.click(page.getByText("Allow listening"));
+    expect(write.mock.calls).toEqual([[true, true], [true, true]]);
+    page.rerender(<Switch on hears />);
+    expect(page.queryByText("Allow listening")).toBeNull();
+    fireEvent.click(page.getByText("switch"));
+    expect(write).toHaveBeenLastCalledWith(false, false);
   });
 
   it("keeps older channels revocable without showing an empty permissions card", async () => {

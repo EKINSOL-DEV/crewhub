@@ -74,6 +74,22 @@ def test_a_guard_needs_a_separate_owner_action_and_can_be_withdrawn(app: AppStat
     ]
 
 
+def test_a_version_that_starts_to_listen_is_shown_and_approved_again(app: AppState) -> None:
+    _install(app)
+    mount(app, declared(guard=False))
+    decide_access(app, "alpha", "demo", "stable", _decision(_row(app), "approve"), ADMIN)
+    mount(app, declared(guard=False, listens=True))
+    row = _row(app)
+    assert row.requested and row.approved
+    assert (row.state, row.requested.listens, row.approved.listens) == ("stale", True, False)
+    decide_access(app, "alpha", "demo", "stable", _decision(row, "approve"), ADMIN)
+    assert _row(app).state == "ready"
+    mount(app, declared(guard=False))
+    row = _row(app)
+    assert row.requested and row.approved
+    assert (row.state, row.requested.listens, row.approved.listens) == ("ready", False, True)
+
+
 @pytest.mark.parametrize(
     "actor",
     [

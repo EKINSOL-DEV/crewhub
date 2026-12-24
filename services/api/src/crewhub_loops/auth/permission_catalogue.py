@@ -758,6 +758,14 @@ ACTIONS: tuple[Action, ...] = (
         note="a human admin, audited without the value (api/routers/plugins.py:121,135)",
     ),
     _a(
+        "plugin.settings",
+        "settings",
+        "Prepare, publish and take back the settings of a plugin",
+        "-Y-------",
+        scope=INSTALLATION,
+        note="a human admin's own session, audited (domain/plugin_settings.py)",
+    ),
+    _a(
         "plugin.remove",
         "settings",
         "Remove a built-in plugin from this installation, or restore it",
@@ -1253,6 +1261,10 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("PUT", "/api/instance/brand"): ("settings.instance_brand",),
     ("PUT", "/api/plugins/{plugin_id}/secrets/{name}"): ("plugin.secrets",),
     ("DELETE", "/api/plugins/{plugin_id}/secrets/{name}"): ("plugin.secrets",),
+    ("PUT", "/api/plugin-settings/{plugin_id}/{section}/draft"): ("plugin.settings",),
+    ("POST", "/api/plugin-settings/{plugin_id}/{section}/discard"): ("plugin.settings",),
+    ("POST", "/api/plugin-settings/{plugin_id}/{section}/publish"): ("plugin.settings",),
+    ("POST", "/api/plugin-settings/{plugin_id}/{section}/back"): ("plugin.settings",),
     ("PUT", "/api/builtin-plugins/{plugin_id}/removal"): ("plugin.remove",),
     ("PUT", "/api/builtin-plugins/{plugin_id}/retry"): ("plugin.retry",),
 }

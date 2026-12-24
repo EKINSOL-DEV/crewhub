@@ -343,12 +343,13 @@ def _switch(
     principal: Principal = ADMIN,
     slug: str = "alpha",
     plugin: str = "demo",
+    listens: bool = False,
 ) -> None:
     if route == "plugins":
-        body = PluginSwitchRequest(enabled=enabled, revision=revision)
+        body = PluginSwitchRequest(enabled=enabled, revision=revision, listens=listens)
         plugins.switch_plugin(app, slug, plugin, body, principal)
     else:
-        request = PutFeatureStateRequest(enabled=enabled, revision=revision)
+        request = PutFeatureStateRequest(enabled=enabled, revision=revision, listens=listens)
         feature_catalogue._switch_and_read(app, slug, plugin, request, principal)
 
 

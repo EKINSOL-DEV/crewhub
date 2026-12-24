@@ -68,6 +68,7 @@ def _snapshot(plugin: ReviewedManifest) -> str:
             "secrets": plugin.secrets,
             "requires": {"features": dict(plugin.prerequisites), "hooks": plugin.hooks_range},
             "access": plugin.access,
+            "listens": plugin.listens,
         }
     ).model_dump_json(exclude_defaults=True)
 

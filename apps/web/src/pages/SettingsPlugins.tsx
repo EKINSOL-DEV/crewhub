@@ -8,6 +8,7 @@ import { useProjectsAuthed } from "../components/board/queries";
 import { Button, Card, Chip, Field } from "../components/primitives";
 import { useToast } from "../components/Toast";
 import { KeptSecrets } from "../plugins/KeptSecrets";
+import { Listening, useListening } from "../plugins/Listening";
 import { PluginSecrets } from "../plugins/PluginSecrets";
 import { PluginReviews, projectLabel } from "../plugins/PluginReviews";
 import { usePlugins, useSwitchPlugin } from "../api/plugins";
@@ -21,6 +22,15 @@ function ProjectSwitch({ plugin, slug, name }: { plugin: PluginOut; slug: string
   const state = usePlugins(slug).data?.plugins.find((p) => p.id === plugin.id);
   const change = useSwitchPlugin(slug);
   const enabled = state?.enabled ?? false;
+  const write = (on: boolean, listens: boolean) =>
+    change.mutate(
+      { id: plugin.id, enabled: on, revision: state?.revision ?? 0, listens },
+      {
+        onSuccess: (saved) => toast(t(saved.enabled ? "plugins.switchedOn" : "plugins.switchedOff", { plugin: plugin.title, project: name })),
+        onError: (error) => toast(error instanceof ApiError ? error.message : t("plugins.switchFailed")),
+      },
+    );
+  const asked = useListening(state, enabled, write);
   return (
     <li className="plugin-project" data-testid={`plugin-switch-${plugin.id}-${slug}`}>
       {isAdmin ? (
@@ -29,15 +39,7 @@ function ProjectSwitch({ plugin, slug, name }: { plugin: PluginOut; slug: string
           label={name}
           checked={enabled}
           disabled={state === undefined || change.isPending}
-          onChange={(e) =>
-            change.mutate(
-              { id: plugin.id, enabled: e.target.checked, revision: state?.revision ?? 0 },
-              {
-                onSuccess: (saved) => toast(t(saved.enabled ? "plugins.switchedOn" : "plugins.switchedOff", { plugin: plugin.title, project: name })),
-                onError: (error) => toast(error instanceof ApiError ? error.message : t("plugins.switchFailed")),
-              },
-            )
-          }
+          onChange={(e) => asked.toggle(e.target.checked)}
         />
       ) : (
         <>
@@ -45,6 +47,7 @@ function ProjectSwitch({ plugin, slug, name }: { plugin: PluginOut; slug: string
           <Chip>{t(enabled ? "plugins.on" : "plugins.off.chip")}</Chip>
         </>
       )}
+      <Listening asked={asked} admin={isAdmin} busy={change.isPending} testId={`plugin-listening-${plugin.id}-${slug}`} />
     </li>
   );
 }

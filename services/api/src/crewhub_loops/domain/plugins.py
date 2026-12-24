@@ -101,15 +101,20 @@ def set_enabled(
     revision: int,
     principal: Principal,
     switch: bool = False,
+    listens: bool = False,
 ) -> tuple[bool, int]:
     """A human admin switches `plugin_id` on or off for ONE project. Compare-and-swap on
     `revision` (0 for a
     plugin never switched here); audited `plugins.enable` / `plugins.disable`. Returns (enabled,
-    revision)."""
+    revision). `listens`: a person, signed in on the page, read what this plugin hears and says yes
+    in this same request. Only then its audit line holds that word, and only by it a plugin without
+    project access hears anything (`plugin_permissions.may_listen`)."""
     actor_id = principal.id
     with write_tx(app.db, app.bus) as tx:
         plugin_permissions.require_person(tx, principal)
         require_human_admin(tx, actor_id)
+        if listens:
+            plugin_permissions.require_session(tx, principal)
         project = get_project(tx, slug)
         project_id = str(project["id"])
         require_active_project(tx, project_id)  # an archived project's settings are frozen
@@ -139,6 +144,12 @@ def set_enabled(
         if switch:  # by the one switch of a feature
             role_asks.ask(tx, actor_id, "project.feature_switch", project_id)
         evidence: dict[str, Any] = {"plugin": plugin_id, "revision": new_revision}
+        if (
+            enabled
+            and listens
+            and plugin_permissions.asks_to_listen(plugin_permissions._installed(app, plugin_id))
+        ):
+            evidence["listens"] = True
         audit.record(
             tx,
             actor_id=actor_id,

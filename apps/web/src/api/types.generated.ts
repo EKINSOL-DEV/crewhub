@@ -2422,6 +2422,10 @@ export interface CatalogueEntryOut {
   leftOut: LeftOutReason | null
   /** the same, for one an admin removed */
   removed: FeatureRemovedOut | null
+  /** CL-936, a plugin: its switch says first what it hears */
+  asksToListen: boolean
+  /** and it hears this project now */
+  listens: boolean
 }
 
 export interface FeatureCatalogueResponse {
@@ -2434,6 +2438,8 @@ export interface PutFeatureStateRequest {
   enabled: boolean
   /** a real integer, not a boolean or a string */
   revision: number
+  /** a plugin: the person read on the page what it hears, and says yes */
+  listens?: boolean
 }
 
 export interface GrillQuestionOut {
@@ -3659,6 +3665,12 @@ export interface PluginOut {
   revision?: number
   /** the names it declares, with state */
   secrets: SecretOut[]
+  /** CL-936: an admin finds them at `/api/plugin-settings/<id>` */
+  hasSettings: boolean
+  /** its switch says first what it hears */
+  asksToListen: boolean
+  /** it hears this project now, only with `?project=<slug>` */
+  listens: boolean
 }
 
 /** CL-859: the state of a built-in feature that ships as a plugin (`unavailable` means it failed in its own import or `register(ctx)`, `left_out` that the folder is not crewhub's own package; `reason` is then the loader's fixed word, and the admin's own words for `removed`). */
@@ -3739,6 +3751,8 @@ export interface PluginSwitchRequest {
   enabled: boolean
   /** what the caller saw (0 = never set): compare-and-swap */
   revision: number
+  /** the person read on the page what this plugin hears, and says yes */
+  listens?: boolean
 }
 
 export interface PluginDecisionRequest {
@@ -3763,6 +3777,7 @@ export interface PluginScopeOut {
   version: string
   permissions: PluginActionOut[]
   beforeDisable: string | null
+  listens: boolean
   prerequisites: Record<string, string>
   hooksRange: string | null
   hosts: string[]

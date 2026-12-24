@@ -34,6 +34,7 @@ from crewhub_loops.domain import (
     feature_enablement,
     host_tasks,
     plugin_permissions,
+    plugin_settings,
     role_asks,
     write_journal,
 )
@@ -403,6 +404,13 @@ class ContextBase:
         the secret store, so it passes the same gate as every database road."""
         _gate(self)
         return self._st.secret(name)
+
+    def settings(self, section: str) -> dict[str, bool | int | str]:
+        """The values of a settings section this plugin declares: what an admin published last,
+        and the declared defaults for the rest. A draft is never in it. Read it when you need it,
+        and do not keep it: a published change counts from the next call."""
+        with self._db.reading() as reader:
+            return plugin_settings.read(reader, self._st.reviewed, section)
 
     @property
     def _db(self) -> Database:

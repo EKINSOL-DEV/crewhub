@@ -99,6 +99,8 @@ class CatalogueEntryOut(Response):
     # was left out and nothing of it runs. `reason` says whether the feature itself still works.
     left_out: LeftOutReason | None = None
     removed: FeatureRemovedOut | None = None  # the same, for one an admin removed
+    asks_to_listen: bool = False  # CL-936, a plugin: its switch says first what it hears
+    listens: bool = False  # and it hears this project now
 
     @model_validator(mode="after")
     def _kind_decides_the_shape(self) -> Self:
@@ -119,3 +121,5 @@ class PutFeatureStateRequest(Request):
 
     enabled: StrictBool  # a real boolean: 1 and "on" are refused, as the old routes refuse them
     revision: Annotated[StrictInt, Field(ge=0)]  # a real integer, not a boolean or a string
+    # a plugin: the person read on the page what it hears, and says yes
+    listens: StrictBool = False

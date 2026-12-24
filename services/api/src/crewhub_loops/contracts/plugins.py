@@ -19,7 +19,9 @@ from pydantic import (
     SerializerFunctionWrapHandler,
     StrictBool,
     StrictInt,
+    StrictStr,
     StringConstraints,
+    field_validator,
     model_serializer,
     model_validator,
 )
@@ -28,7 +30,7 @@ from crewhub_loops.contracts.common import Request, Response, Status
 from crewhub_loops.semver import MANIFEST_VERSION_PATTERN, VERSION_PATTERN, validate_range
 
 SUPPORTED_SDKS = (2,)
-HOOK_API_VERSION = "2.9.0"  # what `requires.hooks` of an SDK 2 manifest is checked against
+HOOK_API_VERSION = "2.10.0"  # what `requires.hooks` of an SDK 2 manifest is checked against
 PLUGIN_ID = re.compile(r"[a-z0-9-]{2,24}")  # fullmatch: the folder name is the id, byte for byte
 
 Id = Annotated[str, StringConstraints(pattern=r"^[a-z0-9-]{2,24}$")]
@@ -100,6 +102,69 @@ class PluginAccess(Request):
         return names if self.before_disable is None else names | {self.before_disable}
 
 
+SettingValue = StrictBool | StrictInt | StrictStr
+SettingId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9-]{1,24}$")]
+SettingTitle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
+
+
+class SettingField(Request):
+    """One field of a plugin's settings, with the value it has before anybody publishes one."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,39}$")]
+    title: SettingTitle
+    type: Literal["text", "number", "switch", "choice"]
+    default: SettingValue
+    max_length: int = Field(default=200, ge=1, le=2000)  # of a text
+    min: int = Field(default=0, ge=-1_000_000_000)  # of a number
+    max: int = Field(default=1_000_000, le=1_000_000_000)
+    choices: tuple[Annotated[str, StringConstraints(min_length=1, max_length=60)], ...] = Field(
+        default=(), max_length=20
+    )
+
+    def problem(self, value: object) -> str | None:
+        """Why this field cannot hold `value`, as the end of a sentence; None when it can."""
+        if self.type == "switch":
+            return None if isinstance(value, bool) else "is on or off"
+        if self.type == "number":
+            if type(value) is not int:
+                return "is a whole number"
+            low, high = self.min, self.max
+            return None if low <= value <= high else f"is between {low} and {high}"
+        if not isinstance(value, str):
+            return "is text"
+        if self.type == "choice":
+            return None if value in self.choices else "is one of its choices"
+        if len(value) > self.max_length:
+            return f"has at most {self.max_length} characters"
+        return None
+
+    @model_validator(mode="after")
+    def _the_default_fits(self) -> Self:
+        if (self.type == "choice") != bool(self.choices):
+            raise ValueError("a choice names its choices, and nothing else does")
+        if why := self.problem(self.default):
+            raise ValueError(f"the default of {self.name} does not fit: it {why}")
+        return self
+
+
+class SettingsSection(Request):
+    """CL-936: settings an admin prepares as a draft; they count once they are published."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: SettingId
+    title: SettingTitle
+    fields: tuple[SettingField, ...] = Field(min_length=1, max_length=20)
+
+    @model_validator(mode="after")
+    def _each_name_once(self) -> Self:
+        if len({f.name for f in self.fields}) != len(self.fields):
+            raise ValueError("a setting is declared once")
+        return self
+
+
 class PluginManifest(Request):
     """`plugin.json`. Unknown fields are refused: a plugin cannot ask for what the core does not
     know."""
@@ -111,6 +176,8 @@ class PluginManifest(Request):
     sdk: int = Field(json_schema_extra={"enum": list(SUPPORTED_SDKS)})
     channel: Channel = "stable"  # CL-848; no field in plugin.json = stable
     access: PluginAccess | None = None
+    # CL-936: it hears what happens in a project (`after_event`), after a person said yes to that
+    listens: StrictBool = False
     requires: Requires = Field(default_factory=Requires)  # CL-848; none = needs nothing
     contributes: Contributes = Field(default_factory=Contributes)
     secrets: list[SecretName] = Field(
@@ -132,6 +199,15 @@ class PluginManifest(Request):
     installation_wide: list[
         Annotated[str, StringConstraints(pattern=r"^/[A-Za-z0-9/_{}.-]{0,100}$")]
     ] = Field(default_factory=list, max_length=16)
+    # CL-936: read with `ctx.settings(<section>)`; for the whole installation, never a secret
+    settings: list[SettingsSection] = Field(default_factory=list, max_length=8)
+
+    @field_validator("settings")
+    @classmethod
+    def _each_section_once(cls, value: list[SettingsSection]) -> list[SettingsSection]:
+        if len({s.id for s in value}) != len(value):
+            raise ValueError("a settings section is declared once")
+        return value
 
 
 SecretState = Literal["present", "missing", "unreadable"]
@@ -153,6 +229,63 @@ class PluginSecretRequest(Request):
     value: SecretStr = Field(min_length=1, max_length=4096)
 
 
+SettingReason = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)
+]
+
+
+class PluginSettingSeen(Request):
+    """What the page showed: a newer draft or a newer published version refuses the write."""
+
+    draft_rev: Annotated[StrictInt, Field(ge=0)]  # 0: there never was a draft
+    revision: Annotated[StrictInt, Field(ge=0)]  # 0: nothing was published yet
+
+
+class PluginSettingDraftRequest(PluginSettingSeen):
+    values: dict[str, SettingValue] = Field(max_length=20)  # one left out gets its default
+
+
+class PluginSettingPublishRequest(PluginSettingSeen):
+    reason: SettingReason
+
+
+class PluginSettingBackRequest(PluginSettingSeen):
+    to: Annotated[StrictInt, Field(ge=1)]
+    reason: SettingReason
+
+
+class PluginSettingDraftOut(Response):
+    values: dict[str, SettingValue]
+    based_on: int  # the published version it was made on
+    saved_by: str
+    saved_at: str
+
+
+class PluginSettingRevisionOut(Response):
+    revision: int
+    values: dict[str, SettingValue]
+    plugin_version: str
+    back_to: int | None
+    reason: str
+    published_by: str
+    published_at: str
+
+
+class PluginSettingSectionOut(Response):
+    id: str
+    title: str
+    fields: list[SettingField]
+    revision: int
+    values: dict[str, SettingValue]  # what counts now
+    draft_rev: int
+    draft: PluginSettingDraftOut | None
+    history: list[PluginSettingRevisionOut]  # newest first
+
+
+class PluginSettingsResponse(Response):
+    sections: list[PluginSettingSectionOut]
+
+
 class PluginOut(Response):
     id: str
     title: str
@@ -163,6 +296,9 @@ class PluginOut(Response):
         None  # the switch's revision (0 = never set), only with `?project=<slug>`
     )
     secrets: list[SecretOut] = Field(default_factory=list)  # the names it declares, with state
+    has_settings: bool = False  # CL-936: an admin finds them at `/api/plugin-settings/<id>`
+    asks_to_listen: bool = False  # its switch says first what it hears
+    listens: bool = False  # it hears this project now, only with `?project=<slug>`
 
 
 class BuiltinOut(Response):
@@ -289,6 +425,8 @@ class PluginsResponse(Response):
 class PluginSwitchRequest(Request):
     enabled: bool
     revision: int = Field(ge=0)  # what the caller saw (0 = never set): compare-and-swap
+    # the person read on the page what this plugin hears, and says yes
+    listens: StrictBool = False
 
 
 PluginDecision = Literal["approve", "opt_in", "withdraw", "revoke"]
@@ -316,6 +454,7 @@ class PluginScopeOut(Response):
     version: str
     permissions: list[PluginActionOut]
     before_disable: str | None
+    listens: bool
     prerequisites: dict[str, str]
     hooks_range: str | None
     hosts: list[str]

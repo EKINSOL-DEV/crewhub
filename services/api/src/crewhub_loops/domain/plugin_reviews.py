@@ -52,6 +52,7 @@ def _scope(plugin: ReviewedManifest) -> PluginScopeOut:
             for rule in plugin.access.permissions
         ],
         before_disable=plugin.access.before_disable,
+        listens=plugin.listens,
         prerequisites=dict(plugin.prerequisites),
         hooks_range=plugin.hooks_range,
         hosts=list(plugin.hosts),

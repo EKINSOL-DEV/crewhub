@@ -53,6 +53,7 @@ from crewhub_loops.auth.deps import (
     restricted_routes,
 )
 from crewhub_loops.auth.service import SESSION_COOKIE, token_hash
+from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.domain import (
     features,
     plugin_answers,
@@ -61,6 +62,7 @@ from crewhub_loops.domain import (
 )
 from crewhub_loops.domain.in_time import InTime
 from crewhub_loops.plugins.hook_load import HOOKS_SERVICE_KEY
+from crewhub_loops.plugins.loader import Installed
 from owner_id import OWNER_ID
 from permission_parity_world import (
     ADMIN2,
@@ -82,6 +84,7 @@ from permission_parity_world import (
     make_client,
     proxy_keys,
 )
+from sdk2_context import opened_sdk2_context
 from test_entity_images import png
 
 # Only the door kinds are checked separately, through the real current_principal. The scoped
@@ -1939,6 +1942,46 @@ def _plugin_secret(w: World, who: Any, state: str | None) -> Any:
     )  # the world's vault
 
 
+SETTINGS = "/api/plugin-settings/parity-texts"
+
+
+@contextlib.contextmanager
+def a_plugin_with_settings(w: World) -> Iterator[None]:
+    """A plugin that declares one setting, as the loader leaves it: no files, no routes."""
+    state = w.client.app.state.chl  # type: ignore[attr-defined]
+    field = {"name": "days", "title": "Days", "type": "number", "default": 7}
+    manifest = PluginManifest.model_validate(
+        {
+            "id": "parity-texts",
+            "version": "0.1.0",
+            "title": "Texts",
+            "sdk": 2,
+            "settings": [{"id": "texts", "title": "Texts", "fields": [field]}],
+        }
+    )
+    installed = state.services["plugins"].installed
+    context = opened_sdk2_context(manifest, state.db, state.bus)
+    installed["parity-texts"] = Installed(manifest, Path("."), context=context)
+    try:
+        yield
+    finally:
+        del installed["parity-texts"]
+
+
+def _settings_now(w: World) -> dict[str, Any]:
+    got = w.admin("GET", SETTINGS)
+    assert got.status_code == 200, got.text
+    return got.json()["sections"][0]  # type: ignore[no-any-return]
+
+
+@probe("plugin.settings", roads=(("PUT", "/api/plugin-settings/{plugin_id}/{section}/draft"),))
+def _plugin_settings_draft(w: World, who: Any, state: str | None) -> Any:
+    with a_plugin_with_settings(w):
+        now = _settings_now(w)
+        seen = {"draftRev": now["draftRev"], "revision": now["revision"]}
+        return w.send(who, "PUT", f"{SETTINGS}/texts/draft", json={"values": {"days": 3}, **seen})
+
+
 @probe("plugin.remove", roads=(("PUT", "/api/builtin-plugins/{plugin_id}/removal"),))
 def _plugin_removal(w: World, who: Any, state: str | None) -> Any:
     got = w.admin("GET", "/api/plugins").json()["builtins"]
@@ -2873,6 +2916,20 @@ ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
     "plugin.secrets": {
         ("DELETE", "/api/plugins/{plugin_id}/secrets/{name}"): "plugin.secrets:delete-road",
     },
+    "plugin.settings": {
+        (
+            "POST",
+            "/api/plugin-settings/{plugin_id}/{section}/discard",
+        ): "plugin.settings:discard-publish-back-roads",
+        (
+            "POST",
+            "/api/plugin-settings/{plugin_id}/{section}/publish",
+        ): "plugin.settings:discard-publish-back-roads",
+        (
+            "POST",
+            "/api/plugin-settings/{plugin_id}/{section}/back",
+        ): "plugin.settings:discard-publish-back-roads",
+    },
     "project.image": {
         ("PUT", "/api/projects/{slug}/image"): "project.image:upload-road",
     },
@@ -3081,6 +3138,37 @@ def _remove_plugin_value(w: World, who: Principal, state: str | None, road: Road
     plugins = w.admin("GET", "/api/plugins").json()["plugins"]
     vault = next(p for p in plugins if p["id"] == VAULT)
     assert vault["secrets"][0]["state"] == ("missing" if got.status_code == 200 else "present")
+    return got
+
+
+def _plugin_settings_post(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    what = road[1].rsplit("/", 1)[1]
+    with a_plugin_with_settings(w):
+
+        def seen() -> dict[str, Any]:
+            now = _settings_now(w)
+            return {"draftRev": now["draftRev"], "revision": now["revision"]}
+
+        def draft(days: int) -> None:
+            body = {"values": {"days": days}, **seen()}
+            assert w.admin("PUT", f"{SETTINGS}/texts/draft", json=body).status_code == 200
+
+        if what == "back":  # two published versions, the first one to go back to
+            for days in (4, 5):
+                draft(days)
+                body = {"reason": "parity", **seen()}
+                assert w.admin("POST", f"{SETTINGS}/texts/publish", json=body).status_code == 200
+        draft(6)
+        before = _settings_now(w)
+        more = {"publish": {"reason": "parity"}, "back": {"reason": "parity", "to": 1}}
+        url = f"{SETTINGS}/texts/{what}"
+        got = w.send(who, "POST", url, json={**more.get(what, {}), **seen()})
+        after = _settings_now(w)
+        if got.status_code == 200:
+            assert (after["draft"] is None) is (what != "back")
+            assert after["revision"] == before["revision"] + (what != "discard")
+        else:
+            assert after == before
     return got
 
 
@@ -4327,6 +4415,7 @@ VARIANT_PROBES: dict[str, VariantProbe] = {
     "milestone.members:transfer-source-check": _transfer,
     "project.manage_access:contents-road": _role_contents,
     "plugin.secrets:delete-road": _remove_plugin_value,
+    "plugin.settings:discard-publish-back-roads": _plugin_settings_post,
     "plugin.switch:review-road": _revoke_plugin_access,
     "project.create_archive:archive-and-restore": _archive_or_restore,
     "project.create_setup:start-from-repo": _project_from_repo,

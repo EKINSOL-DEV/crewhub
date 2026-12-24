@@ -115,6 +115,7 @@ def manifest_of(plugin_id: str) -> PluginManifest:
             "title": "T",
             "sdk": 2,
             "requires": {"hooks": ">=2.0.0 <3.0.0"},
+            "listens": True,  # one of them uses after_event
         }
     )
 

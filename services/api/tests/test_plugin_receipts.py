@@ -36,7 +36,11 @@ from test_plugin_permissions import app as app
 
 
 def declared(
-    *, channel: Channel = "stable", guard: bool = True, extra: bool = False
+    *,
+    channel: Channel = "stable",
+    guard: bool = True,
+    extra: bool = False,
+    listens: bool = False,
 ) -> PluginManifest:
     rules = [
         {
@@ -56,7 +60,11 @@ def declared(
             "version": "1.0.0",
             "channel": channel,
             "requires": {"hooks": ">=2.0.0"},
-            "access": {"permissions": rules, "beforeDisable": "busy" if guard else None},
+            "access": {
+                "permissions": rules,
+                "beforeDisable": "busy" if guard else None,
+            },
+            **({"listens": True} if listens else {}),
         }
     )
 

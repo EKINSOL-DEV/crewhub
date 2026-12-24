@@ -111,6 +111,8 @@ class AccessRequest:
         # A new veto increases control. Dropping this mandatory check weakens protection.
         if self.before_disable != current.before_disable:
             return False
+        if new.listens and not old.listens:
+            return False
         if not (
             set(new.commands) <= set(old.commands)
             and set(new.host_tasks) <= set(old.host_tasks)
@@ -358,6 +360,37 @@ def _installed(app: AppState, plugin: str) -> "Installed":
     if item is None:
         raise ApiError("not_found", f"Plugin {plugin} is not installed")
     return item
+
+
+# A person said yes to what a plugin without project access hears, in the request that switched it
+# on: the audit line of the switch AS IT STANDS NOW says so. Every other switch has no such word.
+_SAID_YES = (
+    "SELECT s.updated_by FROM project_plugins s"
+    " JOIN projects p ON p.id = s.project_id AND p.archived_at IS NULL"
+    " JOIN audit_entries a ON a.target_id = s.project_id AND a.action = 'plugins.enable'"
+    " AND a.actor_id = s.updated_by"
+    " AND json_extract(a.evidence, '$.plugin') = s.plugin_id"
+    " AND json_extract(a.evidence, '$.revision') = s.revision"
+    " AND json_type(a.evidence, '$.listens') = 'true'"
+    " WHERE s.project_id = ? AND s.plugin_id = ? AND s.enabled = 1 LIMIT 1"
+)
+
+
+def asks_to_listen(item: "Installed | None") -> bool:
+    """Its project switch asks a person. With project access the approval does."""
+    reviewed = item.current_review() if item is not None else None
+    return reviewed is not None and reviewed.listens and reviewed.access is None
+
+
+def may_listen(item: "Installed | None", reader: Reader, project_id: str) -> bool:
+    """Next to its switch and approval, which the caller reads. Read each time, never kept."""
+    if item is None or not asks_to_listen(item):
+        reviewed = item.current_review() if item is not None else None
+        # `covers` compared the approval with a version that listens
+        return reviewed is not None and reviewed.listens and reviewed.access is not None
+    row = reader.query_one(_SAID_YES, (project_id, item.manifest.id))
+    # as for an approval: it ends when that person is no enabled admin any more
+    return row is not None and agent_access.is_human_admin(reader, str(row["updated_by"]))
 
 
 def reviewed_before(reader: Reader, project: str, plugin: str) -> bool:

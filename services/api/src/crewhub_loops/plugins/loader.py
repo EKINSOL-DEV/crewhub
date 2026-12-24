@@ -23,6 +23,7 @@ import threading
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from types import MappingProxyType, ModuleType
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -58,6 +59,7 @@ from crewhub_loops.plugins import (
     loader_state,
     migrations,
 )
+from crewhub_loops.plugins.after_events import EVERY_S, AfterEvents
 from crewhub_loops.plugins.context import ContextBase
 from crewhub_loops.plugins.errors import PluginError, PluginOwnFailure
 from crewhub_loops.plugins.hook_context import Sdk2Context
@@ -128,6 +130,7 @@ class Installed:
 class PluginRegistry:
     installed: dict[str, Installed] = field(default_factory=dict)
     timers: list["_Timer"] = field(default_factory=list)  # CL-501 S2: the `ctx.every` timers
+    after_events: list[AfterEvents] = field(default_factory=list)  # CL-936: who hears what
     # CL-852 S6: set by `setup_plugins` from the hook loader: runs the registry's `on_unload` undos
     unload_registered: Callable[[], int] | None = None
     progress: hook_load.UnloadProgress = field(default_factory=hook_load.UnloadProgress)
@@ -916,6 +919,14 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
         hook_load.activate(
             prepared, services=state.services, db=state.db, states=state.feature_states
         )
+        registry.after_events = hook_load.after_events(
+            state.services,
+            state.db,
+            state.feature_states,
+            lambda project, plugin: _switched_on(state, project, plugin),
+        )
+        for hearer in registry.after_events:
+            hearer.begin()
         mode = state.settings.automations_plugin
         # a left-out folder of that name is told, and its events wait: as after a removal
         known = {b.id for b in registry.builtins} | {p.id for p in registry.left_out}
@@ -1131,6 +1142,7 @@ def _sdk2_context(  # type: ignore[no-untyped-def]
         secrets.reader_for(manifest.id, manifest.secrets),
         transport,
         state.feature_states,
+        lambda project: _switched_on(state, project, manifest.id),
     )
 
 
@@ -1376,6 +1388,11 @@ def start_plugin_timers(registry: PluginRegistry) -> None:
             timer = _Timer(installed.manifest.id, seconds, fn)
             timer.task = asyncio.get_running_loop().create_task(_timer_loop(timer))
             registry.timers.append(timer)
+    for hearer in registry.after_events:  # stopped with the timers, inside the same budget
+        stop = asyncio.Event()
+        timer = _Timer(hearer.plugin_id, EVERY_S, partial(hearer.run, stop.is_set), stop)
+        timer.task = asyncio.get_running_loop().create_task(_timer_loop(timer))
+        registry.timers.append(timer)
 
 
 async def stop_plugin_timers(registry: PluginRegistry, *, deadline: float | None = None) -> bool:

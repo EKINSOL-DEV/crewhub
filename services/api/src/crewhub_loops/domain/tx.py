@@ -18,8 +18,10 @@ import logging
 import os
 import sqlite3
 import sys
+from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
 
@@ -41,6 +43,11 @@ logger = logging.getLogger(__name__)
 # the feature whose hard-wired path makes the automation candidates (a test holds this equal to
 # `feature_inventory.AUTOMATIONS_ID`; this module cannot import that one)
 AUTOMATIONS_FEATURE = "automations"
+# The events of one saved change, by their first and last `seq`: one writer, so nothing is between
+type Written = deque[tuple[int, int]]
+# Set while a plugin handles `after_event`: where what it writes is kept, so no plugin is told of it
+# and two plugins cannot keep each other going (`plugins/after_events.py`)
+told_by_a_plugin: ContextVar[Written | None] = ContextVar("told_by_a_plugin", default=None)
 _failure_logged: list[bool] = []  # a failed observation is logged once per process (tests clear it)
 
 
@@ -97,6 +104,7 @@ class Tx:
     def __init__(self, conn: sqlite3.Connection) -> None:
         self.conn = conn
         self.max_seq = 0
+        self.first_seq = 0  # of the events that stay
         self.warnings: list[str] = []  # for the log, once this transaction has committed
         # CL-312 S4: the events of this transaction that automations may react to (the one hook:
         # `write_tx` runs them after the body, before COMMIT). Filled by `emit`.
@@ -293,6 +301,8 @@ class Tx:
             (now_iso(), type_, project_id, ticket_id, actor_id, dumps(payload or {})),
         )
         assert cur.lastrowid is not None
+        if not self.max_seq:
+            self.first_seq = cur.lastrowid
         self.max_seq = max(self.max_seq, cur.lastrowid)
         if type_ in intake_mark.EVENTS:
             intake_mark.closing(self)
@@ -676,6 +686,8 @@ def write_tx(
     if tx.wrote and (seen := caller.seen.get()) is not None:
         seen.wrote = True
         seen.forgot |= not tx.asked
+    if tx.max_seq and (told := told_by_a_plugin.get()) is not None:
+        told.append((tx.first_seq, tx.max_seq))
     for line in tx.warnings:
         logger.warning("%s", line)
     if tx.renew_mark:

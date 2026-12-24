@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "hook_api": "2.9.0",
+  "hook_api": "2.10.0",
   "sdks": [
     2
   ],

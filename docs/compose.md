@@ -290,7 +290,7 @@ Stop it first, with the command above. Then copy the whole `CHL_STATE_HOME` fold
 Stop crewhub, move the current `CHL_STATE_HOME` folder aside instead of deleting it, and put the
 copy in its place. Keep the owner of the folders (uid 1000, see step 3).
 
-A backup knows nothing of what happened after it was made. Keys, accounts and roles that you ended since then work again after a restore: end them again before you let anybody back in. Only the database you have now knows which ones, so keep it, even when it looks broken. If crewhub still starts, first write down which ones you ended: Settings shows ended keys and switched-off accounts. For roles and agents, write down who and what there is now. After the restore, whatever is there but not on your list was ended or removed later: end it again. A key or an account made after the backup is gone, so make it again.
+A backup knows nothing of what happened after it was made. Keys, accounts and roles that you ended since then work again after a restore: end them again before you let anybody back in. What you switched off since then is on again too, also a plugin that listens. Only the database you have now knows which ones, so keep it, even when it looks broken. If crewhub still starts, first write down which ones you ended: Settings shows ended keys and switched-off accounts. For roles and agents, write down who and what there is now. After the restore, whatever is there but not on your list was ended or removed later: end it again. A key or an account made after the backup is gone, so make it again.
 
 After you put a backup back, the database you had is `state/crewhub.db` in the folder you moved aside: keep that whole folder.
 
