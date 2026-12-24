@@ -238,7 +238,9 @@ def test_a_plugin_that_is_gone_can_be_switched_off_and_not_on(
         (project,),
     )
     assert stands["enabled"] == 0
-    said = app.db.query("SELECT action FROM audit_entries WHERE action LIKE 'plugins.%'")
+    said = app.db.query(
+        "SELECT action FROM audit_entries WHERE action LIKE 'plugins.%' ORDER BY id"
+    )
     assert [r["action"] for r in said] == ["plugins.enable", "plugins.disable"]
     assert row() is None  # nothing left to switch
     assert put(False, 2).status_code == put(True, 2).status_code == 404
