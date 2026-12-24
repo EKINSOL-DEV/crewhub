@@ -23,13 +23,6 @@ class Line:
 
 
 OPEN: tuple[Line, ...] = (
-    # The owner has answered what counts as work that an agent was given. Only who may read a ticket
-    # reads why it was refused there.
-    Line(
-        "own_work",
-        "log",
-        "The rules for an agent's own work, and for work that it was given, are not ready yet.",
-    ),
     # The owner has answered every part of that question, not only the first.
     Line(
         "no_member",
