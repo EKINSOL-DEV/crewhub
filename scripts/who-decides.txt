@@ -1,0 +1,40 @@
+# CL-853: who decides about each table marked `proven` in write-table-words.txt while the project
+# roles are on. `table | roles or check | sentence`, one line for each table, sorted.
+# `roles`: the roles in the project decide, and the check of today stays beside them. `check`: no
+# role is asked, the check of today keeps deciding, because the table belongs to the whole
+# installation, to a login or to a computer. "A confirmed request" is one change that the owner
+# confirmed with a click. A new table marked `proven` needs its sentence here; a table that leaves
+# that mark takes its sentence with it.
+agent_profiles | check | An admin in person. An export only reads: it works in a copy in memory.
+agent_projects | roles | project.members_add and project.members_remove, beside the owner (adding), an admin (ending) or a confirmed request. Removing an agent altogether asks no role: its own check decides.
+agent_rights | check | The owner, or a confirmed request; never an agent about itself.
+automations | roles | project.automations, for a person who is an admin. An agent only proposes, with automation.propose, in a project it leads. A running rule writes as crewhub: whoever saved it was asked then.
+claude_accounts | check | The owner; an import by the operator's command on the computer.
+cli_login_codes | check | The owner's own session; a terminal ends only its own login.
+cli_logins | check | The owner's own session; a terminal ends only its own login.
+comments | roles | The comment and card actions. The lines of an automation, of the delivery of messages and of the watchdog are crewhub's own.
+delegations | check | The server binds a request to one change; only the owner's click confirms it.
+deploys | roles | deploy.manage, when the owner asks for a deploy. Taking and reporting one asks no role: only an agent with the operator mark may.
+dm_messages | check | An admin writes to an agent; an agent only answers in its own chat.
+dm_threads | check | An admin writes to an agent; an agent only answers in its own chat.
+export_generations | check | An admin or the crewhub lead.
+global_features | check | The owner alone. No agent.
+host_tasks | check | A person asks, from a closed list, and only the computer answers. An agent is refused.
+lane_inputs | check | Only the agent that watches the lanes.
+lead_start_requests | check | The owner asks; the computer answers.
+meta | check | Each key has its own: the owner for the switch of agents and lanes and for the name and colour of crewhub, an admin for the order of the projects. The rest is what the server remembers for itself.
+owner_requests | check | The owner's terminal asks and the owner clicks; what is done then follows its own check.
+plugin_secrets | check | An admin in person.
+policy_overrides | check | The operator's command on the computer.
+project_access_seed | check | The owner, once: the first version of the roles.
+project_feature_state | roles | project.features or project.feature_switch, beside an admin or a confirmed request. Switching a plugin and a new project ask no role: an admin decides.
+project_features | roles | project.features or project.feature_switch, beside an admin or a confirmed request. Switching a plugin and a new project ask no role: an admin decides.
+project_plugins | roles | project.features or project.feature_switch, beside an admin or a confirmed request. Switching a plugin asks no role: an admin decides.
+project_repos | roles | project.repos and project.repo_admin, beside an admin, the project-admin right or a confirmed request. The default branch after a clone asks no role: the owner's login or the computer reports it.
+projects | roles | project.configure, project.admin_fields, project.lead and project.image. Its counters go along with a ticket, milestone, release or request that was asked itself. Making, archiving, restoring and ordering ask no role: an admin or a confirmed request decides.
+releases | roles | The release actions, and ticket.unarchive for a ticket that comes back out of the archive. A late report is written by the server.
+restriction_events | check | The server, when an admin changes an account.
+scheduled_tasks | roles | project.automations, for a person who is an admin. An agent only proposes, with automation.propose, in a project it leads. The server moves a running task on.
+service_key_files | check | The server itself, about keys that it made.
+sessions | check | Whoever signs in or out, and an admin who closes an account.
+ticket_rule_overrides | roles | ticket.override_rules, beside an admin; at a new ticket ticket.create_override_rules.

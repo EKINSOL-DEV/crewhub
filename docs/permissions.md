@@ -554,7 +554,7 @@ audit row, a `restriction.updated` event and, while project access is seeded, a 
   `tests/test_permission_enforcing.py` also pins it to false, and pins that no code in `services/api/src` reads it: connecting it is a
   step of CL-853.
   Conditional (`C`, `O`) checks may still depend on the individual request.
-- **`scripts/write-table-words.txt` gives every table that is not proven yet one word:** `proven` (it is proven before the switch), `not-by-an-agent`, or `old-check` (the guard of today keeps deciding). `scripts/write_tables.py` follows the code and refuses `not-by-an-agent` when it finds a road for an agent, a plugin or a terminal's request for the owner, or a call it cannot follow. A line with `server (no action of its own)` is a statement, not a proof.
+- **`scripts/write-table-words.txt` gives every table that is not proven yet one word:** `proven` (the write journal still has to govern it; until then `scripts/who-decides.txt` says in one sentence who decides about it with the roles on), `not-by-an-agent`, or `old-check` (the guard of today keeps deciding). `scripts/write_tables.py` follows the code and refuses `not-by-an-agent` when it finds a road for an agent, a plugin or a terminal's request for the owner, or a call it cannot follow. A line with `server (no action of its own)` is a statement, not a proof.
 - **A writer in `scripts/write-scoped-writers.txt` opens its own authorization. That does not mean that every call of it is covered.**
   `change_ticket` (`domain/ticket_write.py`) writes under `_UNCOVERED` when its caller hands it no evidence, or evidence that does not
   match the write. Such a write goes through today; it becomes a refusal before enforcement is turned on (CL-853).

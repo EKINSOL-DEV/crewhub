@@ -2,7 +2,8 @@
 
 `write-table-words.txt` holds `table | word | detail`, for exactly the tables of `PENDING`:
 
-- `proven`: it is governed before the role switch goes on, and then leaves both lists.
+- `proven`: the write journal still has to govern it, and then it leaves both lists. Until then
+  `who-decides.txt` says in one sentence who decides about it while the project roles are on.
 - `not-by-an-agent`: no road an agent can take writes it. The detail says who does: `person`,
   `server`, `host` or `migration`, a colon and what. `write_reach.py` must find no road, also not
   through a trigger, a cascade, a plugin, or a request that a terminal sends for the owner.
