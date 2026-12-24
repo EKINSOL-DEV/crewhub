@@ -207,7 +207,7 @@ export const miscKeys = {
   instanceBrand: ["instance", "brand"] as const,
 };
 
-/* The deploy panel's list of a project, the notices' three reads, the desktop's Claude reads and the onboarding state. */
+/* The deploy panel's list of a project, the notices' four reads, the desktop's Claude reads and the onboarding state. */
 export const deployKeys = {
   all: ["deploys"] as const,
   project: (slug: string) => ["deploys", slug] as const,
@@ -216,6 +216,7 @@ export const noticeKeys = {
   consistency: ["consistency"] as const,
   postman: ["postman"] as const,
   needsLogin: ["needs-login"] as const,
+  late: ["deliveries-late"] as const,
 };
 export const claudeKeys = {
   install: ["claude-install"] as const,

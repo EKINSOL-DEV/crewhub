@@ -300,11 +300,17 @@ then protects those files, but only for a while:
   back, start CrewHub, and they return by themselves.
 - **After 30 days in `.aside` they are removed for good.** The log gives the number. The days follow the
   computer's clock: one that is wrong by weeks, ahead or behind, can end them early.
-- With more than 10 files the database does not know, the clean-up stops, and the log says
-  `STOPPED` at the start and once a week. Put the newer database back, or make the empty file `~/.local/state/crewhub-loops/uploads/.aside/LET-GO`
+- The clean-up stops by itself when the files may belong to another database: more than 10 files that the
+  database does not know, any file that is older than the database itself, or files while the database knows
+  none at all. That last one happens when the database was gone and CrewHub started with a new one. The log says
+  `STOPPED` at the start and once a week. Put the right database back, or make the empty file `~/.local/state/crewhub-loops/uploads/.aside/LET-GO`
   to go on without them: at the next hourly round or start they move to `.aside`, where the 30 days begin.
 - **A CrewHub version from before this protection removes such files at its first start.** When you
   go back to an older version, your own copy of the uploads folder is the only protection.
+
+After you put a backup back, look in the log for STOPPED before anybody adds new files. As long as it says that,
+crewhub removes no uploaded files: they may belong to the database you had before. Do not add files until you know
+which database is the right one. The log: `~/.local/bin/crewhub service logs`.
 
 What you find afterwards depends on what you put back:
 

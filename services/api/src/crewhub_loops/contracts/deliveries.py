@@ -75,6 +75,36 @@ class RetryLaterRequest(Request):
     ]
 
 
+class LateRecipient(Response):
+    """CL-925: what is due for one agent for longer than 30 minutes."""
+
+    agent: str
+    count: int
+    since: str  # since when the oldest of them waits
+    delivered: str | None  # when a ticket notice last reached this agent; null: never
+    field_full: bool  # the last try found text in its input field, so nothing was typed
+    # the watcher does not ask for work any more; or it asks, and yet they stay: with a postman
+    # lane, or without one (the watcher delivers by itself)
+    why: Literal["watcher_silent", "not_picked_up", "not_arriving"]
+
+
+class ApartRecipient(Response):
+    """What waits as long, and stands still on purpose."""
+
+    agent: str
+    count: int
+    since: str
+    # the agent is switched off; all delivery is paused while an agent gets a new name
+    why: Literal["off", "paused"]
+
+
+class LateResponse(Response):
+    late: list[LateRecipient]  # the longest wait first
+    apart: list[ApartRecipient]
+    # did the last line to the coordinator arrive; "nobody": no agent holds that role
+    coordinator: Literal["told", "not_told", "nobody"]
+
+
 class LaneDueResponse(Response):
     lane_due: bool
 

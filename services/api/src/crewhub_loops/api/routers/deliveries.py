@@ -7,6 +7,7 @@ the lease sweep (`claimed`, started, lease expired -> `uncertain`), so a crashed
 the next request of anyone who asks, without a background task.
 """
 
+import logging
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
@@ -24,6 +25,7 @@ from crewhub_loops.auth.deps import (
 )
 from crewhub_loops.contracts.common import DeliveryReason, DeliveryState, Response
 from crewhub_loops.contracts.deliveries import (
+    ApartRecipient,
     AttemptRequest,
     ClaimResponse,
     DeliveriesResponse,
@@ -31,6 +33,8 @@ from crewhub_loops.contracts.deliveries import (
     DeliveryRoute,
     DmDueResponse,
     LaneDueResponse,
+    LateRecipient,
+    LateResponse,
     NoticeResponse,
     NotificationOut,
     NotificationSentRequest,
@@ -42,7 +46,7 @@ from crewhub_loops.contracts.deliveries import (
     UnroutableRequest,
 )
 from crewhub_loops.domain import deliveries as delivery_service
-from crewhub_loops.domain import lane_health, notification_lines
+from crewhub_loops.domain import lane_health, late_deliveries, notification_lines
 from crewhub_loops.domain.watchdog import WatchdogConfig
 from crewhub_loops.timeutil import utcnow
 
@@ -64,6 +68,7 @@ BOUNDARY_EXEMPT = {  # CL-592.1: write routes the boundary does not judge, by re
         ("POST", "/api/deliveries/{delivery_id}/seen"),
     ],
 }
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api")
 
 RouterDep = Annotated[Principal, Depends(require_agent_role("router"))]
@@ -146,8 +151,29 @@ def dm_due(_: RouterDep, state: StateDep) -> DmDueResponse:
     """Is a DM claimable now? One boolean: no id, no count, no timestamp. The event stream does not
     carry chat events to the postman, so its watcher asks this instead. RouterDep like the claim: it
     reveals less than the claim already does to the same principals."""
+    state.watcher_asked_at = utcnow()  # CL-928: the watcher lives
     _sweep(state)
     return DmDueResponse(dm_due=delivery_service.dm_due(state.db))
+
+
+@router.get("/deliveries/late")
+def late(principal: OperatorDep, state: StateDep) -> LateResponse:
+    """CL-928: who has waited longer than 30 minutes, for the notice above every page of an admin. A
+    read: it needs no watcher and no postman, and it types nothing. An operator agent gets no chat:
+    not in the count, and no name that has only chat waiting."""
+    found = late_deliveries.page(
+        state.db, utcnow(), state.watcher_asked_at, chat=principal.is_admin
+    )
+    return LateResponse(
+        late=[
+            LateRecipient(**{k: v for k, v in one.items() if k != "chat"}) for one in found["late"]
+        ],
+        apart=[
+            ApartRecipient(**{k: v for k, v in one.items() if k != "chat"})
+            for one in found["apart"]
+        ],
+        coordinator=found["coordinator"],
+    )
 
 
 @router.get("/deliveries/lane-due", response_model=LaneDueResponse)
@@ -288,6 +314,14 @@ def _lane_watch_notice(state: AppState) -> None:
         return
 
 
+def _late_notice(state: AppState) -> None:
+    """CL-925: each drain read looks at what waits too long. Never fails the read."""
+    try:
+        late_deliveries.check(state.db, utcnow())
+    except Exception:  # noqa: BLE001 - informational
+        logger.warning("the check of late deliveries failed", exc_info=True)
+
+
 @router.get("/notifications")
 def list_notifications(
     _: RouterDep,
@@ -298,6 +332,7 @@ def list_notifications(
 ) -> NotificationDetails:
     _sweep(state)
     _lane_watch_notice(state)
+    _late_notice(state)
     rows = delivery_service.list_notifications(state.db, due=bool(due), limit=limit, kinds=kinds)
     now = utcnow()
     return NotificationDetails(

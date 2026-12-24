@@ -12,6 +12,7 @@ import { useSession } from "../state/session";
 import { useTheme } from "../state/theme";
 import { Icon, type IconName } from "./Icon";
 import { OwnerApproval } from "./ownerlogin/OwnerApproval";
+import { LateNotice } from "./LateNotice";
 import { NeedsLoginNotice } from "./NeedsLoginNotice";
 import { PostmanNotice } from "./PostmanNotice";
 import "./needsLogin.css";
@@ -22,6 +23,7 @@ import { HelpDialog } from "./help/HelpDialog";
 import { ShortcutHost } from "./help/ShortcutHost";
 import { ShortcutHandlersProvider } from "../state/shortcutHandlers";
 import { MOBILE, PHONE, useMedia } from "../state/media";
+import { useSecondTap } from "../state/secondTap";
 import { useSidebarFold } from "../state/sidebarFold";
 import { AppBarProvider } from "../mobile/appbar";
 import { MobileAppBar, MobileBottom } from "../mobile/MobileShell";
@@ -51,6 +53,7 @@ export function AppShell() {
     return () => setNavigator(null);
   }, [navigate]);
   const [helpOpen, setHelpOpen] = useState(false);
+  useSecondTap();
   /* CL-474: the phone's settings index opens the help through this event, so the app has one HelpDialog (below). */
   useEffect(() => {
     const open = () => setHelpOpen(true);
@@ -159,6 +162,7 @@ export function AppShell() {
       <div className="main" id="main" tabIndex={-1}>
         <OwnerApproval />
         <PostmanNotice />
+        <LateNotice />
         <NeedsLoginNotice />
         <Outlet />
       </div>

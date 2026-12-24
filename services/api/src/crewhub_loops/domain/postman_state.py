@@ -44,6 +44,12 @@ def _setup_not_done(reader: Reader) -> bool:
     return seen is None
 
 
+def has_lane(reader: Reader) -> bool:
+    """Without a lane there is no postman: on such a computer the watcher delivers by itself."""
+    lane = reader.query_one("SELECT 1 FROM agent_lanes WHERE agent_id = ?", (POSTMAN,))
+    return lane is not None
+
+
 def state(reader: Reader, *, now: datetime | None = None) -> dict[str, Any]:
     now = now or utcnow()
     if (
@@ -53,7 +59,7 @@ def state(reader: Reader, *, now: datetime | None = None) -> dict[str, Any]:
         return {"state": "unknown", "since": None}
     if _setup_not_done(reader):
         return {"state": "unknown", "since": None}
-    if reader.query_one("SELECT 1 FROM agent_lanes WHERE agent_id = ?", (POSTMAN,)) is None:
+    if not has_lane(reader):
         return {"state": "no_lane", "since": None}
     login = reader.query_one(
         "SELECT since FROM agent_login_state WHERE agent_id = ? AND cleared_at IS NULL", (POSTMAN,)

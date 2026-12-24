@@ -181,6 +181,11 @@ def set_aside(root: Path, key: str, day: date) -> None:
     _move(root, root / key, (aside_dir(root).name, day.isoformat(), *key.split("/")))
 
 
+def set_aside_anew(root: Path, key: str, path: Path, day: date) -> None:
+    """A file that is aside already, now in the folder of `day`."""
+    _move(root, path, (aside_dir(root).name, day.isoformat(), *key.split("/")))
+
+
 def bring_back(root: Path, key: str, path: Path) -> None:
     if not STORAGE_KEY_RE.fullmatch(key):
         raise ValueError("bad storage key")
