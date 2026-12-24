@@ -42,11 +42,6 @@ OPEN: tuple[Line, ...] = (
     # Every check that was agreed is in, each with its test.
     Line("checks", "log", "The checks that every action asks the roles are not finished yet."),
     Line(
-        "requests",
-        "on",
-        "Giving or taking a role by hand does not end an open request about it yet.",
-    ),
-    Line(
         "own_wait",
         "on",
         "It is not written down yet what happens when somebody answers a wait of their own.",
