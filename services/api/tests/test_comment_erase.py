@@ -6,10 +6,12 @@ from collections.abc import Iterator
 from typing import Any
 from unittest.mock import Mock
 
+import crewhub
 import pytest
 from fastapi.testclient import TestClient
 
 from crewhub_loops.auth.deps import Principal, current_principal
+from crewhub_loops.contracts.richtext import RichBody
 from crewhub_loops.domain import comment_erase, erase_traces, grill
 from crewhub_loops.domain.tx import Tx
 from owner_id import OWNER_ID
@@ -180,6 +182,47 @@ def test_a_question_goes_with_its_answer_and_the_others_keep_every_word(page: Pa
     [context] = page.client.get(f"/api/activity/context?ticket={made['id']}").json()["items"]
     assert context["lastComment"]["excerpt"] == "present"  # not one of the emptied ones
     assert page.holds("damsonwort") | page.holds("greengagewort") == set()
+
+
+def test_the_version_before_this_one_can_read_it_and_this_one_still_says_erased(page: Page) -> None:
+    """After a way back the version before this one shows the card and the comments again. It asks a
+    document of every comment that stands; without one it showed nothing at all of the ticket."""
+    ticket = page.ticket()
+    deleted = page.comment(ticket, "quincewort")
+    page.client.delete(f"/api/comments/{deleted}")
+    page.card(ticket, "medlarwort?")
+    page.made(f"/api/tickets/{ticket}/grill/1/answer", {"text": "sloewort"})
+    page.made(REPORTS, {"title": "r", "summary": "s"})
+    of_report = f"{REPORTS}/1/comments"
+    note = page.made(of_report, {"body": body("damsonwort")})["id"]
+    page.client.delete(f"{of_report}/{note}")
+    assert page.erase(f"/api/comments/{deleted}", what="text") == (204, "")
+    assert page.erase(f"/api/tickets/{ticket}/grill/1") == (204, "")
+    assert page.erase(f"{of_report}/{note}") == (204, "")
+    # nothing is left in the rows but an empty document and the mark
+    rows = [
+        r
+        for table in ("comments", "report_comments")
+        for r in page.db.query(f"SELECT body_json, body_text FROM {table}")
+    ]
+    assert (
+        len(rows) == 5
+    )  # the deleted one, the question, its answer, the answers together, the report's
+    for row in rows:
+        stored = json.loads(row["body_json"])
+        mark = stored.pop("erased")
+        assert stored == {"v": 1, "doc": {"type": "doc", "content": [{"type": "paragraph"}]}}
+        assert (mark.pop("by"), set(mark) - {"answers"}, row["body_text"]) == (OWNER_ID, {"at"}, "")
+        RichBody.model_validate_json(row["body_json"])
+    # and nobody takes that for an ordinary comment without words
+    shown = page.client.get(f"/api/tickets/{ticket}/comments").json()["comments"]
+    shown += page.client.get(of_report).json()["comments"]
+    assert len(shown) == 5
+    for one in shown:
+        assert one["erased"] and (one["body"], one["bodyMarkdown"]) == (None, None)
+        assert crewhub.comment_text(one).startswith("The text of this comment was erased by ")
+    [question] = page.questions(ticket)
+    assert question["erased"] and (question["answer"], question["answerBody"]) == (None, None)
 
 
 def test_a_deleted_reply_under_a_question_keeps_its_words(page: Page) -> None:

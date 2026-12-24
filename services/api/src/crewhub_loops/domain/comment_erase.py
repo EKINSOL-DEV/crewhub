@@ -122,9 +122,12 @@ def offered_of_question(row: sqlite3.Row, question_body: str) -> bool:
 
 
 def _emptied(actor_id: str, *, answers: bool = False) -> str:
-    """What stands in the place of the text. `answers`: this comment held the answers of a card."""
+    """What stands in the place of the text. `answers`: this comment held the answers of a card. The
+    empty document is for the version before this one, after a way back: it asks one of every comment
+    that stands, and shows nothing of the ticket without it. Here `erased_of` comes first."""
     mark = {"by": actor_id, "at": now_iso(), **({"answers": True} if answers else {})}
-    return dumps({"v": 1, "erased": mark})
+    empty = {"type": "doc", "content": [{"type": "paragraph"}]}
+    return dumps({"v": 1, "doc": empty, "erased": mark})
 
 
 def _empty(tx: Tx, ids: Collection[str], actor_id: str, *, answers: bool = False) -> None:

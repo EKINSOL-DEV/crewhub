@@ -66,7 +66,7 @@ def get_comment(reader: Reader, comment_id: str) -> sqlite3.Row:
 
 def erased_of(body_json: str | None) -> dict[str, Any] | None:
     """Who erased the text of this comment for good, and when: `{"by": id, "at": iso}` (CL-967).
-    Then it has no document. None: it was not erased."""
+    Then its document is empty: ask this first. None: it was not erased."""
     if not body_json or '"erased"' not in body_json:
         return None
     found: dict[str, Any] | None = json.loads(body_json).get("erased")
