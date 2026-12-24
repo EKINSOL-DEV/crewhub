@@ -4,8 +4,10 @@
    a prop (`layout`, `programText`, `modelText`, `extraModelOption`, `hints`), never a bent form. */
 import type { ReactNode } from "react";
 import type { ModelOut } from "../../../api/types";
-import { Field } from "../../primitives";
-import { OTHER_MODEL, type Program } from "./leadFields";
+import { useModelsFailed } from "../../../api/models";
+import { useT } from "../../../i18n";
+import { Button, Field } from "../../primitives";
+import { modelRemark, OTHER_MODEL, type Program } from "./leadFields";
 import type { ModelChoiceState } from "./useModelChoice";
 
 /** How a form lays the group out: `choice` = one `guided-choice` box holding program, model, effort and the id (the guided road); `row` = a `form-row` with program (when the group has one), model and effort,
@@ -13,7 +15,7 @@ import type { ModelChoiceState } from "./useModelChoice";
 export type ModelChoiceLayout = "choice" | "row" | "stack";
 
 export interface ModelChoiceFieldsProps {
-  choice: Pick<ModelChoiceState, "kind" | "model" | "other" | "effort" | "efforts" | "programs" | "kindModels" | "idField" | "setKind" | "setModel" | "setEffort">;
+  choice: Pick<ModelChoiceState, "kind" | "model" | "modelId" | "models" | "other" | "effort" | "efforts" | "programs" | "kindModels" | "idField" | "setKind" | "setModel" | "setEffort">;
   layout: ModelChoiceLayout;
   /** The ids of the Fields; no `kind` id = the form has no program select in this group (its program select is laid out elsewhere, or it starts one program). */
   ids: { kind?: string; model: string; effort: string; other: string };
@@ -28,6 +30,20 @@ export interface ModelChoiceFieldsProps {
   disabled?: boolean;
   /** The error line of the "Model id" field. */
   idError?: string;
+}
+
+/** CL-968: under the fields, before anything is saved: the list does not hold this name, holds it with other capitals (one press takes the known name), or cannot be read. */
+function ModelRemarkLine({ choice, disabled }: Pick<ModelChoiceFieldsProps, "choice" | "disabled">) {
+  const { t } = useT();
+  const remark = modelRemark(choice.models, useModelsFailed(), choice.kind, choice.modelId);
+  if (remark === null) return null;
+  const program = t(`tools.${choice.kind as Program}`);
+  return <>
+    <p className="hint" role="status" data-testid="model-remark" data-why={remark.why}>
+      {remark.why === "case" ? t("agents.model.remark.case", { program, model: remark.known }) : t(`agents.model.remark.${remark.why}`, { program })}
+    </p>
+    {remark.why === "case" ? <div className="notice-actions"><Button size="sm" disabled={disabled} onClick={() => choice.setModel(remark.known)}>{t("agents.model.remark.use", { model: remark.known })}</Button></div> : null}
+  </>;
 }
 
 export function ModelChoiceFields({ choice, layout, ids, labels, programText = (p) => p, modelText = (m) => m.label ?? m.model, extraModelOption, hints, disabled, idError }: ModelChoiceFieldsProps) {
@@ -49,7 +65,8 @@ export function ModelChoiceFields({ choice, layout, ids, labels, programText = (
     </Field>
   ) : null;
   const id = choice.other ? <Field id={ids.other} label={labels.modelId} {...choice.idField} error={idError} /> : null;
-  if (layout === "choice") return <div className="guided-choice">{kind}{model}{effort}{id}</div>;
-  if (layout === "row") return <><div className="form-row">{kind}{model}{effort}</div>{id}</>;
-  return <>{model}{id}{effort}</>;
+  const remark = <ModelRemarkLine choice={choice} disabled={disabled} />;
+  if (layout === "choice") return <><div className="guided-choice">{kind}{model}{effort}{id}</div>{remark}</>;
+  if (layout === "row") return <><div className="form-row">{kind}{model}{effort}</div>{id}{remark}</>;
+  return <>{model}{id}{remark}{effort}</>;
 }

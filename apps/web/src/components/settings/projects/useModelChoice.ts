@@ -51,7 +51,7 @@ export function useModelChoice({ models, programs, noEffort, programNoEffort = "
      only the ends are trimmed for the id that is used). The forms spread these props onto their Field. */
   const idField = { value: otherModel, maxLength: 80, autoComplete: "off", spellCheck: false, onChange: (e: { target: { value: string } }) => typeId(e.target.value) };
   return {
-    idField, kind, model, modelId, other, effort, efforts, programs, kindModels, otherModel,
+    idField, kind, model, modelId, other, models, effort, efforts, programs, kindModels, otherModel,
     modelBad: modelId === "" || !MODEL_ID.test(modelId),
     setKind: (v: Program) => { setKind(v); setModel(null); setEffort(null); },
     setModel: (v: string) => { setModel(v); setEffort(null); },

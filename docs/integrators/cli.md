@@ -88,7 +88,7 @@ only touch this host: `lane show-input`, `agents captures`, `agents verify-expor
 
 One list of the models the programs offer lives in `config/models.json` (kind, model id, label, effort levels; the server reads the same file from its
 config directory). `crewhub models list [--kind K] [--json]` prints it and needs no key. `crewhub models refresh [--kind K] [--out FILE]` rewrites it
-before a release, on a machine that has the programs: claude has no listing command, so its aliases and effort levels are read from `claude --help`;
+before a release, on a machine that has the programs: claude has no listing command, so its aliases and effort levels are read from `claude --help` (`haiku`, which it does not name, is added);
 codex from `codex debug models` (the account catalog of this machine's login, which codex answers from its own cache when the network is away), else `--bundled` (the catalog inside the binary); the two are never merged; opencode from `opencode models` (its own models.dev cache, never
 `--refresh`), by default only opencode's own provider (`opencode/...`); `--all-providers` writes every provider. The file's header says what it is: what the programs REPORT, on one kind of machine and (codex) one login, a help for choosing and not a whitelist; it names, per program, the version, the kind of machine and the source used, never an account, host or user. A program that is missing or unreadable keeps its old entries and the answer is `no_program`. Nothing is written when nothing changed.
 

@@ -1,0 +1,24 @@
+{
+  "note": "CL-968: one table for the two places that look a model name up: modelRemark (leadFields.ts, every form) and model_remark (clients/crewhub.py, lead new). why null = nothing is said.",
+  "catalog": [
+    { "kind": "claude", "model": "opus", "label": "Opus", "efforts": ["low", "medium"] },
+    { "kind": "claude", "model": "sonnet", "label": "Sonnet", "efforts": ["low", "medium"] },
+    { "kind": "codex", "model": "gpt-6.2-astra", "label": "GPT-6.2-Astra", "efforts": ["low", "medium"] }
+  ],
+  "cases": [
+    { "kind": "codex", "model": "gpt-6.2-astra", "why": null },
+    { "kind": "codex", "model": "GPT-6.2-astra", "why": "case", "known": "gpt-6.2-astra" },
+    { "kind": "codex", "model": "gpt-9", "why": "unlisted" },
+    { "kind": "codex", "model": "opus", "why": "unlisted" },
+    { "kind": "claude", "model": "opus", "why": null },
+    { "kind": "claude", "model": "claude-opus-5-6", "why": null },
+    { "kind": "claude", "model": "claude-3-5-sonnet-20241022", "why": null },
+    { "kind": "claude", "model": "opus[1m]", "why": null },
+    { "kind": "claude", "model": "claude-opus-5-6[1m]", "why": null },
+    { "kind": "claude", "model": "Claude-Opus-5-6", "why": "case", "known": "claude-opus-5-6" },
+    { "kind": "claude", "model": "claude-opos-5-6", "why": "unlisted" },
+    { "kind": "claude", "model": "claude-opus", "why": "unlisted" },
+    { "kind": "claude", "model": "claude-haiku-5-5", "why": "unlisted" },
+    { "kind": "opencode", "model": "opencode/anything", "why": "noList" }
+  ]
+}

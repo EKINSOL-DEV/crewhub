@@ -2,6 +2,7 @@
 lead's admin key and an operator agent included), a signed-in member, a disabled admin, an unknown profile, a stale revision, an opencode effort. The admin's change is one `profiles.model` audit row,
 touches only model, effort and revision of that profile and no lane, the same values write nothing, and the next export's MODELS.md roles table shows the new model."""
 
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -146,3 +147,38 @@ def test_only_a_human_admin_sets_a_roles_model_and_every_refusal_writes_nothing(
         "| Builders |  | claude-fable-5-1 | high |" in text
         and "| Scouts |  | other/model | n/a |" in text
     )
+
+
+def test_a_new_first_model_in_the_list_changes_no_role_and_no_agent() -> None:
+    """CL-968: the list starts with gpt-6.3-astra for Codex. Who has gpt-6.1-sol keeps it, also when
+    it is saved again as it was; who has no model of its own still has none."""
+    assert next(m.model for m in MODELS if m.kind == "codex") == "gpt-6.3-astra"
+    db = world()
+    with db.write() as conn:
+        conn.execute(
+            "INSERT INTO principals (id, kind, display_name, created_at) VALUES"
+            " ('docs-lead', 'agent', 'docs-lead', ?)",
+            (now_iso(),),
+        )
+        conn.execute(
+            "INSERT INTO agents (principal_id, herdr_session, role) VALUES ('docs-lead', 's', 'lead')"
+        )
+        conn.execute(
+            "INSERT INTO agent_profiles (id, key, variant, label, kind, model, effort, sort) VALUES"
+            " ('pf_3', 'checkers', '', 'Checkers', 'codex', 'gpt-6.1-sol', 'high', 3)"
+        )
+        conn.execute(
+            "INSERT INTO agent_lanes (id, agent_id, session, name, kind, cwd, desired_model,"
+            " desired_effort, profile_id, placement, lifecycle, sort) VALUES"
+            " ('ln_2', 'ops-lead', 's', 'own', 'codex', '/home/x', 'gpt-6.1-sol', 'high', NULL,"
+            " 'split', 'fixed', 2),"
+            " ('ln_3', 'docs-lead', 's', 'follows', 'codex', '/home/x', NULL, NULL, 'pf_3',"
+            " 'split', 'fixed', 3)"
+        )
+    tables = ("agent_profiles", "agent_lanes", "audit_entries")
+    before = [rows(db, f"SELECT * FROM {name} ORDER BY id") for name in tables]
+    assert put(db, ADMIN, "gpt-6.1-sol", "high", pid="pf_3")["outcome"] == "unchanged"
+    assert [rows(db, f"SELECT * FROM {name} ORDER BY id") for name in tables] == before
+    # A role always has a model of its own, so none can follow the first of the list.
+    with pytest.raises(sqlite3.IntegrityError), db.write() as conn:
+        conn.execute("UPDATE agent_profiles SET model = NULL WHERE id = 'pf_3'")

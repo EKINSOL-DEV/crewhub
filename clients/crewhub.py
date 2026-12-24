@@ -8304,6 +8304,43 @@ def refuse_effort(model: str, effort: str, listed: dict[str, Any] | None) -> str
     return None
 
 
+CLAUDE_FULL_NAME = re.compile(r"claude-(?:[0-9]+-)*([a-z]+)(?:-[0-9]+)+")
+
+
+def model_remark(kind: str, model: str, rows: Sequence[Mapping[str, Any]]) -> tuple[str, str | None] | None:
+    """CL-968: what the model list says about a name, never a refusal: `("case", <the known name>)` when only the capitals differ, `("unlisted", None)`, `("noList", None)` when there is no list
+    for the program, None when it is known. The list names Claude's models by their family (`opus`); a full name of a listed family is known too, and either with `[1m]` behind it. The web's
+    `modelRemark` (leadFields.ts) does the same: `modelRemark.cases.json` there holds both to one table."""
+    mine = [str(r.get("model")) for r in rows if r.get("kind") == kind]
+    if not mine:
+        return "noList", None
+
+    def known(name: str) -> bool:
+        plain = name.removesuffix("[1m]") if kind == "claude" else name
+        full = CLAUDE_FULL_NAME.fullmatch(plain) if kind == "claude" else None
+        return name in mine or plain in mine or (full is not None and full.group(1) in mine)
+
+    if known(model):
+        return None
+    lower = model.lower()
+    right = next((m for m in mine if m.lower() == lower), lower if known(lower) else None)
+    return ("unlisted", None) if right is None else ("case", right)
+
+
+def say_model_remark(kind: str, model: str) -> None:
+    """The remark as a line on stderr, before a start: the start goes on."""
+    if (remark := model_remark(kind, model, _models_of(kind))) is None:
+        return
+    why, right = remark
+    program = {"claude": "Claude Code", "codex": "Codex"}.get(kind, kind)
+    if why == "case":
+        err_line(f"crewhub: {program} knows this model as {right}. With other capitals an agent may not start.")
+    elif why == "noList":
+        err_line(f"crewhub: the list of models of {program} cannot be read, so this name was not checked.")
+    else:
+        err_line(f"crewhub: this model is not in the list of {program}. An agent with this model may not start.")
+
+
 def refuse_session(session: str) -> str | None:
     if not session or not not_a_flag(session):
         return "pass --session <the herdr session> (or set CREWHUB_HERDR_SESSION): a plain name that does not start with a hyphen"
@@ -9712,6 +9749,7 @@ def delegation_refusal(exc: CliError) -> CliError:
 
 
 def cmd_agent_start(_: Api | None, args: argparse.Namespace) -> int:
+    say_model_remark(args.kind, args.model)
     try:
         with live_start(args.name, args.kind, args.model):
             word, detail, facts = agent_start(args)
@@ -9919,6 +9957,7 @@ def cmd_lead_new(_: Api | None, args: argparse.Namespace) -> int:
     if role is not None:
         apply_role(args, read_role_profiles())  # CL-605: the role fills every flag that was not given, before anything is asked or made
     fill_start_options(args)
+    say_model_remark(args.kind, args.model)
     if getattr(args, "program_dir", None) and not login_active():  # CL-744: only the owner's own request (or the narrow road) writes a lane's program folder
         raise CliError("--program-dir is written only in the owner's own request (run this with the owner's terminal login, `crewhub login`), or later through PUT /api/agents/<name>/lane/program-dir by the owner or an operator: nothing was started", EXIT_USAGE)
     try:
@@ -10397,6 +10436,7 @@ def _ensure_running(api: "AdminApi", args: argparse.Namespace, name: str, kind: 
         return _setup_step(steps, label, "no_herdr", "herdr did not answer", "crewhub doctor")
     if entry is not None:
         return _present_step(steps, label, name, entry, args.session)
+    say_model_remark(kind, model)
     try:
         with live_start(name, kind, model):
             word, detail, _facts = agent_start(_start_spec(args, name, kind, model, effort, before_start=before_start))
@@ -10694,6 +10734,7 @@ def run_space_setup(args: argparse.Namespace, steps: list[dict[str, str]]) -> No
         return
     for name, kind, model, effort, label in missing:
         again = _agent_start_again(name, kind, model, args.session)
+        say_model_remark(kind, model)
         try:
             with live_start(name, kind, model):
                 hook = _skill_hook(steps, api, lead, args, cwd) if name == lead else None  # the lead's skill is installed by the start itself, after its approvals and the folder (a login: after the carried-out request)
@@ -12074,8 +12115,9 @@ MODELS_NOTE = (
     "What the installed programs REPORT, as seen on one machine and, for codex, one login: a help for choosing a model, not a whitelist. "
     "A model that is not here may still work; a model that is here may not be open to every account."
 )
+CLAUDE_ALSO = ("haiku",)  # CL-968: an alias that claude takes and that its --help does not name
 MODELS_SOURCES = {
-    "claude": "claude --help: the --model aliases and the --effort levels",
+    "claude": "claude --help: the --model aliases and the --effort levels; and haiku, which it does not name",
     "codex": "codex debug models (the account catalog, else --bundled)",
     "opencode": "opencode models: its local models.dev cache",
 }
@@ -12117,6 +12159,7 @@ def _models_claude(path: str, all_providers: bool = False) -> tuple[list[dict[st
     aliases = re.findall(r"'([a-z][a-z0-9.-]*)'", model.split("alias", 1)[1]) if "alias" in model else []
     if not aliases or not levels:
         return None
+    aliases += [a for a in CLAUDE_ALSO if a not in aliases]
     return [{"kind": "claude", "model": a, "label": a.capitalize(), "efforts": levels} for a in aliases], _version_of(path), MODELS_SOURCES["claude"]
 
 
@@ -12629,6 +12672,7 @@ def cmd_lane_start(api: Api | None, args: argparse.Namespace) -> int:
     if config is None:
         print(lane_module().result_line(None, "no_lane", f"this computer has no {LANE_FILE} in {lane_config_folder()}: the runner is not set up here", {}))
         return EXIT_ERROR
+    say_model_remark(args.kind, args.model)
     spec = {"lead": args.lead, "session": args.session, "kind": args.kind, "model": args.model, "effort": args.effort, "cwd": args.cwd, "where": args.where, "account": args.account}  # the HAND road vouches for nothing: it never answers claude's trust question (only the host watch's start request, with the server's projectRoot, may)
     word, _detail_, _facts, line = lane_module().lane_start(spec, config, LaneRealIO(None, config.deadline_s), str(Path.home()), emit=print, by_hand=True)
     return EXIT_OK if word == "ok" else EXIT_ERROR
@@ -12717,6 +12761,8 @@ def cmd_lead_start(api: Api | None, args: argparse.Namespace) -> int:
             fix_lane_by_hand(args.name, saved, new_pane)
         emit(args, {"answer": answer}, answer)
         return EXIT_OK if answer == "ok" else EXIT_ERROR
+    if args.kind and args.model:
+        say_model_remark(args.kind, args.model)
     lane = {"session": args.session or os.environ.get("CREWHUB_HERDR_SESSION"), "kind": args.kind, "model": args.model, "effort": args.effort, "cwd": args.cwd, "where": getattr(args, "where", None), "claudeConfigDir": args.claude_config_dir or os.environ.get("CLAUDE_CONFIG_DIR")}
     answer, new_pane = start_lead(args.name, lane, pane=args.pane, by_person=True, project=getattr(args, "project", None))  # by hand there is no server request to prove the start by: the lead's reply on the screen is the proof
     if new_pane:
