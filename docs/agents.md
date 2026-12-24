@@ -572,8 +572,7 @@ for the same list gets it without the chat messages. A ticket notice that its re
   assignments, planned and stalled tickets, chat messages, lane wakes and everything of a question card or made by an automation are never settled this way, nor an answer to what the
   ticket waited on, also when it was written as an ordinary comment, nor what a person wrote on a ticket after this agent asked a question there,
   nor anything on a ticket that now waits on this agent. A QUESTION that somebody wrote as an ordinary comment is an ordinary comment: save
-  `crewhub queue --json` as that agent first. Notices under an old name of the agent are shown apart and stay; in the ten minutes after its login came back
-  nothing is settled.
+  `crewhub queue --json` as that agent first. Notices under an old name of the agent are shown apart and stay.
 - **You have already read a ticket** that notices still wait for (for one waiting comment or mention there is `/seen`, above; this is for a whole ticket): `crewhub ticket have-read KEY --through COMMENT` counts your own notices up to and including that
   comment, and the line it shows ends them as `read_by_recipient` ("declared as read", never delivered). Declare a ticket only when you have really read it:
   the event says that you said so, and it cannot be undone. The wait on the ticket stays. An answer, anything of a question card or made by an automation, an assignment, a

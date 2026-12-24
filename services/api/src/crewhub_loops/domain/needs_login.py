@@ -14,7 +14,7 @@ from typing import Any
 
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.tx import Tx
-from crewhub_loops.timeutil import iso_after, now_iso, parse_iso
+from crewhub_loops.timeutil import iso_after, now_iso
 
 RULE = "login_expired"
 BACK_WINDOW_S = 600  # the "is back" line is shown this long, once
@@ -67,17 +67,6 @@ def waiting_since(reader: Reader) -> dict[str, str]:
             "SELECT agent_id, since FROM agent_login_state WHERE cleared_at IS NULL"
         )
     }
-
-
-def back_until(reader: Reader, agent_id: str) -> str | None:
-    """Until when `notice` says that this agent is back, with the number that waited then."""
-    row = reader.query_one(
-        "SELECT max(cleared_at) AS at FROM agent_login_state"
-        " WHERE agent_id = ? AND cleared_at >= ?",
-        (agent_id, iso_after(-BACK_WINDOW_S)),
-    )
-    at = row and row["at"]
-    return iso_after(BACK_WINDOW_S, base=parse_iso(at)) if at else None
 
 
 def notice(reader: Reader) -> dict[str, Any]:

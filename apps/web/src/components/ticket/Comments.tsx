@@ -91,7 +91,7 @@ function CommentItem({ c, ticketRef, ticket, isReply, replies = [], highlightId,
         </div>
       ) : null}
       {replyingTo === c.id ? (
-        <Composer ticketRef={ticketRef} ticket={ticket} replyTo={c} autoFocus onDone={() => setReplyingTo(null)} />
+        <Composer ticketRef={ticketRef} replyTo={c} autoFocus onDone={() => setReplyingTo(null)} />
       ) : null}
       {replies.length > 0 ? (
         <ol className="replies" data-testid={`replies-${c.id}`}>

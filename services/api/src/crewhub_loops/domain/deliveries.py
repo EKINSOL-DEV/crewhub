@@ -2018,12 +2018,6 @@ def settle_comment_notices(
             raise ApiError(
                 "conflict", f"More than {SETTLE_LIMIT} at once: choose an earlier moment"
             )
-        if until := needs_login.back_until(tx, recipient_id):
-            # the web says "N held messages were delivered" for these minutes, with N fixed at login
-            raise ApiError(
-                "conflict",
-                f"The login of this agent came back a moment ago: try again after {until}",
-            )
         for row in found.chosen:
             _settle_withdrawn(tx, row, actor_id, READ if read else SETTLED)
             tx.execute(  # an alert of an earlier try: there is nothing left to look at

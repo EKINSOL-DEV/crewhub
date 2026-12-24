@@ -254,7 +254,6 @@ const ticket = {
   "ticket.composer.posted": "Comment posted",
   "ticket.composer.staysInReview": "Your answer is saved. You cannot change the status of this ticket, so it stays in Review.",
   "ticket.composer.askerGoesOn": "Whoever asked you can go on with it now.",
-  "ticket.composer.postedText": "The message is delivered to {lead}.",
 
   "ticket.progress.empty": "No progress updates yet. An agent's status line shows here while it works on this ticket.",
   "ticket.progress.kind.start": "Started",

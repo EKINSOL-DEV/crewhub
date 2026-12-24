@@ -276,7 +276,7 @@ def test_an_answer_stays_whatever_kind_of_question_it_answers(client: TestClient
         assert (got["count"], got["left"]["question_or_answer"]) == (0, 6)
 
 
-def test_an_old_name_is_refused_and_shown_and_a_login_that_just_came_back_waits(
+def test_an_old_name_is_refused_and_shown_and_right_after_a_login_notices_can_be_settled(
     client: TestClient,
 ) -> None:
     comment(client, ticket(client))
@@ -295,9 +295,9 @@ def test_an_old_name_is_refused_and_shown_and_a_login_that_just_came_back_waits(
         assert (old.status_code, "use press-lead" in old.text) == (409, True)
         seen = settle(client, before).json()
         assert (seen["count"], seen["oldNames"]) == (1, {"catalog-lead": 2})
-        start = waiting(client).keys()
-        assert settle(client, before, seen).status_code == 409  # the web still says "delivered"
-        assert waiting(client).keys() == start
+        done = settle(client, before, seen)  # CL-930: no wait of ten minutes after a login
+        assert (done.status_code, done.json()["settled"]) == (200, True)
+        assert settle(client, before).json()["count"] == 0
     finally:
         write(client, "DELETE FROM agent_login_state")
         write(client, rename, 0, None)

@@ -20,7 +20,7 @@ const dashboard: Record<string, string> = {
   "ask.send": "Send",
   "ask.sending": "Sending…",
   "ask.hintSend": "send",
-  "ask.hintRoute": "Becomes a ticket in the project and is delivered to its lead.",
+  "ask.hintRoute": "Becomes a ticket in the project, for its lead.",
   "ask.attach": "Attach files",
   "ask.attach.busy": "Uploading…",
   "ask.attached": "Attachments",
@@ -28,7 +28,7 @@ const dashboard: Record<string, string> = {
   "ask.attach.tooMany": "A quick ask takes 10 attachments at most.",
   "ask.attach.hint": "Paste or drop files to attach them.",
   "ask.sent": "Sent to {lead}",
-  "ask.sentBody": "Ticket {key} created. It is delivered to the lead within a minute.",
+  "ask.sentBody": "Ticket {key} created. The lead is told as soon as that is possible.",
 
   "waiting.title": "Waiting on you",
   "waiting.viewAll": "View all",

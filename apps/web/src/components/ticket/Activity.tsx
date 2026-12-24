@@ -133,7 +133,7 @@ export function Activity({ ticketRef, ticket, tab, onTab, focusComment = null, f
 
       {tab === "comments" ? (
         <div role="tabpanel" id="panel-comments" aria-labelledby="tab-comments" ref={panel}>
-          <Composer ticketRef={ticketRef} ticket={ticket} draft={draft} editorRef={composerRef} />
+          <Composer ticketRef={ticketRef} draft={draft} editorRef={composerRef} />
           {comments.isPending ? <p className="muted" role="status">{t("common.loading")}</p> : null}
           {comments.isError ? <p role="alert">{t("ticket.activity.loadFailed")}</p> : null}
           {comments.isSuccess && all.length === 0 ? <p className="muted">{t("ticket.activity.empty")}</p> : null}

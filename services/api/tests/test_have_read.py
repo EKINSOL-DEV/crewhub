@@ -11,9 +11,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from crewhub_loops.auth.deps import Principal, current_principal
-from crewhub_loops.domain import delivery_wait, late_deliveries
+from crewhub_loops.domain import delivery_wait, late_deliveries, needs_login
 from crewhub_loops.domain.tx import write_tx
-from crewhub_loops.timeutil import iso_after, parse_iso, utcnow
+from crewhub_loops.timeutil import utcnow
 from door_checks import PROJECT_LEAD, half_door, new_ticket
 from test_settle_notices import (  # noqa: F401  (`client` and `empty_queue` are fixtures)
     LEAD,
@@ -260,16 +260,21 @@ def test_a_held_recipient_and_the_alarm_about_it_are_never_ended(client: TestCli
     assert kept() == []  # nothing waits any more: the alarm goes, and the hold too
 
 
-def test_right_after_a_login_it_is_refused_and_names_the_time(client: TestClient) -> None:
+def test_right_after_a_login_it_works_and_the_number_that_was_waiting_stays(
+    client: TestClient,
+) -> None:
     key = ticket(client)
     last = comment(client, key)
     seen, back = read(client, key, last).json(), later()
-    row = "INSERT INTO agent_login_state (agent_id, since, cleared_at) VALUES ('press-lead', ?, ?)"
+    row = "INSERT INTO agent_login_state (agent_id, since, cleared_at, held) VALUES ('press-lead', ?, ?, 7)"
     write(client, row, back, back)
-    refused = read(client, key, last, seen)
-    write(client, "DELETE FROM agent_login_state")
-    assert refused.status_code == 409
-    assert f"try again after {iso_after(600, base=parse_iso(back))}" in refused.text
+    try:
+        done = read(client, key, last, seen)
+        assert (done.status_code, done.json()["settled"], waiting(client)) == (200, True, {})
+        said = needs_login.notice(client.app.state.chl.db)["back"]  # type: ignore[attr-defined]
+        assert said == [{"agent": "press-lead", "at": back, "held": 7}]  # "7 messages were waiting"
+    finally:
+        write(client, "DELETE FROM agent_login_state")
 
 
 def test_whose_notices_they_are_comes_from_the_key(real_door: Any) -> None:
