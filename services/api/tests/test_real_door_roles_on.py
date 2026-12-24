@@ -1,17 +1,26 @@
 """CL-853: the owner puts the project roles on Log and turns them on. Over the real door. One thing
 missing refuses, the answer says which, and then nothing at all is written."""
 
+import json
 import re
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Barrier
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from crewhub_loops.api.errors import ApiError
-from crewhub_loops.domain import project_access, roles_open, roles_switch
+from crewhub_loops.domain import (
+    journal_days,
+    project_access,
+    roles_open,
+    roles_switch,
+    write_journal,
+)
 from crewhub_loops.domain.tx import Tx
 from owner_id import OWNER_ID
 from test_real_door_roles_off import _away, _events, _lines, _stored, _switch, _tables_back
@@ -21,6 +30,7 @@ __all__ = ["_tables_back"]  # the fixture that puts the tables back, for this mo
 ON = "/api/project-access/enforcing"
 BOUNDARY = "agent_write_boundary"
 Turn = Callable[..., Any]
+JUDGED = journal_days.judged
 REAL_LIST = roles_open.OPEN  # as it stands in the code; most tests here put another in its place
 
 
@@ -55,6 +65,14 @@ def _project(db: Any, slug: str) -> None:
         )
 
 
+def _journal(monkeypatch: pytest.MonkeyPatch, **changed: Any) -> None:
+    """What the write journal says about its days: all is well, but for `changed`."""
+    found = {"good": 7, "uncovered": 0, "setup": 0, "last": None, "stopped": None, "why": None}
+    found |= {"differs": None, "too_slow": False, "enough": not changed} | changed
+    said = journal_days.Judged(**found)
+    monkeypatch.setattr(roles_switch.journal_days, "judged", lambda _: said)
+
+
 @pytest.fixture
 def ready(real_door: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     """Everything is right for On: each test takes one thing away."""
@@ -63,7 +81,7 @@ def ready(real_door: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     _first_versions(real_door.db)
     monkeypatch.setattr(roles_open, "OPEN", ())
     monkeypatch.setattr(roles_switch, "days_on_log", lambda _: 7)
-    monkeypatch.setattr(roles_switch, "good_journal_days", lambda _: 7)
+    _journal(monkeypatch)
     return real_door
 
 
@@ -211,29 +229,86 @@ def test_on_is_refused_while_the_roles_cannot_be_read(
     assert "cannot be read now" in said and not any(t in said for t in tables)
 
 
-@pytest.mark.parametrize(
-    ("count", "missing", "words"),
-    [
-        ("days_on_log", "log_days", "Log has counted {} of the 7 whole days."),
-        ("good_journal_days", "journal_days", "The write journal has {} of its 7 good days."),
-    ],
-)
 def test_on_is_refused_before_seven_whole_days(
-    ready: Any,
-    turn: Turn,
-    monkeypatch: pytest.MonkeyPatch,
-    count: str,
-    missing: str,
-    words: str,
+    ready: Any, turn: Turn, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for days in (0, 6):
-        monkeypatch.setattr(roles_switch, count, lambda _, n=days: n)
-        assert words.format(days) in _refused(ready, turn, missing)
+    for n in (0, 6):
+        with monkeypatch.context() as mp:
+            mp.setattr(roles_switch, "days_on_log", lambda _, n=n: n)
+            words = f"Log has counted {n} of the 7 whole days."
+            assert words in _refused(ready, turn, "log_days")
+        with monkeypatch.context() as mp:
+            _journal(mp, good=n)
+            words = f"The write journal has {n} of its 7 good days."
+            assert words in _refused(ready, turn, "journal_days")
 
 
-def test_nothing_keeps_the_seven_days_yet_so_they_count_as_none(real_door: Any) -> None:
+def test_nothing_keeps_the_days_on_log_yet_so_they_count_as_none(real_door: Any) -> None:
     assert roles_switch.days_on_log(real_door.db) == 0
-    assert roles_switch.good_journal_days(real_door.db) == 0
+
+
+def _keep_days(db: Any, days: range = range(1, 8), **changed: Any) -> None:
+    """Stored days of the write journal, as its watch keeps them: `days` ago, all good."""
+    today = datetime.now(UTC).date()
+    with db.write() as conn:
+        for n in days:
+            day = today - timedelta(days=n)
+            at, end = (f"{day + timedelta(days=x)}T00:00:00Z" for x in (0, 1))
+            stretch = {"from": at, "to": end, "covered": 5, "setup": 0, "uncovered": 0}
+            row = {"v": 1, "lists": journal_days.lists(), "stretches": [stretch], "broken": []}
+            row["broken"] = changed.get("broken", [])
+            stretch["uncovered"] = changed.get("uncovered", 0)
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value, updated_at) VALUES (?, ?, 't')",
+                (f"{journal_days.DAY}{day}", json.dumps(row)),
+            )
+
+
+def test_the_switch_asks_the_days_that_the_write_journal_kept(
+    ready: Any, turn: Turn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(roles_switch.journal_days, "judged", JUDGED)  # the real one
+    monkeypatch.setattr(write_journal, "whole", lambda: "on")
+    now = datetime.now(UTC)
+    since = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    watch = SimpleNamespace(_since=since, _pending=[], _base={"uncovered": 0})
+    monkeypatch.setattr(journal_days, "_watching", [lambda: watch])
+    monkeypatch.setattr(write_journal, "counts", dict)
+    assert "has 0 of its 7 good days." in _refused(ready, turn, "journal_days")
+    _keep_days(ready.db, range(1, 7))
+    assert "has 6 of its 7 good days." in _refused(ready, turn, "journal_days")
+
+    _keep_days(ready.db)
+    _keep_days(ready.db, range(3, 4), uncovered=2)
+    assert "good days of the write journal were not covered: 2." in _refused(
+        ready, turn, "journal_days"
+    )
+    mark = {"at": "2026-12-24T01:00:00Z", "why": "hole"}
+    _keep_days(ready.db, range(3, 4), broken=[mark])
+    said = _refused(ready, turn, "journal_days")
+    day = datetime.now(UTC).date() - timedelta(days=3)
+    assert f"has 2 of its 7 good days. {day} does not count" in said
+
+    _keep_days(ready.db)
+    _keep_days(ready.db, range(1), uncovered=2)
+    said = _refused(ready, turn, "journal_days")
+    assert "Writes of today were not covered in the write journal: 2." in said
+    with ready.db.write() as conn:
+        conn.execute("DELETE FROM meta WHERE key = ?", (f"{journal_days.DAY}{now.date()}",))
+    watch._since = now
+    said = _refused(ready, turn, "journal_days")
+    assert (
+        "The write journal did not watch today without a gap since midnight,"
+        " or what it kept of today cannot be read."
+    ) in said
+    watch._since = since
+    with monkeypatch.context() as mp:
+        mp.setattr(write_journal, "whole", lambda: "off")
+        assert "The write journal does not watch" in _refused(ready, turn, "journal_days")
+    with monkeypatch.context() as mp:
+        mp.setattr(write_journal, "unknown_words", lambda: ["odd.word"])
+        assert "The write journal does not watch" in _refused(ready, turn, "journal_days")
+    assert turn("on").status_code == 200
 
 
 def test_on_names_everything_that_is_missing_at_once(
@@ -252,7 +327,7 @@ def test_what_cannot_be_looked_at_is_missing_and_says_nothing_of_the_cause(
     def broken(_: Any) -> int:
         raise RuntimeError("secret-cause")
 
-    monkeypatch.setattr(roles_switch, "good_journal_days", broken)
+    monkeypatch.setattr(roles_switch.journal_days, "judged", broken)
     said = _refused(ready, turn, "journal_days")
     assert "could not look at everything" in said and "secret-cause" not in said
 
@@ -334,7 +409,7 @@ def test_log_asks_neither_the_boundary_nor_an_earlier_log_nor_the_days(
     _switch(ready.db, "false")
     _boundary(ready.db, '"off"')
     monkeypatch.setattr(roles_switch, "days_on_log", lambda _: 0)
-    monkeypatch.setattr(roles_switch, "good_journal_days", lambda _: 0)
+    _journal(monkeypatch, good=0)
     before = roles_switch.revision(ready.db)
     assert turn("log").json() == {"position": "log", "revision": before + 1}
     assert _stored(ready.db) == '"log"' and project_access.position(ready.db) == "log"

@@ -22,6 +22,7 @@ from crewhub_loops.domain import journal_days as jd
 from crewhub_loops.domain import write_journal
 from crewhub_loops.domain.board import move_ticket
 from crewhub_loops.domain.tickets import create_ticket
+from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.settings import Settings
 from crewhub_loops.shutdown import ShutdownClock
 from test_park_kept_every_writer import world
@@ -500,6 +501,142 @@ def test_a_word_nobody_knows_must_be_gone_first() -> None:
     assert jd.judge(days, {}, DAY, "L").enough
     held = jd.judge(days, {}, DAY, "L", unknown=1)
     assert (held.good, held.enough) == (7, False)
+
+
+def _seven() -> dict[str, str]:
+    return {
+        (DAY - timedelta(days=n)).isoformat(): GOOD(DAY - timedelta(days=n)) for n in range(1, 8)
+    }
+
+
+def test_an_uncovered_write_of_today_is_not_enough_kept_or_still_in_memory() -> None:
+    today = DAY.isoformat()
+    ran = {"v": 1, "last": "2026-12-27T09:00:00Z", "covered": 1, "setup": 0, "uncovered": 0}
+    fine = {today: json.dumps(ran)}
+    found = jd.judge({**_seven(), today: GOOD(DAY)}, fine, DAY, "L")
+    assert (found.enough, found.today) == (True, 0)
+    for days, commands, memory, n in (
+        ({today: LEAK(DAY)}, {}, 0, 3),
+        ({}, {today: json.dumps({**ran, "uncovered": 2})}, 0, 2),
+        ({}, {}, 1, 1),
+        ({today: LEAK(DAY)}, {today: json.dumps({**ran, "uncovered": 2})}, 1, 6),
+    ):
+        held = jd.judge({**_seven(), **days}, commands, DAY, "L", memory=memory)
+        assert (held.good, held.uncovered, held.enough, held.today) == (7, 0, False, n)
+    unread = jd.judge(_seven(), {today: "?"}, DAY, "L")  # it cannot say there was none
+    assert (unread.good, unread.gap, unread.enough) == (7, True, False)
+    held = jd.judge(_seven(), {}, DAY, "L", gap=True)
+    assert (held.good, held.gap, held.enough) == (7, True, False)
+    assert not jd.judge({**_seven(), today: "?"}, {}, DAY, "L").enough
+
+
+def _since_midnight(db: Database) -> tuple[Clock, jd.Watch]:
+    """Seven good days, and a server that has watched since midnight. It is noon now."""
+    clock = Clock(jd._midnight(DAY))
+    with db.write() as conn:
+        for name, text in _seven().items():
+            conn.execute(
+                "INSERT INTO meta (key, value, updated_at) VALUES (?, ?, '')",
+                (jd.DAY + name, text.replace('"L"', f'"{jd.lists()}"')),
+            )
+    write_journal.sandbox(db)  # an uncovered write is on purpose here
+    watch = begin(db, clock)
+    write(db)
+    clock.on(hours=12)
+    assert judged(db, DAY).enough
+    return clock, watch
+
+
+def _slip(db: Database) -> None:
+    slip: Any = ("some-plugin.close",)
+    with write_tx(db) as tx, write_journal.authorize(tx, slip, ()):
+        tx.execute("UPDATE tickets SET title = 'odd'")
+
+
+def test_an_unknown_action_of_today_holds_it_up_after_a_clean_restart_too(db: Database) -> None:
+    clock, watch = _since_midnight(db)
+    _slip(db)
+    assert write_journal.unknown_words() and not judged(db, DAY).enough
+    n = judged(db, DAY).today
+    assert n > 0
+    clock.on(hours=1)
+    watch.stop(lambda: 5.0)
+    assert judged(db, DAY).today == n  # kept now, and counted once
+    write_journal.reset_process_state()
+    clock.on(seconds=20)
+    watch = begin(db, clock)
+    assert not write_journal.unknown_words() and not whys(db)
+    found = judged(db, DAY)
+    assert (found.good, found.today, found.gap, found.enough) == (7, n, False, False)
+
+
+def test_a_clean_restart_leaves_no_gap_and_a_hard_stop_does(db: Database) -> None:
+    clock, watch = _since_midnight(db)
+    watch.stop(lambda: 5.0)
+    clock.on(seconds=20)
+    watch = begin(db, clock)
+    assert judged(db, DAY).enough  # as a whole day may have a clean restart in it
+    _slip(db)
+    write_journal.reset_process_state()  # killed: what it had counted is gone
+    clock.on(seconds=20)
+    watch = begin(db, clock)
+    found = judged(db, DAY)
+    assert (found.good, found.today, found.gap, found.enough) == (7, 0, True, False)
+    watch.stop(lambda: 5.0)
+    clock.on(seconds=20)
+    watch = begin(db, clock)
+    assert judged(db, DAY).gap  # a clean one afterwards does not mend it
+
+
+@pytest.mark.parametrize("minutes", [30, -30])
+def test_a_jump_of_the_clock_that_is_not_kept_yet_holds_it_up(
+    db: Database, monkeypatch: pytest.MonkeyPatch, minutes: int
+) -> None:
+    clock, watch = _since_midnight(db)
+    _slip(db)
+    write_journal.reset_process_state()
+    clock.at += timedelta(minutes=minutes)
+    with monkeypatch.context() as mp:
+        mp.setattr(jd, "write_tx", Mock(side_effect=RuntimeError("locked")))
+        watch.look()
+    assert not whys(db) and judged(db, DAY).good == 7
+    assert (judged(db, DAY).gap, judged(db, DAY).enough) == (True, False)
+
+
+def test_today_is_watched_only_when_it_all_joins_up(db: Database) -> None:
+    _, watch = _since_midnight(db)
+    noon, none = jd._iso(NOON), dict.fromkeys(jd.KINDS, 0)
+
+    def kept(**changed: Any) -> str:
+        row = {"v": 1, "lists": "L", "broken": []}
+        first = {"from": "2026-12-27T00:00:00Z", "to": noon, **none}
+        return json.dumps({**row, "stretches": [first], **changed})
+
+    watch._since = NOON
+    assert not jd._gap(kept(), DAY, "L")
+    late = {"from": "2026-12-27T00:00:01Z", "to": noon, **none}
+    mark = {"at": noon, "why": "hole"}
+    for text in (None, "?", kept(stretches=[late]), kept(broken=[mark]), kept(lists="other")):
+        assert jd._gap(text, DAY, "L")
+    for since in (NOON - timedelta(seconds=1), NOON + timedelta(seconds=1), None):
+        watch._since = since
+        assert jd._gap(kept(), DAY, "L")
+    watch._since, watch._pending = NOON, [(NOON, "clock")]
+    assert jd._gap(kept(), DAY, "L")
+    jd._watching.clear()  # nobody watches here
+    assert jd._gap(None, DAY, "L")
+
+
+def test_what_was_uncovered_on_a_day_before_is_not_counted_as_today(db: Database) -> None:
+    clock = Clock()
+    write_journal.sandbox(db)
+    watch = begin(db, clock)
+    with write_tx(db) as tx:
+        tx.execute("UPDATE tickets SET title = 'nobody approved this'")
+    assert judged(db, DAY).today > 0
+    clock.on(hours=13)
+    watch.look()  # just after midnight
+    assert judged(db, DAY + timedelta(days=1)).today == 0
 
 
 def test_a_command_on_a_new_install_leaves_it_empty_for_its_first_start(db: Database) -> None:

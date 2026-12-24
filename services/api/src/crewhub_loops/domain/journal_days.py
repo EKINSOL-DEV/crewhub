@@ -16,6 +16,7 @@ import json
 import logging
 import sqlite3
 import time
+import weakref
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -160,13 +161,17 @@ class Day:
         else:
             self.stretches.append({"from": _iso(since), "to": _iso(until), **numbers})
 
-    def whole(self, day: date) -> bool:
+    def until(self, day: date) -> str | None:
+        """Watched without a gap from midnight until this moment; None when there is one."""
         at = _iso(_midnight(day))
         for s in self.stretches:
             if s["from"] != at:
-                return False
+                return None
             at = s["to"]
-        return at == _iso(_midnight(day + timedelta(days=1)))
+        return at
+
+    def whole(self, day: date) -> bool:
+        return self.until(day) == _iso(_midnight(day + timedelta(days=1)))
 
     def value(self) -> dict[str, Any]:
         return {"v": 1, "lists": self.lists, "stretches": self.stretches, "broken": self.broken}
@@ -359,6 +364,30 @@ def _numbers() -> dict[str, int]:
     return out
 
 
+_watching: list[weakref.ref[Watch]] = []  # a server is a process with one of them
+
+
+def _in_memory() -> int:
+    """The uncovered writes that no kept day holds yet. A command has no watch: all of its own."""
+    watch = _watching[0]() if _watching else None
+    return _numbers()["uncovered"] - (0 if watch is None else watch._base["uncovered"])
+
+
+def _gap(kept: str | None, today: date, now: str) -> bool:
+    """Was today not watched from midnight until now: what is kept of it and the stretch that is
+    going on have to join up, as in a whole day. After a hard stop they do not, and what was
+    counted before it is gone. A mark that could not be kept yet is a gap too."""
+    watch = _watching[0]() if _watching else None
+    if watch is None or watch._since is None or watch._pending:
+        return True
+    if kept is None:
+        return watch._since > _midnight(today)
+    day = Day.read(kept)
+    if day is None or day.broken or day.lists != now:
+        return True
+    return day.until(today) != _iso(watch._since)
+
+
 class Watch:
     """The stretch that is going on in this process."""
 
@@ -384,6 +413,7 @@ class Watch:
                 self._pending.append((found.at, found.why))
         self._first = True
         self._ended = False
+        _watching[:] = [weakref.ref(self)]
 
     def begin(self) -> None:
         """The first look, inside the start. It waits for no other writer: the start goes first, and
@@ -584,9 +614,11 @@ class Judged:
     why: str | None
     differs: str | None  # something outside crewhub wrote on this day, and no seven good since
     too_slow: bool  # three restarts in a row, and no good day since
-    # what the switch asks: the days, nothing uncovered on them, no word nobody knows any more, and
-    # a journal that watches now
+    # what the switch asks: the days, nothing uncovered on them or today, no word nobody knows any
+    # more, and a journal that watches now and did so since midnight
     enough: bool
+    today: int = 0  # uncovered writes of today, kept or still in memory
+    gap: bool = False  # `today` can be too low: not watched since midnight, or unreadable
 
 
 def judge(
@@ -597,11 +629,14 @@ def judge(
     *,
     unknown: int = 0,
     on: bool = True,
+    memory: int = 0,
+    gap: bool = False,
 ) -> Judged:
     """Backwards from yesterday, or from today when that is broken already. A day without a measured
     write is skipped. `now`: the sum of the lists of this version. `unknown`: how many actions
     somebody names that crewhub does not know; their writes are among the uncovered ones. `on`: does
-    the journal watch now."""
+    the journal watch now. `memory`: the uncovered writes that no day holds yet.
+    `gap`: today was not watched from midnight until now."""
     days = {name: text for name, text in days.items() if _is_day(name)}
     read = {name: Day.read(text) for name, text in days.items()}
     marks = sorted(
@@ -631,6 +666,13 @@ def judge(
         good, last = good + 1, last or name
         uncovered, setup = uncovered + total["uncovered"], setup + total["setup"]
     differs = next((name for _, w, name in marks if w == "differs"), None)
+    # a write under an action that nobody knows is among them, also when a clean restart forgot
+    # its name; after a hard stop nothing of today is sure, and that is the gap
+    now_kept, text = read.get(today.isoformat()), commands.get(today.isoformat())
+    ran = dict.fromkeys(KINDS, 0) if text is None else _command(text)
+    leaked = memory + sum(s["uncovered"] for s in (now_kept.stretches if now_kept else ()))
+    leaked += ran["uncovered"] if ran is not None else 0
+    gap = gap or ran is None
     return Judged(
         good,
         uncovered,
@@ -640,7 +682,9 @@ def judge(
         why,
         differs if good < NEEDED else None,
         _too_slow(marks, read, commands),
-        good >= NEEDED and not uncovered and not unknown and on,
+        good >= NEEDED and not (uncovered or leaked or unknown or gap) and on,
+        leaked,
+        gap,
     )
 
 
@@ -717,7 +761,10 @@ def _too_slow(
 
 
 def judged(reader: Reader, today: date | None = None) -> Judged:
+    memory = _in_memory()  # before the days: one that is kept meanwhile counts twice, never not
     unknown = len(write_journal.unknown_words())
     days, commands = _rows(reader, DAY), _rows(reader, COMMAND)
     on = write_journal.whole() == "on"
-    return judge(days, commands, today or _wall().date(), lists(), unknown=unknown, on=on)
+    day, now = today or _wall().date(), lists()
+    gap = _gap(days.get(day.isoformat()), day, now)
+    return judge(days, commands, day, now, unknown=unknown, on=on, memory=memory, gap=gap)

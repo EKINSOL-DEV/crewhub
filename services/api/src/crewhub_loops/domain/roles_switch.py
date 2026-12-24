@@ -23,6 +23,7 @@ from crewhub_loops.domain import (
     audit,
     features,
     held_roles,
+    journal_days,
     project_access,
     roles_open,
     settings_store,
@@ -53,18 +54,29 @@ def days_on_log(_: Tx | ReadTx) -> int:
     return 0
 
 
-def good_journal_days(_: Tx | ReadTx) -> int:
-    """Days of the write journal without an uncovered write. Nothing keeps these counts yet.
-    Whoever fills this in also asks whether the journal is on NOW, and sees to it that:
-    - a day on which it was off, even for a moment, does not count;
-    - the changes of who has which role are among what it watches;
-    - a day with a write of an unknown kind counts only when that day's uncovered writes were
-      really counted, and no unknown kind is left when the days are full;
-    - a day that does not count says which day, why, and how many are still needed: it never starts
-      the count again without a word;
-    - what it reads of a key is never the key or anything made from it, and that a key was used is
-      no change."""
-    return 0
+def _journal(reader: Tx | ReadTx) -> str | None:
+    """The write journal's own judgment of its days, read once: `enough` decides and nothing else.
+    It is seven good days in a row, no uncovered write on them or today, no action that crewhub
+    does not know, and a journal that watches now and did so since midnight. The rest only says why
+    not."""
+    found = journal_days.judged(reader)
+    if found.enough:
+        return None
+    if found.good < journal_days.NEEDED:
+        said = f"The write journal has {found.good} of its {journal_days.NEEDED} good days."
+        if found.stopped is None:
+            return said
+        return f"{said} {found.stopped} does not count, so the days began again after it."
+    if found.uncovered:
+        return f"Writes on the good days of the write journal were not covered: {found.uncovered}."
+    if found.today:
+        return f"Writes of today were not covered in the write journal: {found.today}."
+    if found.gap:
+        return (
+            "The write journal did not watch today without a gap since midnight,"
+            " or what it kept of today cannot be read."
+        )
+    return "The write journal does not watch now, or it met an action that crewhub does not know."
 
 
 def shown(reader: ReadTx) -> dict[str, object]:
@@ -161,11 +173,7 @@ def _looks(reader: Tx | ReadTx) -> Iterator[tuple[str, To, Callable[[], str | No
         ),
     )
     yield "log_days", "on", days(days_on_log, "Log has counted {n} of the {all} whole days.")
-    yield (
-        "journal_days",
-        "on",
-        days(good_journal_days, "The write journal has {n} of its {all} good days."),
-    )
+    yield "journal_days", "on", lambda: _journal(reader)
 
 
 def missing(reader: Tx | ReadTx) -> list[Missing]:
