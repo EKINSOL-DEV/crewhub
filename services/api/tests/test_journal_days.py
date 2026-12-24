@@ -299,7 +299,6 @@ NO_SECRET = {
     ("p_intake_files", "sha256"),  # of the file that somebody sent
     ("p_intake_files", "storage_key"),  # the name the file is stored under
     ("p_intake_removals", "storage_key"),  # the same name, of a file that has to go
-    ("p_intake_file_names", "sha256"),  # of the content, as it stood in `p_intake_files`
 }
 
 
