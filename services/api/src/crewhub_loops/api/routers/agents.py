@@ -75,7 +75,7 @@ AUDIT_DELEGATED = (  # CL-592.1: audit actions with the shared delegated-write e
 )
 AUDIT = {  # CL-592.1: audit actions of this router's writes, with their evidence keys
     # CL-247: what an agent removal took away
-    "agents.remove": {"removed", "revokedKeys", "endedMemberships"},
+    "agents.remove": {"removed", "revokedKeys", "endedMemberships", "unfinished"},
     "keys.register": {"fingerprint", "scope"},
     "keys.revoke": {"fingerprint", "scope"},
     # CL-330: only the account of a lane changed (the owner's or an operator's narrow write):

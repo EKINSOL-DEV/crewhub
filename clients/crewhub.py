@@ -9611,8 +9611,6 @@ def agent_remove(args: argparse.Namespace) -> tuple[str, str, dict[str, Any]]:
     # session of the agent's lane row: listed there = in use. When herdr (or that session) cannot be asked, or there is no lane row, the server's own guard is all there is (said in the docs).
     if owner is not None:
         context = owner_get(owner, "agent", name=name)
-        if not context.get("exists"):
-            return "ok", f"{name} is not an agent: nothing to remove", {}
         lane = context.get("lane")
     else:
         lane = existing_lane(api, name)
@@ -9625,9 +9623,16 @@ def agent_remove(args: argparse.Namespace) -> tuple[str, str, dict[str, Any]]:
         if running:
             return "in_use", f"{name} is running in herdr session {session}: stop it first (`crewhub agent stop {name} --session {session}`); nothing was removed", {}
     if owner is not None:  # the owner's card in the web, then the server removes it as the owner
+        # CL-945: a removal that left roles behind can be finished when the agent is gone. A login is not told whether there is one, so the server is asked, also when there is no such agent.
+        progress: dict[str, Any] = {}
         try:
-            done = run_owner_request(owner, "agent.remove", {"name": name})
+            done = run_owner_request_id(owner, "agent.remove", {"name": name}, progress)[1]
         except CliError as exc:
+            if "id" not in progress:  # refused before there was a card
+                if exc.status == 404:
+                    return "ok", f"{name} is not an agent, and the server knows no removal of it to finish: nothing to remove", {}
+                if not context.get("exists"):
+                    raise CliError(f"{exc}. {name} is not an agent; whether an earlier removal of it is unfinished is not known, and nothing was changed", exc.code, exc.detail, exc.status) from None
             if _api_code(exc) == "conflict":
                 return "in_use", str(exc).split(": ", 1)[-1], {}
             raise
@@ -9652,6 +9657,11 @@ def paused_said(done: object) -> str:
     is the assistant now, when the removed agent was. "" when there is nothing to say (or an older server does not say)."""
     ended = done.get("endedMemberships") if isinstance(done, dict) else None
     said = f"its membership ended in: {', '.join(map(str, ended))}; " if isinstance(ended, list) and ended else ""
+    before = done.get("removedBefore") if isinstance(done, dict) else None
+    if isinstance(before, list):
+        said += f"that finished an earlier removal, which already took away: {', '.join(map(str, before))}; "
+    if isinstance(done, dict) and done.get("unfinished"):
+        said += "NOT finished: not all its roles could be ended, so its name stays taken. Run the same command again; "
     for key, words in (("paused", "switched off, choose who takes over"), ("off", "not on, but still for this name: choose another agent before you switch it on")):
         for of, what in (("Tasks", "scheduled task"), ("Automations", "automation")):
             names = done.get(key + of) if isinstance(done, dict) else None

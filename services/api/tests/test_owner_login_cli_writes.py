@@ -29,6 +29,8 @@ class FakeOwner:
         self.poll_consumed = (
             False  # another call of this login carried it out: a poll finds it consumed
         )
+        self.submit_error: Any = None  # raised before there is a card
+        self.lost_card = False  # it was made, and is not found any more
         self.events: list[str] = []
         self.panes: list[tuple[str, str]] = []
         self.key_digests: dict[str, str] = {}
@@ -68,6 +70,8 @@ class FakeOwner:
                 "liveKeys": 1 if self.agents.get(name, {}).get("everKeyed") else 0,
             }
         if (method, route) == ("POST", "/api/owner-requests"):
+            if self.submit_error is not None:
+                raise self.submit_error
             if (
                 "keyDigest" in body["payload"]
             ):  # the digest of the key FILE that is there at submit time, and only the digest
@@ -84,7 +88,7 @@ class FakeOwner:
                 }
             }
         found = [r for r in self.requests if route.startswith(f"/api/owner-requests/{r['id']}")]
-        if not found:
+        if not found or self.lost_card:
             raise self.err(404, "not_found")
         record = found[0]
         if route.endswith("/pane"):
@@ -350,6 +354,20 @@ def test_agent_remove_is_a_request_after_the_herdr_look_and_setup_reads_through_
         and owner.requests[-1]["operation"] == "agent.remove"
     )
     assert "gone" not in owner.agents and sys.modules.get("crewhub") is cli
+    # CL-945: the agent is gone. Whether something of its removal is left, only the server knows
+    asked = len(owner.requests)
+    word, detail, _ = cli.agent_remove(SimpleNamespace(name="gone"))
+    assert (word, len(owner.requests)) == ("ok", asked + 1) and "gone removed" in detail
+    owner.submit_error = owner.err(404, "not_found")
+    word, detail, _ = cli.agent_remove(SimpleNamespace(name="gone"))
+    assert word == "ok" and "knows no removal of it to finish: nothing to remove" in detail
+    owner.submit_error = owner.err(429, "too_many_requests")
+    with pytest.raises(cli.CliError, match="is unfinished is not known, and nothing was changed"):
+        cli.agent_remove(SimpleNamespace(name="gone"))
+    owner.submit_error = None
+    owner.lost_card = True  # that is no "nothing to remove"
+    with pytest.raises(cli.CliError, match="not_found"):
+        cli.agent_remove(SimpleNamespace(name="gone"))
 
 
 @pytest.mark.usefixtures(

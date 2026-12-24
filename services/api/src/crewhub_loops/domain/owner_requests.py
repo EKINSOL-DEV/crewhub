@@ -50,6 +50,7 @@ from crewhub_loops.domain import (
     delegations,
     host_tasks,
     inventory,
+    removal_rest,
 )
 from crewhub_loops.domain.agent_admin import create_agent_rows
 from crewhub_loops.domain.agents import (
@@ -668,9 +669,34 @@ def _rules_line(ending: list[list[str]]) -> str:
     return f"Goes off, until somebody chooses who takes it over: {counted}, in {where}."
 
 
+def _agent_finish_prepare(tx: Tx, name: str) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    """The card of a removal that left roles behind (CL-945)."""
+    ending = ending_rules(tx, name)
+    expect = {
+        "finish": True, "archive": [], "memberships": [], "liveKeys": 0,
+        "rules": ending,
+        "agentStamp": _stamp(tx, name), "laneId": None, "laneRevision": None,
+    }  # fmt: skip
+    card = {
+        "title": f"Finish the removal of the agent {name}",
+        "target": {"agent": name},
+        "fields": [{"name": "agent", "value": name}],
+        "before": {"lane": None},
+        "after": None,
+        "warnings": [
+            "The agent is gone already, but its roles could not all be ended then. They end now,"
+            " and its name is free again when nothing else points at it."
+        ]
+        + ([_rules_line(ending)] if ending else []),
+    }
+    return name, expect, card
+
+
 def _agent_remove_prepare(
     tx: Tx, wanted: AgentRemovePayload
 ) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    if removal_rest.unfinished(tx, wanted.name):
+        return _agent_finish_prepare(tx, wanted.name)
     _refuse_external_removal(tx, wanted.name)
     _need_plain(tx, wanted.name)
     lane = _lane(tx, wanted.name)
@@ -747,8 +773,9 @@ def _agent_remove_prepare(
 
 
 def _agent_remove_run(tx: Tx, request: sqlite3.Row, owner_id: str) -> dict[str, Any]:
-    _refuse_external_removal(tx, request["target"])
-    _need_plain(tx, request["target"])  # still plain at the moment of the removal
+    if not json.loads(request["expect"]).get("finish"):
+        _refuse_external_removal(tx, request["target"])
+        _need_plain(tx, request["target"])  # still plain at the moment of the removal
     owner = Principal(id=owner_id, kind="user", display_name=owner_id, via="session", role="admin")
     # CL-550: the live projects it leads are archived FIRST, by the rules of the archive (a refusal
     # rolls the whole confirmation back: nothing archived, nothing removed), then the agent goes.

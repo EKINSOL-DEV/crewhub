@@ -125,6 +125,9 @@ def test_the_cli_asks_herdr_first_and_never_removes_an_agent_that_is_listed_ther
     assert (
         cli.agent_remove(args)[0] == "ok" and ("DELETE", "/api/agents/proof") in sent
     )  # not listed: removed
+    rest = cli.paused_said({"removed": ["roles"], "removedBefore": ["agent", "lane"]})  # CL-945
+    assert rest == "that finished an earlier removal, which already took away: agent, lane; "
+    assert "NOT finished" in cli.paused_said({"removed": ["agent"], "unfinished": ["roles"]})
     sent.clear()
 
     def down(_s: str, _n: str) -> object:

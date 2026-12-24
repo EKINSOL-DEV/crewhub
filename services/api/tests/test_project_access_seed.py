@@ -19,11 +19,14 @@ from crewhub_loops.auth import cli_logins
 from crewhub_loops.auth.agents import AgentKeys
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.events import ProjectAccessRevisedPayload
+from crewhub_loops.contracts.owner_requests import AgentRemovePayload
 from crewhub_loops.contracts.permission_preview import PermissionPreviewRequest
 from crewhub_loops.db.connection import Database, WriteDropped, commit_guard
 from crewhub_loops.domain import (
     agents,
     audit,
+    automations,
+    owner_requests,
     project_access_seed,
     projects,
     restriction,
@@ -638,6 +641,148 @@ def test_roles_that_cannot_be_ended_never_stop_a_removal_and_keep_the_name_taken
         create_agent_rows(tx, actor_id="ada", name="temp", display_name="T", herdr_session="s")
     page = preview_page(app, OWNER, PermissionPreviewRequest())
     assert "temp" not in {i.principal_id for i in page.items}
+
+
+def test_a_removal_that_left_roles_is_done_again_and_finishes(app: AppState) -> None:
+    """CL-945."""
+    db = app.db
+
+    def remove(who: Principal = OWNER, name: str = "temp") -> dict[str, Any]:
+        return agents.remove_agent(db, app.bus, actor=who, name=name)
+
+    found = _two_led_by_temp(app)
+    with db.write() as conn:
+        conn.execute("UPDATE projects SET lead_id='leader'")
+        conn.execute(
+            "CREATE TRIGGER stuck BEFORE UPDATE OF to_rev ON project_roles WHEN"
+            f" NEW.project_id = '{found[0]}' BEGIN SELECT RAISE(ABORT, 'stuck'); END"
+        )
+    first = remove()
+    assert (first["removed"], first["unfinished"]) == (["agent"], ["roles"])
+    for name in ("temp", "never-was"):  # a login is told no more about the one than the other
+        assert owner_requests.agent_context(db, name) == {"name": name, "exists": False}
+    with pytest.raises(ApiError, match="still could not be ended; nothing was changed"):
+        remove()
+    assert [len(_held(db, pid)) for pid in found] == [3, 0]
+
+    with db.write() as conn:
+        conn.execute("DROP TRIGGER stuck")
+    other = Principal("leader", "agent", "", "key", agent_role="lead", key_scope="admin")
+    with pytest.raises(ApiError, match="only who removed this agent"):
+        remove(other)
+    with write_tx(db) as tx:
+        wanted = AgentRemovePayload(name="temp")
+        target, expect, card = owner_requests._agent_remove_prepare(tx, wanted)
+        assert card["title"] == "Finish the removal of the agent temp"
+        row: Any = {"target": target, "expect": json.dumps(expect)}
+        assert not owner_requests._agent_stale(tx, row)
+        with tx.savepoint():
+            done = owner_requests._agent_remove_run(tx, row, "ada")
+        assert owner_requests._agent_stale(tx, row)
+    assert done == {
+        "removed": ["roles", "principal"], "removedBefore": ["agent"], "revokedKeys": 0,
+        "pausedTasks": [], "pausedAutomations": [],
+    }  # fmt: skip
+    assert [_held(db, pid) for pid in found] == [set(), set()]
+    assert db.query_one("SELECT 1 FROM principals WHERE id='temp'") is None
+    for name in ("temp", "never-was"):
+        with pytest.raises(ApiError, match="agent not found"), write_tx(db) as tx:
+            owner_requests._agent_remove_prepare(tx, AgentRemovePayload(name=name))
+        with pytest.raises(ApiError, match="agent not found"):
+            remove(name=name)
+
+
+def _removed_with_roles_left(app: AppState) -> None:
+    db = app.db
+    _two_led_by_temp(app)
+    with db.write() as conn:
+        conn.execute("UPDATE projects SET lead_id='leader'")
+        conn.execute(
+            "CREATE TRIGGER stuck BEFORE UPDATE OF to_rev ON project_roles"
+            " BEGIN SELECT RAISE(ABORT, 'stuck'); END"
+        )
+    assert agents.remove_agent(db, app.bus, actor=OWNER, name="temp")["unfinished"] == ["roles"]
+    with db.write() as conn:
+        conn.execute("DROP TRIGGER stuck")
+
+
+def _on_for_temp(app: AppState) -> None:
+    raw = {
+        "name": "Made by",
+        "state": "on",
+        "when": {"type": "created"},
+        "filters": {"madeBy": {"id": "temp"}},
+        "actions": [{"type": "add_checklist", "title": "Look", "items": ["Look at it"]}],
+    }
+    automations.create_automation(
+        app.db, app.bus, principal=OWNER, slug="beta", raw=raw, skills_dir=Path()
+    )
+
+
+def test_an_admin_who_finishes_a_removal_also_switches_off_what_names_the_agent(
+    app: AppState,
+) -> None:
+    """CL-945: the name is free then, and nothing may listen to a new agent that gets it."""
+    _removed_with_roles_left(app)
+    _on_for_temp(app)
+    done = agents.remove_agent(app.db, app.bus, actor=OWNER, name="temp")
+    assert done["removed"] == ["roles", "principal"]
+    states = [r["state"] for r in app.db.query("SELECT state FROM automations")]
+    assert states == ["off"]
+    assert done["pausedAutomations"] == ["Made by (beta)"]
+
+
+def test_an_automation_that_still_asks_for_the_name_does_not_hold_up_the_owners_card(
+    app: AppState,
+) -> None:
+    """CL-945: the name stays taken, so an automation can filter on it and be on. The owner's card
+    is still good then, and is void when that changed after the card was made."""
+    db = app.db
+    _removed_with_roles_left(app)
+
+    def asked(tx: Any) -> Any:
+        wanted = AgentRemovePayload(name="temp")
+        target, expect, card = owner_requests._agent_remove_prepare(tx, wanted)
+        return {"target": target, "expect": json.dumps(expect), "said": card["warnings"][1:]}
+
+    with write_tx(db) as tx:
+        before = asked(tx)
+        assert not owner_requests._agent_stale(tx, before)
+    _on_for_temp(app)
+    with write_tx(db) as tx:
+        assert owner_requests._agent_stale(tx, before)  # switched on after that card
+        row = asked(tx)
+        assert not owner_requests._agent_stale(tx, row)
+        with tx.savepoint():
+            done = owner_requests._agent_remove_run(tx, row, "ada")
+        assert done["removed"] == ["roles", "principal"]
+    # The name is free now, so nothing may still listen to it
+    assert row["said"] == [
+        "Goes off, until somebody chooses who takes it over: 1 automation, in beta."
+    ]
+    assert done["pausedAutomations"] == ["Made by (beta)"]
+    assert db.query_one("SELECT 1 FROM automations WHERE state = 'on'") is None
+    with write_tx(db) as tx:
+        again = {"target": "temp", "expect": row["expect"]}
+        assert owner_requests._agent_stale(tx, again)  # and it is done only once
+
+
+def test_a_finished_removal_keeps_a_name_that_is_history(app: AppState) -> None:
+    db = app.db
+    found = _two_led_by_temp(app)  # the archived project still names it
+    with db.write() as conn:
+        conn.execute(
+            "CREATE TRIGGER stuck BEFORE UPDATE OF to_rev ON project_roles"
+            " BEGIN SELECT RAISE(ABORT, 'stuck'); END"
+        )
+    assert agents.remove_agent(db, app.bus, actor=OWNER, name="temp")["unfinished"] == ["roles"]
+    with db.write() as conn:
+        conn.execute("DROP TRIGGER stuck")
+    done = agents.remove_agent(db, app.bus, actor=OWNER, name="temp")
+    assert (done["removed"], done["removedBefore"]) == (["roles"], ["agent"])
+    assert [_held(db, pid) for pid in found] == [set(), set()]
+    with pytest.raises(ApiError, match="agent not found"):
+        agents.remove_agent(db, app.bus, actor=OWNER, name="temp")
 
 
 def test_a_role_that_only_seems_ended_keeps_the_name_taken(app: AppState) -> None:

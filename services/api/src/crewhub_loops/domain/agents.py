@@ -25,7 +25,15 @@ from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.contracts.models import ModelOut
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import agent_validation as rules
-from crewhub_loops.domain import audit, delegations, inventory, request_ends, restriction, role_asks
+from crewhub_loops.domain import (
+    audit,
+    delegations,
+    inventory,
+    removal_rest,
+    request_ends,
+    restriction,
+    role_asks,
+)
 from crewhub_loops.domain import models as model_list
 from crewhub_loops.domain.agent_access import (
     is_human_admin,
@@ -1618,7 +1626,12 @@ def remove_agent_in_tx(
     adapter has already narrowed the target to a plain lead. `revoke_keys` (only the owner's
     confirmed request passes it, CL-539): the live keys are revoked FIRST, one audit row
     `keys.revoke` each, in this same transaction, so any later refusal or failure rolls the
-    revokes back with everything else."""
+    revokes back with everything else.
+
+    An agent that is gone but whose roles could not all be ended then: this finishes that (CL-945).
+    """
+    if (rest := removal_rest.finish(tx, actor=actor, name=name)) is not None:
+        return rest
     lane, live_keys = check_agent_removable(tx, actor=actor, name=name, revoke_keys=revoke_keys)
     revoked = 0
     if live_keys:
@@ -1637,6 +1650,7 @@ def remove_agent_in_tx(
     ended = restriction.end_roles(
         tx, name, actor_id=actor.id, note="The agent was removed", action=IDENTITY
     )
+    left = {} if ended else {"unfinished": ["roles"]}  # what `removal_rest` finishes later
     if not ended and "principal" in removed:
         removed.remove("principal")
     from crewhub_loops.domain import assistant, automations, dm, owner_requests, scheduled_tasks
@@ -1654,7 +1668,7 @@ def remove_agent_in_tx(
         actor_id=actor.id,
         action="agents.remove",
         target_id=name,
-        evidence={"removed": removed, "revokedKeys": revoked, **ended_there},
+        evidence={"removed": removed, "revokedKeys": revoked, **left, **ended_there},
         outcome="removed",
     )
     if "principal" in removed:  # CL-683: right AFTER the record, so the audit still finds the name
@@ -1668,6 +1682,7 @@ def remove_agent_in_tx(
     return {
         "removed": removed,
         "revokedKeys": revoked,
+        **left,
         **ended_there,
         "pausedTasks": paused,
         "offTasks": waiting,
