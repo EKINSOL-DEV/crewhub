@@ -7,7 +7,7 @@ from typing import Any
 
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.attachments import AttachmentOut
-from crewhub_loops.contracts.comments import CommentOut
+from crewhub_loops.contracts.comments import CommentOut, Erased
 from crewhub_loops.contracts.common import (
     STATUSES,
     ActorRef,
@@ -39,9 +39,9 @@ from crewhub_loops.contracts.tickets import (
     TicketCard,
     TicketSummary,
 )
-from crewhub_loops.domain import outside, ticket_kind
+from crewhub_loops.domain import comment_erase, outside, ticket_kind
 from crewhub_loops.domain.cards import CardExtras, card_extras
-from crewhub_loops.domain.comments import may_delete
+from crewhub_loops.domain.comments import erased_of, may_delete
 from crewhub_loops.domain.common import Reader, is_off
 from crewhub_loops.domain.event_visibility import reads_history, sent_payload
 from crewhub_loops.domain.folders import extra_folders_of
@@ -114,6 +114,13 @@ class Lookup:
         if principal_id not in self._off:
             self._off[principal_id] = is_off(self.reader, principal_id)
         return self._off[principal_id]
+
+    def erased(self, body_json: str | None) -> Erased | None:
+        """Who erased the text of this comment for good, as a comment of a ticket or report says."""
+        found = erased_of(body_json)
+        if found is None:
+            return None
+        return Erased(**{**found, "by": self.require_principal(found["by"]).display_name})
 
     def then(self, principal_id: str, ts: str, names: NamesThen) -> HistoryRef:
         """Who did it, for a line of a history of `ts`."""
@@ -643,11 +650,17 @@ def comments_out(
         ),
     )
     facts = removal.facts(reader, [a for r in by_comment.values() for a in r], who)
+    can_erase = (
+        comment_erase.offered(reader, rows)
+        if principal is not None and comment_erase.may(principal)
+        else {}
+    )
     out: list[CommentOut] = []
     for row in rows:
         body: dict[str, Any] | None = None
         markdown: str | None = None
-        if row["deleted_at"] is None and row["body_json"] is not None:
+        erased = lookup.erased(row["body_json"])
+        if row["deleted_at"] is None and row["body_json"] is not None and erased is None:
             body = json.loads(row["body_json"])
             if row["kind"] == "normal" and body is not None:
                 markdown = doc_to_markdown(body.get("doc"))
@@ -671,9 +684,14 @@ def comments_out(
                 seq=row["seq"] if "seq" in row.keys() else None,  # noqa: SIM118 (a sqlite3.Row)
                 can_delete=who is not None
                 and row["deleted_at"] is None
+                and erased is None
                 and str(row["ticket_id"]) not in archived
                 and str(row["id"]) not in of_a_card
                 and may_delete(row, who.id, who.is_admin),
+                erased=erased,
+                can_erase=None
+                if str(row["ticket_id"]) in archived
+                else can_erase.get(str(row["id"])),
             )
         )
     return out

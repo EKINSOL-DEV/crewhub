@@ -7,6 +7,7 @@ from typing import Annotated
 from pydantic import Field, StringConstraints, model_validator
 from pydantic_core import PydanticCustomError
 
+from crewhub_loops.contracts.comments import Erased
 from crewhub_loops.contracts.common import Request, Response
 from crewhub_loops.contracts.richtext import BodyInput, RichBody
 
@@ -41,6 +42,10 @@ class GrillQuestionOut(Response):
     withdrawn_at: str | None = None
     withdrawn_by: str | None = None
     withdrawn_by_name: str | None = None
+    # CL-967: the question and its answer were erased for good: the texts above are empty
+    erased: Erased | None = None
+    can_erase: bool = False  # the caller may erase it now
+    answer_edited_at: str | None = None  # what an erase sends back, so it erases what was read
 
 
 class GrillOut(Response):

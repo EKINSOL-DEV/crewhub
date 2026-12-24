@@ -51,6 +51,13 @@ comment.edit_own member | 403 forbidden | Only the author can edit a comment
 comment.edit_own operator | 403 forbidden | Only the author can edit a comment
 comment.edit_own router | 403 forbidden | Only the author can edit a comment
 comment.edit_own service | 403 forbidden | The probe key may only write the team snapshot
+comment.erase_text admin_key | 403 forbidden | This route is outside the admin key scope
+comment.erase_text agent | 403 forbidden | Humans only
+comment.erase_text designated_lead | 403 forbidden | Humans only
+comment.erase_text member | 403 forbidden | Only an admin of crewhub, signed in on the page, can erase this.
+comment.erase_text operator | 403 forbidden | Humans only
+comment.erase_text router | 403 forbidden | Humans only
+comment.erase_text service | 403 forbidden | The probe key may only write the team snapshot
 deploy.manage admin | 403 owner_only | Only the owner does this
 deploy.manage admin_key | 403 forbidden | This route is outside the admin key scope
 deploy.manage agent | 403 forbidden | Humans only

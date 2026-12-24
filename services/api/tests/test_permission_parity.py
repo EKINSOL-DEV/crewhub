@@ -577,6 +577,15 @@ def _comment_delete(w: World, who: Any, state: str | None) -> Any:
     return w.send(who, "DELETE", f"/api/comments/{cid}")
 
 
+@probe("comment.erase_text", roads=(("POST", "/api/comments/{comment_id}/erase"),))
+def _comment_erase(w: World, who: Any, state: str | None) -> Any:
+    cid = comment_by(w, WHO["admin"], w.ticket())
+    assert w.admin("DELETE", f"/api/comments/{cid}").status_code == 204
+    return w.send(
+        who, "POST", f"/api/comments/{cid}/erase", json={"what": "text", "editedAt": None}
+    )
+
+
 @probe("ticket.progress", states=("assignee",))
 def _progress(w: World, who: Any, state: str | None) -> Any:
     """A question card: an ordinary agent may ask it only as the ticket's assignee (the lead and an operator always)."""
@@ -2963,6 +2972,16 @@ ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
             "/api/projects/{slug}/reports/{number}/restore",
         ): "project.reports_change:delete-archive-restore-comment-roads",
     },
+    "comment.erase_text": {
+        (
+            "POST",
+            "/api/tickets/{ref}/grill/{position}/erase",
+        ): "comment.erase_text:question-and-report-roads",
+        (
+            "POST",
+            "/api/projects/{slug}/reports/{number}/comments/{comment_id}/erase",
+        ): "comment.erase_text:question-and-report-roads",
+    },
     "automation.propose": {
         (
             "POST",
@@ -3286,6 +3305,35 @@ def _report_comment(w: World, who: Principal, state: str | None, road: Road) -> 
     wrote(got, lambda b: b["comment"]["author"]["id"] == who.id, 201)
     comments = w.admin("GET", url).json()["comments"]
     assert [c["author"]["id"] for c in comments] == ([who.id] if got.status_code == 201 else [])
+    return got
+
+
+def _erase_text(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    seen = {"editedAt": None}
+    if "/grill/" in road[1]:
+        key = w.ticket()
+        asked = w.send(
+            WHO["designated_lead"],
+            "POST",
+            f"/api/tickets/{key}/grill",
+            json={"questions": ["Why?"]},
+        )
+        assert asked.status_code == 201, asked.text
+        given = w.admin("POST", f"/api/tickets/{key}/grill/1/answer", json={"text": "So"})
+        assert given.status_code == 200, given.text
+        got = w.send(who, "POST", f"/api/tickets/{key}/grill/1/erase", json=seen)
+        [now] = w.admin("GET", f"/api/tickets/{key}/grill").json()["grill"]["questions"]
+        assert (now["question"] == "") == (got.status_code == 204)
+        return got
+    if road not in w.report_projects:
+        w.report_projects[road] = new_project(w)["slug"]
+    slug = w.report_projects[road]
+    url = f"/api/projects/{slug}/reports/{report_by(w, WHO['admin'], slug)}/comments"
+    cid = w.admin("POST", url, json={"bodyMarkdown": "Erase me"}).json()["comment"]["id"]
+    assert w.admin("DELETE", f"{url}/{cid}").status_code == 204
+    got = w.send(who, "POST", f"{url}/{cid}/erase", json=seen)
+    [now] = w.admin("GET", url).json()["comments"]
+    assert (now["erased"] is not None) == (got.status_code == 204)
     return got
 
 
@@ -4463,6 +4511,7 @@ VARIANT_PROBES: dict[str, VariantProbe] = {
     "project.reports:comment-road": _report_comment,
     "project.reports_bulk:undo-road": _undo_reports,
     "project.reports_change:delete-archive-restore-comment-roads": _change_report,
+    "comment.erase_text:question-and-report-roads": _erase_text,
     "project.repos:create-road": _create_repo,
     "release.delete:published": _delete_published,
     "release.draft:create-and-withdraw-roads": _create_or_withdraw_release,

@@ -135,6 +135,7 @@ MIRRORED: tuple[str, ...] = (
     "DmThreadsResponse",
     "EffectiveRoute",
     "Envelope",
+    "Erased",
     "ErrorBody",
     "ErrorDetail",
     "EventsResponse",

@@ -324,6 +324,8 @@ type DeployAge = 'same' | 'older'
 
 type Destination = 'backlog' | 'planned'
 
+type EraseWhat = 'text' | 'older'
+
 type ExecutorAvailable = 'yes' | 'no' | 'unknown'
 
 type ExecutorReason = 'unit_missing' | 'no_report' | 'stale_report' | 'not_reported' | 'no_user_manager'
@@ -1736,6 +1738,15 @@ export interface LoginsResponse {
   logins: LoginOut[]
 }
 
+/** An admin of crewhub erased this text for good (CL-967). */
+export interface Erased {
+  /** the shown name */
+  by: string
+  at: string
+  /** it was the comment with the answers of a card, which keeps the others */
+  answers: boolean
+}
+
 export interface CommentOut {
   id: string
   ticketId: string
@@ -1758,6 +1769,10 @@ export interface CommentOut {
   seq: number | null
   /** CL-966: the caller may delete it now */
   canDelete: boolean
+  /** `body` is null then, also of a comment that was not deleted */
+  erased: Erased | null
+  /** CL-967: what the caller may erase of it now */
+  canErase: EraseWhat | null
 }
 
 export interface CommentsResponse {
@@ -2519,6 +2534,12 @@ export interface GrillQuestionOut {
   withdrawnAt: string | null
   withdrawnBy: string | null
   withdrawnByName: string | null
+  /** CL-967: the question and its answer were erased for good: the texts above are empty */
+  erased: Erased | null
+  /** the caller may erase it now */
+  canErase: boolean
+  /** what an erase sends back, so it erases what was read */
+  answerEditedAt: string | null
 }
 
 export interface GrillOut {
@@ -4504,6 +4525,10 @@ export interface ReportCommentOut {
   deletedAt: string | null
   /** CL-966: the caller may delete it now */
   canDelete: boolean
+  /** CL-967: `body` is null then */
+  erased: Erased | null
+  /** CL-967: the caller may erase its text now */
+  canErase: boolean
 }
 
 export interface ReportCommentsResponse {

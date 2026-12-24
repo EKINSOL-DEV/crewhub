@@ -279,7 +279,8 @@ EXEMPT: dict[str, Exempt] = {
         ("seq", "ts", "type", "project_id", "ticket_id", "actor_id", "payload"),
     ),
     "ticket_history": Exempt(
-        "the ticket's audit trail, written beside the change it records",
+        "the ticket's audit trail, written beside the change it records; only `comment_erase` ever"
+        " empties a text in it",
         ("id", "ticket_id", "actor_id", "field", "old", "new", "ts"),
     ),
     "deliveries": Exempt(
@@ -334,7 +335,8 @@ EXEMPT: dict[str, Exempt] = {
         "Migration 098 seeds the operation names, including two retired names", ("id",)
     ),
     "ticket_history_fields": Exempt(
-        "Migrations 106 and 128 seed the names accepted by the ticket history foreign key", ("id",)
+        "Migrations 106, 128 and 131 seed the names accepted by the ticket history foreign key",
+        ("id",),
     ),
     "delivery_reasons": Exempt(
         "Migration 106 seeds the names accepted by the delivery foreign key", ("id",)

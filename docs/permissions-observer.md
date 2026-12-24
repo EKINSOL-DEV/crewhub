@@ -134,7 +134,7 @@ trigger writes and cascading changes to those rows. The edit and its history sha
 transaction. Only the history copies have this exemption. The live records keep their own
 access checks.
 
-**Fixed names used by foreign keys.** Migrations 075, 098, 106 and 128 populate `automation_when_types`,
+**Fixed names used by foreign keys.** Migrations 075, 098, 106, 128 and 131 populate `automation_when_types`,
 `owner_request_operations`, `ticket_history_fields` and `delivery_reasons`. These four tables
 hold names only. The inventory checks their exact seed statements, rows and single `id` key.
 It rejects application writers, writes through triggers and foreign key actions that could

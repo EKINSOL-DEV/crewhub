@@ -21,6 +21,7 @@ from test_permission_parity import (
     OTHER,
     PROBES,
     PROJECT,
+    VARIANT_PROBES,
     WHO,
     World,
     milestone,
@@ -46,6 +47,11 @@ def probed(road: tuple[str, str], action: str, who: str = "member", state: str =
     names = META[action].states
     best = state or (names[0] if names else None)
     return Case(road, action, lambda w, p: PROBES[action](w, p, best), who)
+
+
+def erased(road: tuple[str, str]) -> Case:
+    send = VARIANT_PROBES["comment.erase_text:question-and-report-roads"]
+    return Case(road, "comment.erase_text", lambda w, p: send(w, p, None, road), "admin")
 
 
 def made(got: Any) -> dict[str, Any]:
@@ -134,11 +140,14 @@ CASES = [
     probed(("POST", R + "/comments"), "comment.create"),
     probed(("PATCH", "/api/comments/{comment_id}"), "comment.edit_own"),
     probed(("DELETE", "/api/comments/{comment_id}"), "comment.delete"),
+    probed(("POST", "/api/comments/{comment_id}/erase"), "comment.erase_text", "admin"),
     probed(("DELETE", "/api/attachments/{attachment_id}"), "attachment.delete"),
     probed(("POST", R + "/grill"), "card.ask", "agent"),
     probed(("POST", R + "/grill/{position}/answer"), "card.answer"),
     Case(("POST", R + "/grill/send"), "card.answer", send_answers),
     probed(("POST", R + "/grill/rounds/{round_no}/withdraw"), "card.withdraw", "agent"),
+    erased(("POST", R + "/grill/{position}/erase")),
+    erased(("POST", "/api/projects/{slug}/reports/{number}/comments/{comment_id}/erase")),
 ]
 # What belongs to the action of the case itself: a ticket made with something extra is made too.
 BESIDE = {

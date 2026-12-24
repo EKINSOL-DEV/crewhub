@@ -1178,6 +1178,18 @@ def test_a_series_is_emptied_once_and_a_reader_of_a_day_is_told_once(
     assert not left.late and left.whole("2026-12-23T10:00:00.000Z")
 
 
+def test_an_older_erase_counts_also_when_it_is_named_later(monkeypatch: pytest.MonkeyPatch) -> None:
+    """At a start the comments and Intake each name their first erase."""
+    monkeypatch.setattr(erase_traces.threading, "Timer", lambda s, f: Mock(cancel=Mock()))
+    file = _File()  # `Traces` does not keep it alive
+    left = erase_traces.Traces(file)  # type: ignore[arg-type]
+    left.words_left = False
+    left.later("2026-12-23T10:00:00.000Z")
+    left.later("2026-12-22T10:00:00.000Z")
+    left.later()
+    assert not left.whole("2026-12-22T10:00:00.000Z") and left.whole("2026-12-21T10:00:00.000Z")
+
+
 def test_the_admins_hear_that_a_reader_is_in_the_way(db: Database, tmp_path: Path) -> None:
     ask(db, tmp_path)
     erase(db)

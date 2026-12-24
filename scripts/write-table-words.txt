@@ -66,7 +66,7 @@ projects | proven | projects
 reader_reads | old-check | server (no action of its own)
 release_tickets | old-check | release.draft, release.edit, release.delete, ticket.unarchive
 releases | proven | actions
-report_comments | old-check | project.reports, project.reports_change, project.report_comment_edit
+report_comments | old-check | project.reports, project.reports_change, project.report_comment_edit, comment.erase_text
 reports | old-check | server (no action of its own), project.reports, project.reports_bulk, project.reports_change, release.publish
 restriction_events | proven | rights
 scheduled_run_outputs | old-check | server (no action of its own)
@@ -78,7 +78,7 @@ sessions | proven | accounts
 team_snapshot | old-check | system_role
 ticket_checklist_items | old-check | server (no action of its own), ticket.checklist
 ticket_checklists | old-check | server (no action of its own)
-ticket_grill | old-check | card.ask, card.answer, card.withdraw
+ticket_grill | old-check | card.ask, card.answer, card.withdraw, comment.erase_text
 ticket_progress | old-check | server (no action of its own), ticket.progress
 ticket_reads | old-check | own_state
 ticket_relations | old-check | ticket.link

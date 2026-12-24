@@ -26,8 +26,9 @@ from crewhub_loops.api.bodies import require_sanitized, sanitize_input
 from crewhub_loops.api.routers.attachments import UploadsDep
 from crewhub_loops.api.serializers import Lookup, attachments_out
 from crewhub_loops.api.state import StateDep
-from crewhub_loops.auth.deps import Principal, PrincipalDep, require_user
+from crewhub_loops.auth.deps import Principal, PrincipalDep, require_human, require_user
 from crewhub_loops.auth.write_boundary import write_boundary
+from crewhub_loops.contracts.comments import EraseRequest
 from crewhub_loops.contracts.reports import (
     ArchiveBatchRequest,
     ArchiveBatchResponse,
@@ -48,6 +49,7 @@ from crewhub_loops.contracts.reports import (
 )
 from crewhub_loops.domain import (
     audit,
+    comment_erase,
     report_archive,
     report_export,
     role_asks,
@@ -159,6 +161,7 @@ def comments_out(
     for row in rows:
         gone = row["deleted_at"] is not None
         body: dict[str, Any] | None = None if gone else json.loads(row["body_json"])
+        archived_here = str(row["report_id"]) in archived
         out.append(
             ReportCommentOut(
                 id=row["id"],
@@ -176,8 +179,13 @@ def comments_out(
                 deleted_at=row["deleted_at"],
                 can_delete=who is not None
                 and not gone
-                and str(row["report_id"]) not in archived
+                and not archived_here
                 and report_service.may_delete_comment(row, who.id, who.is_admin),
+                erased=lookup.erased(row["body_json"]),
+                can_erase=principal is not None
+                and comment_erase.may(principal)
+                and not archived_here
+                and comment_erase.offered_of_report(row),
             )
         )
     return out
@@ -569,6 +577,27 @@ def delete_comment(
     )
     removal.drop(state.settings.uploads_dir, keys)
     return Response(status_code=204)
+
+
+@router.post("/projects/{slug}/reports/{number}/comments/{comment_id}/erase", status_code=204)
+def erase_comment(
+    slug: str,
+    number: int,
+    comment_id: str,
+    body: EraseRequest,
+    principal: Annotated[Principal, Depends(require_human)],
+    state: StateDep,
+) -> None:
+    """The text of a deleted comment, for good (CL-967)."""
+    comment_erase.erase_report_comment(
+        state.db,
+        state.bus,
+        slug,
+        number,
+        comment_id,
+        principal=principal,
+        edited_at=body.edited_at,
+    )
 
 
 @router.post("/projects/{slug}/reports/{number}/archive")
