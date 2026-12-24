@@ -9,6 +9,8 @@ COPY apps/web .
 COPY plugins /repo/plugins
 # CL-423: the Help section on crewhub mcp is rendered from docs/mcp.md (one source, imported with ?raw)
 COPY docs/mcp.md /repo/docs/mcp.md
+# CL-968: a test of the pages reads the list of models, and the build checks the types of the tests too
+COPY config/models.json /repo/config/models.json
 # CL-491 A2: the Help's explainer link, set at build time (an https address, or an in-app /t/<KEY> road). NO default and NO ENV line:
 # without a value the argument stays UNSET in the build, and the bundle links the public English video (CL-705, HelpDialog's
 # EXPLAINER_VIDEO_URL); an EMPTY value builds a bundle with no link.
