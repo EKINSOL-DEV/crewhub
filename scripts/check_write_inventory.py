@@ -221,7 +221,10 @@ REFERENCE_SEEDS = {
 
 # A name added later: exactly this line from exactly this file, after the first seed.
 LATER_SEEDS = {
-    "ticket_history_fields": (("128_history_attachment_removed.sql", "attachment.removed"),)
+    "ticket_history_fields": (
+        ("128_history_attachment_removed.sql", "attachment.removed"),
+        ("131_history_comment_erased.sql", "comment.erased"),
+    )
 }
 
 

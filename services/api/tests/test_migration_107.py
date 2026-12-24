@@ -24,7 +24,7 @@ from migration_snapshot import restore_prefix
 
 TS = "2026-11-15T12:00:00.000Z"
 # the 23 names of 106: what a later migration added was not there yet
-HISTORY_FIELDS = tuple(f for f in FIELDS_NOW if f != "attachment.removed")
+HISTORY_FIELDS = tuple(f for f in FIELDS_NOW if f not in ("attachment.removed", "comment.erased"))
 
 
 def _migrate_to(conn: sqlite3.Connection, version: int) -> int:
