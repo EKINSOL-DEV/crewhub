@@ -9,6 +9,7 @@ postman refuses its work or the watcher is dead. It is told in two places, for a
   watcher's program types it, only in an empty input field. Who gets it is a role somebody sets
   (`coordinator`). With nobody in it, or a line that did not arrive, the page says so."""
 
+import json
 import logging
 import sqlite3
 from datetime import datetime, timedelta
@@ -18,8 +19,14 @@ from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import delivery_wait, identity_migration, needs_login, postman_state
 from crewhub_loops.domain.common import Reader, clip
 from crewhub_loops.domain.coordinator import coordinator_id
-from crewhub_loops.domain.deliveries import NOT_EXTERNAL, notify_coordinator, one_line
+from crewhub_loops.domain.deliveries import (
+    NOT_EXTERNAL,
+    notify_coordinator,
+    one_line,
+    stalls_over,
+)
 from crewhub_loops.domain.tx import write_tx
+from crewhub_loops.domain.watchdog import WatchdogConfig
 from crewhub_loops.timeutil import parse_iso, to_iso
 
 logger = logging.getLogger(__name__)
@@ -58,30 +65,35 @@ def silent_since(reader: Reader, now: datetime, watcher_asked_at: datetime) -> s
     return None if reader.query_one(served) is None else to_iso(watcher_asked_at)
 
 
-def _waiting(reader: Reader, now: datetime, chat: bool) -> list[sqlite3.Row]:
+def _waiting(
+    reader: Reader, now: datetime, chat: bool, cfg: WatchdogConfig | None
+) -> list[sqlite3.Row]:
     """Per agent what is late, the longest wait first.
 
     Not here: scheduled runs and lane wakes (they wait for a lead at rest and have their own end),
-    external agents (they fetch their own) and an expired login (it has its own notice). And
-    nothing is late where no delivery was ever handed out: there is no watcher there.
+    external agents (they fetch their own), an expired login (it has its own notice) and a reminder
+    that is over (nobody has to read it, and without a postman nothing sweeps it). And nothing is
+    late where no delivery was ever handed out: there is no watcher there.
     `chat` False: without the chat messages."""
+    over = json.dumps([row["id"] for row in stalls_over(reader, now, cfg)])
     rows = reader.query(
         f"SELECT recipient_id, count(*) AS n, sum(reason = 'dm') AS chat, min({_START}) AS since"  # noqa: S608 - constants
         " FROM deliveries WHERE state IN ('pending', 'claimed') AND attempt_started_at IS NULL"
         f" AND reason NOT IN ('scheduled', 'lane') AND {NOT_EXTERNAL} AND {needs_login.HOLD_SQL}"
+        " AND id NOT IN (SELECT value FROM json_each(?))"
         f" AND (? OR reason != 'dm') AND {_START} <= ? GROUP BY recipient_id ORDER BY since",
-        (chat, to_iso(now - timedelta(seconds=LATE_S))),
+        (over, chat, to_iso(now - timedelta(seconds=LATE_S))),
     )
     return rows if rows and _handed_out(reader) else []
 
 
 def _split(
-    reader: Reader, now: datetime, *, chat: bool = True
+    reader: Reader, now: datetime, *, chat: bool = True, cfg: WatchdogConfig | None
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """(what is late, what stands still on purpose), per agent. An old name of a renamed agent
     counts for the new one: the claim moves it there. On purpose: the agent is switched off, or all
     delivery is paused while an agent gets a new name."""
-    rows = _waiting(reader, now, chat)
+    rows = _waiting(reader, now, chat, cfg)
     if not rows:
         return [], []
     off = {str(r[0]) for r in reader.query("SELECT principal_id FROM agents WHERE disabled = 1")}
@@ -104,11 +116,16 @@ def _split(
 
 
 def page(
-    reader: Reader, now: datetime, watcher_asked_at: datetime, *, chat: bool
+    reader: Reader,
+    now: datetime,
+    watcher_asked_at: datetime,
+    *,
+    chat: bool,
+    cfg: WatchdogConfig | None,
 ) -> dict[str, Any]:
     """For the web: what is late and why, what stands still on purpose, and whether the coordinator
     heard of it. `chat` only for an admin: an agent does not hear for whom chat waits."""
-    late, apart = _split(reader, now, chat=chat)
+    late, apart = _split(reader, now, chat=chat, cfg=cfg)
     silent = (now - watcher_asked_at).total_seconds() > SILENT_S
     running = "not_picked_up" if postman_state.has_lane(reader) else "not_arriving"
     for one in late:
@@ -142,11 +159,11 @@ def _utc(value: str) -> str:
     return f"{parse_iso(value):%Y-%m-%d %H:%M}"
 
 
-def _line(reader: Reader, now: datetime) -> str | None:
+def _line(reader: Reader, now: datetime, cfg: WatchdogConfig | None) -> str | None:
     """The coordinator's line: how many, since when, for whom, when each of them last got a ticket
     notice, and what is in its way. Chat is private: it is counted, without a name.
     More than 400 characters is not typed by the client, so then it names fewer agents."""
-    found, _ = _split(reader, now)
+    found, _ = _split(reader, now, cfg=cfg)
     if not found:
         return None
     total, chat = sum(int(f["count"]) for f in found), sum(int(f["chat"]) for f in found)
@@ -182,14 +199,14 @@ def _line(reader: Reader, now: datetime) -> str | None:
     return line
 
 
-def check(db: Database, now: datetime) -> None:
+def check(db: Database, now: datetime, cfg: WatchdogConfig | None = None) -> None:
     """At each drain read. One notice stands open at a time and says what is so now; when it was
     closed, typed or not, the next one comes `LATE_S` after it was made. Nothing late: it goes."""
-    line, last = _line(db, now), _last(db)
+    line, last = _line(db, now, cfg), _last(db)
     if not _to_do(line, last, now) or coordinator_id(db) is None:
         return
     with write_tx(db) as tx:
-        line, last = _line(tx, now), _last(tx)
+        line, last = _line(tx, now, cfg), _last(tx)
         todo = _to_do(line, last, now)
         if todo == "new":
             notify_coordinator(tx, code=CODE, dedupe_key=f"late:{to_iso(now)}", subject=line)

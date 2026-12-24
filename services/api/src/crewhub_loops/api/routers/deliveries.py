@@ -124,7 +124,8 @@ class NotificationDetails(Response):
 
 
 def _sweep(state: AppState) -> None:
-    delivery_service.sweep(state.db, state.bus)
+    cfg = WatchdogConfig.from_settings(state.settings)
+    delivery_service.sweep(state.db, state.bus, watchdog_cfg=cfg)
 
 
 def _reader_or_operator(principal: PrincipalDep) -> Principal:
@@ -178,7 +179,8 @@ def late(principal: OperatorDep, state: StateDep) -> LateResponse:
     read: it needs no watcher and no postman, and it types nothing. An operator agent gets no chat:
     not in the count, and no name that has only chat waiting."""
     now, asked = utcnow(), state.watcher_asked_at
-    found = late_deliveries.page(state.db, now, asked, chat=principal.is_admin)
+    cfg = WatchdogConfig.from_settings(state.settings)
+    found = late_deliveries.page(state.db, now, asked, chat=principal.is_admin, cfg=cfg)
     return LateResponse(
         late=[
             LateRecipient(**{k: v for k, v in one.items() if k != "chat"}) for one in found["late"]
@@ -366,8 +368,9 @@ def _late_notice(state: AppState) -> None:
     """CL-925: each drain read forgets a hold that is over and looks at what waits too long. Never
     fails the read."""
     try:
-        delivery_wait.check(state.db, utcnow())
-        late_deliveries.check(state.db, utcnow())
+        now, cfg = utcnow(), WatchdogConfig.from_settings(state.settings)
+        delivery_wait.check(state.db, now)
+        late_deliveries.check(state.db, now, cfg)
     except Exception:  # noqa: BLE001 - informational
         logger.warning("the check of late deliveries failed", exc_info=True)
 

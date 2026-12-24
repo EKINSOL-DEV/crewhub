@@ -121,12 +121,16 @@ def test_what_asks_for_something_keeps_its_own_line(world: World) -> None:
     assert len(lines(world)) == 5 + 11
 
 
-def test_every_other_kind_of_notice_comes_one_by_one(world: World) -> None:
+def test_every_other_kind_of_notice_comes_one_by_one(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Every kind on a ticket, also one that is added later. Chat, a wake-up, a comment on a report and a
     scheduled task have no ticket (a CHECK of the table), so the line cannot hold them."""
     alone = ("comment", "mention", "dm", "lane", "report_comment", "scheduled")
     others = [r for r in get_args(DeliveryReason) if r not in alone]
     assert {"new_ticket", "assigned", "planned", "stalled"} < set(others)
+    # the made-up reminder here has no quiet ticket behind it, so the sweep would end it (CL-925)
+    monkeypatch.setattr(deliveries, "stalls_over", lambda *_: [])
     world.comments(11 + len(others))
     ids = [r["id"] for r in world.db.query("SELECT id FROM deliveries WHERE state = 'pending'")]
     with world.db.write() as conn:

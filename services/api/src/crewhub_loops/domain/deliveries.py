@@ -21,7 +21,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
@@ -440,7 +440,12 @@ STALL_DEFER_SECONDS = 120
 
 
 def stall_send_check(
-    reader: Reader, row: sqlite3.Row, now: datetime, cfg: "WatchdogConfig | None" = None
+    reader: Reader,
+    row: sqlite3.Row,
+    now: datetime,
+    cfg: "WatchdogConfig | None" = None,
+    *,
+    ask: bool = True,
 ) -> Literal["ok", "obsolete", "defer"]:
     """Revalidate a `stalled` delivery against the CURRENT state, not the tick that made it (§2.4).
 
@@ -454,7 +459,10 @@ def stall_send_check(
 
     Before all of that: nudging must still be on. The tick decided under the switches of its time; a
     nudge queued before `CHL_WATCHDOG_MODE` left `nudge` or before the project's `watchdog_nudge`
-    flag went off is `obsolete` at claim and at `/started` (no `cfg` = fail closed)."""
+    flag went off is `obsolete` at claim and at `/started` (no `cfg` = fail closed).
+
+    `ask` False: by what the server itself knows. The plugin that decides is not asked, and what it
+    could still refuse stays `ok`."""
     from crewhub_loops.domain.watchdog import (
         WatchdogConfig,
         children_attend,
@@ -468,7 +476,8 @@ def stall_send_check(
     # still has a reason (`ok`), waits while the rest can only be told later (`defer`) and is
     # obsolete when none is left. For one ticket this is the old rule.
     members = [
-        (m, may_nudge(reader, str(m["id"]), cfg)) for m in stall_live_members(reader, row, now, cfg)
+        (m, may_nudge(reader, str(m["id"]), cfg, ask=ask))
+        for m in stall_live_members(reader, row, now, cfg)
     ]
     quiet = [m for m, may in members if may == "yes"]
     if not quiet:
@@ -514,26 +523,32 @@ def nudging_allowed(
 
 
 def may_nudge(
-    reader: Reader, ticket_id: str, cfg: "WatchdogConfig | None", reason: str = "stalled"
+    reader: Reader,
+    ticket_id: str,
+    cfg: "WatchdogConfig | None",
+    reason: str = "stalled",
+    *,
+    ask: bool = True,
 ) -> Literal["yes", "no", "later"]:
     """The server runs in mode `nudge` AND the ticket's project switched `watchdog_nudge` on.
     Without a config the answer is no: an unconfigured caller must never send.
 
     `reason`: what is being revalidated (a delivery reason or notification code), for the shadow.
-    `later`: the plugin that decides gave no usable answer, so what is queued stays queued."""
+    `later`: the plugin that decides gave no usable answer, so what is queued stays queued.
+    `ask` False: neither that plugin nor the shadow is asked."""
     from crewhub_loops.domain.nudge_switch import intervenes
 
     mode = None if cfg is None else cfg.mode  # read ONCE: the branch and the shadow's copy
     if mode != "nudge":
-        if shadow_tap.armed():
+        if ask and shadow_tap.armed():
             _shadow_delivery(reader, ticket_id, reason, mode, False)
         return "no"
     ticket = reader.query_one("SELECT project_id FROM tickets WHERE id = ?", (ticket_id,))
     allowed = ticket is not None and intervenes(reader, str(ticket["project_id"]))
     # a project that switched it off is core's own refusal: the built-in is not asked
-    if allowed and shadow_tap.armed():
+    if ask and allowed and shadow_tap.armed():
         _shadow_delivery(reader, ticket_id, reason, mode, True)
-    if allowed and plugin_answers.decides(plugin_answers.NUDGES):  # CL-859
+    if ask and allowed and plugin_answers.decides(plugin_answers.NUDGES):  # CL-859
 
         def question() -> ShadowDelivery:
             found = reader.query_one(
@@ -1710,12 +1725,43 @@ def settle_unpicked_external(tx: Tx, moment: datetime) -> int:
     return len(rows)
 
 
-def sweep(db: Database, bus: Bus | None, now: datetime | None = None) -> list[str]:
+def stalls_over(reader: Reader, now: datetime, cfg: "WatchdogConfig | None") -> list[sqlite3.Row]:
+    """CL-925: the waiting `stalled` reminders that are over, by the test a claim asks
+    (`stall_send_check`), so that is not first found when the postman takes them. A read, asked
+    every few seconds: so no plugin is asked, only the claim does that.
+
+    In doubt none: no config, all delivery paused, or a group that cannot be told (`defer`). One to
+    the old name of a renamed agent is judged for the new one, as the claim does."""
+    if cfg is None or identity_migration.dispatch_paused(reader):
+        return []
+    over = []
+    for row in reader.query(
+        "SELECT * FROM deliveries d WHERE d.reason = 'stalled' AND "  # noqa: S608 - constants
+        + _UNSTARTED_SQL
+        + f" AND {NOT_EXTERNAL} ORDER BY d.rowid",
+        {**delivery_wait.hold_params(now)},
+    ):
+        name = str(row["recipient_id"])
+        to = identity_migration.resolve_alias(reader, name) or name
+        asked = cast(sqlite3.Row, {**dict(row), "recipient_id": to})
+        if stall_send_check(reader, asked, now, cfg, ask=False) == "obsolete":
+            over.append(row)
+    return over
+
+
+def sweep(
+    db: Database,
+    bus: Bus | None,
+    now: datetime | None = None,
+    watchdog_cfg: "WatchdogConfig | None" = None,
+) -> list[str]:
     """`claimed` + expired lease + started -> `uncertain` (the send may have happened)."""
     moment = now or utcnow()
     swept: list[str] = []
     with write_tx(db, bus) as tx:
         settle_dead_lane_wakes(tx, moment)
+        for row in stalls_over(tx, moment, watchdog_cfg):
+            _settle_withdrawn(tx, row, "system", STALL_OBSOLETE)
         settle_unpicked_external(tx, moment)
         settle_seen(tx)  # marked before this version knew what it means
         # nothing is put off longer than a hold: the clock was wrong then, and it is due (CL-932)
