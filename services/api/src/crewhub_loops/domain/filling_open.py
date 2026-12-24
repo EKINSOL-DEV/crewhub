@@ -17,4 +17,4 @@ class Line:
     sentence: str
 
 
-OPEN: tuple[Line, ...] = (Line("owner", "The owner has not decided yet to fill in the roles."),)
+OPEN: tuple[Line, ...] = ()

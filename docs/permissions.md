@@ -147,8 +147,8 @@ The rules:
 The owner gives all projects their first roles at once, in their own browser session, under Settings,
 Features. It happens once and never by itself.
 
-**As it is now, crewhub refuses it.** The page says what people still have to do first
-(`domain/filling_open.py`, one sentence each); without that there is no button.
+What only people can say stands in `domain/filling_open.py`, one sentence each. While a sentence is
+left, the page shows it, there is no button, and crewhub refuses it.
 
 - First read the comparison to the end. Above it stands everything that is in the way, and who gets
   which role in which project. Only when nothing is in the way, the button appears.
