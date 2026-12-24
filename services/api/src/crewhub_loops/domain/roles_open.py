@@ -25,12 +25,6 @@ class Line:
 OPEN: tuple[Line, ...] = (
     # Every way to write once with a good answer, and what it wrote.
     Line("every_action", "on", "Not every action was tried with the roles on yet."),
-    # With as many changes in one project, and on the whole server, as there really are.
-    Line(
-        "long_history",
-        "on",
-        "It was not measured yet how fast the project roles are in a project with a long history.",
-    ),
     Line("notices", "on", "The notices about the roles were not seen on a real server yet."),
     Line("trial", "on", "This version was not tried on a real server with the roles on yet."),
     # Also while something else is broken, and by a click on the page, on a phone and on a desktop.
