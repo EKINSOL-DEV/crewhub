@@ -2290,8 +2290,14 @@ def _strict_write_journal(request: pytest.FixtureRequest) -> "_Iterator[None]":
 
     _wj.revive()  # a test that switched the journal off must not hide the next test's writes
     mode = _wj_mode(request.config)
+    unknown, counts = dict(_wj._unknown), _wj._counts.copy()
     yield
     _wj.sandbox_clear()  # after EVERY test: its planted rows and its database are nobody else's
+    # Nor is what it counted, or an action it made up: one that is left holds the roles back in a
+    # test of another file. What the judge still has to read stands apart (`_strict_*`).
+    for held, before in ((_wj._unknown, unknown), (_wj._counts, counts)):
+        held.clear()
+        held.update(before)
     if not mode:
         _wj.revive()  # the same without the strict mode, for a file that runs by itself
         return

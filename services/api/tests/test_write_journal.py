@@ -1817,6 +1817,15 @@ def on_before_the_test() -> bool:
     return wj.enabled()
 
 
+ODD_COUNT = ("odd_table", "update", "uncovered")
+
+
+@pytest.fixture(scope="class")
+def left_before_the_test() -> list[bool]:
+    """Before this file's own cleaning, as a test of another file would find it."""
+    return ["odd.word" in wj.unknown_words(), ODD_COUNT in wj.counts()]
+
+
 class TestTheNextFileIsWatched:
     def test_one_leaves_it_off(self) -> None:
         wj._off("a trial", None)
@@ -1824,3 +1833,12 @@ class TestTheNextFileIsWatched:
 
     def test_what_opens_for_the_next_is_watched(self, on_before_the_test: bool) -> None:
         assert on_before_the_test
+
+    def test_one_leaves_a_count_and_a_word_nobody_knows(self) -> None:
+        wj._note_word("odd.word")
+        wj._counts[ODD_COUNT] += 1
+        assert wj.unknown_words() == ["odd.word"]
+        assert wj.counts()[ODD_COUNT] == 1
+
+    def test_the_next_finds_neither(self, left_before_the_test: list[bool]) -> None:
+        assert left_before_the_test == [False, False]
