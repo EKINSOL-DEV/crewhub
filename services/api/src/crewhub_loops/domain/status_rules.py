@@ -65,7 +65,8 @@ def require_move(tx: Tx, actor_id: str, before: sqlite3.Row, after: sqlite3.Row)
 
 
 def require_create(tx: Tx, actor_id: str, ticket: sqlite3.Row) -> None:
-    _require_new(tx, actor_id, ticket, "make a ticket directly in", "create")
+    said = _require_new(tx, actor_id, ticket, "make a ticket directly in", "create")
+    role_asks.note_made(tx, actor_id, ticket, said)
 
 
 def require_accept(tx: Tx, actor_id: str, ticket: sqlite3.Row) -> None:
@@ -76,12 +77,13 @@ def require_accept(tx: Tx, actor_id: str, ticket: sqlite3.Row) -> None:
 
 def _require_new(
     tx: Tx, actor_id: str, ticket: sqlite3.Row, how: str, door: role_asks.Door, instead: str = ""
-) -> None:
+) -> role_asks.Answer | None:
     status = str(ticket["status"])
-    if status != "backlog":
-        change = ("backlog", status, PLAIN if status == "done" else OPEN)
-        said = f"{how} {_STATUS[status]}"
-        _require(tx, actor_id, str(ticket["project_id"]), change, said, door, instead)
+    if status == "backlog":
+        return None
+    change = ("backlog", status, PLAIN if status == "done" else OPEN)
+    said = f"{how} {_STATUS[status]}"
+    return _require(tx, actor_id, str(ticket["project_id"]), change, said, door, instead)
 
 
 def answer_may_move(tx: Tx, actor_id: str, project_id: str) -> bool:
@@ -90,11 +92,12 @@ def answer_may_move(tx: Tx, actor_id: str, project_id: str) -> bool:
     its place. It says yes or no and does not refuse: their words are kept. Only when the roles or
     the rules cannot be read it raises, and with it goes the whole transaction."""
     try:
-        _require(tx, actor_id, project_id, ("review", "in_progress", OPEN), "", "move")
+        said = _require(tx, actor_id, project_id, ("review", "in_progress", OPEN), "", "move")
     except ApiError as refused:
         if (refused.detail or {}).get("reason") not in ("status_rule", "no_role"):
             raise
         return False
+    role_asks.note_answer(tx, said)
     return True
 
 
@@ -107,8 +110,8 @@ def _require(
     door: role_asks.Door,
     instead: str = "",
     stood: sqlite3.Row | None = None,
-) -> None:
-    role_asks.ask_change(
+) -> role_asks.Answer | None:
+    return role_asks.ask_change(
         tx,
         actor_id,
         project_id,

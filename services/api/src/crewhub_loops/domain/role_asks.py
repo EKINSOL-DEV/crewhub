@@ -99,6 +99,8 @@ Apart = Literal[
     "lead: its own",
     "lead: another",
     "lead: unreadable",
+    "made in column",
+    "answer in review",
 ]
 Bond = Literal["itself", "its own", "another", "unreadable"]  # of a new lead with who chose it
 Door = Literal["move", "create", "accept"]
@@ -286,6 +288,33 @@ def note_lead(tx: Tx, actor_id: str, project_id: str, whose: Bond) -> None:
     _apart(tx, actor_id, "project.lead", project_id, apart[whose])
 
 
+def note_made(tx: Tx, actor_id: str, ticket: sqlite3.Row, said: Answer | None) -> None:
+    """A ticket was made in another column than Backlog. Today whoever may make a ticket picks its
+    column; with the roles on that asks the move there too. On `log` it is remembered apart, with
+    who did it and what the roles `said` of it. In Done there is a right of its own beside that,
+    or in its place. It never refuses."""
+    if ticket["status"] == "backlog" or actor_id == SYSTEM:
+        return
+    if project_access.position_for(tx, actor_id) != "log":
+        return
+    if ticket["status"] == "done" and (said is None or said.allowed):
+        said = _logged(tx, actor_id, "ticket.create_done", str(ticket["project_id"]), None, None)
+    _beside(tx, said, "made in column")
+
+
+def note_answer(tx: Tx, said: Answer | None) -> None:
+    """Somebody answered on a ticket in Review that waits on them by their own doing: today that
+    moves the ticket, and with the roles on only for who may make that move. On `log` it is
+    remembered apart, with who did it and what the roles `said` of it. It never refuses."""
+    _beside(tx, said, "answer in review")
+
+
+def _beside(tx: Tx, said: Answer | None, apart: Apart) -> None:
+    """The ordinary answer stands there already. It alone keeps a fault, so a day counts it once."""
+    if said is not None and said.why != "fault":
+        tx.role_answers.append(replace(said, apart=apart))
+
+
 def _apart(tx: Tx, actor_id: str, action_id: str, project_id: str, apart: Apart) -> None:
     answer = _logged(tx, actor_id, action_id, project_id, None, None)
     tx.role_answers.append(replace(answer, apart=apart))
@@ -431,16 +460,16 @@ def ask_change(
     project_id: str,
     judge: Callable[[], Answer | None],
     refused: Callable[[Answer], ApiError],
-) -> None:
+) -> Answer | None:
     """The same question for a change of status, which the rules of the project may answer
     (`status_rules`). `judge` reads the rules and the roles; None: nothing to ask. A fault in it
-    is treated as in `ask`."""
+    is treated as in `ask`. Returns what they said on `log`, where nobody is stopped by it."""
     if actor_id == SYSTEM:
-        return
+        return None
     tx.asked = True  # wherever the switch stands, so a forgotten question shows before it is on
     position = project_access.position_for(tx, actor_id)
     if position == "off":
-        return
+        return None
     try:
         answer = judge()
     except Exception as fault:
@@ -451,12 +480,14 @@ def ask_change(
             raise
         answer = Answer("?", project_id, "?", False, "fault")
     if answer is None:
-        return
+        return None
     stopped = position == "on" and not answer.allowed
-    tx.role_answers.append(replace(answer, actor_id=actor_id, refused=stopped))
+    kept = replace(answer, actor_id=actor_id, refused=stopped)
+    tx.role_answers.append(kept)
     if stopped:
         _hide(tx, project_id)
         raise refused(answer)
+    return kept if position == "log" else None
 
 
 def _hide(tx: Tx, project_id: str) -> None:
