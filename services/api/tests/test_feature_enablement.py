@@ -16,6 +16,7 @@ from crewhub_loops.hooks import Dispatcher, Mode, Registration, Registry
 from crewhub_loops.hooks.errors import HookError
 from crewhub_loops.hooks.specs import SPECS
 from crewhub_loops.plugins import loader
+from crewhub_loops.plugins.click import Click
 from crewhub_loops.plugins.loader import _enforced, _switched_on
 from plugin_switch_world import switch_app
 
@@ -192,7 +193,7 @@ def test_the_route_guard_reads_the_store_and_an_unreadable_state_is_off(
         path_params={"slug": "alpha"}, app=SimpleNamespace(state=SimpleNamespace(chl=state))
     )
     with pytest.raises(ApiError) as off:
-        guard(request, None)
+        guard(request, None, Click())
     assert (off.value.code, off.value.status) == ("plugin_off", 409)
     assert "switches it on in Settings" in off.value.message
     switch_plugin(project_db, "pr_1", "hello", True)
@@ -218,15 +219,15 @@ def test_the_route_guard_reads_the_store_and_an_unreadable_state_is_off(
 
     # the dependency itself: a project that is not there keeps its 404; a read that fails is 409
     with pytest.raises(ApiError) as switch_unreadable:
-        guard(request, None)
+        guard(request, None, Click())
     assert switch_unreadable.value.message == off.value.message
     request.path_params["slug"] = "nope"
     with pytest.raises(ApiError) as missing:
-        guard(request, None)
+        guard(request, None, Click())
     assert missing.value.code == "not_found"
     monkeypatch.setattr(loader, "get_project", broken)
     with pytest.raises(ApiError) as unreadable:
-        guard(request, None)
+        guard(request, None, Click())
     assert (unreadable.value.code, unreadable.value.status) == ("plugin_off", 409)
     assert unreadable.value.message == off.value.message
 

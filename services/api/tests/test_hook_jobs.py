@@ -16,7 +16,7 @@ from crewhub_loops.hooks import dispatch as dispatch_module
 from crewhub_loops.hooks.errors import HookRegistrationError
 from crewhub_loops.hooks.jobs import CORE_JOB_MIN_SECONDS, JOB_MAX_SECONDS, Job
 from crewhub_loops.hooks.specs import SPECS
-from crewhub_loops.plugins import hook_load, loader
+from crewhub_loops.plugins import hook_load, loader, loader_state
 from crewhub_loops.plugins.contributions import timer_jobs
 
 
@@ -59,7 +59,12 @@ def _a_failed_observation_never_stops_a_start() -> None:
         dispatch_module.log.warning = original_dispatch  # type: ignore[method-assign]
 
 
-def test_the_loader_starts_every_timer_and_the_registry_names_the_same_jobs() -> None:
+def test_the_loader_starts_every_timer_and_the_registry_names_the_same_jobs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # the loader did not make these contexts: none of them has a timer that may ask a task
+    no_tasks = SimpleNamespace(timer_tasks=frozenset())
+    monkeypatch.setattr(loader_state, "of", lambda _: no_tasks)
     _a_failed_observation_never_stops_a_start()
     contexts = {
         "git": plugin_ctx("git", 60, 60, 300),
