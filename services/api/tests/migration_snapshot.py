@@ -3,7 +3,7 @@
 import sqlite3
 from functools import cache
 
-from conftest import snapshots
+from conftest import snapshot
 from crewhub_loops.db.migrate import current_version, discover
 
 
@@ -11,7 +11,7 @@ from crewhub_loops.db.migrate import current_version, discover
 def _prefix(version: int) -> bytes:
     """Only share immutable bytes from the real runner's clean repository chain."""
     names = tuple(path.name for number, path in discover() if number <= version)
-    recorded, data = snapshots()[names]
+    recorded, data = snapshot(names)
     assert recorded == version
     return data
 

@@ -263,34 +263,49 @@ def _empty_memory_database(conn: sqlite3.Connection) -> bool:
 
 
 # CL-466: a test that wants "the database as it was at version N" copies the repo's first N files into a folder and migrates an empty database over it (70 ms for 70 files, per test).
-# The database at EVERY version is built once per run, from one chain (a file added at a time to one folder, the real runner applying only the new one), and kept as bytes; a
+# CL-923: a database at an old version is built when the first test of this worker asks for it (all of them took every worker 0.5 s and 180 MB, and few files use one), and kept as
+# bytes, which no test can write in. It is built one file at a time by the real runner: from an empty database, or from the nearest lower version that was built that way before. A
 # folder that holds exactly the repo's files up to some N, byte for byte, gets a copy. Any other folder (an added or changed file, a gap) still runs the real runner.
+_REPO_MIGRATIONS = runner.MIGRATIONS_DIR  # as it is before any test: a version is built during one
 _snapshots: dict[tuple[str, ...], tuple[int, bytes]] = {}
 
 
-def snapshots() -> dict[tuple[str, ...], tuple[int, bytes]]:
-    if not _snapshots:
-        import tempfile
+def _repo_names() -> tuple[str, ...]:
+    return tuple(sorted(p.name for p in _REPO_MIGRATIONS.glob("*.sql")))
 
-        conn = sqlite3.connect(":memory:", isolation_level=None)
+
+def snapshot(names: tuple[str, ...]) -> tuple[int, bytes]:
+    """The version that the first files of the repo make, and the database at it. `names` are those files."""
+    if names in _snapshots:
+        return _snapshots[names]
+    assert names and names == _repo_names()[: len(names)], "only the repo's own first files"
+    start = max((n for n in _snapshots if n == names[: len(n)]), key=len, default=())
+    import tempfile
+
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    quiet = runner.log.disabled
+    runner.log.disabled = True  # the lines are not of the test that asks
+    try:
+        if start:
+            conn.deserialize(_snapshots[start][1])
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
-            names: list[str] = []
-            for path in sorted(runner.MIGRATIONS_DIR.glob("*.sql")):
-                (folder / path.name).write_bytes(path.read_bytes())
-                names.append(path.name)
-                version = real_migrate(conn, folder)
-                _snapshots[tuple(names)] = (version, conn.serialize())
+            version = 0
+            for name in names:
+                (folder / name).write_bytes((_REPO_MIGRATIONS / name).read_bytes())
+                if name not in start:
+                    version = real_migrate(conn, folder)
+        _snapshots[names] = (version, conn.serialize())
+    finally:
+        runner.log.disabled = quiet
         conn.close()
-    return _snapshots
+    return _snapshots[names]
 
 
 def _is_repo_prefix(directory: Path) -> tuple[str, ...] | None:
     names = tuple(sorted(p.name for p in directory.glob("*.sql")))
-    if names and names in snapshots():
-        if all(
-            (directory / n).read_bytes() == (runner.MIGRATIONS_DIR / n).read_bytes() for n in names
-        ):
+    if names and names == _repo_names()[: len(names)]:
+        if all((directory / n).read_bytes() == (_REPO_MIGRATIONS / n).read_bytes() for n in names):
             return names
     return None
 
@@ -304,7 +319,7 @@ def migrate(
         names = _is_repo_prefix(directory)
         if names is None:
             return real_migrate(conn, directory)
-        version, data = snapshots()[names]
+        version, data = snapshot(names)
         conn.deserialize(data)
         return version
     template().backup(conn)
@@ -823,7 +838,7 @@ def pytest_sessionstart(session: Any) -> None:
     os.environ["CHL_OWNER_USER_ID"] = OWNER_ID
 
     # CL-756: under xdist the controller runs no test, and its workers start only after this hook (xdist's own `pytest_sessionstart` is trylast): the apps
-    # and the migration snapshots below are built in each worker, never in the controller (they were 2.8 s of every `-n` run before any worker started).
+    # below are built in each worker, never in the controller (they were 2.8 s of every `-n` run before any worker started).
     # xdist registers `dsession` only in a controller that distributes: one process (no `-n`, `-n 0`, `-p no:xdist`, --collect-only) still builds them once.
     if session.config.pluginmanager.has_plugin("dsession"):
         return
@@ -854,8 +869,6 @@ def pytest_sessionstart(session: Any) -> None:
     # INSIDE a test: a full collection walks the whole heap (160 ms here) and landed, by chance, in whichever test allocated at that moment: that was most of the
     # "slowest tests" list (re-measured with the collector off: no first request over 50 ms). The garbage of the tests is collected between tests, every
     # GC_EVERY tests, where no test's time is running.
-    snapshots()
-
     gc.collect()
     gc.freeze()
 
