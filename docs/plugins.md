@@ -289,7 +289,7 @@ Some facts only exist on THIS COMPUTER, where crewhub's agents run (a CLI with t
 
 - **It lies on a built-in status** (`on`: `backlog`, `planned`, `in_progress`, `review` or `done`). The ticket keeps that status, so the board, the counts, the rules and the reminders work as before. The word is a coloured chip on the ticket, a choice in the status menu and a filter.
 - **At most 8 words**, each with a colour of the labels (`coral`, `tangerine`, `circle`, `mist` or `ink`). A word has 2 to 30 characters: Latin letters, digits, spaces and `- ' & / . ,`. It never reads like a status or a mark of crewhub itself ("Done", "In-progress", "Blocked").
-- **A person or an agent chooses it**, never your plugin. With a move, whoever may make that move may choose it. On the status the ticket has already, it also takes the permission to change the kind, the priority and the labels.
+- **A person or an agent chooses it**, never your plugin. With a move, whoever may make that move may choose it. On the status the ticket has already, it takes two permissions: to change the order in that column, and to change the kind, the priority and the labels.
 - **Another status ends it.** A ticket that moves on, and comes back later, has no word until somebody chooses it again.
 - **A plugin that is off or gone leaves every ticket where it stands.** The word is not shown. It is there again once the plugin is on, if the ticket kept its status.
 - **In the API:** `pluginStatus` on a ticket (`id`, such as `demo:parts`, `title` and `color`), in `POST /api/tickets/<key>/move`, and as a filter of the ticket list and the board. On the command line: `crewhub ticket move <key> in_progress --plugin-status demo:parts`.

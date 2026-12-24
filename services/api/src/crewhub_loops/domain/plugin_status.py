@@ -131,7 +131,14 @@ def follow_move(
     tid = str(ticket["id"])
     moved = stood["status_changed_at"] != ticket["status_changed_at"]
     now_has = None if moved else had
-    if name is None and now_has is None:
+    kept = None  # a word nobody sees now, because its plugin is off or gone: it can come back
+    if now_has is None:
+        kept = tx.query_one(
+            "SELECT plugin_id, status_id FROM ticket_plugin_status"
+            " WHERE ticket_id = ? AND since = ?",
+            (tid, ticket["status_changed_at"]),
+        )
+    if name is None and now_has is None and kept is None:
         return
     chosen = None if name is None else _choose(tx, words, name, ticket)
     if chosen is not None and now_has is not None and chosen.id == now_has.id:
@@ -152,10 +159,13 @@ def follow_move(
             " set_at = excluded.set_at",
             (tid, plugin_id, status_id, ticket["status_changed_at"], actor_id, now_iso()),
         )
+    was = None if now_has is None else now_has.title  # the words as they read today
+    if chosen is None and kept is not None:
+        was = f"{kept['plugin_id']}:{kept['status_id']}"
     tx.add_history(
         tid,
         actor_id,
         "plugin_status",
-        None if now_has is None else now_has.title,  # the words as they read today
+        was,
         None if chosen is None else chosen.title,
     )

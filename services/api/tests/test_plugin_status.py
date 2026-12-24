@@ -62,7 +62,7 @@ class Board:
     def row(self) -> Any:
         return tickets.get_ticket(self.app.db, self.id)
 
-    def move(self, status: str, word: str | None = plugin_status.KEEP) -> Any:
+    def move(self, status: str, word: str | None = plugin_status.KEEP, **more: Any) -> Any:
         return move_ticket(
             self.app.db,
             self.app.bus,
@@ -72,6 +72,7 @@ class Board:
             status=status,
             after_id=None,
             word=word,
+            **more,
         )
 
     @property
@@ -137,6 +138,23 @@ def test_a_plugin_that_goes_leaves_the_ticket_where_it_stands(board: Board, gone
     assert board.row["status"] == "done"
 
 
+def test_a_word_taken_off_while_its_plugin_is_off_does_not_come_back(board: Board) -> None:
+    board.move("in_progress", "demo:parts")
+    board.switch(False)
+    board.move("in_progress", None)
+    board.switch(True)
+    assert board.word is None
+
+
+def test_a_word_on_done_opens_the_way_for_a_rejected_ticket(board: Board) -> None:
+    board.brings({**PARTS, "on": "done"})
+    board.move("done", resolution="rejected", reason="not now")
+    with pytest.raises(ApiError):
+        board.move("done", "demo:parts")
+    board.move("done", "demo:parts", resolution=None)
+    assert (board.row["resolution"], board.word) == (None, "Waiting for parts")
+
+
 @pytest.mark.parametrize("name", ["demo:look", "demo:nothing", "other:parts", "in_progress"])
 def test_a_word_that_does_not_fit_takes_the_move_back(board: Board, name: str) -> None:
     before = tuple(board.row)
@@ -162,7 +180,8 @@ def test_only_a_change_without_a_move_asks_for_the_right_on_the_fields(
 
 @pytest.mark.parametrize(
     "title",
-    ["Done", "done!", "In-Progress", "D0ne", "Rev\u00edew", "B|ocked", "\u0110one", "Rejected",
+    ["Done", "done!", "In-Progress", "D0ne", "Rev\u00edew", "B|ocked", "\u0110one", "Rejected", "Bac\u0138log", "5talled", "8locked", "R3view",
+     "Rejec\u0167ed", "Needs attention", "Waiting on you", "Won't do", "Closed",
      "\u0415xtra", "a\u202eb", "line\nbreak", "tab\there", "\U0001f600 ok", "x" * 31, "x", "- -",
      "two  spaces", "<b>x</b>"],
 )  # fmt: skip

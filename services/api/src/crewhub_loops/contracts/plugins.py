@@ -169,9 +169,12 @@ class SettingsSection(Request):
 # What the server itself calls a ticket. A word of a plugin never reads like one of these.
 _OURS = (
     "Backlog", "Planned", "In progress", "Review", "Done", "Rejected", "Ready for deploy",
-    "Awaiting deploy", "Blocked", "Stalled", "On hold", "Prepared", "Archived",
+    "Awaiting deploy", "Blocked", "Stalled", "On hold", "Prepared", "Archived", "Closed",
+    "Won't do", "Needs attention", "Waiting on you", "Rules overridden",
 )  # fmt: skip
-_ALIKE = str.maketrans("01|\u0131\u0142\u00f8\u0111\u00f0", "ollllodd")
+_ALIKE = str.maketrans(
+    "0134578|\u0131\u0142\u00f8\u0111\u00f0\u0138\u0167\u0127\u014b", "oleastbllloddkthn"
+)
 
 
 def _read(word: str) -> str:

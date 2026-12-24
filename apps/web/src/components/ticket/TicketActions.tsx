@@ -52,7 +52,7 @@ export function StatusMenu({ ticketRef, ticket, onClosing, onClosed }: { ticketR
           const chosen = choices.find((c) => c.value === v);
           if (v === "rejected") reject.ask(target);
           else if (!chosen) return;
-          else if (v === "done" && rejected) void actions.setStatus(target, "done"); /* says "plain Done" out loud */
+          else if (chosen.status === "done" && rejected) void actions.setStatus(target, "done", chosen.word); /* says "plain Done" out loud */
           else if (chosen.status === "done" && ticket.status === "review") void (onClosing?.() ?? Promise.resolve()).then(() => edits.setStatus("done", onClosed, chosen.word));
           else edits.setStatus(chosen.status, undefined, chosen.word);
         }}
