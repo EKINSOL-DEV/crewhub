@@ -24,6 +24,7 @@ export function TicketQuickMeta({ ticket }: { ticket: Ticket }) {
   return (
     <p className="ticket-quickmeta chip-row" aria-label={t("ticket.summary")}>
       <ChipPrimitive.Status value={ticket.status} resolution={ticket.resolution} />
+      {ticket.pluginStatus ? <ChipPrimitive.Label tone={ticket.pluginStatus.color} title={t("board.card.pluginStatus", { word: ticket.pluginStatus.title })}>{ticket.pluginStatus.title}</ChipPrimitive.Label> : null}
       <ParkChip parked={parkOf(ticket)} />
       <span className="chip chip-priority" data-priority={ticket.priority === "normal" ? "medium" : ticket.priority}>
         <ChipPrimitive.Priority value={ticket.priority} bare showLabel />

@@ -47,6 +47,7 @@ export function StatusMenu({ ticketRef, ticket, onClosing, onClosed }: { ticketR
         current={now}
         tone={rejected ? "status-rejected" : "status"}
         triggerData={{ status: kitStatus(ticket.status), testid: "prop-status", ...(rejected ? { resolution: "rejected" } : {}) }}
+        wrap={!!word}
         disabled={busy || archived}
         onSelect={(v) => {
           const chosen = choices.find((c) => c.value === v);
