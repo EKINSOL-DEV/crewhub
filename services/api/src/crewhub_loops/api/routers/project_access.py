@@ -51,6 +51,7 @@ from crewhub_loops.domain import (
     role_contents_changes,
     roles_switch,
 )
+from crewhub_loops.domain.agent_access import is_owner
 from crewhub_loops.domain.projects import get_project
 from crewhub_loops.filling_copy import CopyBefore
 
@@ -109,14 +110,18 @@ def _counts(state: StateDep) -> RoleCounts | None:
 
 
 @router.get("/access/state")
-def access_state(_: _AdminSession, state: StateDep, missing: bool = False) -> dict[str, object]:
+def access_state(admin: _AdminSession, state: StateDep, missing: bool = False) -> dict[str, object]:
     """The installation's access state, where the switch of the roles stands (null: that cannot be
     read), the restricted people and the newest restriction event. `?missing=true` adds the
     revision of the switch and what is missing before the roles can go on: a question of its own,
-    because it looks at every project."""
+    because it looks at every project. Only the owner reads there which plugin is on where."""
     with state.db.reading() as reader:
+        page: dict[str, object] = {}
+        if missing:
+            names = is_owner(reader, admin.id, state.settings.owner_user_id)
+            page = roles_switch.shown(reader, _counts(state), names=names)
         return {
-            **(roles_switch.shown(reader, _counts(state)) if missing else {}),
+            **page,
             "state": _state_or_none(reader),
             "position": project_access.position_or_none(reader),
             "restricted": project_access.restricted_ids(reader),

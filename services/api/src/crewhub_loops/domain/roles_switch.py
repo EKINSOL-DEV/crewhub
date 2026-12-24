@@ -41,6 +41,7 @@ log = logging.getLogger(__name__)
 
 CHANGED = "The switch of the project roles was changed by someone else"
 DAYS = 1
+NAMED = 5  # so many plugins are named in one sentence, and then the number of the rest
 To = Literal["log", "on"]
 
 
@@ -100,16 +101,19 @@ def _journal(reader: Tx | ReadTx) -> str | None:
     return "The write journal does not watch now, or it met an action that crewhub does not know."
 
 
-def shown(reader: ReadTx, counts: RoleCounts | None = None) -> dict[str, object]:
+def shown(
+    reader: ReadTx, counts: RoleCounts | None = None, *, names: bool = False
+) -> dict[str, object]:
     """For the page of On: the revision that its click sends back (None: it cannot be read) and all
-    that is missing. The page of Off does not ask this, so Off waits for nothing."""
+    that is missing. The page of Off does not ask this, so Off waits for nothing. `names`: the
+    owner reads it, and nobody else may see which plugin is on where."""
     try:
         now: int | None = revision(reader)
     except sqlite3.Error:
         now = None
     found = [
         {"id": m.id, "sentence": m.sentence, "holds": m.holds, "people": m.people}
-        for m in missing(reader, counts=counts)
+        for m in missing(reader, counts=counts, names=names)
     ]
     return {"revision": now, "missing": found}
 
@@ -136,22 +140,38 @@ def _boundary_on(reader: Tx | ReadTx) -> bool:
     return features.get_global_feature(reader, features.AGENT_WRITE_BOUNDARY).value == "on"
 
 
-def _no_other_plugin(reader: Tx | ReadTx) -> bool:
-    """No plugin of somebody else is on in any project, archived or not. The switch counts, not
-    whether the plugin is loaded: it can be loaded again. The name says which plugins are ours."""
-    ours = json.dumps(sorted(fit.OURS))
-    return (
-        reader.query_one(
-            "SELECT 1 FROM project_plugins WHERE enabled = 1"
-            " AND plugin_id NOT IN (SELECT value FROM json_each(?)) LIMIT 1",
-            (ours,),
-        )
-        is None
+def _other_plugins(reader: Tx | ReadTx, names: bool) -> str | None:
+    """A plugin of somebody else that is on in any project, archived or not. The switch counts, not
+    whether the plugin is loaded: it can be loaded again. The name says which plugins are ours.
+    Which plugin it is, and in which project, is only for the owner (`names`)."""
+    found = reader.query(
+        "SELECT x.plugin_id || ' in ' || COALESCE(p.slug, x.project_id) AS place,"
+        " p.archived_at IS NOT NULL AS archived"
+        " FROM project_plugins x LEFT JOIN projects p ON p.id = x.project_id"
+        " WHERE x.enabled = 1 AND x.plugin_id NOT IN (SELECT value FROM json_each(?))"
+        " ORDER BY x.plugin_id, p.slug",
+        (json.dumps(sorted(fit.OURS)),),
     )
+    if not found:
+        return None
+    if not names:
+        return "A plugin of somebody else is on in a project. Switch it off first."
+    said = []
+    for archived, first in (
+        (0, "Switch it off first."),
+        (1, "Take the project out of the archive, and switch it off there first."),
+    ):
+        places = [str(row["place"]) for row in found if row["archived"] == archived]
+        if places:
+            rest = len(places) - NAMED
+            more = f" and {rest} more" if rest > 0 else ""
+            listed = ", ".join(places[:NAMED])
+            said.append(f"A plugin of somebody else is on: {listed}{more}. {first}")
+    return " ".join(said)
 
 
 def _looks(
-    reader: Tx | ReadTx, counts: RoleCounts | None
+    reader: Tx | ReadTx, counts: RoleCounts | None, names: bool
 ) -> Iterator[tuple[str, To, Callable[[], str | None]]]:
     """What the server can see itself, and what it holds back. Each look answers the sentence, or
     None when it is right."""
@@ -211,26 +231,23 @@ def _looks(
             "The agent write boundary is not On. Turn it on first.",
         ),
     )
-    yield (
-        "other_plugins",
-        "on",
-        unless(
-            lambda: _no_other_plugin(reader),
-            "It is not settled yet how plugins of somebody else work with the project roles.",
-        ),
-    )
+    yield "other_plugins", "on", lambda: _other_plugins(reader, names)
     yield "log_days", "on", log_days
     yield "journal_days", "on", lambda: _journal(reader)
     yield "covered", "on", lambda: _covered(reader, counts)
 
 
 def missing(
-    reader: Tx | ReadTx, to: To = "on", *, counts: RoleCounts | None = None
+    reader: Tx | ReadTx,
+    to: To = "on",
+    *,
+    counts: RoleCounts | None = None,
+    names: bool = False,
 ) -> list[Missing]:
     """Everything that is not right yet; what holds back Log holds back On too, and Log does not
     ask what holds back On only. What cannot be looked at is not right either."""
     found = []
-    for name, holds, look in _looks(reader, counts):
+    for name, holds, look in _looks(reader, counts, names):
         if to == "log" and holds == "on":
             continue
         try:
@@ -287,7 +304,7 @@ def turn(
         before = project_access.position_or_none(tx)
         if before == to:
             return current  # it stands there already: nothing is asked and nothing is written
-        if found := missing(tx, to, counts=counts):
+        if found := missing(tx, to, counts=counts, names=True):
             raise _refusal(to, found)
         after = settings_store.cas_write(
             tx,

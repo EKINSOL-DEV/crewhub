@@ -227,6 +227,8 @@ on it, since the day counted on Log or today, no action
 that crewhub does not know, and a journal that watches now and has watched today without a gap since
 midnight.
 
+While the roles are on, a plugin of somebody else cannot be switched on. Switching off always works.
+
 What only people can say (something was reviewed, tried or chosen) stands in
 `domain/roles_open.py`, one sentence each. A line that is left refuses On, and some lines refuse Log
 too. While something is missing the answer is `conflict` with the reason `roles_not_ready`; it names
