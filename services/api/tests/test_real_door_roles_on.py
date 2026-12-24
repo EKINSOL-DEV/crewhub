@@ -433,8 +433,8 @@ def test_the_switch_asks_the_days_that_were_counted_on_log(
     counted.keep(1)
     _same_on_the_page(ready, 1)
     # the days are there now; what only people can say still holds it back
-    monkeypatch.setattr(roles_open, "OPEN", REAL_LIST)
-    _refused(ready, turn, *(line.id for line in REAL_LIST))
+    monkeypatch.setattr(roles_open, "OPEN", (roles_open.Line("x", "on", "This is not done."),))
+    _refused(ready, turn, "x")
 
 
 @pytest.mark.parametrize(
@@ -664,25 +664,23 @@ def test_the_guide_says_what_cannot_be_reached_as_long_as_that_is_so(ready: Any)
     said = [s for s in re.findall(r"As it is now, [^.]*\.", guide) if "reached" in s]
     wanted = _guide_should_say(REAL_LIST)
     assert said == ([] if wanted is None else [wanted])
-    on = tuple(line for line in REAL_LIST if line.holds == "on")
+    on = (roles_open.Line("x", "on", "This is not done."),)
     assert _guide_should_say(on) == "As it is now, On cannot be reached."
     assert _guide_should_say(()) is None
 
 
-def test_as_it_is_now_log_can_be_reached_and_on_cannot(
+def test_as_it_is_now_only_what_the_server_sees_itself_holds_on_back(
     ready: Any, turn: Turn, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The list as it stands in the code. Whoever takes a line away does it here too, on purpose."""
+    """The list as it stands in the code. Whoever adds a line does it here too, on purpose."""
     monkeypatch.undo()
-    assert {line.id: line.holds for line in roles_open.OPEN} == {
-        "notices": "on",
-    }
-    assert len({line.id for line in roles_open.OPEN}) == len(roles_open.OPEN)
-    _switch(ready.db, '"log"')
-    assert turn("on").status_code == 409
-    assert _stored(ready.db) == '"log"' and _lines(ready.db) == []
+    assert not roles_open.OPEN
     _switch(ready.db, "false")
     assert turn("log").status_code == 200 and _stored(ready.db) == '"log"'
+    answer = turn("on")
+    missing = answer.json()["error"]["detail"]["missing"]
+    assert answer.status_code == 409 and "log_days" in [m["id"] for m in missing]
+    assert _stored(ready.db) == '"log"'
 
 
 def test_log_asks_neither_the_boundary_nor_an_earlier_log_nor_the_days(

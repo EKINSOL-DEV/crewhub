@@ -238,7 +238,7 @@ too. While something is missing the answer is `conflict` with the reason `roles_
 everything that is missing and nothing is written. `GET /api/access/state?missing=true` shows the same
 list in `missing`, with in `holds` whether a line holds back Log (and so On too) or only On, and in
 `people` whether only people can say that it is done. Both
-refuse while an identity migration runs. Asking for what stands there already changes nothing. As it is now, On cannot be reached.
+refuse while an identity migration runs. Asking for what stands there already changes nothing.
 
 ### Turning the roles off
 

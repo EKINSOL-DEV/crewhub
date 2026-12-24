@@ -22,6 +22,4 @@ class Line:
     sentence: str
 
 
-OPEN: tuple[Line, ...] = (
-    Line("notices", "on", "The notices about the roles were not seen on a real server yet."),
-)
+OPEN: tuple[Line, ...] = ()
