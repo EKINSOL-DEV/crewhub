@@ -52,6 +52,5 @@ OPEN: tuple[Line, ...] = (
     Line("off_again", "on", "Turning the project roles off was not tried on this version yet."),
     # Beside it stands how many open tickets were given before the record of changes began.
     Line("losses", "on", "Nobody has looked yet at who would lose something they can do today."),
-    Line("review", "on", "The project roles as a whole were not reviewed yet."),
     Line("owner", "on", "The owner has not decided yet to turn the project roles on."),
 )
