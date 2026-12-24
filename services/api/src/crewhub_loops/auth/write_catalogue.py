@@ -274,6 +274,11 @@ EXEMPT: dict[str, Exempt] = {
             "plugin_version", "back_to", "reason", "published_by", "published_at",
         ),
     ),
+    "ticket_plugin_status": Exempt(
+        "CL-854: a plugin's word on top of a ticket's own status, which it never changes; no right"
+        " of anybody; only `domain/plugin_status.py` writes it, with a move or `ticket.set_fields`",
+        ("ticket_id", "plugin_id", "status_id", "since", "set_by", "set_at"),
+    ),
     "events": Exempt(
         "the event log: written only by `Tx.emit`, never a decision of a person",
         ("seq", "ts", "type", "project_id", "ticket_id", "actor_id", "payload"),

@@ -67,6 +67,7 @@ HistoryField = Literal[
     "subtask",
     "parked",
     "park_kept",
+    "plugin_status",
 ]
 HISTORY_FIELDS: tuple[str, ...] = get_args(HistoryField)
 CommentKind = Literal["normal", "system"]

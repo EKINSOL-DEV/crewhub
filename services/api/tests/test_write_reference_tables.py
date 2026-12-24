@@ -109,18 +109,20 @@ def test_a_generated_column_is_still_an_extra_column() -> None:
 def test_a_name_added_later_is_that_word_from_that_file_after_the_first_seed() -> None:
     table = "ticket_history_fields"
     file, word = "128_history_attachment_removed.sql", "attachment.removed"
-    last = ("131_history_comment_erased.sql", "comment.erased")
-    assert inventory.LATER_SEEDS == {table: ((file, word), last)}
+    second = ("131_history_comment_erased.sql", "comment.erased")
+    last = ("132_plugin_statuses.sql", "plugin_status")
+    assert inventory.LATER_SEEDS == {table: ((file, word), second, last)}
     path, names = inventory.REFERENCE_SEEDS[table]
     first, added = (path, inventory.seed_of(table, names)), (file, inventory.seed_of(table, word))
-    then = (last[0], inventory.seed_of(table, last[1]))
-    assert _problems(later=[first, added, then]) == []
-    expected = [f"{table}: expected only the original seed in {path} and {file} and {last[0]}"]
+    then = [(name, inventory.seed_of(table, said)) for name, said in (second, last)]
+    assert _problems(later=[first, added, *then]) == []
+    files = f"{path} and {file} and {second[0]} and {last[0]}"
+    expected = [f"{table}: expected only the original seed in {files}"]
     for wrong in (
-        [first, (file, inventory.seed_of(table, "attachment.gone")), then],  # another word
-        [first, ("130_other.sql", added[1]), then],  # another file
-        [added, first, then],  # another order
+        [first, (file, inventory.seed_of(table, "attachment.gone")), *then],  # another word
+        [first, ("130_other.sql", added[1]), *then],  # another file
+        [added, first, *then],  # another order
         [first, added],
-        [first, added, then, ("130_other.sql", inventory.seed_of(table, "one.more"))],
+        [first, added, *then, ("130_other.sql", inventory.seed_of(table, "one.more"))],
     ):
         assert _problems(later=wrong) == expected, wrong

@@ -76,7 +76,11 @@ def test_106_adds_two_tables_and_changes_nothing_that_exists() -> None:
 
 
 def test_the_history_fields_are_the_same_in_the_code_the_table_and_the_check() -> None:
-    later = {"attachment.removed", "comment.erased"}  # the names migrations after 106 added
+    later = {
+        "attachment.removed",
+        "comment.erased",
+        "plugin_status",
+    }  # the names migrations after 106 added
     rows, check = _rows("ticket_history_fields"), _check_words("ticket_history", "field")
     assert len(rows) == len(set(rows)) == len(HISTORY_FIELDS) == 23 + len(later)
     assert len(check) == len(set(check)) == 23

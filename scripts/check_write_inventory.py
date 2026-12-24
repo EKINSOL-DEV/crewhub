@@ -224,6 +224,7 @@ LATER_SEEDS = {
     "ticket_history_fields": (
         ("128_history_attachment_removed.sql", "attachment.removed"),
         ("131_history_comment_erased.sql", "comment.erased"),
+        ("132_plugin_statuses.sql", "plugin_status"),
     )
 }
 
