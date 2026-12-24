@@ -17,7 +17,7 @@ def test_the_list_as_it_stands_in_the_code_keeps_the_roles_unfilled(
     app: AppState, filling_list: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Whoever takes a line away does it here too, on purpose, and in the guide with the last."""
-    assert [line.id for line in filling_list] == ["tried", "owner"]
+    assert [line.id for line in filling_list] == ["owner"]
     guide = (Path(__file__).parents[3] / "docs/permissions.md").read_text(encoding="utf-8")
     assert ("**As it is now, crewhub refuses it.**" in guide) == bool(filling_list)
     monkeypatch.setattr(filling_open, "OPEN", filling_list)

@@ -17,11 +17,4 @@ class Line:
     sentence: str
 
 
-OPEN: tuple[Line, ...] = (
-    # Both, on a closed copy of the real database, by whoever runs it.
-    Line(
-        "tried",
-        "Filling in the roles, and the way back after it, were not tried on a copy yet.",
-    ),
-    Line("owner", "The owner has not decided yet to fill in the roles."),
-)
+OPEN: tuple[Line, ...] = (Line("owner", "The owner has not decided yet to fill in the roles."),)
