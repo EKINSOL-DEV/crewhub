@@ -15,8 +15,10 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import caller, role_counts
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.role_counts import Mark, RoleCounts
+from crewhub_loops.contracts.lanes import LaneObservations, ObservedSession
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import project_access, role_asks, role_count_days
+from crewhub_loops.domain import deliveries, lanes, project_access, role_asks, role_count_days
+from crewhub_loops.domain.tickets import create_ticket
 from crewhub_loops.domain.tx import Tx, write_tx
 from test_automations import ADMIN, app, as_, client  # noqa: F401
 from test_role_asks import ids, switch
@@ -134,6 +136,36 @@ def test_only_what_was_saved_counts_and_the_same_question_once(world: World) -> 
     world.counts._step()
     (row,) = world.rows()
     assert (row["project"], row["action"], row["n"]) == (world.at, "ticket.create", 1)
+
+
+def test_a_lane_signal_and_a_note_on_a_delivery_are_no_question(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An agent makes thousands of these a day. They leave events; only questions are counted."""
+    made = create_ticket(world.db, None, actor_id=asked.OWNER, project="alpha", title="one")
+    ticket = str(made["id"])
+    monkeypatch.setattr(lanes, "_last_updated", {})
+    with world.db.write() as conn:
+        conn.execute("UPDATE global_features SET value = '\"observe\"' WHERE key = 'lane_wakes'")
+    with write_tx(world.db) as tx:
+        seq = tx.emit("ticket.updated", actor_id=asked.OWNER, ticket_id=ticket)
+        assert tx.add_delivery(seq, "ops-lead", ticket, "assigned")
+    world.counts._step()
+    before, start = [tuple(r) for r in world.rows()], world.counts_mark().seq
+    seen = LaneObservations(
+        host="here", sweep_at="2026-03-02T00:00:00Z", sweep_ms=5, lanes=[],  # type: ignore[arg-type]
+        sessions=[ObservedSession(session="s", ok=False, error="list_failed")],
+    )  # fmt: skip
+    lanes.ingest(world.db, None, "worker", seen, owner_user_id=asked.OWNER)
+    assert deliveries.claim(world.db, None, public_url="http://x", actor_id="worker")
+    left = world.db.query("SELECT type FROM events WHERE seq > ? AND actor_id = 'worker'", (start,))
+    assert {"lane-watch.updated", "delivery.updated"} <= {row["type"] for row in left}
+    world.counts._step()
+    assert [tuple(r) for r in world.rows()] == before
+    with write_tx(world.db) as tx:
+        ask(tx, world.at)
+    world.counts._step()
+    assert [tuple(r) for r in world.rows()] != before  # the counter was listening
 
 
 def test_on_on_a_refusal_counts_once_and_another_rollback_does_not(
