@@ -22,8 +22,10 @@ from crewhub_loops.domain import (
 )
 from crewhub_loops.domain import intake_store as store
 from crewhub_loops.domain.common import Reader
+from crewhub_loops.domain.deliveries import INTAKE_OVER
 from crewhub_loops.domain.notifications import INTAKE, prefs_of
 from crewhub_loops.domain.tx import Tx
+from crewhub_loops.ids import new_id
 from crewhub_loops.plugins import intake_guard
 from crewhub_loops.timeutil import iso_after
 
@@ -62,6 +64,7 @@ DAMAGED = (ApiError, store.UnavailableError, ValueError, LookupError, TypeError,
 EVENT = "intake.notice"
 # Of these only the last one counts, and only while it is true
 TURNS = ("ticket_rejected", "ticket_reopened")
+WAKE = "iw_"  # the client id of a line to the lead: this, the project, and what makes it unique
 SHOWN = 20  # of the last week, to a restricted person
 
 
@@ -151,6 +154,63 @@ def wrote(tx: Tx, project: str, request_id: str, what: What, but: Collection[str
     """The requester wrote again, before (`answered`) or after (`followup`) the acceptance: every
     triager. `but`: the requester, and a proposer who hears already that their proposal lapsed."""
     _tell_all(tx, project, request_id, what, holders(tx, project, "triager"), but)
+
+
+def wake_lead(tx: Tx, project: str) -> None:
+    """A request waits for the lead's first look (CL-857): one line of `system` in the lead's chat,
+    delivered as every other. It names the command and nothing of a request. The command reads all
+    that waits, so no second line while one is still on its way. It never stops the request."""
+    from crewhub_loops.domain import dm  # noqa: PLC0415 - as in `delegations.tell_the_lead`
+
+    text = (
+        "A request waits in Intake for your first look. If a program that reads requests is set up"
+        f" for you, run once: crewhub intake advise --project {project} --program '<that program>'."
+        " It reads all that waits. Without such a program, do nothing: a person takes it. Do not"
+        " read the request yourself."
+    )
+    try:
+        with tx.savepoint():
+            row = tx.query_one("SELECT lead_id FROM projects WHERE id = ?", (project,))
+            if row is None or not tx.dispatch_open():
+                return
+            coming = tx.query_one(
+                "SELECT 1 FROM deliveries d JOIN dm_messages m ON m.id = d.dm_message_id"
+                " WHERE d.recipient_id = ? AND d.state IN ('pending', 'claimed')"
+                " AND m.author_id = 'system' AND m.body_text = ?",
+                (row["lead_id"], text),
+            )
+            if coming is None:
+                thread = dm.ensure_thread(tx, str(row["lead_id"]))
+                dm.notice(tx, str(thread["id"]), text, new_id(f"{WAKE}{project}_"))
+    except Exception:
+        if not tx.conn.in_transaction:
+            raise
+        log.exception("intake: the lead could not be told that a request waits; the request stays")
+
+
+def wake_over(tx: Tx, client_id: str, recipient: str) -> str | None:
+    """Before that line goes out: is Intake still on in the project, and is this still its lead with
+    the triage role? If not, or when that cannot be read, the code that ends it. Nobody is told."""
+    from crewhub_loops.domain import intake_lead  # noqa: PLC0415 - it imports this module
+
+    project = client_id.removeprefix(WAKE).rpartition("_")[0]
+    try:
+        with tx.savepoint():
+            on = (
+                intake_guard.ID in tx.verified_plugin_storage
+                and plugins.state_of(tx, project, intake_guard.ID)[0]
+                and project_access.surely_on(tx)
+                and not intake_guard.removed(tx)
+                and intake_guard.intact(tx)
+            )
+            return None if on and intake_lead._lead(tx, project) == recipient else INTAKE_OVER
+    except ApiError:
+        return INTAKE_OVER  # the project is archived, or its lead does not take part
+    except Exception:
+        if not tx.conn.in_transaction:
+            raise
+        log.exception("intake: whether a line to the lead still holds cannot be read; it ends")
+        return INTAKE_OVER
 
 
 def decision_waits(

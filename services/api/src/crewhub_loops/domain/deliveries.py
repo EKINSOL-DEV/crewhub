@@ -344,6 +344,7 @@ def _handoff_milestone(reader: Reader, row: sqlite3.Row) -> str | None:
 
 
 REPORT_GONE = "report_gone"
+INTAKE_OVER = "intake_over"  # `intake_notices.wake_over`
 
 
 def report_comment_gone(reader: Reader, row: sqlite3.Row) -> str | None:
@@ -1313,6 +1314,8 @@ def started(
                 outcome = (
                     "The report comment this delivery was about is gone"
                     if stale == REPORT_GONE
+                    else "This message about a request in Intake is not for this lead any more"
+                    if stale == INTAKE_OVER
                     else "The hand-off this delivery was about no longer stands"
                 )
                 reason = stale

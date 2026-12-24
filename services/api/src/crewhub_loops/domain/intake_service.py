@@ -326,7 +326,15 @@ class Intake(Session):
         )
         self._attach(request_id, 1, files, "intake.submit")
         intake_notices.submitted(self.tx, self.project_id, request_id, self.actor.id)
+        self._wake_lead(request_id)
         return number
+
+    def _wake_lead(self, request_id: str) -> None:
+        """The requester wrote: the lead hears it, when it takes part and may still give advice."""
+        events = self._events(request_id)
+        state = intake_advice.state(events, utcnow(), self._scope(request_id, events))
+        if state == "waiting" and self._lead_takes_part():
+            intake_notices.wake_lead(self.tx, self.project_id)
 
     def _tell(self, scope: Scope, what: intake_notices.What) -> None:
         intake_notices.answered(self.tx, self.project_id, scope.request_id, what, self.actor.id)
@@ -357,6 +365,7 @@ class Intake(Session):
         if not views.answered(events):  # a second message before anybody looked is the same news
             what: intake_notices.What = "followup" if views.decision(events) else "answered"
             intake_notices.wrote(self.tx, self.project_id, scope.request_id, what, told)
+        self._wake_lead(scope.request_id)
         return self._attach(scope.request_id, revision, files, "intake.reply")
 
     def withdraw(self, request_id: str) -> int:
@@ -705,6 +714,7 @@ class Intake(Session):
                 request_id=new_id,
             )
             intake_notices.submitted(self.tx, self.project_id, new_id, asker, self.actor.id)
+            self._wake_lead(new_id)
             self._tell(scope, "reply_new")
         return revision
 
