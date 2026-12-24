@@ -330,6 +330,8 @@ const ticket = {
   "ticket.history.cleared": "cleared {field} (was {old})",
   "ticket.history.event": "{field}",
   "ticket.history.field.status": "status",
+  "ticket.history.field.plugin_status": "the status of a plugin",
+  "ticket.status.withWord": "{status}: {word}",
   "ticket.history.field.assignee": "assignee",
   "ticket.history.field.waiting_on": "waiting on",
   "ticket.history.field.title": "title",

@@ -18,14 +18,16 @@ export interface TicketFilters {
   resolution: string[];
   /** Subtasks (CL-111): "" hides them (the server's default), "include" lists them with the tickets, "only" lists nothing else. */
   subtasks: SubtasksFilter;
+  /** Words of plugins on a status (CL-854): `<plugin>:<id>`, any of. */
+  pluginStatus: string[];
   q: string;
 }
 
 export const SUBTASK_FILTERS = ["include", "only"] as const;
 export type SubtasksFilter = "" | (typeof SUBTASK_FILTERS)[number];
 
-export const EMPTY_FILTERS: TicketFilters = { assignee: [], label: [], priority: [], kind: [], state: [], milestone: [], resolution: [], subtasks: "", q: "" };
-const MULTI = ["assignee", "label", "priority", "kind", "state", "milestone", "resolution"] as const;
+export const EMPTY_FILTERS: TicketFilters = { assignee: [], label: [], priority: [], kind: [], state: [], milestone: [], resolution: [], subtasks: "", pluginStatus: [], q: "" };
+const MULTI = ["assignee", "label", "priority", "kind", "state", "milestone", "resolution", "pluginStatus"] as const;
 export const RESOLUTION_FILTERS = ["none", "rejected"] as const;
 export const STATE_FILTERS = ["stalled", "attention", "waiting", "deploy", "blocked"] as const;
 
@@ -40,6 +42,7 @@ export function parseFilters(params: URLSearchParams): TicketFilters {
     state: uniq(params.getAll("state")).filter((s) => (STATE_FILTERS as readonly string[]).includes(s)),
     milestone: uniq(params.getAll("milestone")),
     resolution: uniq(params.getAll("resolution")).filter((s) => (RESOLUTION_FILTERS as readonly string[]).includes(s)),
+    pluginStatus: uniq(params.getAll("pluginStatus")),
     subtasks: SUBTASK_FILTERS.find((v) => v === params.get("subtasks")) ?? "",
     q: (params.get("q") ?? "").trim(),
   };

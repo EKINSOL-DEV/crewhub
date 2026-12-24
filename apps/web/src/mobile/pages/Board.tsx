@@ -124,7 +124,7 @@ export default function BoardPhone() {
           <ul className="phone-list" aria-label={label(column)} data-testid="board-column" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
             {rows.map((k) => {
               const loud = k.priority === "urgent" || k.priority === "high";
-              const meta = [k.key, k.labels[0]?.name, k.assignee?.displayName ?? t("filter.unassigned").toLowerCase(), loud ? t(`priority.${k.priority}`) : ""].filter(Boolean).join(" · ");
+              const meta = [k.key, k.pluginStatus?.title, k.labels[0]?.name, k.assignee?.displayName ?? t("filter.unassigned").toLowerCase(), loud ? t(`priority.${k.priority}`) : ""].filter(Boolean).join(" · ");
               return (
                 <li key={k.id} className="phone-row">
                   <Link className="row-stack" to={`/t/${k.key}`}>
