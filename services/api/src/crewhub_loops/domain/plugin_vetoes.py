@@ -141,14 +141,25 @@ class Vetoes:
         wants = next((p for p in policy.permissions if (p.action, p.status) == asked[2:]), None)
         if wants is None or not (wants.required or (wants.guards and not ordinary.still)):
             return
-        request = self._approved(tx, project_id, plugin)
-        rule = request.permission(action, status) if request is not None else None
-        if request is None or rule is None:
+        allowed = _allowed_here(self._app, tx, project_id, plugin)
+        rule = allowed[0].permission(action, status) if allowed is not None else None
+        if allowed is None or rule is None:
             return
+        request, lacking = allowed
+        if rule.required & lacking:
+            raise ApiError(
+                "conflict",
+                f"The plugin {shown(required.title)} has to check this change, but the installed"
+                f" version does not have that check. Nothing was saved. {_SWITCH_IT_OFF}",
+                {"reason": "plugin_check_missing", "plugin": plugin},
+            )
         change = plugin_permissions.Change(
             plugin, request.plugin.channel, project_id, action, status
         )
-        for watch, names in ((required, rule.required), (ordinary, rule.guards - rule.required)):
+        for watch, names in (
+            (required, rule.required),
+            (ordinary, rule.guards - rule.required - lacking),
+        ):
             if names:
                 part = replace(rule, guards=names, required=names & rule.required)
                 self._judge(tx, item, watch, policy, part, change)
@@ -190,20 +201,6 @@ class Vetoes:
             " Nothing was saved. Try again.",
             {"reason": "plugin_no_answer", "plugin": whose.plugin},
         )
-
-    def _approved(
-        self, tx: Tx, project_id: str, plugin: str
-    ) -> plugin_permissions.AccessRequest | None:
-        """What an admin and the owner allowed here and still stand behind, while it is on."""
-        try:
-            _, policy = plugin_permissions._policy(self._app, tx, project_id, plugin)
-            if policy is None:
-                return None
-            request = policy.review(self._app, tx, project_id)
-            plugin_permissions._check_enabled(self._app, tx, request)
-        except ApiError:
-            return None
-        return request
 
     def _answer(
         self,
@@ -247,6 +244,30 @@ class Vetoes:
         return said, slowest
 
 
+def _allowed_here(
+    app: AppState, reader: Reader, project_id: str, plugin: str
+) -> tuple[plugin_permissions.AccessRequest, frozenset[str]] | None:
+    """Of a plugin that runs: what an admin and the owner allowed here and still stand behind, while
+    it is on; and the names of the checks in it that the plugin did not register."""
+    try:
+        _, policy = plugin_permissions._policy(app, reader, project_id, plugin)
+        if policy is None:
+            return None
+        names = frozenset(name for rule in policy.permissions for name in rule.guards)
+        lacking = frozenset(n for n in names if not callable(policy.checks.get((plugin, n))))
+        # the yes of people is judged as if every check were there: what lacks is judged apart
+        there = {**policy.checks, **{(plugin, name): _never_asked for name in lacking}}
+        request = replace(policy, checks=there).review(app, reader, project_id)
+        plugin_permissions._check_enabled(app, reader, request)
+    except ApiError:
+        return None
+    return request, lacking
+
+
+def _never_asked(_: plugin_permissions.Change) -> bool:
+    return False
+
+
 _SWITCH_IT_OFF = "An admin can switch it off in the project's Features."
 
 
@@ -279,7 +300,9 @@ def install(app: AppState, registry: PluginRegistry) -> None:
     plugin_checks.use(app.db, Vetoes(app, items, away) if items or away else None)
 
 
-type Trouble = Literal["failed", "failed_required", "gone", "gone_required", "slow"]
+type Trouble = Literal[
+    "failed", "failed_required", "gone", "gone_required", "missing_required", "slow"
+]
 _ALLOWED_ONCE = (
     "SELECT DISTINCT s.project_id, s.plugin_id, r.channel FROM project_plugins s"
     " JOIN projects p ON p.id = s.project_id AND p.archived_at IS NULL"
@@ -294,35 +317,46 @@ def in_trouble(
 ) -> list[tuple[str, str, Trouble, int]]:
     """(id, title, what, how often) of every plugin whose check needs an admin: it failed too often;
     it is allowed somewhere and the plugin is not here or did not start; or it answers, and slowly.
-    `_required`: somewhere that refuses changes now."""
+    `_required`: somewhere that refuses changes now; `missing`: the version that runs does not have
+    a check that is required."""
     if not project_access.surely_on(reader):
         return []
-    found: dict[str, tuple[str, str, Trouble, int]] = {}
-    stopped: dict[str, str] = {}
+    titles = {p.id: p.title for p in registry.left_out}
+    refuses: dict[str, Trouble] = {}  # by its required checks
+    others: dict[str, tuple[Trouble, int]] = {}
     for item in registry.list():
         if item.watch is None or item.required_watch is None:
             continue
-        plugin, title = item.manifest.id, shown(item.manifest.title)
+        plugin = item.manifest.id
+        titles[plugin] = item.manifest.title
         slow = item.watch.slow() + item.required_watch.slow()
-        if item.required_watch.still:
-            stopped[plugin] = title
         if item.watch.still:
-            found[plugin] = (plugin, title, "failed", 0)
+            others[plugin] = ("failed", 0)
         elif slow >= plugin_checks.OFTEN_SLOW:
-            found[plugin] = (plugin, title, "slow", slow)
-    titles = {p.id: p.title for p in registry.left_out}
+            others[plugin] = ("slow", slow)
     for row in reader.query(_ALLOWED_ONCE, (intake_guard.ID,)):
-        plugin = str(row["plugin_id"])
-        gone = plugin in OPEN_FOR and registry.get(plugin) is None
-        if not gone and plugin not in stopped:
-            continue
-        must = _allowed(app, reader, str(row["project_id"]), plugin, row["channel"])
-        if gone and (must or (must is not None and plugin not in found)):
-            what: Trouble = "gone_required" if must else "gone"
-            found[plugin] = (plugin, shown(titles.get(plugin, plugin)), what, 0)
-        elif must:
-            found[plugin] = (plugin, stopped[plugin], "failed_required", 0)
-    return [found[plugin] for plugin in sorted(found)]
+        project, plugin = str(row["project_id"]), str(row["plugin_id"])
+        runs = registry.get(plugin)
+        if runs is None and plugin in OPEN_FOR:
+            must = _allowed(app, reader, project, plugin, row["channel"])
+            if must:
+                refuses[plugin] = "gone_required"
+            elif must is not None:
+                others[plugin] = ("gone", 0)
+        elif runs is not None and runs.required_watch is not None:
+            allowed = _allowed_here(app, reader, project, plugin)
+            if allowed is None:
+                continue
+            required = {name for rule in allowed[0].permissions for name in rule.required}
+            if required & allowed[1]:
+                refuses[plugin] = "missing_required"
+            elif required and runs.required_watch.still:
+                refuses.setdefault(plugin, "failed_required")
+    found: list[tuple[str, str, Trouble, int]] = []
+    for plugin in sorted({*refuses, *others}):
+        what, times = (refuses[plugin], 0) if plugin in refuses else others[plugin]
+        found.append((plugin, shown(titles.get(plugin, plugin)), what, times))
+    return found
 
 
 def _must_check(

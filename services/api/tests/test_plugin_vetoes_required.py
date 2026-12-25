@@ -2,6 +2,7 @@
 closed for every plugin (`test_plugin_vetoes_closed.py`); here the made-up plugin stands on the list."""
 
 import time
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -28,6 +29,10 @@ STILL = (
 AWAY = (
     'The plugin "demo" has to check this change, but it is not installed or did not start. Nothing'
     " was saved. An admin can switch it off in the project's Features."
+)
+MISSING = (
+    'The plugin "Demo" has to check this change, but the installed version does not have that check.'
+    " Nothing was saved. An admin can switch it off in the project's Features."
 )
 
 
@@ -228,3 +233,38 @@ def test_the_time_of_one_kind_costs_the_other_none_in_the_same_write(
             with pytest.raises(ApiError, match="gave no usable answer"):
                 role_asks.ask(tx, "ada", asks, "pr_1")
     assert faults(item) == ((1, 0) if asks == "ticket.create" else (0, 1))
+
+
+def without(app: AppState, name: str) -> None:
+    """The version that runs declares this check and does not register it."""
+    item = app.services["plugins"].get("demo")
+    policy = item.permission_policy
+    kept = {key: check for key, check in policy.checks.items() if key[1] != name}
+    assert len(kept) == len(policy.checks) - 1
+    item.permission_policy = replace(policy, checks=kept)
+
+
+def test_a_required_check_that_the_running_version_does_not_have_refuses(app: AppState) -> None:
+    put_in(app, lambda _: True, must=MUST, beside=lambda _: False)
+    without(app, "freeze")
+    assert refused(app) == MISSING
+    assert told(app) == [('"Demo"', "missing_required", 0)] and told(app, MEMBER) == []
+    _switch(app, "features", False, 1)
+    make(app)
+    assert told(app) == []
+
+
+def test_a_check_that_is_not_there_and_not_required_is_not_asked(app: AppState) -> None:
+    check = Broken()
+    put_in(app, check, must=MUST, beside=crash)
+    without(app, "beside")
+    check.how = lambda _: True
+    make(app)
+    assert check.asked == 1 and told(app) == []  # the required one is still asked
+
+
+def test_a_missing_check_refuses_nothing_without_the_yes_of_the_owner(app: AppState) -> None:
+    put_in(app, lambda _: True, must=MUST, allowed=False)
+    without(app, "freeze")
+    make(app)
+    assert told(app) == []

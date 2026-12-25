@@ -81,6 +81,7 @@ const plugins: Record<string, string> = {
   "plugins.check.slow": "The check of the plugin {name} is slow: {n} times within an hour it took a tenth of a second or more. Everybody who saves something waits for that.",
   "plugins.check.gone": "The plugin {name} is not installed or did not start, so its check stands still. Changes go through without it. Install it again, or switch it off in the project's Features.",
   "plugins.check.gone_required": "The plugin {name} is not installed or did not start, and its check is required, so the changes it checks are refused. Install it again, or switch it off in the project's Features.",
+  "plugins.check.missing_required": "The version of the plugin {name} that is installed does not have a check that is required, so the changes it checks are refused. Install another version, or switch the plugin off in the project's Features.",
   "plugins.check.open": "Open plugins",
   "plugins.builtin.too_late": "The built-in plugin {name} answered too late three times, so new work there is paused. Settings > Features has a button to try again.",
   "plugins.builtin.too_late.more": "These built-in plugins answered too late three times, so new work there is paused: {names}. Settings > Features has a button to try again.",

@@ -455,12 +455,13 @@ class KeptSecretOut(Response):
 
 class CheckTroubleOut(Response):
     """CL-854: a plugin whose check needs an admin. `failed` and `gone`: it is not asked now, so
-    changes go through without it. `failed_required` and `gone_required`: the check is required, so
-    the changes it checks are refused now. `slow`: it answers, and everybody who saves waits."""
+    changes go through without it. `failed_required`, `gone_required` and
+    `missing_required` (the version that runs does not have it): the check is required, so the
+    changes it checks are refused now. `slow`: it answers, and everybody who saves waits."""
 
     id: str
     title: str  # one short line between quotes, as in the sentences of the server
-    state: Literal["failed", "failed_required", "gone", "gone_required", "slow"]
+    state: Literal["failed", "failed_required", "gone", "gone_required", "missing_required", "slow"]
     times: int = 0  # `slow`: how often within the hour
 
 

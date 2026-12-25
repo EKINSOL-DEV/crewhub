@@ -41,7 +41,7 @@ it("names every built-in plugin that is paused, to an admin only, until it works
   state.checkTrouble = [{ id: "x", title: "“X”", state: "failed", times: 0 }];
   rerender(page());
   expect(screen.getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["/settings/plugins"]);
-  for (const [kind, refused] of [["failed", false], ["gone", false], ["failed_required", true], ["gone_required", true]] as const) {
+  for (const [kind, refused] of [["failed", false], ["gone", false], ["failed_required", true], ["gone_required", true], ["missing_required", true]] as const) {
     state.checkTrouble = [{ id: "x", title: "“X”", state: kind, times: 0 }];
     rerender(page());
     const said = says().join();
