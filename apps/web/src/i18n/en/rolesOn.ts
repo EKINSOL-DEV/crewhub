@@ -13,7 +13,7 @@ const rolesOn: Record<string, string> = {
   "rolesOn.on.outside": "While the roles are on, an agent from outside a project can only work on a ticket where somebody let it in, whatever the setting of the write boundary says. It can then no longer make tickets or reports there, change releases, or work or comment on a ticket where nobody let it in. You can turn the roles off at any moment; then that setting counts again.",
   "rolesOn.on.done": "The project roles are on.",
   "rolesOn.back.title": "Put the project roles back on Log",
-  "rolesOn.back.what": "On Log the project roles refuse nothing, and crewhub writes down what they would refuse. You can turn them on again from there. Which days count for that stands on this page, under “What the project roles would have said”.",
+  "rolesOn.back.what": "On Log the project roles refuse nothing, and crewhub writes down what they would refuse. You can turn them on again from there once nothing is missing for it. Which days count stands on this page, under “What the project roles would have said”.",
   "rolesOn.back.go": "Put them back on Log",
   "rolesOn.back.ask": "Put the project roles back on Log?",
   "rolesOn.back.after": "From then on the project roles refuse nobody anything, in any project. The roles that people have stay stored.",

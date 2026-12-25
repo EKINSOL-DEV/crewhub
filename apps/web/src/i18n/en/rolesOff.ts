@@ -12,6 +12,7 @@ const rolesOff: Record<string, string> = {
   "rolesOff.after.log": "The write boundary for agents then counts as its own setting stands, and that is Log: it writes down what it would refuse, and refuses nothing.",
   "rolesOff.after.on": "The write boundary for agents then counts as its own setting stands, and that is On: it keeps refusing.",
   "rolesOff.after.stoodOnLog": "On Log the project roles refused nothing yet. The write boundary for agents keeps following its own setting.",
+  "rolesOff.intake": "Where Intake is on, nobody can send, read or answer requests until the project roles are on again. The requests stay stored.",
   "rolesOff.yes": "Turn off",
   "rolesOff.done": "The project roles are off.",
   "rolesOff.unsure": "It is not certain that the project roles are off. Reload this page and look again.",

@@ -105,6 +105,7 @@ it.each([
   get.mockImplementation(async (path) => path.includes("agent_write_boundary") ? { feature: { key: "agent_write_boundary", value: boundary } } : now.said);
   fireEvent.click(button("Put them back on Log"));
   expect(screen.getByText(/the project roles refuse nobody anything/)).toBeInTheDocument();
+  expect(screen.getByText(/^Where Intake is on, nobody can send, read or answer requests/)).toBeInTheDocument();
   expect(await screen.findByText(new RegExp(says.replace(/[.]/g, "\\.")))).toBeInTheDocument();
   expect(post).not.toHaveBeenCalled();
   post.mockImplementation(async () => { now.said = { position: "log", revision: 5, missing: [] }; return { position: "log", revision: 5 }; });

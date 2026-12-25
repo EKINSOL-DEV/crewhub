@@ -70,7 +70,7 @@ export function RolesOn() {
           <div className="stack">
             <p>{t(`rolesOn.${asking.step}.after`)}</p>
             {asking.step === "on" ? <p>{t("rolesOn.on.outside")}</p> : null}
-            {asking.step === "back" ? <BoundaryAfter /> : null}
+            {asking.step === "back" ? <><BoundaryAfter /><p>{t("rolesOff.intake")}</p></> : null}
             <div className="notice-actions">
               <Button variant="primary" onClick={() => { const { step: asked, revision: seen } = asking; setAsking(null); turn.mutate({ to: asked === "on" ? "on" : "log", revision: seen }, { onSuccess: () => toast(t(asked === "on" ? "rolesOn.on.done" : "rolesOn.log.done")) }); }}>{t(`rolesOn.${asking.step}.go`)}</Button>
               <Button onClick={() => setAsking(null)}>{t("common.cancel")}</Button>
