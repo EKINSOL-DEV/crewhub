@@ -63,8 +63,8 @@ describe("project plugin permissions", () => {
   it("says where the owner says yes what a check that fails does: a required one keeps refusing, another gives up", () => {
     const rule = scope.permissions[0]!;
     const ordinary = { ...rule, action: "ticket.assign", required: [] };
-    const gives = /fails three times within an hour, changes go through without it/;
-    const holds = /^The check is required for ticket\.create\. .*crewhub refuses these changes for everybody until the check works again/;
+    const gives = /fail three times within an hour, counted over all projects together, changes go through without them/;
+    const holds = /^The check is required for ticket\.create\. .*crewhub refuses these changes for everybody until a check works again/;
     for (const [checksGiveUp, permissions, up, kept] of [
       [true, [ordinary], 1, 0], [true, [rule], 0, 1], [true, [rule, ordinary], 1, 1], [true, [{ ...rule, guards: ["check_label", "another"] }], 1, 1],
       [false, [rule, ordinary], 0, 0],

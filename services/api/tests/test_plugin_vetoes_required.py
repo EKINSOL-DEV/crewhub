@@ -24,8 +24,8 @@ from test_plugin_vetoes import quick as quick
 MUST = ("ticket.create",)
 STILL = (
     'The plugin "Demo" has to check this change, but its check does not work now. Nothing was saved.'
-    " crewhub tries it again once a minute. An admin can switch the plugin off in the project's"
-    " Features."
+    " crewhub tries it again with the next change, at most once a minute. An admin can switch the"
+    " plugin off in the project's Features."
 )
 AWAY = (
     'The plugin "demo" has to check this change, but it is not installed or did not start. Nothing'

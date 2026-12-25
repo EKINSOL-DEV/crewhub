@@ -11,7 +11,7 @@ A fault (too late, a crash, no yes or no) refuses that one write. After `MOST_FA
 `WITHIN_S` the check stands still, and every admin sees that. What then happens, the plugin says in
 its manifest and the owner allowed: writes go on without a check, unless it is `required`. That one
 keeps refusing, also when the plugin is gone or did not start, until an admin switches the plugin
-off; it is tried again once a minute (`AGAIN_S`) and comes back by itself. The others are asked
+off; the next write tries it again, at most once a minute (`AGAIN_S`). The others are asked
 again when an admin switches the plugin off and on, or after a start.
 
 The required checks and the others share nothing: each kind of each plugin has a place and a count
@@ -275,8 +275,8 @@ def _stands_still(watch: plugin_checks.Watch) -> ApiError:
     return ApiError(
         "conflict",
         f"The plugin {shown(watch.title)} has to check this change, but its check does not work"
-        " now. Nothing was saved. crewhub tries it again once a minute. An admin can switch the"
-        " plugin off in the project's Features.",
+        " now. Nothing was saved. crewhub tries it again with the next change, at most once a"
+        " minute. An admin can switch the plugin off in the project's Features.",
         {"reason": "plugin_stands_still", "plugin": watch.plugin},
     )
 
