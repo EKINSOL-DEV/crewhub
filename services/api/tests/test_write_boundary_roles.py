@@ -15,6 +15,7 @@ from conftest import record_in_memory_for_module_app
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import write_boundary
 from crewhub_loops.domain import boundary_list, project_access_standing
+from crewhub_loops.domain.project_access import SwitchUnreadableError
 from crewhub_loops.timeutil import iso_after
 from test_write_boundary import (
     LOOP_LEAD,
@@ -138,6 +139,7 @@ def test_a_write_is_refused_while_nobody_can_read_whether_the_roles_are_on(
     stand(client, "loog", setting)
     before = count(client)
     assert answers(client, ticket) == [(503, "unavailable")] * 3
+    assert comment(client, ticket).json()["error"]["message"] == SwitchUnreadableError().message
     assert command(client, ticket) == "unavailable"
     assert shown(client) == "unreadable" and count(client) == before
 

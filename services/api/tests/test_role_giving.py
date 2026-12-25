@@ -12,7 +12,7 @@ from crewhub_loops.auth.permission_roles import ROLES
 from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import project_access as access
-from crewhub_loops.domain import role_changes, role_contents, write_journal
+from crewhub_loops.domain import restriction, role_changes, role_contents, write_journal
 from crewhub_loops.domain.held_roles import BY_HAND, held_roles
 from crewhub_loops.domain.restriction import standing_given
 from crewhub_loops.domain.tx import write_tx
@@ -289,6 +289,34 @@ def test_what_follows_from_the_account_is_not_taken_away_here(db: Database) -> N
     assert _held(db, "sam") == PERSON
     assert "does not have" in _refused(db, "take", "triager", "sam")
     assert "already" in _refused(db, "give", "planner", "sam")
+
+
+def test_the_road_that_the_refusal_names_takes_a_role_from_an_ordinary_person(db: Database) -> None:
+    said = _refused(db, "take", "reviewer", "sam")
+    assert "restrict the account under Users and convert it back" in said
+    who: dict[str, Any] = {"actor_id": "ada", "owner_user_id": "ada"}
+    with db.reading() as reader:
+        mark = restriction.preview_marking(reader, "sam", "ada", "ada")
+    restriction.mark(db, None, "sam", expected_hash=mark["hash"], **who)
+    with db.reading() as reader:
+        back = restriction.preview_conversion(reader, "sam", "ada", "ada", ())
+    restriction.convert(db, None, "sam", grants=(), expected_hash=back["hash"], **who)
+    assert _held(db, "sam") == set()
+    for role in ("contributor", "planner"):
+        _do(db, "give", role, "sam")
+    assert _held(db, "sam") == {"contributor", "planner"}
+
+
+def test_project_admin_of_an_agent_names_the_right_it_comes_from(db: Database) -> None:
+    for role in ("project_admin", "contributor"):
+        with db.write() as conn:
+            conn.execute(
+                "INSERT INTO project_roles VALUES ('pr_1','mate',?,'legacy',1,NULL)", (role,)
+            )
+    assert "from the project admin right of this agent" in _refused(
+        db, "take", "project_admin", "mate"
+    )
+    assert "what this agent is" in _refused(db, "take", "contributor", "mate")
 
 
 def test_a_triager_keeps_the_roles_that_let_them_correct_an_accepted_ticket(db: Database) -> None:

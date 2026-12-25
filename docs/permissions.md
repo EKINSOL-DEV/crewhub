@@ -82,7 +82,8 @@ want that switches the automation off.
 Only somebody who can work in the project lets an agent in: a member, its lead, an operator, or a
 person with a working role there who is not restricted. They could when they asked it, and they still
 can (`domain/stood_then.py`). So an agent that is only there because somebody asked it lets no other
-agent in, and neither does a requester. What crewhub cannot tell any more counts as a no.
+agent in, and neither does a requester. It can still assign its ticket to such an agent. That agent
+then cannot work on the ticket, and crewhub warns nobody. What crewhub cannot tell any more counts as a no.
 
 Something that crewhub does by itself never gives access; only what a person or agent of the project
 does itself. For each field, who counts is whoever did this, at that moment:
@@ -139,7 +140,11 @@ The rules:
   switched on and the project is not archived. When it could not be given, `leadTriageMissing` in
   the overview says so and what to do.
 - Only a role that was given by hand is taken away here. A role that follows from what an account is
-  (an ordinary person, a member, the lead) ends when that changes.
+  (an ordinary person, a member, the lead) ends when that changes. For an ordinary person: restrict the
+  account under Users and convert it back. That ends all their roles, in every project; then give back
+  the roles they should keep. Project admin of an agent ends when its project admin right is taken away.
+- Making a ticket is one right. Whoever has it may give the new ticket an assignee, links and a person
+  it waits on, also when their roles do not allow those three on a ticket that is already there.
 - A role that somebody took away from a person stays away, also after that person was an admin for a
   while. Only somebody gives it back.
 - An admin may give themselves a role. The preview and the history say so.
@@ -350,7 +355,8 @@ login (`domain/owner_requests.py`), which acts as the owner. Each road checks fo
 action runs once, with the content that was asked, and that the right to do it is still there.
 
 Every response has `catalogueCeilingsOnly: true` and `verified: false`. The comparison
-shows upper bounds on access. The existing guards decide each actual request.
+shows upper bounds on access. While the roles are off or on Log, the existing guards decide each
+actual request. While the roles are on, the roles decide too, beside those guards.
 `agentWriteBoundary` gives the effective mode (`off`, `log` or `on`) and
 `agentWriteBoundaryRevision` gives the setting's revision (zero before the first save).
 When the mode is `on`, the write boundary also checks the agent's standing in the project
@@ -442,7 +448,7 @@ This is a copy at CL-850 (the `lead` kind is split in two); the live list is the
 
 | Action | member | admin | agent | router | designated lead | operator | builder | reader | admin_key | service | intake_person | Scope | Status | Name | What |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `ticket.create` | Y | Y | Y | Y | Y | Y | - | - | - | - | - | project | existing | Make a ticket | Create a ticket (any status but Done) (the new ticket may already have an assignee, stand in a milestone, wait on a person or carry the Ready label) |
+| `ticket.create` | Y | Y | Y | Y | Y | Y | - | - | - | - | - | project | existing | Make a ticket | Create a ticket (any status but Done) (the new ticket may already have an assignee and links, stand in a milestone, wait on a person or carry the Ready label) |
 | `ticket.create_done` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Make a ticket that is already done | Create a ticket already in Done (people only) |
 | `ticket.create_override_rules` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Set other rules on a new ticket | Override the project rules while creating a ticket (any person at creation; rides POST /api/tickets) |
 | `ticket.quick_ask` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Ask the project lead a quick question | Quick Ask: a Backlog question for the project lead (human-only route) |
@@ -463,7 +469,7 @@ This is a copy at CL-850 (the `lead` kind is split in two); the live list is the
 | `ticket.unpark` | Y | Y | Y | - | Y | Y | - | - | - | - | - | project | existing | Take a ticket off hold | Unpark a parked ticket (a person or any lead-role agent, the assignee included; a router never (domain/park.py:180-191)) |
 | `ticket.archive` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Archive closed tickets | Archive Done tickets, one or in bulk |
 | `ticket.unarchive` | Y | Y | - | - | Y | - | - | - | - | - | - | project | existing | Bring a ticket back from the archive | Unarchive (a person or the project's lead, subject to release locks) |
-| `ticket.link` | Y | Y | Y | Y | Y | Y | - | - | - | - | - | project | existing | Add or remove links and blocking tickets | Add or remove links and blockers (a blocker is judged only by the write boundary: in `on` an agent needs standing on both tickets (so a designated lead can lack it on the other project); in `off` and `log` it passes. Ordinary links and blockers are different roads) |
+| `ticket.link` | Y | Y | Y | Y | Y | Y | - | - | - | - | - | project | existing | Add or remove links and blocking tickets | Add or remove links and blockers (a blocker: with the write boundary `on` an agent needs standing on both tickets (so a designated lead can lack it on the other project); in `off` and `log` it passes. While the project roles are on, the roles in the project of each ticket are asked too. Ordinary links and blockers are different roads) |
 | `ticket.milestone` | Y | Y | C | - | Y | C | - | - | - | - | - | project | existing | Choose the milestone of a ticket | Set, clear or transfer a ticket's milestone through the ticket (a person, the project's lead agent or the milestone's owner agent; a transfer needs standing on the source AND the target (domain/milestone_members.py:54-79)) |
 | `ticket.release_held` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Let work start on a prepared ticket | Release a prepared (held) ticket (a person only (domain/tickets.py:541-545)) |
 | `ticket.checklist` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Tick items on a checklist | Tick a checklist item (a person, on an unarchived ticket) |
@@ -546,13 +552,18 @@ This is a copy at CL-850 (the `lead` kind is split in two); the live list is the
 
 ## The proposed roles
 
+**Roles do not limit who can read a project.** They decide who may write. An ordinary person and an
+ordinary agent can read the tickets of every project, also of a project in which they have no role.
+Two things are different: the requests of Intake, which only somebody with a role for them can read,
+and a restricted person, who is kept out of the projects (see below).
+
 - `viewer`: Reads ordinary project tickets; writes nothing.
 - `contributor`: Creates Backlog work, edits permitted fields, comments, works through In Progress and Review. Holds: `attachment.delete`, `card.answer`, `comment.create`, `comment.delete`, `comment.edit_own`, `milestone.members`, `plugin.hello.say_hello`, `project.report_comment_edit`, `project.reports`, `project.reports_change`, `project.reports_export`, `ticket.assign`, `ticket.checklist`, `ticket.create`, `ticket.create_override_rules`, `ticket.edit_text`, `ticket.link`, `ticket.milestone`, `ticket.move_work`, `ticket.park`, `ticket.progress`, `ticket.quick_ask`, `ticket.set_fields`, `ticket.set_wait`, `ticket.subtask`, `ticket.unpark`, `ticket.withdraw_wait`.
 - `planner`: Contributor's work, and schedules, returns work to Backlog, reorders, organises milestones. Holds: `attachment.delete`, `card.answer`, `comment.create`, `comment.delete`, `comment.edit_own`, `milestone.admin`, `milestone.members`, `plugin.hello.say_hello`, `project.report_comment_edit`, `project.reports`, `project.reports_change`, `project.reports_export`, `ticket.assign`, `ticket.checklist`, `ticket.create`, `ticket.create_override_rules`, `ticket.edit_text`, `ticket.link`, `ticket.milestone`, `ticket.move_plan`, `ticket.move_work`, `ticket.park`, `ticket.progress`, `ticket.quick_ask`, `ticket.release_held`, `ticket.reorder`, `ticket.set_fields`, `ticket.set_wait`, `ticket.subtask`, `ticket.unpark`, `ticket.withdraw_wait`.
 - `reviewer`: Closes, rejects, reopens and archives; marks ready to put live; drafts and publishes releases. Holds: `deploy.manage`, `milestone.delete`, `milestone.handoff`, `release.app_note`, `release.delete`, `release.draft`, `release.edit`, `release.publish`, `release.tag`, `ticket.archive`, `ticket.close`, `ticket.create_done`, `ticket.mark_ready`, `ticket.reject`, `ticket.reopen`, `ticket.unarchive`.
 - `lead_agent`: A designated lead agent: asks cards, proposes automations, keeps the lead-only actions. Holds: `automation.propose`, `card.ask`, `card.withdraw`, `project.links`, `release.app_note`, `release.edit`, `release.publish`, `release.tag`, `ticket.mark_ready`, `ticket.reopen`, `ticket.unarchive`.
 - `kept_agent_work`: What a member agent or a router may do today next to Contributor, kept as it is. Holds: `automation.propose`, `card.ask`, `card.withdraw`, `release.edit`, `release.publish`, `ticket.move_plan`, `ticket.reopen`, `ticket.reorder`.
-- `project_admin`: Project configuration, repositories, labels, features, rules, automations, milestones, membership and lead, and erasing the text or a file of a request. Holds: `intake.erase`, `milestone.admin`, `project.admin_fields`, `project.automations`, `project.configure`, `project.feature_switch`, `project.features`, `project.image`, `project.labels`, `project.lead`, `project.members_add`, `project.members_remove`, `project.repo_admin`, `project.reports_bulk`, `project.repos`, `project.rules`, `ticket.override_rules`.
+- `project_admin`: Project configuration, repositories, labels, features, rules, automations, milestones, membership and lead, and erasing the text or a file of a request. Nobody gets all of it, because what a kind of account may never do stays closed. An agent gets the configuration, the repositories, the labels and the milestones. A person gets the milestones, reading requests, erasing the text or a file of a request, and choosing what a requester sees after acceptance; for them the labels, the members, the lead and the other settings stay with admins. Holds: `intake.erase`, `milestone.admin`, `project.admin_fields`, `project.automations`, `project.configure`, `project.feature_switch`, `project.features`, `project.image`, `project.labels`, `project.lead`, `project.members_add`, `project.members_remove`, `project.repo_admin`, `project.reports_bulk`, `project.repos`, `project.rules`, `ticket.override_rules`.
 
 **Explicit-only roles** (CL-853): no mapping gives them, a human admin included; only an explicit grant in a project does.
 
@@ -588,13 +599,15 @@ audit row, a `restriction.updated` event and, while project access is seeded, a 
 - **`auth/permission_check.py`** answers what the catalogue says (`decide`) and turns a principal into catalogue kinds (`caller_kinds`; the parity
   test goes through it). The owner preview uses these answers for comparison only.
   `ENFORCING` is false and the test asserts it stays false while any cell is unprobed.
-  `tests/test_permission_enforcing.py` also pins it to false, and pins that no code in `services/api/src` reads it: connecting it is a
-  step of CL-853.
+  `tests/test_permission_enforcing.py` also pins it to false, and pins that no code in `services/api/src` reads it. So it does not say
+  whether the roles decide. That is the owner's switch (`domain/project_access.py`): while it is on, `domain/role_asks.py` refuses a
+  write that the roles do not allow, whatever `ENFORCING` says.
   Conditional (`C`, `O`) checks may still depend on the individual request.
 - **`scripts/write-table-words.txt` gives every table that is not proven yet one word:** `proven` (the write journal still has to govern it; until then `scripts/who-decides.txt` says in one sentence who decides about it with the roles on), `not-by-an-agent`, or `old-check` (the guard of today keeps deciding). `scripts/write_tables.py` follows the code and refuses `not-by-an-agent` when it finds a road for an agent, a plugin or a terminal's request for the owner, or a call it cannot follow. A line with `server (no action of its own)` is a statement, not a proof.
 - **A writer in `scripts/write-scoped-writers.txt` opens its own authorization. That does not mean that every call of it is covered.**
   `change_ticket` (`domain/ticket_write.py`) writes under `_UNCOVERED` when its caller hands it no evidence, or evidence that does not
-  match the write. Such a write goes through today; it becomes a refusal before enforcement is turned on (CL-853).
+  match the write. Such a write goes through, also while the roles are on. The write journal
+  counts it as uncovered, and that can keep the owner from turning the roles on (see "When the roles are on").
 - **A cell is verified only when a probe shows the real guard giving the letter's answer, with a refusal that comes from that guard.**
   `tests/test_permission_parity.py` sends the real request of each probed row, as each caller kind, in the favourable AND the unfavourable
   state, and derives the letter from the outcomes (allowed in all: `Y`; allowed in every favourable state and refused in the unfavourable

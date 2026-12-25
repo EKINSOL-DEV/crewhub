@@ -453,7 +453,7 @@ def no_role(action_id: str, almost: str | None = None) -> ApiError:
     return ApiError(
         "forbidden",
         f"Your roles in this project do not allow this: {words[:1].lower()}{words[1:]}."
-        + LOST.get(almost, " An admin of the project can change your roles."),
+        + LOST.get(almost, " An admin of crewhub can change your roles."),
         {"reason": "no_role", "action": action_id},
     )
 

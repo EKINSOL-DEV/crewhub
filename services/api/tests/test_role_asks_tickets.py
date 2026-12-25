@@ -233,6 +233,9 @@ def test_a_route_asks_its_action_and_without_it_refuses(
     refused = case.send(world, who)
     assert refused.status_code == 403, refused.text
     assert refused.json()["error"]["detail"] == {"reason": "no_role", "action": case.action}
+    assert refused.json()["error"]["message"].endswith(
+        " An admin of crewhub can change your roles."
+    )
 
 
 def test_an_edit_that_changes_nothing_asks_nothing_and_one_with_three_things_asks_three(

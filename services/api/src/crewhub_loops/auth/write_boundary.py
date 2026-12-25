@@ -635,8 +635,13 @@ def _mode(state: Any) -> str:
     return write_boundary_mode(state.db, owner_user_id=state.settings.owner_user_id)
 
 
-def _unavailable() -> ApiError:
-    """In `on` a write that could not be judged is refused, not let through (a fixed sentence)."""
+def _unavailable(fault: Exception | None = None) -> ApiError:
+    """In `on` a write that could not be judged is refused, not let through (a fixed sentence). When
+    nobody can read whether the roles are on, an agent hears the same words as a person."""
+    from crewhub_loops.domain.project_access import SwitchUnreadableError
+
+    if isinstance(fault, SwitchUnreadableError):
+        return ApiError("unavailable", fault.message, status=503)
     return ApiError("unavailable", "The write could not be checked just now; try again", status=503)
 
 
@@ -692,12 +697,12 @@ def _enforce(
             said = refused.said or NOT_A_MEMBER.format(project=refused.project)
             raise ApiError("not_a_member", said) from None
         raise _not_found(refused.how) from None
-    except Exception:  # noqa: BLE001 - `log` never fails a request; `on` and an unreadable mode do
+    except Exception as fault:  # noqa: BLE001 - `log` never fails a request; `on` and an unreadable mode do
         log.warning("write boundary: could not judge %s %s", method, template, exc_info=True)
         if mode is None:
             role_counts.gap("switch")  # refused before the roles could be asked
         if mode in (None, "on"):
-            raise _unavailable() from None
+            raise _unavailable(fault) from None
 
 
 def _readable(

@@ -98,8 +98,11 @@ _FOLLOWS = {
     "auto": "it follows from being the lead of a project with Intake on",
     "legacy": "it follows from what this agent is: a member, the lead, an operator or a delivery"
     " agent. Change that instead",
-    "standard": "it follows from being an ordinary person here. Change the account instead",
+    "standard": "it follows from being an ordinary person here. To take it away, restrict the"
+    " account under Users and convert it back. That ends all their roles, in every project. Then"
+    " give back the roles they should keep",
 }
+_FROM_RIGHT = "it comes from the project admin right of this agent. Take away that right instead"
 
 
 def _holder(standing: model.Standing) -> Holder | None:
@@ -282,14 +285,16 @@ def _refuse_giving(
         raise refusal
 
 
-def _not_taken(sources: set[str], *, owners: bool) -> ApiError | None:
-    """Why a role with these sources is not taken away here; None when it is."""
+def _not_taken(role: str, sources: set[str], *, owners: bool) -> ApiError | None:
+    """Why this role with these sources is not taken away here; None when it is."""
     if not sources:
         return ApiError(
             "conflict", "This account does not have that role here", {"reason": "does_not_have_it"}
         )
     if not sources & BY_HAND:
         why = _FOLLOWS.get(min(sources), "nobody gave it by hand")
+        if role == "project_admin" and "legacy" in sources:
+            why = _FROM_RIGHT  # the one role that an agent has from a right, not from its place
         return ApiError(
             "conflict",
             f"This role is not taken away here: {why}",
@@ -385,7 +390,7 @@ def _roles(
     """One line per stored role and source."""
     lines = []
     for role, source in live:
-        refused = _not_taken({source}, owners=owners)
+        refused = _not_taken(role, {source}, owners=owners)
         lines.append(
             {
                 "role": role,
@@ -465,7 +470,7 @@ def preview(
         _refuse_giving(reader, project, standing, now, live, role)
     else:
         sources = {source for have, source in live if have == role}
-        if refusal := _not_taken(sources, owners=principal_id == owner_user_id != actor.id):
+        if refusal := _not_taken(role, sources, owners=principal_id == owner_user_id != actor.id):
             raise refusal
     ending = [(have, source) for have, source in live if have == role and source in BY_HAND]
     actions: list[dict[str, Any]] | None = None

@@ -376,7 +376,7 @@ owner sees there what it refused since, per agent and project (`refused` in the 
 (`GET /api/write-boundary/record`). Ask the other project's lead for work in a project you are not a member of.
 
 While the project roles are on, the mode is always `on`, whatever the setting says. When crewhub cannot read whether they are on, it
-refuses these writes with "The write could not be checked just now; try again" (503).
+refuses these writes with "crewhub cannot read whether the project roles are on, so nothing was saved. Tell an admin of crewhub." (503).
 
 When an agent is **removed from a project**, its open tickets there go to the project's lead (or are unassigned) and its unstarted deliveries there end `obsolete` (`agent_removed`), in the same transaction as the removal and in the same audit entry. When the project's **lead is replaced**, the old lead's unstarted report-comment deliveries that it got *as the lead* (a person's comment on a report another agent wrote) go to the new lead, once per comment (`reportCommentsHanded` in the `projects.lead` audit entry); the ones it got as a report's author or by a mention stay with it (CL-502).
 
