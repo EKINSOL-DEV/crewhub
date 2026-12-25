@@ -4976,6 +4976,8 @@ export interface ThreadOut {
   readTo: number
   /** an outside agent of this project can read it */
   outside: boolean
+  /** an outside agent chose the title */
+  startedOutside: boolean
   /** How far it came with the lead of the project: `lead_told`: a line about it was typed for the lead after the last message; `lead_read_to`: the number up to which the lead has read. */
   lead: PrincipalRef
   leadTold: boolean

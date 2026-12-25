@@ -456,7 +456,7 @@ export default {
   "boundaryList.refused.know.roles": "It counts from the moment that the project roles or this setting turned it on, for at most 30 days. A write that an agent tries again counts again.",
   "agents.features.boundary.set": "Agent write boundary: {mode}",
   "error.wake_not_allowed": "This bot may not wake that agent. Nothing was saved.",
-  "error.outside_limit": "This bot wrote its number of comments, tickets and thread messages for this hour. Nothing was saved.",
+  "error.outside_limit": "This bot reached its limit of comments, tickets and thread messages for this hour. Nothing was saved.",
   "error.request_outdated": "What is there now is not what the card says. Nothing was changed. Ask again with a new message.",
   "error.agent_limit": "The limit of agents running at once is reached, so this start was refused. Agents crewhub has not seen count as running. Raise the limit in Settings, or wait for an agent to finish.",
   "agentLimit.title": "Simultaneous agents",

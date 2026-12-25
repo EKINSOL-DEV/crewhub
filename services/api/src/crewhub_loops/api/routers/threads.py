@@ -64,6 +64,7 @@ def _out(reader: Reader, rows: list[sqlite3.Row]) -> list[ThreadOut]:
             unread=row["unread"],
             read_to=row["read_to"],
             outside=service.outside_reads(reader, row["project_id"]),
+            started_outside=bool(row["started_outside"]),
             lead=lookup.require_principal(row["lead_id"]),
             lead_told=service.lead_told(reader, row),
             lead_read_to=row["lead_read_to"],

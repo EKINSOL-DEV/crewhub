@@ -97,7 +97,7 @@ export function ProjectTabs({ slug, search, current, archived: archivedProject =
       {/* CL-969: only where the built-in Threads is on; beside the Board, as further on it falls off the screen at 1280. */}
       {!archived && plugins.some((p) => p.id === "threads") ? (
         <li><Link className="menu-tab" to={`/p/${slug}/threads`} aria-current={current === "threads" ? "page" : undefined}>
-          <Icon name="reply" size="sm" />
+          <Icon name="users" size="sm" />
           {t("plugin.threads.page")}
         </Link></li>
       ) : null}

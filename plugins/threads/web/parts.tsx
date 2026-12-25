@@ -7,12 +7,12 @@ import { isOff } from "./api";
 const SPOKEN_MAX = 300; // the server's own maximum (`domain/threads.py`), which also refuses what is longer
 
 /** The page around the content. `end`: the action in the phone's bar (a stable node). `error`: of the page's own reading; that Threads is off is said here. */
-export function Frame({ slug, testId, end, error, children }: Readonly<{ slug: string; testId: string; end: ReactNode; error: unknown; children: (archived: ProjectOut | null) => ReactNode }>) {
+export function Frame({ slug, testId, end, error, page, children }: Readonly<{ slug: string; page?: string; testId: string; end: ReactNode; error: unknown; children: (archived: ProjectOut | null) => ReactNode }>) {
   const { t } = useT();
   const phone = usePageLayout();
   const project = useProjectState(slug);
   const off = isOff(error);
-  useProjectBar({ slug, current: "threads", archived: project.archived, search: "", end });
+  useProjectBar({ slug, current: "threads", archived: project.archived, search: "", end, page });
   return (
     <main data-testid={testId}>
       <div className={phone ? "phone-page phone-project phone-threads" : "page"}>

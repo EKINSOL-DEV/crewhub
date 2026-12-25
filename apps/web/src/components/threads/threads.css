@@ -15,8 +15,10 @@
 .thread-longer { margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--border); color: var(--text-muted); }
 .thread-send { display: grid; gap: var(--space-2); padding: var(--space-3); background: var(--surface); }
 .thread-send .hint { margin: 0; }
-.thread-send-more { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
-.thread-send-more > .field { flex: 1 0 100%; }
+/* The two warnings run on in one text, and the button follows them: on a narrow screen that saves a row. */
+.thread-notes > .hint { display: inline; }
+.thread-notes > .btn { margin: 0; vertical-align: middle; }
+.thread-notes > .field { margin-top: var(--space-2); }
 .thread-way { margin: var(--space-1) 0 0; }
 .thread-end { scroll-margin-bottom: 12rem; } /* under a phone's menu bar too */
 .thread-send > .chat-compose { padding: 0; border-top: 0; }

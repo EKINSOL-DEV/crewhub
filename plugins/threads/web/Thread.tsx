@@ -48,9 +48,8 @@ function Send({ thread }: Readonly<{ thread: ThreadOut }>) {
   const send = () => { if (!m.empty && !write.isPending) write.mutate(m.body(), { onSuccess: m.clear }); };
   return (
     <div className="thread-send">
-      <OutsideNote on={thread.outside} />
       {failure ? <FieldError role="alert">{failure}</FieldError> : null}
-      <div className="thread-send-more"><p className="hint">{t("form.note")}</p><Details m={m} /></div>
+      <div className="thread-notes"><OutsideNote on={thread.outside} /> <p className="hint">{t("form.note")}</p> <Details m={m} /></div>
       <form className="chat-compose" onSubmit={(e) => { e.preventDefault(); send(); }}>
         <Field control="textarea" autoGrow rows={1} label={t("form.message")} hideLabel placeholder={t("form.message")} {...messageField(m)} onKeyDown={(e) => { if (isSendChord(e)) { e.preventDefault(); send(); } }} data-testid="thread-write" />
         <Button variant="accent" type="submit" disabled={m.empty || write.isPending} data-testid="thread-send">{t("form.send")}</Button>
@@ -59,7 +58,7 @@ function Send({ thread }: Readonly<{ thread: ThreadOut }>) {
   );
 }
 
-function Messages({ id, slug, archived }: Readonly<{ id: string; slug: string; archived: boolean }>) {
+export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: string; archived: boolean }>) {
   const { t } = useT();
   const phone = usePageLayout();
   const me = useSession().principal?.id;
@@ -125,7 +124,7 @@ export default function ThreadPage() {
   const { slug = "", id = "" } = useParams();
   const query = useThread(id);
   return (
-    <Frame slug={slug} testId="page-thread" end={NO_ACTION} error={isOff(query.error) ? query.error : null}>
+    <Frame slug={slug} testId="page-thread" end={NO_ACTION} error={isOff(query.error) ? query.error : null} page={query.data?.pages[0]?.thread.title}>
       {(archived) => <Messages key={id} id={id} slug={slug} archived={archived !== null} />}
     </Frame>
   );

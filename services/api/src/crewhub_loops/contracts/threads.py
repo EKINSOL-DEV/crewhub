@@ -20,6 +20,7 @@ class ThreadOut(Response):
     unread: int  # by whoever asks
     read_to: int  # the number up to which whoever asks has read
     outside: bool  # an outside agent of this project can read it
+    started_outside: bool  # an outside agent chose the title
     # How far it came with the lead of the project: `lead_told`: a line about it was typed for the
     # lead after the last message; `lead_read_to`: the number up to which the lead has read.
     lead: PrincipalRef

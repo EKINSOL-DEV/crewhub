@@ -306,7 +306,9 @@ _COLUMNS = (
     " COALESCE((SELECT r.read_to FROM thread_reads r WHERE r.thread_id = t.id"
     " AND r.reader_id = p.lead_id), 0) AS lead_read_to,"
     " COALESCE((SELECT r.read_to FROM thread_reads r WHERE r.thread_id = t.id"
-    " AND r.reader_id = :reader), 0) AS read_to"
+    " AND r.reader_id = :reader), 0) AS read_to,"
+    " EXISTS (SELECT 1 FROM agents a WHERE a.principal_id = t.author_id"
+    " AND a.external = 1) AS started_outside"
 )
 
 
