@@ -106,7 +106,8 @@ Settings > Agents > the bot's page > **What this bot may do**. For a bot that wr
   makes another ticket free, the change is saved, and that ticket's agent hears of it only when it is on the list.
 - **Comments and new tickets an hour.** 20 unless the owner chooses another number, from 1 to 120, counted together over all projects and all keys
   of the bot. A subtask, a comment on a report and each question of a card count too; a refused write does not. Over it the answer is 429
-  `outside_limit` with `Retry-After`: "Not saved. You may write 20 comments and tickets an hour. Try again in 12 minutes."
+  `outside_limit` with `Retry-After`: "Not saved. You may write 20 comments, tickets and thread messages an hour. Try again in 12
+  minutes."
 
 Only the owner adds an agent or raises the number. Every admin may take an agent off or lower the number, and what still waited for that agent from
 this bot then ends. Every change is in the audit (`agents.external_limits`). The database holds both rules as well (migration 134), so a rollback to

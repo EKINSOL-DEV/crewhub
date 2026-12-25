@@ -19,6 +19,7 @@ from crewhub_loops.domain import (
     relations,
     tickets,
 )
+from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.timeutil import iso_after, now_iso
 from owner_id import OWNER_ID
 from world_db import migrated
@@ -143,7 +144,7 @@ def test_the_hour_is_full_at_the_number_and_says_when_to_try_again(db: Database)
     assert (refused.value.code, refused.value.status) == ("outside_limit", 429)
     assert (
         refused.value.message
-        == "Not saved. You may write 2 comments and tickets an hour. Try again in 60 minutes."
+        == "Not saved. You may write 2 comments, tickets and thread messages an hour. Try again in 60 minutes."
     )
     for _ in range(4):
         say(db, "web-lead", "one of our own agents has no maximum")
@@ -153,6 +154,48 @@ def test_the_hour_is_full_at_the_number_and_says_when_to_try_again(db: Database)
             (iso_after(-3601),),
         )
     say(db, "some-bot", "three")
+
+
+def written(db: Database, who: str) -> None:
+    """The event that every message in a thread makes, the first one too."""
+    with write_tx(db, None) as tx:
+        tx.emit("thread.written", actor_id=who, project_id="pr_1")
+
+
+@pytest.mark.parametrize("last", ["a message", "a comment", "a ticket"])
+def test_a_message_in_a_thread_takes_from_the_same_hour(db: Database, last: str) -> None:
+    allow(db, "web-lead", per_hour=3)
+    say(db, "some-bot", "one")
+    written(db, "some-bot")
+    ticket(db, "some-bot")
+    before = number(db, WRITTEN)
+    with pytest.raises(ApiError) as refused:
+        if last == "a message":
+            written(db, "some-bot")
+        else:
+            say(db, "some-bot", "four") if last == "a comment" else ticket(db, "some-bot")
+    assert (refused.value.code, refused.value.status) == ("outside_limit", 429)
+    assert (
+        refused.value.message
+        == "Not saved. You may write 3 comments, tickets and thread messages an hour. Try again in 60 minutes."
+    )
+    assert number(db, WRITTEN) == before
+    for _ in range(4):
+        written(db, "web-lead")  # one of our own agents has no maximum
+    with db.write() as conn:  # the message is the oldest: when it leaves the hour there is room
+        conn.execute(
+            "UPDATE events SET ts = ? WHERE type = 'thread.written' AND actor_id = 'some-bot'",
+            (iso_after(-3600 + 90),),
+        )
+    with pytest.raises(ApiError) as refused:
+        written(db, "some-bot")
+    assert "Try again in 2 minutes." in refused.value.message
+    with db.write() as conn:
+        conn.execute(
+            "UPDATE events SET ts = ? WHERE type = 'thread.written' AND actor_id = 'some-bot'",
+            (iso_after(-3601),),
+        )
+    written(db, "some-bot")
 
 
 def test_what_makes_another_ticket_free_goes_on_and_wakes_nobody_off_the_list(db: Database) -> None:
