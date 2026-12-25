@@ -29,7 +29,7 @@ import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from time import monotonic
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
@@ -318,7 +318,8 @@ def in_trouble(
     """(id, title, what, how often) of every plugin whose check needs an admin: it failed too often;
     it is allowed somewhere and the plugin is not here or did not start; or it answers, and slowly.
     `_required`: somewhere that refuses changes now; `missing`: the version that runs does not have
-    a check that is required."""
+    a check that is required. Two lines for a plugin of which one kind of checks refuses changes and
+    the other lets them through."""
     if not project_access.surely_on(reader):
         return []
     titles = {p.id: p.title for p in registry.left_out}
@@ -338,10 +339,10 @@ def in_trouble(
         project, plugin = str(row["project_id"]), str(row["plugin_id"])
         runs = registry.get(plugin)
         if runs is None and plugin in OPEN_FOR:
-            must = _allowed(app, reader, project, plugin, row["channel"])
-            if must:
+            allows = _allowed(app, reader, project, plugin, row["channel"])
+            if allows is not None and allows.must:
                 refuses[plugin] = "gone_required"
-            elif must is not None:
+            if allows is not None and allows.others:
                 others[plugin] = ("gone", 0)
         elif runs is not None and runs.required_watch is not None:
             allowed = _allowed_here(app, reader, project, plugin)
@@ -354,8 +355,11 @@ def in_trouble(
                 refuses.setdefault(plugin, "failed_required")
     found: list[tuple[str, str, Trouble, int]] = []
     for plugin in sorted({*refuses, *others}):
-        what, times = (refuses[plugin], 0) if plugin in refuses else others[plugin]
-        found.append((plugin, shown(titles.get(plugin, plugin)), what, times))
+        title = shown(titles.get(plugin, plugin))
+        if plugin in refuses:
+            found.append((plugin, title, refuses[plugin], 0))
+        if plugin in others and (plugin not in refuses or others[plugin][0] != "slow"):
+            found.append((plugin, title, *others[plugin]))
     return found
 
 
@@ -368,7 +372,8 @@ def _must_check(
         f"{_ALLOWED_ONCE} AND s.project_id = ? AND s.plugin_id = ?",
         (intake_guard.ID, project_id, plugin),
     ):
-        found |= _allowed(app, reader, project_id, plugin, row["channel"]) or frozenset()
+        allows = _allowed(app, reader, project_id, plugin, row["channel"])
+        found |= allows.must if allows is not None else frozenset()
     return found
 
 
@@ -382,11 +387,15 @@ def refusing_while_gone(
     return frozenset(p for p in away if _must_check(app, reader, project_id, p))
 
 
+class _Allows(NamedTuple):
+    must: frozenset[tuple[str, Status | None]]  # the writes that a required check stands for
+    others: bool  # it has a check that is not required
+
+
 def _allowed(
     app: AppState, reader: Reader, project_id: str, plugin: str, channel: str
-) -> frozenset[tuple[str, Status | None]] | None:
-    """None: not allowed. Else the writes for which an admin and the owner both said yes to a
-    required check."""
+) -> _Allows | None:
+    """None: not allowed. Else what an admin and the owner both said yes to."""
     from crewhub_loops.domain import agent_access, plugin_receipts
 
     try:
@@ -401,11 +410,10 @@ def _allowed(
     ):
         return None
     admin, owner = (
-        frozenset(
-            (rule.action, rule.status)
-            for rule in (said.plugin.access.permissions if said.plugin.access else ())
-            if rule.required
-        )
+        said.plugin.access.permissions if said.plugin.access else ()
         for said in (kept.approval, kept.consent)
     )
-    return admin & owner
+    must = [
+        frozenset((r.action, r.status) for r in rules if r.required) for rules in (admin, owner)
+    ]
+    return _Allows(must[0] & must[1], any(set(r.guards) - set(r.required) for r in owner))

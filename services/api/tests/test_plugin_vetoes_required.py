@@ -112,7 +112,10 @@ def test_each_kind_counts_its_own_faults(app: AppState) -> None:
     assert told(app) == [('"Demo"', "failed", 0)]
     broken.add("ticket.create")
     assert [refused(app) for _ in range(4)] == [FAULT] * 3 + [STILL]
-    assert told(app) == [('"Demo"', "failed_required", 0)]
+    assert told(app) == [
+        ('"Demo"', "failed_required", 0),
+        ('"Demo"', "failed", 0),
+    ]
     broken.clear()
     now[0] = 60.0
     make(app)
@@ -147,7 +150,8 @@ def test_a_plugin_that_is_gone_keeps_refusing_what_it_must_check(app: AppState) 
     away(app)
     assert refused(app) == AWAY
     make(app, who="ada", action="ticket.assign")  # its other check is not required
-    assert told(app) == [('"demo"', "gone_required", 0)] and told(app, MEMBER) == []
+    lines = [('"demo"', "gone_required", 0), ('"demo"', "gone", 0)]
+    assert told(app) == lines and told(app, MEMBER) == []
     assert row_in_features(app) == "plugin_gone_required"  # not: "so it does nothing"
     _switch(app, "features", False, 1)
     make(app)

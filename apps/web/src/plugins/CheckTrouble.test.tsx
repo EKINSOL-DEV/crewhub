@@ -47,4 +47,11 @@ it("names every built-in plugin that is paused, to an admin only, until it works
     const said = says().join();
     expect([said.includes("the changes it checks are refused"), said.includes("Changes go through without it")]).toEqual([refused, !refused]);
   }
+  for (const [first, other] of [["failed_required", "failed"], ["gone_required", "gone"], ["missing_required", "failed"]]) {
+    state.checkTrouble = [first, other].map((kind) => ({ id: "x", title: "“X”", state: kind, times: 0 }));
+    rerender(page());
+    expect(says()).toHaveLength(2);
+    expect(says()[0]).toContain("are refused");
+    expect(says()[1]).toMatch(/^The other checks of the plugin “X” .*: the changes they check go through without them\./);
+  }
 });
