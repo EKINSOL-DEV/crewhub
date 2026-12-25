@@ -77,6 +77,7 @@ from crewhub_loops.domain import (
     owner_requests,
     pane_service,
     reader_log,
+    role_count_days,
     ticket_template_store,
 )
 from crewhub_loops.domain import features as feature_service
@@ -138,7 +139,8 @@ def build_state(settings: Settings, found: journal_days.Found | None = None) -> 
     state.services["disk_room"] = DiskRoom(beside, settings.uploads_dir)
     state.services["role_watch"] = held_roles.RoleWatch(db)
     days = journal_days.Watch(db, found)
-    days.begin()  # at once: a start that ends before it serves must not leave the old stop behind
+    # at once: a start that ends before it serves must not leave the old stop behind
+    days.begin(lambda: role_count_days.on_log_since(db))
     state.services["journal_days"] = days
     path = settings.state_dir / role_counts.FILE_NAME
     state.services["role_counts"] = role_counts.RoleCounts(path, db, event)

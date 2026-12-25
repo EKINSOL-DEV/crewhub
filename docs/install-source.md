@@ -558,6 +558,14 @@ What you find afterwards depends on what you put back:
 The log is what CrewHub prints in the terminal where you started it. The macOS service shows it with
 `crewhub service logs`.
 
+### Is your work gone?
+
+crewhub runs, but asks for a first account while your work was here before? Do not create one yet. Stop it: Ctrl+C in its terminal, or
+`~/.local/share/crewhub-source/crewhub service stop`.
+Then do step 3 of [when crewhub does not start because its database is not there](#when-crewhub-does-not-start-because-its-database-is-not-there): it says which copy to put back, and how.
+
+The setup page names the day (UTC) of the newest copy of your earlier database. Take that one: a newer copy can be of the empty database.
+
 ### When crewhub does not start because its database is not there
 
 The log then says `crewhub ran here before, but its database is not there`, and where it looked. crewhub does not begin

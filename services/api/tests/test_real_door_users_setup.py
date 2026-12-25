@@ -39,6 +39,7 @@ from pathlib import Path
 
 import pytest
 
+from crewhub_loops import earlier_copies
 from crewhub_loops.auth import setup_token
 from door_checks import credential_classes, denied, error_code, half_door
 from owner_id import OWNER_ID
@@ -405,12 +406,16 @@ def _setup_body(token):  # type: ignore[no-untyped-def]
     return {"token": token, "id": OWNER_ID, "name": "Owner", "password": secrets.token_urlsafe(18)}
 
 
-def test_setup_admin_makes_the_first_admin_once_and_only_with_the_issued_token(real_door) -> None:  # type: ignore[no-untyped-def]
+def test_setup_admin_makes_the_first_admin_once_and_only_with_the_issued_token(
+    real_door, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
     """A fresh install (setup open, no person): a host key is refused by the guard BEFORE the route and does not use the token up; a well-formed token that was never issued is refused and
     does not close setup; the issued token makes the first admin (201, the session and device cookies, never compared); the same token again is `409 setup_done`, and so is every caller."""
     door = real_door
     anonymous = door.anonymous()
-    assert anonymous.get("/api/setup/status").json()["needsSetup"] is True
+    monkeypatch.setattr(earlier_copies, "newest_day", lambda *_: "2026-11-18")
+    before = anonymous.get("/api/setup/status").json()
+    assert (before["needsSetup"], before["earlierCopy"]) == (True, "2026-11-18")
     token, _ = setup_token.issue(
         door.db, ttl_s=600
     )  # the product's own issue, as `crewhub service setup-code` asks it
@@ -424,7 +429,8 @@ def test_setup_admin_makes_the_first_admin_once_and_only_with_the_issued_token(r
     assert made.status_code == 201, made.status_code
     assert made.json()["user"]["role"] == "admin"
     assert sorted(made.cookies.keys()) == ["chl_device", "chl_session"]
-    assert anonymous.get("/api/setup/status").json()["needsSetup"] is False
+    after = anonymous.get("/api/setup/status").json()
+    assert (after["needsSetup"], after["earlierCopy"]) == (False, None)  # nothing for a stranger
     again = anonymous.post("/api/setup/admin", json=_setup_body(token))
     assert again.status_code == 409 and error_code(again) == "setup_done"
 

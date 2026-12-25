@@ -243,6 +243,7 @@ SILENT = {
     "db/drain.py": {"main": START},
     "domain/boundary_list.py": {"_beside": READS},
     "domain/journal_days.py": {"_sum": READS},
+    "earlier_copies.py": {"_no_account": READS},
     "healthcheck.py": {"_UnixConnection.connect": READS, "check_tcp": READS},
     "logscrub.py": {"pump.writer": "the log of the process, a program of its own"},
     "migration_copy.py": dict.fromkeys(("_remove", "close_set", "make"), START) | {"_state": READS},
