@@ -106,7 +106,7 @@ it.each([
   fireEvent.click(button("Put them back on Log"));
   expect(screen.getByText(/the project roles refuse nobody anything/)).toBeInTheDocument();
   expect(screen.getByText(/^Where Intake is on, its pages close/)).toBeInTheDocument();
-  expect(screen.getByText("Where a plugin has a check that can refuse a change, that check stops too, until the project roles are on again.")).toBeInTheDocument();
+  expect(screen.getByText("Where the owner allowed a plugin to refuse changes, that stops too, until the project roles are on again.")).toBeInTheDocument();
   expect(await screen.findByText(new RegExp(says.replace(/[.]/g, "\\.")))).toBeInTheDocument();
   expect(post).not.toHaveBeenCalled();
   post.mockImplementation(async () => { now.said = { position: "log", revision: 5, missing: [] }; return { position: "log", revision: 5 }; });
