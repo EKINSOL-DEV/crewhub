@@ -10,16 +10,17 @@ function MessageItem({ m, own, under, eraseIn }: Readonly<{ m: ThreadMessageOut;
   const { t } = useT();
   const [open, setOpen] = useState(false);
   const { kind, displayName } = m.author;
+  const self = useRef<HTMLElement>(null);
   return (
     <li data-testid="thread-message-row" data-number={m.number} data-own={own ? "" : undefined}>
-      <article className="comment" data-actor={kind === "agent" ? "agent" : "person"} data-outside={m.outside ? "" : undefined} aria-label={displayName}>
+      <article ref={self} tabIndex={-1} className="comment" data-actor={kind === "agent" ? "agent" : "person"} data-outside={m.outside ? "" : undefined} aria-label={displayName}>
         <Avatar kind={kind} name={displayName} />
         <div className="comment-main">
           <header className="comment-head">
             <span className="actor-name">{displayName}</span>
             {m.outside ? <span className="actor-tag">{t("tag.outside")}</span> : kind === "agent" ? <span className="actor-tag">{t("tag.agent")}</span> : null}
             <Time className="comment-time" iso={m.createdAt} />
-            {eraseIn ? <EraseMenu id={eraseIn} number={m.number} of={displayName} /> : null}
+            {eraseIn ? <EraseMenu id={eraseIn} number={m.number} of={displayName} back={self} /> : null}
           </header>
           <div className="comment-body">
             {m.erased ? <ErasedLine erased={m.erased} /> : <p className="thread-text"><Linkified text={m.spoken} /></p>}
@@ -102,7 +103,7 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
   const [before, setBefore] = useState<number | null>(null); // where this reader was when the page opened: the line "New" stays there
   if (before === null && thread && query.isFetchedAfterMount) setBefore(thread.unread > 0 ? thread.readTo : last); // nothing new: my own last ones do not count as new either
   const firstNew = before === null ? undefined : all.find((x) => x.number > before && x.author.id !== me)?.number;
-  const end = useRef<HTMLDivElement>(null), messages = useRef<HTMLOListElement>(null);
+  const title = useRef<HTMLHeadingElement>(null), end = useRef<HTMLDivElement>(null), messages = useRef<HTMLOListElement>(null);
   const seen = useRef(0), marked = useRef(0), came = useRef(0);
   const readTo = thread?.readTo ?? 0;
   const own = all.at(-1)?.author.id === me;
@@ -170,14 +171,14 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
         <>
           <header className="thread-head">
             <Button variant="ghost" size="sm" className="thread-back" to={list} icon={<Icon name="arrow-left" />}>{t("back")}</Button>
-            <h2 className="thread-title">{thread.titleErased ? t("erased.title") : thread.title}</h2>
+            <h2 ref={title} tabIndex={-1} className="thread-title">{thread.titleErased ? t("erased.title") : thread.title}</h2>
             {thread.titleErased ? <ErasedLine erased={thread.titleErased} title /> : null}
             <p className="hint">{t(thread.messages === 1 ? "started.one" : "started.other", { name: thread.author.displayName, n: thread.messages })}</p>
             {(thread.canClose && !thread.closed) || (thread.canErase && !thread.titleErased) || (firstNew === 1 && readAll) ? (
               <div className="cluster thread-acts">
                 {thread.canClose && !thread.closed ? <Button size="sm" disabled={closing} onClick={() => close(last)} data-testid="thread-close">{t("close")}</Button> : null}
                 {firstNew === 1 ? readAll : null}
-                {thread.canErase && !thread.titleErased ? <EraseMenu id={id} number={null} of={thread.title} /> : null}
+                {thread.canErase && !thread.titleErased ? <EraseMenu id={id} number={null} of={thread.title} back={title} /> : null}
               </div>
             ) : null}
           </header>

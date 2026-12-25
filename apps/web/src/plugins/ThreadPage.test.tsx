@@ -199,6 +199,19 @@ it("asks before it erases, and the erased text is gone from the page", async () 
   expect(await screen.findByText(/^The text of this message was erased by Jo, /)).toBeInTheDocument();
   expect(post.mock.calls.map(([path]) => path)).toEqual(["/api/threads/th_1/messages/1/erase"]);
   expect(screen.queryByText("Is it there?")).toBeNull();
+  await vi.waitFor(() => expect(screen.getByRole("article", { name: "Jo" })).toHaveFocus()); // the menu it came from is gone
+});
+
+it("gives the title the focus when it was erased, also when the page hears of it before the answer", async () => {
+  let titleErased: object | null = null;
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  get.mockImplementation((path: string) => Promise.resolve(path.startsWith("/api/threads/") ? answer({ canErase: true, titleErased }) : { agents: [] }));
+  post.mockImplementation(() => { titleErased = { by: "Jo", at: "2026-12-25T11:00:00Z" }; void client.invalidateQueries(); return new Promise(() => {}); }); // the answer never comes
+  render(<QueryClientProvider client={client}><ToastProvider><MemoryRouter><BuiltinContext.Provider value="threads"><Messages id="th_1" slug="acme" archived={false} /></BuiltinContext.Provider></MemoryRouter></ToastProvider></QueryClientProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Actions for Paper" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Erase this title…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Erase for good" }));
+  await vi.waitFor(() => expect(screen.getByRole("heading", { name: "Title erased" })).toHaveFocus());
 });
 
 const menus = async (more: object, erased: object | null) => {
