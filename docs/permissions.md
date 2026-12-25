@@ -235,6 +235,9 @@ midnight.
 
 While the roles are on, a plugin of somebody else cannot be switched on. Switching off always works.
 
+From On the owner can also go back to Log, on the same page; that asks only what Log asks, and the
+write boundary for agents then counts again as its own setting stands.
+
 What only people can say (something was reviewed, tried or chosen) stands in
 `domain/roles_open.py`, one sentence each. A line that is left refuses On, and some lines refuse Log
 too. While something is missing the answer is `conflict` with the reason `roles_not_ready`; it names

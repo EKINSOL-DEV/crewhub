@@ -18,6 +18,7 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import role_counts
 from crewhub_loops.domain import (
     audit,
+    features,
     journal_days,
     project_access,
     roles_open,
@@ -435,6 +436,22 @@ def test_the_switch_asks_the_days_that_were_counted_on_log(
     # the days are there now; what only people can say still holds it back
     monkeypatch.setattr(roles_open, "OPEN", (roles_open.Line("x", "on", "This is not done."),))
     _refused(ready, turn, "x")
+
+
+def test_back_from_on_to_log_keeps_the_day_and_a_new_log_after_off_does_not(
+    ready: Any, turn: Turn, counted: Counted
+) -> None:
+    counted.click()
+    counted.keep(1)
+    assert turn("on").status_code == 200
+    assert turn("log").status_code == 200 and _stored(ready.db) == '"log"'
+    assert _lines(ready.db)[-1]["what"] == "on -> log"
+    mode = features.write_boundary_mode(ready.db, owner_user_id=OWNER_ID)
+    assert mode == "on"  # its own setting
+    assert turn("on").status_code == 200  # the counted day is still there
+    roles_switch.turn_off(ready.db, None, actor_id=OWNER_ID, owner_user_id=OWNER_ID)
+    assert turn("log").status_code == 200
+    assert NO_LOG_DAY in _refused(ready, turn, "log_days")
 
 
 @pytest.mark.parametrize(
