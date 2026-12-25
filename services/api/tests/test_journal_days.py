@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from itertools import product
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -24,10 +25,11 @@ from crewhub_loops.contracts.auth import WriteJournalDays
 from crewhub_loops.db.connection import Database
 from crewhub_loops.db.migrate import current_version, discover
 from crewhub_loops.domain import journal_days as jd
-from crewhub_loops.domain import write_journal
+from crewhub_loops.domain import role_count_days, write_journal
 from crewhub_loops.domain.board import move_ticket
 from crewhub_loops.domain.tickets import create_ticket
 from crewhub_loops.domain.tx import write_tx
+from crewhub_loops.seed.config_loader import ADOPTED_KEY
 from crewhub_loops.settings import Settings
 from crewhub_loops.shutdown import ShutdownClock
 from test_park_kept_every_writer import world
@@ -215,7 +217,8 @@ def test_a_clock_that_jumps_costs_the_day_and_wipes_nothing(db: Database, by: ti
     for _ in range(2):
         clock.on(days=1)
         watch.look()
-    assert whys(db) == ["clock"] and whys(db, clock.at.date() - timedelta(days=2))
+    # at the new time and at the one it would have been: the same day only for the hours back
+    assert set(whys(db)) == {"clock"} and whys(db, clock.at.date() - timedelta(days=2))
     assert len(jd._rows(db, jd.DAY)) >= 61
 
 
@@ -879,7 +882,10 @@ class Restarts:
         self.mp.setattr(write_journal, "GOVERNED", governed)
         self.mp.setattr(jd, "WRITERS", writers)
 
-    def start(self) -> None:
+    def click(self) -> datetime:
+        return CLICK  # the audit log has it, also after a hard stop
+
+    def start(self, click: Any = lambda: None) -> None:
         with self.db.exclusive("a start") as conn:
             write_journal._clear(conn)  # another process has another connection
             write_journal.reset_process_state()
@@ -890,7 +896,7 @@ class Restarts:
                 self.migrated = True
         clock = self.clock
         self.watch = jd.Watch(self.db, found, wall=lambda: clock.at, running=lambda: clock.ran)
-        self.watch.begin()
+        self.watch.begin(click)
 
     def update(self) -> None:
         """The next start is of the new version. Nothing of the old one runs after this."""
@@ -992,6 +998,75 @@ def test_hours_that_can_have_lost_their_numbers_are_no_proof(
     assert (runs.seen().lost, runs.seen().watching) == (why, True)
 
 
+@pytest.mark.parametrize(
+    ("then", "hours"),
+    [("not looked", 0), *product(("looked", "clean stop", "hard stop"), (0, 2))],
+)
+def test_a_clock_set_back_to_before_the_click_is_no_proof(
+    runs: Restarts, then: str, hours: int
+) -> None:
+    """What was counted after the click is thrown away or gone, and the new stretch begins before
+    the click: by the clock alone it seems to be watched from then on."""
+    runs.counted = 1  # nobody approved this
+    runs.clock.at = CLICK - timedelta(hours=1)
+    runs.clock.on(seconds=30)
+    if then == "looked":
+        runs.watch.look()
+    elif then != "not looked":
+        if then == "clean stop":
+            runs.stop()
+        runs.clock.on(seconds=30)
+        runs.start(runs.click)
+    if hours:  # the clock is past the click again
+        runs.clock.on(hours=hours)
+        runs.watch.look()
+    assert runs.seen().lost == "clock"
+
+
+def test_a_clock_set_back_after_a_clean_stop_hides_no_hard_stop_after_a_new_click(
+    runs: Restarts,
+) -> None:
+    runs.clock.on(hours=2)
+    runs.stop()
+    runs.clock.at = CLICK - timedelta(hours=1)  # and the owner clicks again, at `CLICK`
+    runs.start()
+    runs.clock.on(hours=1, minutes=1)
+    runs.counted = 1  # gone with the hard stop, under the stretch of before
+    runs.start(runs.click)
+    assert runs.seen().lost == "clock"
+
+
+def test_a_clock_set_back_over_midnight_hides_no_hard_stop(runs: Restarts) -> None:
+    """The stretch until midnight is kept, so it lies over the start that comes "before" it."""
+    runs.clock.at = datetime(2026, 12, 28, 0, 0, 10, tzinfo=UTC)
+    runs.clock.ran = (runs.clock.at - NOON).total_seconds()
+    runs.watch.look()
+    runs.counted = 1  # gone with the hard stop
+    runs.clock.at -= timedelta(hours=1)
+    runs.start(runs.click)
+    assert runs.seen().lost == "clock"
+
+
+def test_a_click_that_cannot_be_read_at_the_start_proves_nothing(runs: Restarts) -> None:
+    runs.start(Mock(side_effect=ValueError("no moment")))
+    assert not runs.seen().watching
+
+
+@pytest.mark.parametrize("ends", [True, False])
+def test_a_command_before_the_first_kept_day_counts(runs: Restarts, ends: bool) -> None:
+    """A new installation: the first start is done and the roles are on Log, but no day is over."""
+    with write_journal_tx(runs.db) as tx:
+        jd._store(tx, jd.SEEDED, {}, runs.clock.at)
+    assert jd.SEEDED == ADOPTED_KEY and not jd._rows(runs.db, jd.DAY)
+    jd.command_begins(runs.db)
+    runs.counted = 1
+    if ends:
+        jd.command_ends(runs.db)
+        runs.counted = 0  # it was another process
+    seen = runs.seen()
+    assert (seen.uncovered, seen.lost) == (1, None if ends else "command")
+
+
 class Built(Exception):  # noqa: N818 - no error
     """The start came as far as the state of the server."""
 
@@ -1067,6 +1142,19 @@ def test_a_real_start_compares_before_it_migrates(
 ) -> None:
     found = RealStart(tmp_path / "state", monkeypatch, copy, clean).seen()
     assert (found.uncovered, found.watching, found.lost) == (0, True, None if clean else "gap")
+
+
+def test_a_real_start_reads_when_the_roles_went_on_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = RealStart(tmp_path / "state", monkeypatch, "on", clean=False)
+    ahead = jd._wall() + timedelta(days=2)
+    monkeypatch.setattr(role_count_days, "on_log_since", lambda _: ahead)
+    with pytest.raises(Built):
+        real.start()
+    db = real.states[-1].db
+    assert whys(db, ahead.date()) == ["clock"]
+    db.close()
 
 
 @pytest.mark.parametrize(

@@ -32,6 +32,7 @@ from crewhub_loops.domain.tx import Tx, write_tx
 log = logging.getLogger(__name__)
 
 DAY, COMMAND, STOP = "write_journal_day:", "write_journal_command:", "write_journal_stop"
+SEEDED = "seed_adopted_at"  # `seed.config_loader.ADOPTED_KEY`: the first start is done
 KEPT = 60  # days
 MARKS = 20  # so many are kept of one day
 HOLE = timedelta(minutes=10)  # longer away is an interruption, whatever was written
@@ -459,10 +460,29 @@ class Watch:
         self._ended = False
         _watching[:] = [weakref.ref(self)]
 
-    def begin(self) -> None:
+    def _clock_went_back(self, click: Callable[[], datetime | None]) -> None:
+        """Something kept is later than this start: the click on Log, or the end of a stretch. Then
+        the clock was set back while crewhub was stopped. After a hard stop nothing else says so,
+        and the new stretch would seem to join up with what is gone. The mark comes at that later
+        moment, so that no click before it is proven."""
+        now = self._seen[0]
+        try:
+            later = [click() or now]
+            for name, text in _rows(self._db, DAY).items():
+                day = Day.read(text) if _is_day(name) and name >= now.date().isoformat() else None
+                later += [_when(s["to"]) for s in day.stretches] if day else []
+            if (last := max(later).replace(microsecond=0)) > now:
+                self._pending.append((last, "clock"))
+        except Exception as exc:  # noqa: BLE001 - it costs the day, never the start
+            log.warning("the write journal cannot check the clock (%s)", type(exc).__name__)
+            self._dead, self._since = "broken_off", None
+            self._pending.append((now, "broken_off"))
+
+    def begin(self, click: Callable[[], datetime | None] = lambda: None) -> None:
         """The first look, inside the start. It waits for no other writer: the start goes first, and
-        then this day does not count."""
+        then this day does not count. `click`: when the roles went on Log."""
         with self._db.exclusive("the first look of the write journal"):
+            self._clock_went_back(click)
             wait = self._db.pragma("busy_timeout")
             try:
                 self._db.pragma("busy_timeout = 0")
@@ -497,9 +517,9 @@ class Watch:
         self._seen = (now, running)
         if abs((now - seen).total_seconds() - (running - ran)) > JUMP_S:
             self._jumped = True
-            self._pending += [(now, "clock")] + (
-                [(seen, "clock")] if seen.date() != now.date() else []
-            )
+            # also at the time it would have been: set back, `now` can lie before a click on Log
+            old = (seen + timedelta(seconds=running - ran)).replace(microsecond=0)
+            self._pending += [(now, "clock"), (old, "clock")]
             if self._since is not None:
                 self._since, self._base = now, _numbers()
         state = write_journal.whole()
@@ -595,7 +615,7 @@ def command_begins(db: Database) -> None:
     cut off leaves the mark."""
     now = _wall()
     try:
-        if not _rows(db, DAY):
+        if not _rows(db, DAY) and _read(db, SEEDED) is None:
             return  # no day to protect; a new install must stay empty until its seed (`seed_all`)
         with write_tx(db) as tx:
             _breaks(tx, now, "command")
@@ -817,7 +837,8 @@ def since_log(reader: Reader, click: datetime) -> SinceLog:
     unknown = len(write_journal.unknown_words())
     spans: list[tuple[datetime, datetime]] = []
     restarts: set[tuple[datetime, datetime]] = set()
-    lost: str | None = None
+    # now before the click: the clock was set back since, and what is counted may be from before it
+    lost: str | None = "clock" if now < click else None
     for name, text in sorted(_rows(reader, DAY).items()):
         day = Day.read(text) if _is_day(name) and name >= first else None
         if day is None:
