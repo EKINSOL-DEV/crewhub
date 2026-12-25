@@ -128,8 +128,8 @@ config_dir = "~/.claude-acme"
 [env.default]                     # exported in EVERY lead's pane, at every start (restarts included)
 CONTROL_CENTER_DIR = "/home/<user>/Work/control-center"
 
-[env.cw-lead]                     # only for the lead named cw-lead; wins over [env.default]
-INBOX_TARGET = "cw"
+[env.shop-lead]                     # only for the lead named shop-lead; wins over [env.default]
+INBOX_TARGET = "shop"
 
 [[notify.agents]]
 name = "triage-lead"
@@ -157,7 +157,7 @@ before_start = "/home/<user>/.local/state/<org>/quota-check"   # optional; the d
   ONE Down; after it still blocked, still the real dialog, exactly one selected line, exactly `❯ Yes, I trust this folder`, and `No, exit` on the screen WITHOUT the arrow (it moved). Only then Enter. Anything else at any point: Escape and
   `folder_untrusted`; when the text shows but herdr never says `blocked`, NOTHING is pressed.
 - **The runner never hangs.** `deadline_s` in `lane.toml` (30 to 900, default 240) is the OVERALL deadline of one start: every waiting step (herdr's calls, the trust wait, the blocked wait, the proof wait) is held to it, at it nothing more
-  is pressed, typed or asked (the clock is checked right before EACH key, and no herdr call is made after it), and the ONE `RESULT` line comes FIRST (the notices to the `[notify]` names follow it, only with what is left of the deadline) with a fixed word (`start_unproven`, `folder_untrusted`) and a detail line, whatever a step raised. (the deploy lead's first real start of cw-lead ran 400 s without a RESULT: by reading the code
+  is pressed, typed or asked (the clock is checked right before EACH key, and no herdr call is made after it), and the ONE `RESULT` line comes FIRST (the notices to the `[notify]` names follow it, only with what is left of the deadline) with a fixed word (`start_unproven`, `folder_untrusted`) and a detail line, whatever a step raised. (the deploy lead's first real start of shop-lead ran 400 s without a RESULT: by reading the code
   the start waited up to `herdr agent start`'s 90 s, then the trust wait, and then, the dialog unrecognised, the program stayed `blocked` and the start waited for the 600 s blocked ceiling; the log of that run was not available to confirm the step.)
 - **Labels** (once a pane exists: a refusal such as `folder_untrusted`, `no_lane` or a refused check starts nothing, so there is no workspace, tab or label then). With `--where space` the workspace AND its first tab are labelled with the lead's name (`herdr tab rename`; the tab used to keep herdr's own `1`); with `--where tab` the new tab is created with the label.
 - The server's `lead-starts` item gains `projectRoot` in its `lane` (an older server also sent `firstStart`; the host ignores it).

@@ -63,7 +63,7 @@ button per step; a server never has this page, and stays on the commands above.
    Until it can read the trust cheaply, you say "I trusted the folder" with a button.
 4. **First project lead**: name, type, folder and key are shown as one card; **Make the project and its lead** is the decision itself (no second Confirm). In one transaction it makes the project, the lead's
    agent row, its lane row and one start request; it makes no key. The app's host-watch job then runs `crewhub lead start` on the machine, which makes the key file in the lead's own secrets folder.
-   The card follows the start in sentences: clicked, made, starting, folder trust (the same card as step 3, then it asks again), running. The Confirm card of the chat stays for a lead that boing asks for from the chat.
+   The card follows the start in sentences: clicked, made, starting, folder trust (the same card as step 3, then it asks again), running. The Confirm card of the chat stays for a lead that web-lead asks for from the chat.
 5. **First task**: a ticket for that lead, or **Skip, go to my board**.
 
 When a start does not end in `ok`, ONE button runs the matching step: `no_session` (**Open it again**) runs the same setup as step 2 on your click and asks again; `start_unproven` is **Check now**; the rest is **Try again**. Nothing is retried by itself.
@@ -111,20 +111,20 @@ Then there are steps to do before you open Crewhub. Both stand in [putting a bac
 
 1. Write this line to the crewhub lead in its chat, exactly (plain words; the name and the word `create`):
 
-       Create the lead boing
+       Create the lead shop-lead
 
-2. The crewhub lead runs `crewhub lead new boing --kind codex --model gpt-6.1-sol --session main --cwd ~/Work/boing --message <id of your line>`.
+2. The crewhub lead runs `crewhub lead new shop-lead --kind codex --model gpt-6.1-sol --session main --cwd ~/Work/shop --message <id of your line>`.
    Models: `crewhub models list` (a help for choosing, not a whitelist; any plain model id is accepted).
 3. Confirm with the button once CL-240 exists. Until then the server asks for the confirm click it has today and the command ends in the error
    `confirmation_required`, also when your line was not a clear request: write it again as above.
-4. The lead ends in `ok` when its own `crewhub me` reached the API. Then make it the project's lead: `crewhub project assign-lead <project-slug> boing`.
+4. The lead ends in `ok` when its own `crewhub me` reached the API. Then make it the project's lead: `crewhub project assign-lead <project-slug> shop-lead`.
    One lead may lead several projects.
 
 ## 3. A lead that is gone
 
 - With the service running: a start request for the lead (`POST /api/agents/<name>/start-request`, a human admin; the web's setup step has the button **Start the lead again** for it) is answered by `crewhub host watch`, which runs the start.
-- By hand, on the machine: `crewhub lead start boing --kind codex --model gpt-6.1-sol --session main --cwd ~/Work/boing`.
-  The lead's key file `agent-boing.key` must be in the key directory (`lead start` never makes a key): else `no_key`. `no_lane`: start it once with `agent start`.
+- By hand, on the machine: `crewhub lead start shop-lead --kind codex --model gpt-6.1-sol --session main --cwd ~/Work/shop`.
+  The lead's key file `agent-shop-lead.key` must be in the key directory (`lead start` never makes a key): else `no_key`. `no_lane`: start it once with `agent start`.
 - `start_unproven` after a restart within a minute of its last call can be a false alarm: look at its pane.
 - A lead that leads a project and never had a key (for example when the first start of the New project wizard came too late): with the project roles on, its first key needs your click. In a terminal of your own run
   `eval "$(crewhub login)"` with a code from Settings > Terminals, then `crewhub agent start shop-lead --where space` with the lead's own `--kind`, `--model`, `--session` and `--cwd`, and approve each card in the web (section 3c).

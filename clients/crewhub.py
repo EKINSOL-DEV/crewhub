@@ -9180,7 +9180,7 @@ def _agent_start(spec: StartSpec, io: "StartIO | None" = None) -> tuple[str, str
         raise CliError(refusal, EXIT_USAGE)
     where = spec.where or "split"
     effort = spec.effort or "medium"
-    # The model list (config/models.json) is what the programs REPORT, never a whitelist: a model that is not in it is started as given (boing runs gpt-6.1-sol, which the bundled codex catalog does not hold).
+    # The model list (config/models.json) is what the programs REPORT, never a whitelist: a model that is not in it is started as given (shop-lead runs gpt-6.1-sol, which the bundled codex catalog does not hold).
     # When the model IS in the list, its efforts are the ones the program accepts for it; otherwise the given word is passed through.
     try:
         listed = next((r for r in io.listed_models() if r.get("kind") == kind and r.get("model") == spec.model), None)

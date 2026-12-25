@@ -60,16 +60,16 @@ The answers of the rounds go out in ONE summary comment (the last answer sends i
 ## The crewhub lead: leads and projects
 
 ```sh
-crewhub lead new boing --kind codex --model gpt-6.1-sol --session main --cwd ~/Work/boing --message <id of the owner's line>
-crewhub project assign-lead <project-slug> boing
+crewhub lead new shop-lead --kind codex --model gpt-6.1-sol --session main --cwd ~/Work/shop --message <id of the owner's line>
+crewhub project assign-lead <project-slug> shop-lead
 ```
 
-The owner's line to you is exactly `Create the lead boing`; its message id goes in `--message`. Without a clear line the server answers `confirmation_required`; the owner then
+The owner's line to you is exactly `Create the lead shop-lead`; its message id goes in `--message`. Without a clear line the server answers `confirmation_required`; the owner then
 confirms with the button once CL-240 exists. A lead is proven by its own key's last use: its own `crewhub me` reaches the API with its own key. These two need your
 admin key (`admin-<you>.key`, made by the operator): missing means `no_key`. On a FRESH machine and stack `no_key` can also mean that nobody has made the first admin account in the web yet
 (`GET /api/setup/status` says `needsSetup`; registering an admin key then answers `admin keys require an enabled human admin owner`): tell the owner, who makes it first.
 
-**A role instead of a model (CL-605):** `crewhub lead new boing --role domain-leads --session main --cwd ~/Work/boing --message <id>` takes the program, the model and the effort from the role `domain-leads` (MODELS.md's roles table, Settings > Agents > Roles). Every flag given on the line wins (`--kind`, `--model`, `--effort`), and the role fills every flag that was not given: `--role domain-leads --model X` starts X with the role's effort. The roles are read once with the crewhub lead's admin key (`GET /api/agent-profiles`): any other key, or an owner login, is refused in one sentence that says to pass `--model` instead. Refused too, before anything is asked or made, each sentence ending with that way out: an empty or badly shaped `--role`, an empty or blank `--kind`, `--model` or `--effort` (a given flag wins, so it must say something: the sentence names the flag), an unknown role (the sentence lists the roles), a role without the program `--kind` names, a role that starts no program, and a role with two programs and no `--kind`.
+**A role instead of a model (CL-605):** `crewhub lead new shop-lead --role domain-leads --session main --cwd ~/Work/shop --message <id>` takes the program, the model and the effort from the role `domain-leads` (MODELS.md's roles table, Settings > Agents > Roles). Every flag given on the line wins (`--kind`, `--model`, `--effort`), and the role fills every flag that was not given: `--role domain-leads --model X` starts X with the role's effort. The roles are read once with the crewhub lead's admin key (`GET /api/agent-profiles`): any other key, or an owner login, is refused in one sentence that says to pass `--model` instead. Refused too, before anything is asked or made, each sentence ending with that way out: an empty or badly shaped `--role`, an empty or blank `--kind`, `--model` or `--effort` (a given flag wins, so it must say something: the sentence names the flag), an unknown role (the sentence lists the roles), a role without the program `--kind` names, a role that starts no program, and a role with two programs and no `--kind`.
 
 ## Archiving a project (CL-542): the crewhub lead
 
