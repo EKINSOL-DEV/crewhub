@@ -163,6 +163,8 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
     return () => growing.disconnect();
   }, [there]);
   const list = `/p/${slug}/threads`;
+  /* In the line "New", or at the top when all of it is new. Up to the last one that is here: one that comes in meanwhile stays unread. */
+  const readAll = firstNew !== undefined && (thread?.unread ?? 0) > 0 ? <Button size="sm" onClick={() => mark({ readFrom: 1, readTo: last })} data-testid="thread-read-all">{t("read.all")}</Button> : null;
   if (isMissing(query.error)) return <Notice title={t("missing.title")} text={t("missing.text")} way={{ label: t("back"), to: list }} alert={false} testId="thread-missing" />;
   return (
     <>
@@ -175,9 +177,10 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
             <h2 className="thread-title">{thread.titleErased ? t("erased.title") : thread.title}</h2>
             {thread.titleErased ? <ErasedLine erased={thread.titleErased} title /> : null}
             <p className="hint">{t(thread.messages === 1 ? "started.one" : "started.other", { name: thread.author.displayName, n: thread.messages })}</p>
-            {(thread.canClose && !thread.closed) || (thread.canErase && !thread.titleErased) ? (
+            {(thread.canClose && !thread.closed) || (thread.canErase && !thread.titleErased) || (firstNew === 1 && readAll) ? (
               <div className="cluster thread-acts">
                 {thread.canClose && !thread.closed ? <Button size="sm" disabled={closing} onClick={() => close(last)} data-testid="thread-close">{t("close")}</Button> : null}
+                {firstNew === 1 ? readAll : null}
                 {thread.canErase && !thread.titleErased ? <EraseText id={id} number={null} /> : null}
               </div>
             ) : null}
@@ -186,7 +189,7 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
           <ol ref={messages} className="thread" aria-label={t("messages")}>
             {all.flatMap((x) => [
               ...(x.number === firstNew && firstNew > 1 ? [<li key="new" className="system-line" data-marker="" role="separator">{t("marker")}</li>] : []),
-              ...(x.number === firstNew && thread.unread > 0 ? [<li key="all" className="thread-all"><Button size="sm" variant="ghost" onClick={() => mark({ readFrom: 1, readTo: last })} data-testid="thread-read-all">{t("read.all")}</Button></li>] : []),
+              ...(x.number === firstNew && firstNew > 1 && readAll ? [<li key="all" className="thread-all">{readAll}</li>] : []),
               <MessageItem eraseIn={thread.canErase && !x.erased ? id : undefined} own={x.author.id === me} key={x.number} m={x} under={x.number === last && last === thread.messages ? way : undefined} />,
             ])}
           </ol>

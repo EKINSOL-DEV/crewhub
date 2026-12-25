@@ -10,7 +10,9 @@
 .thread-closed { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
 .threads-column .thread-erased { margin: 0; }
 .thread-acts > .btn-ghost:first-child { margin-left: calc(-1 * var(--control-pad-x-sm)); }
-.thread-all { display: grid; justify-items: center; }
+/* At the end of the line "New". It takes no height: nothing moves when it goes. */
+.thread-all { display: grid; grid-template-rows: 0; place-items: center end; height: 0; margin-top: calc(-1 * var(--space-4)); }
+.thread-all > .btn { transform: translateY(calc(-1 * var(--space-4) - var(--text-sm) * 0.75)); }
 .threads-column > .card { overflow: hidden; }
 .threads-list > li:last-child > .row-stack { border-bottom: 0; }
 .row-stack > .trail.thread-trail { align-self: start; display: grid; justify-items: end; gap: var(--space-1); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
