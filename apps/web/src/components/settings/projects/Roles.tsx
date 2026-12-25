@@ -1,6 +1,6 @@
 /* Project settings, Roles: who holds which role in this project, and giving or taking one. A change is previewed first and bound to what the preview showed; when
-   something changed meanwhile the server refuses it, and the dialog previews again. A role that follows from what an account is (an admin, a member, the lead) is shown
-   and cannot be taken away here. Primitives only: Card (and its dialog), Chip, Menu, Button. */
+   something changed meanwhile the server refuses it, and the dialog previews again. A person can lose here what follows from their
+   account; what follows from the place of an agent (a member, the lead) is shown and cannot be taken away here. Primitives only: Card (and its dialog), Chip, Menu, Button. */
 import { useEffect, useId, useState } from "react";
 import { ApiError } from "../../../api/client";
 import { useRoleContents } from "../../../api/roleContents";
@@ -14,6 +14,9 @@ import { Time } from "../../Time";
 import { useToast } from "../../Toast";
 import { RoleContents } from "./RoleContents";
 import { useRoleWords, useSentence } from "./roleWords";
+
+/* What every ordinary person has from their account. */
+const STANDARD = new Set(["contributor", "planner", "reviewer"]);
 
 function RoleDialog({ slug, account, change, onClose }: { slug: string; account: RoleAccount; change: RoleChange; onClose: () => void }) {
   const { t } = useT();
@@ -70,7 +73,14 @@ function RoleDialog({ slug, account, change, onClose }: { slug: string; account:
             <>
               {!plan.inForce ? <p><Chip tone="warn" className="chip-wrap">{t(plan.inForce === null ? "projectRoles.cannotRead" : "projectRoles.inactive.change")}</Chip></p> : null}
               {plan.yourself ? <p><Chip tone="warn" className="chip-wrap">{t("projectRoles.self")}</Chip></p> : null}
-              {plan.stays ? <p>{t(account.kind === "agent" ? "projectRoles.stays.agent" : "projectRoles.stays.user", names)}</p> : null}
+              {plan.stays ? <p>{t("projectRoles.stays.agent", names)}</p> : null}
+              {!give && account.kind === "person" && STANDARD.has(change.role) ? (
+                <>
+                  {change.role === "contributor" && account.roles.some((r) => r.role === "planner") ? <p>{t("projectRoles.take.planner", names)}</p> : null}
+                  <p>{t("projectRoles.take.here", names)}</p>
+                  <p>{t("projectRoles.take.work", names)}</p>
+                </>
+              ) : null}
               {effect.length > 0 ? (
                 <section>
                   <h3 className="help-group-title">{t(give ? "projectRoles.gains" : "projectRoles.loses", names)}</h3>
@@ -94,6 +104,8 @@ function AccountRow({ account, inForce, firstVersion, closed, onChange }: { acco
   const label = (role: string) => t(`accessRole.${role}`);
   const byHand = account.roles.filter((r) => r.byHand);
   const lead = account.roles.filter((r) => !r.byHand && r.source === "auto");
+  /* One line per role, also when it comes from two sources: taking it away ends both. */
+  const taking = [...new Map(account.roles.filter((r) => r.byHand || r.source === "standard").map((r) => [r.role, r])).values()];
   const standing = account.roles.filter((r) => !r.byHand && r.source !== "auto");
   const names = (rows: HeldRole[]) => rows.map((r) => label(r.role)).join(", ");
   /* Without a role: what that means for this kind of account. An account that is off can do nothing at all, and the first version still gives people and agents their roles. */
@@ -104,7 +116,7 @@ function AccountRow({ account, inForce, firstVersion, closed, onChange }: { acco
   const keptAway = account.keptAway.filter((role) => give.includes(role)); /* the sentence says that it can be given again */
   const items: MenuItem[] = [
     ...(give.length > 0 ? [{ group: t("projectRoles.give") }, ...give.map((role): MenuItem => ({ label: label(role), hint: t(`accessRole.about.${role}`), onSelect: pick("give", role) }))] : []),
-    ...(byHand.length > 0 ? [{ group: t("projectRoles.take") }, ...byHand.map((r): MenuItem => ({ label: label(r.role), hint: r.whyNot ?? undefined, disabled: !r.canBeTaken, danger: r.canBeTaken, onSelect: pick("take", r.role) }))] : []),
+    ...(taking.length > 0 ? [{ group: t("projectRoles.take") }, ...taking.map((r): MenuItem => ({ label: label(r.role), hint: r.whyNot ?? undefined, disabled: !r.canBeTaken, danger: r.canBeTaken, onSelect: pick("take", r.role) }))] : []),
   ];
   return (
     <tr data-testid={`role-row-${account.id}`}>

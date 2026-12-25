@@ -12,7 +12,7 @@ from crewhub_loops.auth.permission_roles import ROLES
 from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import project_access as access
-from crewhub_loops.domain import restriction, role_changes, role_contents, write_journal
+from crewhub_loops.domain import role_changes, role_contents, write_journal
 from crewhub_loops.domain.held_roles import BY_HAND, held_roles
 from crewhub_loops.domain.restriction import standing_given
 from crewhub_loops.domain.tx import write_tx
@@ -160,7 +160,7 @@ def test_an_account_that_changed_since_the_preview_gets_nothing_and_still_loses_
     _nothing_written(db, "give", role, who, given)
 
 
-@pytest.mark.parametrize("left", [(), ("standard",)])
+@pytest.mark.parametrize("left", [(), ("legacy",)])
 def test_a_role_that_is_gone_or_only_follows_from_the_account_is_not_taken_from_an_older_page(
     db: Database, left: tuple[str, ...]
 ) -> None:
@@ -284,27 +284,52 @@ def test_each_kind_of_account_is_given_only_what_stands_in_the_list(db: Database
     assert "member first" in _refused(db, "give", "contributor", "far")
 
 
-def test_what_follows_from_the_account_is_not_taken_away_here(db: Database) -> None:
-    assert "ordinary person" in _refused(db, "take", "planner", "sam")
+def test_a_person_loses_here_what_follows_from_the_account_and_it_stays_away(db: Database) -> None:
+    shown = _show(db, "take", "reviewer", "sam", BOSS)
+    assert "ticket.close" in shown["loses"] and not shown["gains"] and not shown["stays"]
+    _do(db, "take", "reviewer", "sam", BOSS, shown)
+    assert _held(db, "sam") == PERSON - {"reviewer"}
+    took = access.revisions(db, "pr_1")[-1]
+    assert (took.saved_by, took.note) == ("boss", "Took the role reviewer from sam")
+    with write_tx(db) as tx:  # a change of the account does not bring it back
+        standing_given(tx, "sam", actor_id="ada", action=IDENTITY)
+    assert _held(db, "sam") == PERSON - {"reviewer"}
+    assert "does not have" in _refused(db, "take", "reviewer", "sam")
+    _do(db, "give", "reviewer", "sam")
     assert _held(db, "sam") == PERSON
-    assert "does not have" in _refused(db, "take", "triager", "sam")
     assert "already" in _refused(db, "give", "planner", "sam")
 
 
-def test_the_road_that_the_refusal_names_takes_a_role_from_an_ordinary_person(db: Database) -> None:
-    said = _refused(db, "take", "reviewer", "sam")
-    assert "restrict the account under Users and convert it back" in said
-    who: dict[str, Any] = {"actor_id": "ada", "owner_user_id": "ada"}
-    with db.reading() as reader:
-        mark = restriction.preview_marking(reader, "sam", "ada", "ada")
-    restriction.mark(db, None, "sam", expected_hash=mark["hash"], **who)
-    with db.reading() as reader:
-        back = restriction.preview_conversion(reader, "sam", "ada", "ada", ())
-    restriction.convert(db, None, "sam", grants=(), expected_hash=back["hash"], **who)
-    assert _held(db, "sam") == set()
-    for role in ("contributor", "planner"):
-        _do(db, "give", role, "sam")
-    assert _held(db, "sam") == {"contributor", "planner"}
+def test_taking_only_contributor_from_a_planner_loses_nothing(db: Database) -> None:
+    """The page says so (`projectRoles.take.planner`)."""
+    shown = _show(db, "take", "contributor", "sam")
+    assert not shown["loses"] and not shown["stays"]
+    _do(db, "take", "contributor", "sam", shown=shown)
+    assert "ticket.create" in _show(db, "take", "planner", "sam")["loses"]
+
+
+def test_a_role_from_the_account_and_by_hand_goes_at_once(db: Database) -> None:
+    with db.write() as conn:
+        conn.execute("INSERT INTO project_roles VALUES ('pr_1','sam','reviewer','admin',1,NULL)")
+    shown = _show(db, "take", "reviewer", "sam")
+    assert "ticket.close" in shown["loses"] and not shown["stays"]
+    _do(db, "take", "reviewer", "sam", shown=shown)
+    assert _held(db, "sam") == PERSON - {"reviewer"}
+
+
+def test_only_the_owner_takes_a_role_that_the_owner_has_from_the_account(db: Database) -> None:
+    with db.write() as conn:
+        conn.execute("INSERT INTO project_roles VALUES ('pr_1','ada','reviewer','standard',1,NULL)")
+    assert "Only the owner" in _refused(db, "take", "reviewer", "ada", BOSS)
+    _do(db, "take", "reviewer", "ada")
+
+
+def test_an_agent_keeps_here_what_follows_from_its_place(db: Database) -> None:
+    with db.write() as conn:
+        conn.execute(
+            "INSERT INTO project_roles VALUES ('pr_1','mate','contributor','legacy',1,NULL)"
+        )
+    assert "what this agent is" in _refused(db, "take", "contributor", "mate")
 
 
 def test_project_admin_of_an_agent_names_the_right_it_comes_from(db: Database) -> None:
@@ -319,12 +344,15 @@ def test_project_admin_of_an_agent_names_the_right_it_comes_from(db: Database) -
     assert "what this agent is" in _refused(db, "take", "contributor", "mate")
 
 
-def test_a_triager_keeps_the_roles_that_let_them_correct_an_accepted_ticket(db: Database) -> None:
+def test_a_triager_who_loses_contributor_and_planner_reads_that_the_text_goes_too(
+    db: Database,
+) -> None:
     """Triager itself does not contain that right: it leans on what every ordinary person has."""
     _do(db, "give", "triager", "sam")
-    for role in ("contributor", "planner"):
-        assert "ordinary person" in _refused(db, "take", role, "sam")
-    assert _held(db, "sam") == PERSON | {"triager"}
+    _do(db, "take", "contributor", "sam")
+    assert "ticket.edit_text" in _show(db, "take", "planner", "sam")["loses"]
+    _do(db, "take", "planner", "sam")
+    assert _held(db, "sam") == {"reviewer", "triager"}
     may = {role.id for role in ROLES if "ticket.edit_text" in role.actions}
     assert may == {"contributor", "planner"}
 
@@ -411,7 +439,7 @@ def test_the_page_reads_where_a_role_comes_from_and_what_can_be_done(db: Databas
     found = {a["id"]: a for a in page["accounts"]}
     assert {r["role"]: (r["byHand"], r["canBeTaken"]) for r in found["sam"]["roles"]} == {
         "triager": (True, True),
-        **{role: (False, False) for role in PERSON},
+        **{role: (False, True) for role in PERSON},  # from the account,
     }
     assert found["rina"]["mayBeGiven"] == ["intake"] and found["rina"]["restricted"]
     assert set(found["sam"]["mayBeGiven"]) == {

@@ -102,7 +102,7 @@ const permissionPreview: Record<string, string> = {
   "firstFilling.notOn": "The roles are not on yet: this step changes nothing in what anybody may do.",
   "firstFilling.noWayBack": "This cannot be undone. Afterwards there is no simple way back to an older version of crewhub: an older version does not know these roles, and with the copy of before you lose everything that was done since.",
   "firstFilling.copyFirst": "crewhub first makes a copy of its database and checks it. Without a good copy nothing is filled in. The files that people uploaded are not in it: copy that folder yourself. crewhub does not answer while it copies.",
-  "firstFilling.byHand": "Afterwards an admin can still give roles by hand and take those away again. The other roles follow the account: a member, a lead, an admin.",
+  "firstFilling.byHand": "Afterwards an admin can still give roles by hand, and take away a role that was given by hand or that a person has from their account. The other roles follow the account: a member, a lead, an admin.",
   "firstFilling.reasonHint": "Every admin can read this reason in every project, and it cannot be changed later.",
   "firstFilling.go": "Fill in the roles",
   "firstFilling.busy": "Making the copy and filling in the roles…",

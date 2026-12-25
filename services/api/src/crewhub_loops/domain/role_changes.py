@@ -10,9 +10,10 @@ that preview, worked out again in the write transaction, so what is done is what
 THE LIMITS, all on the server:
 * A project without a first version of its roles gives nothing. This is no side road for filling.
 * `MAY_HOLD` says per role which kind of account may hold it. The rest is refused.
-* Only what was given by hand (or at the end of a restriction) is taken away here. A role that
-  follows from what the account is (a member, the lead, an ordinary person) would come back at the
-  next change, so it is refused with the place where it ends.
+* What was given by hand (or at the end of a restriction) is taken away here, and so is a role that
+  a person has from their account. That one stays away here until somebody gives it again
+  (`restriction._kept_away`). What an agent has from its place (a member, the lead) would come back
+  at the next change, so it is refused with the place where it ends.
 * An admin may give themselves a role; the preview, the revision and the audit row say so. The rule
   of two people for a sensitive class compares persons, not roles (`intake_history`).
 * A role of the owner is taken away by the owner only.
@@ -67,6 +68,7 @@ Change = Literal["give", "take"]
 Holder = Literal["person", "admin", "requester", "agent"]
 GIVE_AUDIT, TAKE_AUDIT = "project-access.give", "project-access.take"
 BY_HAND = frozenset({"admin", "conversion"})  # the sources a person decided on
+_ENDS_HERE = BY_HAND | {"standard"}  # `standard`: what a person has from their account
 _AGENTS = frozenset({"agent", "designated_lead", "operator", "router"})
 _EXPLICIT = frozenset(role.id for role in EXPLICIT_ONLY_ROLES)
 HISTORY_CAP = 50
@@ -98,9 +100,6 @@ _FOLLOWS = {
     "auto": "it follows from being the lead of a project with Intake on",
     "legacy": "it follows from what this agent is: a member, the lead, an operator or a delivery"
     " agent. Change that instead",
-    "standard": "it follows from being an ordinary person here. To take it away, restrict the"
-    " account under Users and convert it back. That ends all their roles, in every project. Then"
-    " give back the roles they should keep",
 }
 _FROM_RIGHT = "it comes from the project admin right of this agent. Take away that right instead"
 
@@ -291,7 +290,7 @@ def _not_taken(role: str, sources: set[str], *, owners: bool) -> ApiError | None
         return ApiError(
             "conflict", "This account does not have that role here", {"reason": "does_not_have_it"}
         )
-    if not sources & BY_HAND:
+    if not sources & _ENDS_HERE:
         why = _FOLLOWS.get(min(sources), "nobody gave it by hand")
         if role == "project_admin" and "legacy" in sources:
             why = _FROM_RIGHT  # the one role that an agent has from a right, not from its place
@@ -472,7 +471,7 @@ def preview(
         sources = {source for have, source in live if have == role}
         if refusal := _not_taken(role, sources, owners=principal_id == owner_user_id != actor.id):
             raise refusal
-    ending = [(have, source) for have, source in live if have == role and source in BY_HAND]
+    ending = [(have, source) for have, source in live if have == role and source in _ENDS_HERE]
     actions: list[dict[str, Any]] | None = None
     transitions: list[dict[str, str]] = []
     after: tuple[model.Grant, ...] = ()
@@ -622,7 +621,7 @@ def apply(
                 {"reason": "stale"},
             )
         project_id = shown["projectId"]
-        ending = () if giving else [(role, r["source"]) for r in _by_hand(shown, role)]
+        ending = () if giving else [(role, r["source"]) for r in _ends_here(shown, role)]
         revision = restriction._revise(
             tx,
             project_id,
@@ -655,8 +654,8 @@ def apply(
     }
 
 
-def _by_hand(shown: dict[str, Any], role: str) -> list[dict[str, Any]]:
-    return [r for r in shown["roles"] if r["role"] == role and r["byHand"]]
+def _ends_here(shown: dict[str, Any], role: str) -> list[dict[str, Any]]:
+    return [r for r in shown["roles"] if r["role"] == role and r["source"] in _ENDS_HERE]
 
 
 def _audit(tx: Tx, shown: dict[str, Any], actor_id: str, operation_id: str, revision: int) -> None:

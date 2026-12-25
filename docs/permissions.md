@@ -139,10 +139,15 @@ The rules:
 - The lead's triage role is never given by hand. The lead has it while Intake is on, the agent is
   switched on and the project is not archived. When it could not be given, `leadTriageMissing` in
   the overview says so and what to do.
-- Only a role that was given by hand is taken away here. A role that follows from what an account is
-  (an ordinary person, a member, the lead) ends when that changes. For an ordinary person: restrict the
-  account under Users and convert it back. That ends all their roles, in every project; then give back
-  the roles they should keep. Project admin of an agent ends when its project admin right is taken away.
+- A role that was given by hand can be taken away here, and so can a role that a person has from their
+  account (Contributor, Planner, Reviewer). That counts for this project only. It stays away until
+  somebody gives it again. A new project gives the person the standard roles again.
+- Planner contains everything that Contributor gives, by the standard. Whoever keeps Planner loses
+  nothing when only Contributor is taken away.
+- Taking a role away leaves open work where it is: a ticket that is assigned to the person or waits for
+  them stays so, and crewhub tells nobody.
+- A role that an agent has from its place (a member, the lead) ends when that changes. Project admin of
+  an agent ends when its project admin right is taken away.
 - Making a ticket is one right. Whoever has it may give the new ticket an assignee, links and a person
   it waits on, also when their roles do not allow those three on a ticket that is already there.
 - A role that somebody took away from a person stays away, also after that person was an admin for a

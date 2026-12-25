@@ -197,6 +197,48 @@ def test_the_last_decision_by_hand_counts(db: Database) -> None:
     assert _page(db, "beta") == ["reviewer"]
 
 
+def test_a_role_from_the_account_that_was_taken_stays_away_here_and_nowhere_else(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real click of the page, then everything that brings roles back by itself."""
+    monkeypatch.setattr(role_changes, "session_alive", lambda *_: True)
+
+    def click(change: role_changes.Change) -> None:
+        _later()
+        who = {"actor": ADA, "owner_user_id": "ada", "change": change, "role": "reviewer"}
+        with db.reading() as reader:
+            shown = role_changes.preview(reader, "beta", "pat", **who)  # type: ignore[arg-type]
+        role_changes.apply(
+            db,
+            Bus(),
+            "beta",
+            "pat",
+            session="s",
+            expected_hash=shown["hash"],
+            **who,  # type: ignore[arg-type]
+        )
+
+    click("take")
+    left = STANDARD - {("reviewer", "standard")}
+    assert (_roles(db, "pr_1"), _roles(db, "pr_2")) == (STANDARD, left)
+    for _ in range(2):
+        _admin_and_back(db)
+        assert (_roles(db, "pr_1"), _roles(db, "pr_2")) == (STANDARD, left)
+        assert (_page(db, "alpha"), _page(db, "beta")) == ([], ["reviewer"])
+    with db.write() as conn:  # a new project gives the standard again
+        _project(conn, "pr_3", "gamma", "2999-01-01T00:00:00Z")
+    _admin_and_back(db)
+    assert _roles(db, "pr_3") == STANDARD
+    click("give")
+    _admin_and_back(db)
+    assert _roles(db, "pr_2") == left | {("reviewer", "admin")} and _page(db, "beta") == []
+    _restrict(db)
+    _lift(db, "reviewer")
+    click("take")
+    _admin_and_back(db)
+    assert _roles(db, "pr_2") == set()
+
+
 def test_what_somebody_gave_last_comes_back_after_a_fault_ended_everything(db: Database) -> None:
     """`roles_taken` ends every role when they cannot be worked out. That is nobody's decision."""
     _restrict(db)
