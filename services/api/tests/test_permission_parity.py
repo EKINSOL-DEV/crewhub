@@ -2713,16 +2713,11 @@ def set_mode(w: World, mode: str) -> None:
     db = w.client.app.state.chl.db  # type: ignore[attr-defined]
     now = features.get_global_feature(db, "agent_write_boundary")
     if now.value != mode:
-        shown = w.admin("POST", "/api/write-boundary/before-on").json()
-        done = w.admin(
-            "PUT",
-            "/api/features/global/agent_write_boundary",
-            json={
-                "value": mode,
-                "revision": now.revision,
-                "list": {"since": shown["since"], "mark": shown["mark"]},
-            },
-        )
+        body: dict[str, Any] = {"value": mode, "revision": now.revision}
+        if mode == "on":  # only this one asks for the list that the owner saw
+            shown = w.admin("POST", "/api/write-boundary/before-on").json()
+            body["list"] = {"since": shown["since"], "mark": shown["mark"]}
+        done = w.admin("PUT", "/api/features/global/agent_write_boundary", json=body)
         assert done.status_code == 200, done.text
         assert done.json()["feature"]["value"] == mode, done.text
     w.mode = mode
