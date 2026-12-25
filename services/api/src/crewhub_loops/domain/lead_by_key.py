@@ -90,7 +90,9 @@ def first_key(tx: Tx, actor_id: str, agent_id: str) -> None:
         "forbidden",
         f"{agent_id} leads a project, so its first key needs the owner's click. The owner opens a"
         ' terminal of their own and runs eval "$(crewhub login)" with a code from Settings >'
-        f" Terminals, then crewhub agent start {agent_id} --where space with the lead's own --kind,"
-        " --model, --session and --cwd, and approves each card in the web.",
+        f" Terminals, then crewhub agent start {agent_id} --where space with the program, model,"
+        " effort, session, folder and claude account the lead has now. In the web the owner"
+        " approves the key, then a card that shows each value that would change, now and new;"
+        " declining that card starts nothing.",
         {"reason": "owner_click"},
     )

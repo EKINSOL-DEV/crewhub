@@ -127,7 +127,10 @@ Then there are steps to do before you open Crewhub. Both stand in [putting a bac
   The lead's key file `agent-shop-lead.key` must be in the key directory (`lead start` never makes a key): else `no_key`. `no_lane`: start it once with `agent start`.
 - `start_unproven` after a restart within a minute of its last call can be a false alarm: look at its pane.
 - A lead that leads a project and never had a key (for example when the first start of the New project wizard came too late): with the project roles on, its first key needs your click. In a terminal of your own run
-  `eval "$(crewhub login)"` with a code from Settings > Terminals, then `crewhub agent start shop-lead --where space` with the lead's own `--kind`, `--model`, `--session` and `--cwd`, and approve each card in the web (section 3c).
+  `eval "$(crewhub login)"` with a code from Settings > Terminals, then `crewhub agent start shop-lead --where space` with `--kind`, `--model`, `--effort`, `--session`, `--cwd` and, for claude, `--claude-config-dir`, each with the value the lead has now, and approve the card for its key (section 3c).
+  A second card then shows what would change in how the lead runs, the value now and the new one: the pane, and where it starts when that was not a space. When it names anything else, decline it: nothing starts and the lead stays as it was
+  (close the empty pane the command names). Run the command again with the value the card showed. A value you leave out is not taken from the lead: `--effort` becomes medium, `--cwd` the folder the terminal is in,
+  `--claude-config-dir` the claude account of the terminal (its `CLAUDE_CONFIG_DIR`, else the standard account); without `--kind`, `--model` or `--session` (or `CREWHUB_HERDR_SESSION`) the command stops.
 
 ## 3a. Where a new agent's pane is made: `--where` (CL-286)
 
