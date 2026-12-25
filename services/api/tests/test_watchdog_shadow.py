@@ -318,7 +318,43 @@ def reasons(shadow: ws.Shadow) -> set[str]:
     return {reason for reason, _ in shadow._taints}
 
 
-def test_a_busy_process_lock_is_a_taint_and_never_a_retry(db: Database):
+def test_the_worker_waits_for_a_busy_database_and_holds_nobody_up(db: Database):
+    class Seen:  # the lock of the database; it says when the worker did not get it
+        def __init__(self, real: Any) -> None:
+            self.real, self.busy = real, threading.Event()
+
+        def acquire(self, *a: Any, **k: Any) -> bool:
+            got: bool = self.real.acquire(*a, **k)
+            if not got:
+                self.busy.set()
+            return got
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self.real, name)
+
+        def __enter__(self) -> object:
+            return self.real.__enter__()
+
+        def __exit__(self, *exc: object) -> None:
+            self.real.__exit__(*exc)
+
+    shadow = started(db, lambda i: ok("another answer"))
+    seen = db.lock = Seen(db.lock)  # type: ignore[assignment]
+    with db.lock:  # the watchdog goes on with its round
+        assert shadow.submit([item("a")])
+        assert seen.busy.wait(2)
+        assert shadow._snapshot() is not None  # its own lock is free: it waits with empty hands
+        assert shadow.submit([item("b")])
+    assert not shadow.stop(2.0).tainted
+    assert counts(db) == {("a", "differ"): 1, ("b", "differ"): 1}
+    assert rows(db, "SELECT count(*) FROM builtin_shadow_cases") == [(2,)]
+    assert rows(db, "SELECT stopped_at IS NULL FROM builtin_shadow_boots") == [(0,)]
+
+
+def test_a_busy_process_lock_is_a_taint_and_never_a_retry(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(ws, "BUSY_WAIT_S", 0.01)  # it stays busy for longer than that
     shadow = started(db, lambda i: ok(i.core))
     held, release = threading.Event(), threading.Event()
 
