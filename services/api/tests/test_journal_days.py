@@ -836,3 +836,144 @@ def test_only_the_fixed_words_are_kept() -> None:
         "off", "failed", "unwatched", "hole", "too_slow", "broken_off", "differs", "clock", "lists",
         "went_on", "command",
     }  # fmt: skip
+
+
+# -- On without a whole day on Log: what is proven since the click --------------------------------
+
+CLICK = NOON + timedelta(minutes=5)
+NEW_TABLES = ("external_agent_limits", "external_agent_wakes")  # of migration 134
+LIMITS = dict(discover())[134]
+
+
+class Restarts:
+    """The version of before migration 134 runs since `NOON`, Log went on at `CLICK`, and the next
+    version starts on what a real stop left: its row and its stretch, or neither."""
+
+    def __init__(self, db: Database, mp: pytest.MonkeyPatch) -> None:
+        self.db, self.clock, self.mp, self.counted = db, Clock(), mp, 0
+        mp.setattr(jd, "_wall", lambda: self.clock.at)
+        mp.setattr(jd, "_worked_since", lambda *_: False)  # the rows of a test have the real time
+        mp.setattr(write_journal, "counts", lambda: {("t", "insert", "uncovered"): self.counted})
+        # one process stands for two versions here, so the journal itself does not watch
+        mp.setattr(write_journal, "whole", lambda: "on")
+        with db.exclusive("a test: the database of before 134") as conn:
+            for name in ("trg_external_agent_wakes", "trg_external_agent_limit"):
+                conn.execute(f"DROP TRIGGER {name}")
+            conn.execute("DROP INDEX idx_events_written")
+            for name in reversed(NEW_TABLES):
+                conn.execute(f"DROP TABLE {name}")
+        self.new = (jd.GOVERNED, jd.WRITERS)
+        mp.setattr(jd, "GOVERNED", {k: g for k, g in jd.GOVERNED.items() if k not in NEW_TABLES})
+        mp.setattr(jd, "WRITERS", "of the version before")
+        self.migrated = False
+        self.start()
+        self.clock.on(minutes=10)
+
+    def start(self) -> None:
+        with self.db.exclusive("a start") as conn:
+            found = jd.look_back(self.db.path, conn, self.clock.at)
+            if not self.migrated and jd.GOVERNED is self.new[0]:
+                conn.executescript(LIMITS.read_text())
+                self.migrated = True
+        clock = self.clock
+        self.watch = jd.Watch(self.db, found, wall=lambda: clock.at, running=lambda: clock.ran)
+        self.watch.begin()
+
+    def update(self) -> None:
+        self.mp.setattr(jd, "GOVERNED", self.new[0])
+        self.mp.setattr(jd, "WRITERS", self.new[1])
+
+    def stop(self, left: float = 5.0) -> None:
+        self.watch.stop(lambda: left)
+
+    def seen(self) -> jd.SinceLog:
+        self.clock.on(minutes=1)
+        return jd.since_log(self.db, CLICK)
+
+
+@pytest.fixture
+def runs(db: Database, monkeypatch: pytest.MonkeyPatch) -> Restarts:
+    return Restarts(db, monkeypatch)
+
+
+@pytest.mark.parametrize("clean", [True, False])
+def test_a_new_version_knows_a_clean_stop_from_a_hard_one(runs: Restarts, clean: bool) -> None:
+    """Migration 134 changes the lists. The day says "lists" after both, so that decides nothing."""
+    if clean:
+        runs.stop()
+    runs.update()
+    runs.clock.on(minutes=10)
+    runs.start()
+    today = jd._rows(runs.db, jd.DAY).get(DAY.isoformat())
+    assert clean == (today is not None and "lists" in whys(runs.db))
+    after = runs.clock.at
+    assert runs.seen() == jd.SinceLog(0, 0, True, None if clean else "gap", after)
+
+
+def test_a_hard_stop_on_a_day_that_was_kept_before_says_lists_too(runs: Restarts) -> None:
+    runs.stop()
+    runs.clock.on(seconds=10)
+    runs.start()  # the same version: it joins up
+    assert runs.seen().lost is None and not whys(runs.db)
+    runs.update()  # and now without a stop
+    runs.clock.on(seconds=10)
+    runs.start()
+    assert jd.why_not(runs.db, [DAY.isoformat()]) == {DAY.isoformat(): "lists"}
+    assert runs.seen().lost == "gap"
+
+
+@pytest.mark.parametrize("when", ["before the click", "in memory", "before the stop", "after"])
+def test_one_uncovered_write_on_either_side_of_a_restart_counts(runs: Restarts, when: str) -> None:
+    if when == "in memory":  # no day holds it yet
+        runs.counted += 1
+        assert not jd._rows(runs.db, jd.DAY) and runs.seen().uncovered == 1
+        return
+    runs.counted += when != "after"
+    runs.stop()
+    runs.update()
+    runs.clock.on(minutes=1)
+    runs.start()
+    runs.counted += when == "after"
+    assert (runs.seen().uncovered, runs.seen().lost) == (1, None)
+
+
+@pytest.mark.parametrize(
+    ("case", "why"),
+    [
+        ("ten minutes and one second", "hole"),
+        ("an event during the stop", "went_on"),
+        ("a write past crewhub during the stop", "gap"),
+        ("no time for the sum", "gap"),
+        ("clean and then hard", "gap"),
+        ("hard and then clean", "gap"),
+        ("hard, the same version", "gap"),
+        ("a jump of the clock", "clock"),
+    ],
+)
+def test_hours_that_can_have_lost_their_numbers_are_no_proof(
+    runs: Restarts, case: str, why: str
+) -> None:
+    if case == "a jump of the clock":
+        runs.clock.at += timedelta(minutes=2)
+        runs.watch.look()
+        assert runs.seen().lost == why
+        return
+    if case == "hard and then clean":
+        runs.clock.on(seconds=10)
+        runs.start()
+        runs.clock.on(minutes=1)
+    if case != "hard, the same version":
+        runs.stop(0.0 if case == "no time for the sum" else 5.0)
+        runs.update()
+    if case == "an event during the stop":
+        write(runs.db)
+    if case == "a write past crewhub during the stop":
+        with runs.db.write() as conn:
+            conn.execute("UPDATE tickets SET title = 'by hand'")
+    runs.clock.on(seconds=601 if case == "ten minutes and one second" else 10)
+    runs.start()
+    if case == "clean and then hard":
+        assert runs.seen().lost is None
+        runs.clock.on(seconds=5)
+        runs.start()
+    assert (runs.seen().lost, runs.seen().watching) == (why, True)

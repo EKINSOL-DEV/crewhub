@@ -161,3 +161,56 @@ it("gives no button without a revision, and says so when it cannot ask", async (
   render(<QueryClientProvider client={new QueryClient()}><RolesOn /></QueryClientProvider>);
   expect(await screen.findByRole("alert")).toHaveTextContent("What is still missing could not be loaded. Reload this page.");
 });
+
+const DAY = [line("log_days", "on"), line("journal_days", "on")];
+const counts = (questions: number, refused: number) => ({
+  since: "2026-03-01T10:00:00Z", counting: true, unreadable: false, good: 0, needed: 1, enough: 150, refused: [], tied: [], apart: [], rolesNotSeen: [], actionsNotSeen: [],
+  days: [["2026-03-02", questions, refused], ["2026-03-01", 2, 1], ["2026-02-28", 50, 50]].map(([day, q, r]) => ({ day, state: "running", why: null, questions: q, refused: r, tied: 0, faults: 0 })),
+});
+function early(without: RolesMissing[] = [], watchedSince = "2026-03-01T10:00:00Z", log = counts(5, 0)) {
+  const said: RolesReady = { position: "log", revision: 4, missing: DAY, withoutDay: { missing: without, watchedSince } };
+  get.mockImplementation(async (path) => (path.endsWith("role-counts") ? log : said));
+  render(<QueryClientProvider client={new QueryClient()}><RolesOn /></QueryClientProvider>);
+}
+const EARLY = "Turn them on without a whole day";
+const tick = () => screen.getByRole("checkbox", { name: "I do not wait for a whole day on Log", hidden: true });
+
+it("without a whole day the owner ticks it, says why, and only then can turn them on", async () => {
+  early();
+  fireEvent.click(await screen.findByRole("button", { name: EARLY }));
+  expect(await screen.findByText(/agents asked the roles 7 times\. The roles would have refused 1 of those/)).toBeInTheDocument();
+  expect(screen.getByText("crewhub has watched its own writes without a gap since then.")).toBeInTheDocument();
+  expect(tick()).not.toBeChecked();
+  expect(confirm("Turn the roles on")).toBeDisabled();
+  fireEvent.click(tick());
+  expect(confirm("Turn the roles on")).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("Why"), { target: { value: "  It cannot wait  " } });
+  post.mockRejectedValue(new ApiError(409, "version_conflict", "x"));
+  fireEvent.click(confirm("Turn the roles on"));
+  await waitFor(() => expect(post.mock.calls).toEqual([["/api/project-access/enforcing", { to: "on", revision: 4, withoutWholeDay: true, reason: "It cannot wait" }]]));
+  await screen.findByRole("alert");
+  fireEvent.click(button(EARLY)); // a new opening remembers nothing
+  expect(tick()).not.toBeChecked();
+  expect(screen.queryByLabelText("Why")).toBeNull();
+});
+
+it("says in the window what the time since Log cannot prove and what to do, with nothing to tick", async () => {
+  early([line("since_log", "on")]);
+  fireEvent.click(await screen.findByRole("button", { name: EARLY }));
+  expect(screen.getByText("Sentence of since_log.")).toBeInTheDocument();
+  expect(screen.queryByRole("checkbox", { hidden: true })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Turn the roles on", hidden: true })).toBeNull();
+});
+
+it("says that nobody watched the restart, and that Log saw nothing", async () => {
+  early([], "2026-03-01T12:00:00Z", { ...counts(0, 0), days: [] });
+  fireEvent.click(await screen.findByRole("button", { name: EARLY }));
+  expect(await screen.findByText(/so Log says nothing yet about what they would refuse/)).toBeInTheDocument();
+  expect(screen.getByText(/Nobody watched the minutes of the restart itself/)).toBeInTheDocument();
+});
+
+it("offers it for nothing but the day", async () => {
+  early([line("boundary", "on")]);
+  await screen.findByTestId("roles-on");
+  expect(screen.queryByRole("button")).toBeNull();
+});

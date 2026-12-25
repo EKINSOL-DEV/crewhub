@@ -140,6 +140,7 @@ def roles_on(body: RolesSwitchRequest, owner: _OwnerSession, state: StateDep) ->
         actor_id=owner.id,
         owner_user_id=state.settings.owner_user_id,
         counts=_counts(state),
+        without_day=body.reason if body.without_whole_day else None,
     )
     return {"position": body.to, "revision": revision}
 

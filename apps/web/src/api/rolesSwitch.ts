@@ -27,7 +27,11 @@ export function useRolesOff() {
 
 /** What is not right yet. `holds: "log"` holds back Log and On, `"on"` only On. `people`: only people can say that it is done. */
 export type RolesMissing = { id: string; sentence: string; holds: "log" | "on"; people: boolean };
-export type RolesReady = { position: RolesPosition; revision: number | null; missing: RolesMissing[] };
+/** What still holds back On for an owner who does not wait for a whole day on Log, and from when crewhub watched its writes without a gap. */
+export type RolesWithoutDay = { missing: RolesMissing[]; watchedSince: string | null };
+export type RolesReady = { position: RolesPosition; revision: number | null; missing: RolesMissing[]; withoutDay?: RolesWithoutDay };
+/** Only with the tick: the server refuses one without the other. */
+export type RolesTurn = { to: "log" | "on"; revision: number; withoutWholeDay?: true; reason?: string };
 
 /** A question of its own, because it looks at every project: Off never waits for it. */
 export const useRolesReady = () =>
@@ -40,7 +44,7 @@ export const useRoleCounts = () =>
 export function useRolesTurn() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: { to: "log" | "on"; revision: number }) => api.post<{ position: "log" | "on"; revision: number }>("/api/project-access/enforcing", body),
+    mutationFn: (body: RolesTurn) => api.post<{ position: "log" | "on"; revision: number }>("/api/project-access/enforcing", body),
     onSettled: () => Promise.all([rolesSwitchKey, featureKeys.global("agent_write_boundary"), projectRoleKeys.all].map((queryKey) => qc.invalidateQueries({ queryKey }))),
   });
 }

@@ -1,8 +1,15 @@
 """Auth, users, agents, principals, health (PLAN §2, §7)."""
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import Field, SerializerFunctionWrapHandler, StringConstraints, model_serializer
+from pydantic import (
+    Field,
+    SerializerFunctionWrapHandler,
+    StringConstraints,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from crewhub_loops.contracts.common import (
     AgentRole,
@@ -15,6 +22,7 @@ from crewhub_loops.contracts.common import (
     Theme,
     UserRole,
 )
+from crewhub_loops.textsafe import BAD_CHARS
 
 
 class LoginRequest(Request):
@@ -312,8 +320,29 @@ class FirstFillingResponse(Response):
 
 
 class RolesSwitchRequest(Request):
+    """`without_whole_day`: the owner turns the roles on without a whole day on Log, and says why.
+    An older page sends neither, and then the day is asked as always."""
+
     to: Literal["log", "on"]
     revision: Annotated[int, Field(ge=0, strict=True)]
+    without_whole_day: Annotated[bool, Field(strict=True)] = False
+    reason: Annotated[str, Field(max_length=200)] | None = None
+
+    @field_validator("reason")
+    @classmethod
+    def _one_line(cls, reason: str | None) -> str | None:
+        said = None if reason is None else " ".join(reason.split())
+        if said is not None and (BAD_CHARS.search(said) or not any(c.isalnum() for c in said)):
+            raise ValueError("a reason in words")
+        return said
+
+    @model_validator(mode="after")
+    def _together(self) -> Self:
+        if self.without_whole_day != (self.reason is not None):
+            raise ValueError("a reason goes with withoutWholeDay, and only with it")
+        if self.without_whole_day and self.to != "on":
+            raise ValueError("withoutWholeDay goes with on")
+        return self
 
 
 class FirstVersionResponse(Response):
