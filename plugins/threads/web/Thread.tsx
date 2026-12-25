@@ -117,6 +117,20 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
     window.addEventListener("resize", look);
     return () => { clearTimeout(timer); document.removeEventListener("scroll", look, true); document.removeEventListener("visibilitychange", look); window.removeEventListener("resize", look); };
   }, [before, first, last, readTo, mark]);
+  /* The field stands over the messages: when it grows (more lines, the details) at the end of the thread, the last message stays above it. */
+  const there = thread !== undefined;
+  useEffect(() => {
+    const foot = end.current?.previousElementSibling;
+    if (!there || !foot || typeof ResizeObserver === "undefined") return;
+    let high = foot.getBoundingClientRect().height;
+    const growing = new ResizeObserver(() => {
+      const at = foot.getBoundingClientRect(), more = at.height - high, bottom = messages.current?.lastElementChild?.getBoundingClientRect().bottom ?? 0;
+      high = at.height;
+      if (more > 0 && bottom > at.top && bottom <= at.top + more) end.current?.scrollIntoView({ block: "end" });
+    });
+    growing.observe(foot);
+    return () => growing.disconnect();
+  }, [there]);
   const list = `/p/${slug}/threads`;
   if (isMissing(query.error)) return <Notice title={t("missing.title")} text={t("missing.text")} way={{ label: t("back"), to: list }} alert={false} testId="thread-missing" />;
   return (

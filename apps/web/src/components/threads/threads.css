@@ -24,6 +24,11 @@
   .thread-notes > .btn { margin-block: calc(-1 * var(--space-2)); vertical-align: middle; }
   .thread-notes > .field { margin-top: var(--space-2); }
 }
+/* A wide screen: the field stays in view too, above the dock when that shows. The shadow in the page's own colour covers the messages in the room below it. */
+.threads-column > .thread-foot { --thread-below: var(--space-4); position: sticky; bottom: var(--thread-below); z-index: var(--z-panel); box-shadow: 0 var(--thread-below) 0 var(--bg), 0 calc(var(--thread-below) + var(--space-4)) 0 var(--bg); }
+body:has(.dock) .threads-column > .thread-foot { --thread-below: calc(3.5rem + var(--space-4) + var(--space-3)); }
+/* The dock comes a moment later: its room (the kit's) is there from the start, or a page that opens at its end stops short of it. */
+@media (min-width: 900px) { .main:has(.thread-foot) { padding-bottom: calc(3.5rem + var(--space-4) + var(--space-3)); } }
 .thread-way { margin: var(--space-1) 0 0; }
 .thread > li[data-number] { scroll-margin-top: 11rem; } /* the first new message: under the bars, with the line "New" above it in view */
 .thread-end { scroll-margin-bottom: 12rem; } /* under a phone's menu bar too */
