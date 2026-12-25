@@ -81,3 +81,24 @@ it("opens at the first new message and counts as read only what has been on the 
   expect(post).toHaveBeenCalledTimes(1);
   vi.useRealTimers();
 });
+
+it("an answer after a row of my own messages counts as read, and with nothing new nothing earlier is fetched", async () => {
+  const open = async (unread: number) => {
+    const some = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => ({ number: from + i, author: from + i === 100 && unread ? lead : jo, outside: false, spoken: `Number ${from + i}`, longer: "", createdAt: "2026-12-25T10:00:00Z" }));
+    get.mockReset().mockImplementation((path: string) => {
+      const after = Number(/after=(\d+)/.exec(path)?.[1] ?? 50);
+      return Promise.resolve(path.startsWith("/api/threads/") ? { ...answer({ messages: 100, readTo: 1, unread }), messages: some(after + 1, after + 50) } : { agents: [] });
+    });
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) { const top = (Number(this.getAttribute("data-number") ?? 1000) - 95) * 100; return { top, bottom: top + 100 } as DOMRect; });
+    post.mockReset().mockResolvedValue(undefined);
+    const page = render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><BuiltinContext.Provider value="threads"><Messages id="th_1" slug="acme" archived={false} /></BuiltinContext.Provider></MemoryRouter></QueryClientProvider>);
+    await screen.findByText(unread ? "Number 2" : "Number 100");
+    vi.useFakeTimers();
+    await act(async () => { fireEvent.scroll(document); await vi.advanceTimersByTimeAsync(400); });
+    vi.useRealTimers();
+    page.unmount();
+    return [post.mock.calls, get.mock.calls.filter(([path]) => String(path).includes("after=")).length > 0];
+  };
+  expect(await open(1)).toEqual([[["/api/threads/th_1/read", { readFrom: 1, readTo: 100 }]], true]);
+  expect(await open(0)).toEqual([[], false]);
+});

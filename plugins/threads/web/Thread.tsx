@@ -5,12 +5,12 @@ import {
 import { isMissing, isOff, useMarkRead, useThread, useWriteThread } from "./api";
 import { Details, Frame, messageField, OutsideNote, useFailure, useMessage } from "./parts";
 
-function MessageItem({ m, under }: Readonly<{ m: ThreadMessageOut; under?: string }>) {
+function MessageItem({ m, own, under }: Readonly<{ m: ThreadMessageOut; own: boolean; under?: string }>) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
   const { kind, displayName } = m.author;
   return (
-    <li data-testid="thread-message-row" data-number={m.number}>
+    <li data-testid="thread-message-row" data-number={m.number} data-own={own ? "" : undefined}>
       <article className="comment" data-actor={kind === "agent" ? "agent" : "person"} data-outside={m.outside ? "" : undefined} aria-label={displayName}>
         <Avatar kind={kind} name={displayName} />
         <div className="comment-main">
@@ -70,7 +70,7 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
   const way = useWay(thread);
   const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = query;
   const [before, setBefore] = useState<number | null>(null); // where this reader was when the page opened: the line "New" stays there
-  if (before === null && thread && query.isFetchedAfterMount) setBefore(thread.readTo);
+  if (before === null && thread && query.isFetchedAfterMount) setBefore(thread.unread > 0 ? thread.readTo : last); // nothing new: my own last ones do not count as new either
   const firstNew = before === null ? undefined : all.find((x) => x.number > before && x.author.id !== me)?.number;
   const end = useRef<HTMLDivElement>(null), messages = useRef<HTMLOListElement>(null);
   const seen = useRef(0), marked = useRef(0), came = useRef(0);
@@ -92,15 +92,17 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const send = () => {
-      if (seen.current <= Math.max(readTo, marked.current)) return;
+      if (seen.current <= Math.max(readTo, marked.current, before ?? 0)) return;
       marked.current = seen.current;
       mark({ readFrom: first, readTo: seen.current }, { onError: () => { marked.current = 0; } });
     };
     const look = () => {
-      seen.current = Math.max(seen.current, readTo);
+      seen.current = Math.max(seen.current, readTo, before ?? 0);
+      const here = [...(messages.current?.querySelectorAll<HTMLElement>("[data-number]") ?? [])];
+      for (const x of here) if (x.dataset.own !== undefined && Number(x.dataset.number) === seen.current + 1) seen.current += 1; // my own need no reading
       if (document.hidden || came.current === 0 || first > seen.current + 1) return;
       const bottom = Math.min(window.innerHeight, end.current?.previousElementSibling?.getBoundingClientRect().top ?? Infinity);
-      const shown = [...(messages.current?.querySelectorAll<HTMLElement>("[data-number]") ?? [])].filter((x) => { const at = x.getBoundingClientRect(); return at.bottom > 0 && at.top + 48 <= bottom; }).map((x) => Number(x.dataset.number));
+      const shown = here.filter((x) => { const at = x.getBoundingClientRect(); return at.bottom > 0 && at.top + 48 <= bottom; }).map((x) => Number(x.dataset.number));
       if (shown[0] !== undefined && shown[0] <= seen.current + 1) seen.current = Math.max(seen.current, shown.at(-1) ?? 0);
       clearTimeout(timer);
       timer = setTimeout(send, 300);
@@ -128,7 +130,7 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
           <ol ref={messages} className="thread" aria-label={t("messages")}>
             {all.flatMap((x) => [
               ...(x.number === firstNew && firstNew > 1 ? [<li key="new" className="system-line" data-marker="" role="separator">{t("marker")}</li>] : []),
-              <MessageItem key={x.number} m={x} under={x.number === last && last === thread.messages ? way : undefined} />,
+              <MessageItem own={x.author.id === me} key={x.number} m={x} under={x.number === last && last === thread.messages ? way : undefined} />,
             ])}
           </ol>
           {archived ? null : phone ? <Send thread={thread} /> : <Card className="thread-foot"><Send thread={thread} /></Card>}
