@@ -14,9 +14,11 @@ from crewhub_loops.domain import plugin_receipts, plugin_vetoes, role_asks
 from crewhub_loops.domain.plugin_permissions import AccessRequest, Change
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.plugins.loader import Installed, PluginRegistry
+from crewhub_loops.plugins.reviewed import ReviewedManifest
+from crewhub_loops.settings import Settings
 from test_plugin_permissions import ADMIN, MEMBER, OWNER, _switch
 from test_plugin_permissions import app as app
-from test_plugin_vetoes import FAULT, NO, crash, make, put_in, refused, saved, told
+from test_plugin_vetoes import FAULT, NO, crash, make, manifest, put_in, refused, saved, told
 from test_plugin_vetoes import hang as hang
 from test_plugin_vetoes import opened as opened
 from test_plugin_vetoes import quick as quick
@@ -158,7 +160,9 @@ def test_a_plugin_that_is_gone_keeps_refusing_what_it_must_check(app: AppState) 
     assert saved(app) == 2 and told(app) == []
 
 
-@pytest.mark.parametrize("why", ["log", "withdrawn", "revoked", "no admin", "never allowed"])
+@pytest.mark.parametrize(
+    "why", ["log", "withdrawn", "revoked", "no admin", "another owner", "never allowed"]
+)
 def test_a_plugin_that_is_gone_refuses_nothing_without_every_yes(app: AppState, why: str) -> None:
     item = put_in(app, lambda _: True, must=MUST, allowed=why != "never allowed")
     current = item.current_review()
@@ -174,9 +178,27 @@ def test_a_plugin_that_is_gone_refuses_nothing_without_every_yes(app: AppState, 
         }[why]
         with app.db.write() as conn:
             conn.execute(sql)
+    elif why == "another owner":  # the person who said yes is the owner no longer
+        app.settings = Settings.model_construct(owner_user_id=ADMIN.id)
     away(app)
     make(app)
     assert saved(app) == 1 and row_in_features(app) == "plugin_gone"
+
+
+@pytest.mark.parametrize("whose", ["approval", "consent"])
+def test_a_plugin_that_is_gone_refuses_only_what_both_said_yes_to(
+    app: AppState, monkeypatch: pytest.MonkeyPatch, whose: str
+) -> None:
+    """One of the two read a manifest in which this check was not required."""
+    put_in(app, lambda _: True, must=MUST)
+    away(app)
+    assert refused(app) == AWAY
+    kept = plugin_receipts.read(app.db, "pr_1", "demo", "stable")
+    said = getattr(kept, whose)
+    ordinary = replace(said, plugin=ReviewedManifest.of(manifest()))
+    monkeypatch.setattr(plugin_receipts, "read", lambda *_: replace(kept, **{whose: ordinary}))
+    make(app)
+    assert told(app) == [('"demo"', "gone", 0)]
 
 
 def test_two_checks_of_one_change_stand_still_apart(app: AppState) -> None:
@@ -274,8 +296,13 @@ def test_a_check_that_is_not_there_and_not_required_is_not_asked(app: AppState) 
     assert check.asked == 1 and told(app) == []  # the required one is still asked
 
 
-def test_a_missing_check_refuses_nothing_without_the_yes_of_the_owner(app: AppState) -> None:
-    put_in(app, lambda _: True, must=MUST, allowed=False)
+@pytest.mark.parametrize("why", ["never allowed", "another owner"])
+def test_a_missing_check_refuses_nothing_without_the_yes_of_the_owner(
+    app: AppState, why: str
+) -> None:
+    put_in(app, lambda _: True, must=MUST, allowed=why != "never allowed")
     without(app, "freeze")
+    if why == "another owner":
+        app.settings = Settings.model_construct(owner_user_id=ADMIN.id)
     make(app)
     assert told(app) == []
