@@ -102,6 +102,11 @@ def is_on(reader: Reader, project_id: str) -> bool:
     return plugins.state_of(reader, project_id, ID)[0]
 
 
+def off(*, saving: bool = False) -> ApiError:
+    lost = "Not saved. " if saving else ""
+    return ApiError("feature_off", f"{lost}Threads is off in this project.", {"feature": ID})
+
+
 def may_read(reader: Reader, principal: Principal, project_id: str) -> bool:
     """A person who is not restricted to Intake, or an agent of the project: a member, its lead or
     an operator (`judge`, the one rule), wherever the switch of the write boundary stands. A tie
@@ -125,8 +130,7 @@ def _open_to(
     if not may_read(reader, principal, project_id):
         raise ApiError("not_found", f"{missing} not found")
     if not is_on(reader, project_id):
-        lost = "Not saved. " if saving else ""
-        raise ApiError("feature_off", f"{lost}Threads is off in this project.", {"feature": ID})
+        raise off(saving=saving)
 
 
 def get_thread(

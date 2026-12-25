@@ -282,7 +282,7 @@ def test_todays_app_starts_and_freezes_every_routing_collection(
         installed = app.state.chl.services["plugins"].installed
         # the built-ins are not plugins; Intake is ours and stands in core (CL-856)
         assert "intake" in installed
-        assert len(set(installed) - bundled.BUNDLED_BUILT_INS - {"intake"}) == 3
+        assert len(set(installed) - bundled.BUNDLED_BUILT_INS - {"intake"}) == 4
         routers = security._routers(app)  # noqa: SLF001
         assert len(routers) > 70
         for router in routers:  # BOTH collections at EVERY level, the empty ones too

@@ -940,7 +940,7 @@ POST	/api/projects/{slug}/start/clone	write-boundary	exempt:agent_administration
 POST	/api/projects/{slug}/start/report	guard	auth.deps.require_owner_or_login	all
 POST	/api/projects/{slug}/start/report	terminal-login	-	all
 POST	/api/projects/{slug}/start/report	write-boundary	person-only	all
-POST	/api/projects/{slug}/threads	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+POST	/api/projects/{slug}/threads	guard	api.routers.threads.installed, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 POST	/api/projects/{slug}/threads	write-boundary	covered:threads_slug	all
 GET	/api/projects/{slug}/ticket-template	admin-scope	-	all
 GET	/api/projects/{slug}/ticket-template	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
@@ -1023,11 +1023,11 @@ PUT	/api/team/runtime	write-boundary	exempt:system_role	all
 PUT	/api/team/snapshot	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_agent_role(roles=('probe',)), auth.deps.scoped_principal	all
 PUT	/api/team/snapshot	probe-write	-	all
 PUT	/api/team/snapshot	write-boundary	exempt:system_role	all
-GET	/api/threads	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
-GET	/api/threads/{thread_id}	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
-POST	/api/threads/{thread_id}/messages	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+GET	/api/threads	guard	api.routers.threads.installed, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+GET	/api/threads/{thread_id}	guard	api.routers.threads.installed, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+POST	/api/threads/{thread_id}/messages	guard	api.routers.threads.installed, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 POST	/api/threads/{thread_id}/messages	write-boundary	covered:thread	all
-POST	/api/threads/{thread_id}/read	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+POST	/api/threads/{thread_id}/read	guard	api.routers.threads.installed, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 POST	/api/threads/{thread_id}/read	write-boundary	covered:thread	all
 GET	/api/ticket-templates	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
 POST	/api/ticket-templates	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all

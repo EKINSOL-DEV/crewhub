@@ -30,7 +30,20 @@ from crewhub_loops.domain import threads as service
 from crewhub_loops.domain.common import Reader
 
 MOUNT_ORDER = 425  # CL-592.1: where create_app mounts this router
-router = APIRouter(prefix="/api", dependencies=[Depends(require_user), Depends(write_boundary)])
+
+
+def installed(state: StateDep) -> None:
+    """Without its package Threads is off everywhere, also where the switch was left on. Everybody
+    hears the same, so it says nothing about a thread or a project."""
+    registry = state.services.get("plugins")
+    if registry is None or registry.get(service.ID) is None:
+        raise service.off()
+
+
+router = APIRouter(
+    prefix="/api",
+    dependencies=[Depends(require_user), Depends(write_boundary), Depends(installed)],
+)
 
 
 def _out(reader: Reader, rows: list[sqlite3.Row]) -> list[ThreadOut]:

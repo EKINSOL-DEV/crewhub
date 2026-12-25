@@ -3304,8 +3304,8 @@ def _report_comment(w: World, who: Principal, state: str | None, road: Road) -> 
 
 
 def _write_in_threads(w: World, who: Principal, state: str | None, road: Road) -> Any:
-    db = w.client.app.state.chl.db  # type: ignore[attr-defined]
-    with db.write() as conn:
+    app = w.client.app.state.chl  # type: ignore[attr-defined]
+    with app.db.write() as conn:
         conn.execute(
             "INSERT OR REPLACE INTO project_plugins VALUES (?, 'threads', 1, 1, 't', ?)",
             (project_id(w, PROJECT), OWNER_ID),
@@ -3316,12 +3316,16 @@ def _write_in_threads(w: World, who: Principal, state: str | None, road: Road) -
                 (who.id, project_id(w, PROJECT), OWNER_ID),
             )
     url, body = f"/api/projects/{PROJECT}/threads", {"title": "T", "spoken": "Hello"}
-    if road[1] != "/api/projects/{slug}/threads":
-        made = w.send(WHO["admin"], "POST", url, json={**body, "clientId": uuid.uuid4().hex})
-        assert made.status_code == 201, made.text
-        url = f"/api/threads/{made.json()['thread']['id']}/messages"
-        del body["title"]
-    got = w.send(who, "POST", url, json={**body, "clientId": uuid.uuid4().hex})
+    with (
+        pytest.MonkeyPatch.context() as mp
+    ):  # its package is there, also in a world without plugins
+        mp.setitem(app.services["plugins"].installed, "threads", object())
+        if road[1] != "/api/projects/{slug}/threads":
+            made = w.send(WHO["admin"], "POST", url, json={**body, "clientId": uuid.uuid4().hex})
+            assert made.status_code == 201, made.text
+            url = f"/api/threads/{made.json()['thread']['id']}/messages"
+            del body["title"]
+        got = w.send(who, "POST", url, json={**body, "clientId": uuid.uuid4().hex})
     wrote(got, lambda b: b["thread"]["lastMessageAt"] != "", 201)
     return got
 

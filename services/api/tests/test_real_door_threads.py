@@ -122,6 +122,35 @@ def test_for_everybody_else_it_is_as_if_there_were_no_thread(real_door: Any, bou
     assert "thread.written" in owner.get("/api/events", params={"limit": 200}).text
 
 
+def test_it_is_off_until_a_person_turns_it_on_and_without_its_package(
+    real_door: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    door, o = real_door, {"origin": real_door.origin}
+    owner = door.session(OWNER_ID, "admin")
+    where, switch = f"/api/projects/{HERE}/threads", f"/api/projects/{HERE}/plugins/threads"
+    first = {"title": NAME, **_message("a")}
+
+    def there() -> list[tuple[int, str]]:
+        """What a new thread gives, and the list of this project."""
+        got = (
+            owner.post(where, json=first, headers=o),
+            owner.get("/api/threads", params={"project": HERE}),
+        )
+        return [(a.status_code, "" if a.is_success else error_code(a)) for a in got]
+
+    off, on = [(409, "feature_off")] * 2, [(201, ""), (200, "")]
+    assert there() == off
+    for revision, (enabled, then) in enumerate(((True, on), (False, off), (True, on))):
+        body = {"enabled": enabled, "revision": revision}
+        assert owner.put(switch, json=body, headers=o).status_code == 200
+        assert there() == then
+    [thread] = owner.get("/api/threads").json()["threads"]  # kept while it was off
+    assert thread["title"] == NAME
+    monkeypatch.delitem(door.services["plugins"].installed, "threads")
+    assert there() == off
+    assert owner.get("/api/threads").status_code == 409
+
+
 def test_a_message_without_what_it_needs_is_refused_and_says_why(real_door: Any) -> None:
     door, o = real_door, {"origin": real_door.origin}
     owner = door.session(OWNER_ID, "admin")

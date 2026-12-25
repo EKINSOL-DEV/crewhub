@@ -37,6 +37,7 @@ SHIPPED_PLUGINS = frozenset(
         "release-report",
         "releases",
         "scheduled-tasks",
+        "threads",
         "watchdog-nudge",
     }
 )
