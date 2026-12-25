@@ -45,7 +45,7 @@ it("gives a role only on the preview that was shown", async () => {
 });
 
 it("gives no role in a closed project, says why, and shows an entry of an unknown kind by who, when and its note", async () => {
-  show({ inForce: true, closed: "This project has no first version of its roles yet", history: [{ revision: 4, kind: "something_new", savedBy: "mira", savedByName: "Mira", savedAt: "2026-12-23T10:00:00Z", note: "Reviewer may plan", changes: [], contents: [] }] });
+  show({ inForce: true, closed: "This project has no first version of its roles yet", accounts: [{ ...mira, roles: [], notGiven: [] }], history: [{ revision: 4, kind: "something_new", savedBy: "mira", savedByName: "Mira", savedAt: "2026-12-23T10:00:00Z", note: "Reviewer may plan", changes: [], contents: [] }] });
   expect(await screen.findByText(/no first version of its roles yet/)).toBeInTheDocument();
   expect(screen.getByText(/Mira changed the roles of this project/)).toBeInTheDocument();
   expect(screen.getByText("Reviewer may plan")).toBeInTheDocument();
@@ -149,4 +149,53 @@ it("names the roles that somebody took away, only there and only where they can 
   view.unmount();
   show({ accounts, closed: "This project is archived" }, true);
   expect(await screen.findByTestId("role-row-bob")).not.toHaveTextContent(/come back|again/);
+});
+
+it("takes away what a person has from their account, and says beside it what stays", async () => {
+  post.mockResolvedValue({ displayName: "Bob", yourself: false, inForce: true, stays: false, actions: [], gains: [], loses: [], hash: "h1" });
+  const from = (role: string, source: string, canBeTaken: boolean) => ({ role, source, byHand: source === "admin", counts: true, canBeTaken, whyNot: canBeTaken ? null : "It follows from its place" });
+  const accounts = [
+    { ...mira, id: "bob", displayName: "Bob", yourself: false, roles: [from("contributor", "standard", true), from("planner", "standard", true), from("reviewer", "standard", true), from("reviewer", "admin", true)], mayBeGiven: [], notGiven: [] },
+    { ...mira, id: "ink", displayName: "Ink", kind: "agent", yourself: false, roles: [from("contributor", "legacy", false)], mayBeGiven: [], notGiven: [] },
+  ] as ProjectRolesResponse["accounts"];
+  show({ inForce: true, accounts });
+  const open = async (role: RegExp) => {
+    fireEvent.click(await screen.findByRole("button", { name: "Change the roles of Bob" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: role })); /* one line, also from two sources */
+    const dialog = await screen.findByTestId("role-dialog");
+    await waitFor(() => expect(dialog).toHaveTextContent("This counts only in this project, and it stays so until somebody gives Bob the role again. A new project gives Bob the standard roles again."));
+    expect(dialog).toHaveTextContent("Work that is open stays with Bob: a ticket that is assigned to them or waits for them stays so.");
+    return dialog;
+  };
+  expect(await open(/Reviewer/)).not.toHaveTextContent("Planner contains");
+  fireEvent.click(screen.getByText("Cancel"));
+  await waitFor(() => expect(screen.queryByTestId("role-dialog")).toBeNull());
+  expect(await open(/Contributor/)).toHaveTextContent("Bob also has the role Planner. By the standard, Planner contains everything that Contributor gives");
+  expect(screen.queryByRole("button", { name: "Change the roles of Ink" })).toBeNull(); /* an agent keeps what follows from its place */
+});
+
+it("says that agents from outside are shut out at once, only when the server says so", async () => {
+  const bob = [{ ...mira, id: "bob", displayName: "Bob", yourself: false, roles: [{ ...mira.roles[0], role: "planner", canBeTaken: true, whyNot: null }], mayBeGiven: [], notGiven: [] }] as ProjectRolesResponse["accounts"];
+  const plan = { displayName: "Bob", yourself: false, inForce: false, stays: false, actions: [], gains: [], loses: [], hash: "h1" };
+  const opened = async (more: object) => {
+    post.mockResolvedValueOnce({ ...plan, agentsAsked: null, ...more });
+    const view = show({ accounts: bob });
+    fireEvent.click(await screen.findByRole("button", { name: "Change the roles of Bob" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Planner/ }));
+    const dialog = await screen.findByTestId("role-dialog");
+    await waitFor(() => expect(dialog).toHaveTextContent("Work that is open stays with Bob"));
+    const text = dialog.textContent;
+    view.unmount();
+    return text;
+  };
+  const out = "Agents from outside this project can no longer do what Bob asked them to do here. While the agent write boundary is on, that counts at once";
+  const off = await opened({ agentsAsked: "shut_out" });
+  expect(off).toContain(out);
+  expect(off).toContain("For Bob this change counts only once they are on.");
+  const on = await opened({ agentsAsked: "shut_out", inForce: true });
+  expect(on).toContain(out);
+  expect(on).not.toContain("do nothing yet");
+  const other = await opened({});
+  expect(other).not.toContain("Agents from outside");
+  expect(other).toContain("This change counts only once they are on.");
 });

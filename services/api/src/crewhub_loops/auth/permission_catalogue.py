@@ -151,8 +151,8 @@ ACTIONS: tuple[Action, ...] = (
         "YYYYY----",
         name="Make a ticket",
         more=True,
-        note="the new ticket may already have an assignee, stand in a milestone, wait on a person "
-        "or carry the Ready label",
+        note="the new ticket may already have an assignee and links, stand in a milestone, wait on "
+        "a person or carry the Ready label",
     ),
     _a(
         "ticket.create_done",
@@ -325,9 +325,10 @@ ACTIONS: tuple[Action, ...] = (
         "Add or remove links and blockers",
         "YYYYY----",
         name="Add or remove links and blocking tickets",
-        note="a blocker is judged only by the write boundary: in `on` an agent needs standing on "
-        "both tickets (so a designated lead can lack it on the other project); in `off` and "
-        "`log` it passes. Ordinary links and blockers are different roads",
+        note="a blocker: with the write boundary `on` an agent needs standing on both tickets (so "
+        "a designated lead can lack it on the other project); in `off` and `log` it passes. While "
+        "the project roles are on, the roles in the project of each ticket are asked too. Ordinary "
+        "links and blockers are different roads",
     ),
     _a(
         "ticket.milestone",

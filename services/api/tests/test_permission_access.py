@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 from crewhub_loops.api.errors import install_error_handlers
 from crewhub_loops.api.routers import permissions
+from crewhub_loops.auth import permission_roles
 from crewhub_loops.auth.deps import Principal, bound_principal, current_principal
 
 URL = "/api/permissions/catalogue"
@@ -16,6 +17,13 @@ CALLERS = {
         id="ag_y", kind="agent", display_name="y", via="key", agent_role="lead", key_scope="admin"
     ),
 }
+
+
+def test_the_note_about_the_standard_roles_is_true_wherever_the_switch_stands() -> None:
+    said = permission_roles.as_json()
+    assert said["proposed"] is False
+    for words in ("refuse nothing while the project roles are off or on Log", "on, they decide"):
+        assert words in str(said["note"])
 
 
 def test_the_catalogue_is_for_a_human_admin_only() -> None:

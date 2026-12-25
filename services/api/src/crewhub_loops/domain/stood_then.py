@@ -66,7 +66,29 @@ def _enabled(reader: Reader, account_id: str) -> bool:
     return row is not None
 
 
-def could_work(reader: Reader, account_id: str, project_id: str, at: str) -> bool:
+def after_change(
+    reader: Reader, person_id: str, project_id: str, role: str, *, held: bool
+) -> str | None:
+    """What it does to the agents that this person asked something, when the person holds this role
+    from now on, or no longer: they are `shut_out`, or `let_in` again; None: nothing changes for
+    them. The rule of `standing` itself, wherever the switch of the roles stands."""
+    if role not in _WORKS or not _enabled(reader, person_id):
+        return None
+    now = now_iso()
+    before = could_work(reader, person_id, project_id, now)
+    after = could_work(reader, person_id, project_id, now, change=(role, held))
+    return None if before == after else "let_in" if after else "shut_out"
+
+
+def could_work(
+    reader: Reader,
+    account_id: str,
+    project_id: str,
+    at: str,
+    *,
+    change: tuple[str, bool] | None = None,
+) -> bool:
+    """`change`: as if a person held this role then, or did not."""
     row = reader.query_one(
         "SELECT kind, created_at, (SELECT ts FROM audit_entries ORDER BY id LIMIT 1) AS kept_since"
         " FROM principals WHERE id = ?",
@@ -77,7 +99,7 @@ def could_work(reader: Reader, account_id: str, project_id: str, at: str) -> boo
     if row["kept_since"] is None or str(row["kept_since"]) > at:
         return False  # from before crewhub kept the changes: nobody can tell
     if row["kind"] == "user":
-        return _person(reader, account_id, project_id, at)
+        return _person(reader, account_id, project_id, at, change)
     return row["kind"] == "agent" and (
         _member(reader, account_id, project_id, at)
         or _lead(reader, account_id, project_id, at)
@@ -85,7 +107,13 @@ def could_work(reader: Reader, account_id: str, project_id: str, at: str) -> boo
     )
 
 
-def _person(reader: Reader, account_id: str, project_id: str, at: str) -> bool:
+def _person(
+    reader: Reader,
+    account_id: str,
+    project_id: str,
+    at: str,
+    change: tuple[str, bool] | None = None,
+) -> bool:
     """An admin, or a person with a working role here then; before the roles were first given, every
     person. Never somebody who was restricted (a requester)."""
     limited = reader.query_one(
@@ -106,9 +134,10 @@ def _person(reader: Reader, account_id: str, project_id: str, at: str) -> bool:
     seed = reader.query_one("SELECT seeded_at FROM project_access_seed")
     if seed is None or str(seed["seeded_at"]) > at:
         return role is not None and role["then_"] == "member"
-    return (
-        reader.query_one(
-            "SELECT 1 FROM project_roles r JOIN project_access_revisions a"
+    held = {
+        str(row["role"])
+        for row in reader.query(
+            "SELECT r.role FROM project_roles r JOIN project_access_revisions a"
             " ON a.project_id = r.project_id AND a.revision = r.from_rev"
             " LEFT JOIN project_access_revisions z"
             " ON z.project_id = r.project_id AND z.revision = r.to_rev"
@@ -116,8 +145,10 @@ def _person(reader: Reader, account_id: str, project_id: str, at: str) -> bool:
             " AND (r.to_rev IS NULL OR z.saved_at > ?) AND r.role IN (?, ?)",
             (project_id, account_id, at, at, *_WORKS),
         )
-        is not None
-    )
+    }
+    if change is not None:
+        held = held | {change[0]} if change[1] else held - {change[0]}
+    return bool(held)
 
 
 def _member(reader: Reader, account_id: str, project_id: str, at: str) -> bool:

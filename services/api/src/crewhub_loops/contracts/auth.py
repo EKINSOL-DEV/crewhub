@@ -398,6 +398,9 @@ class RoleChangePreviewResponse(Response):
     in_force: bool | None  # false: the roles allow and refuse nothing yet; null: it cannot be read
     roles: list[HeldRole]
     stays: bool  # taken away here, the account still has it: it also follows from what it is
+    # what this person asked agents from outside the project no longer counts, or counts again: at
+    # once while the write boundary for agents is on, wherever the roles stand. null: no change
+    agents_asked: Literal["shut_out", "let_in"] | None
     actions: list[RoleActionChange] | None  # null: unavailable, only when taking away
     transitions: list[RoleContentsChange]  # status changes with a rule of their own here
     loses: list[str]

@@ -175,6 +175,8 @@ def preview_page(
             # once the roles are filled in, a change of rights stands in the way of nothing
             lost = filling_obstacles.of_report(ordinary) if snapshot.state == "unseeded" else ()
             found = _Compared(snapshot, ordinary, retained, version, lost)
+    except standing.LeadIsNoAgentError as led:
+        raise led.refusal() from None
     except (ValueError, sqlite3.Error):
         log.exception("The comparison of the project roles could not be made")
         raise ApiError("conflict", "This access comparison is unavailable") from None

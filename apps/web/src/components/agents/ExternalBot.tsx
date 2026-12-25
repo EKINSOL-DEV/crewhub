@@ -127,6 +127,7 @@ export function ExternalBotDialog({ onClose }: { onClose: () => void }) {
       </> : <p className="subtle">{t("agents.external.noProjects")}</p>}
       <p className="hint">{t("agents.external.projectsHint")}</p>
       {readOnly || viewer ? null : <p className="hint">{t("agents.external.membersTruth")}</p>}
+      {readOnly || viewer ? null : <p className="hint">{t("agents.external.readsAll")}</p>}
       {readOnly || viewer ? null : <p className="hint">{t("agents.external.wakesNobody")}</p>}
     </Field>
     {!secure ? <p role="alert">{t("agents.external.insecure")}</p> : null}

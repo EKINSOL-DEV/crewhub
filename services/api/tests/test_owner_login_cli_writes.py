@@ -111,6 +111,8 @@ class FakeOwner:
             if self.execute_error is not None:
                 if self.committed:
                     record["state"] = "consumed"
+                elif str(self.execute_error).startswith("request_stale"):
+                    record["state"] = "expired"  # as the server does with such a card
                 raise self.execute_error
             if op == "agent.remove":
                 self.agents.pop(payload["name"], None)
@@ -131,11 +133,14 @@ class FakeOwner:
                 "everKeyed": True,
                 "lane": None,
             }
-        consumed = record.get("state") == "consumed"
         return {
             "request": {
                 "id": record["id"],
-                "state": "consumed" if consumed else "declined" if self.decline else "approved",
+                "state": record["state"]
+                if record.get("state") in ("consumed", "expired")
+                else "declined"
+                if self.decline
+                else "approved",
                 "card": {"title": "t"},
             }
         }

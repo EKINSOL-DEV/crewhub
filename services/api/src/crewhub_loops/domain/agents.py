@@ -30,6 +30,7 @@ from crewhub_loops.domain import (
     delegations,
     external_limits,
     inventory,
+    lead_by_key,
     removal_rest,
     request_ends,
     restriction,
@@ -544,11 +545,16 @@ def register_first_key(
     one 409): the target is not the caller; not protected (`delegations.is_protected`: the
     protected names, their successors, the crewhub lead) and no coordinator, operator, launcher,
     router or probe (a plain lead); it has NO live key (a rotation is the owner revoking the old
-    key first); scope `agent` only. Returns the fingerprint. A human admin does not come here."""
+    key first); scope `agent` only. Returns the fingerprint. A human admin does not come here.
+    With the project roles on, the first key of a project's lead asks the owner's click
+    (`lead_by_key.first_key`): asked last, so every other refusal keeps its own words, and a
+    refusal takes the insert back."""
     if not DIGEST_RE.fullmatch(digest):
         raise ApiError("validation_error", "the digest is not a sha256 hex digest")
     with write_tx(db, bus) as tx:
-        return register_first_key_in_tx(tx, actor_id=actor_id, name=name, digest=digest)
+        fingerprint = register_first_key_in_tx(tx, actor_id=actor_id, name=name, digest=digest)
+        lead_by_key.first_key(tx, actor_id, name)
+        return fingerprint
 
 
 def _first_lane_door(tx: Tx, actor: Any, name: str, agent: Any) -> str | None:

@@ -227,3 +227,16 @@ def test_looking_writes_nothing(app: AppState, half_read: bool) -> None:
     before = state()
     assert _look(app).filling_obstacles
     assert state() == before and app.bus.version == 0
+
+
+def test_a_project_that_no_agent_leads_is_named_with_what_to_do(app: AppState) -> None:
+    version = _look(app).version
+    _run(app, ("UPDATE projects SET lead_id='ada' WHERE id='pr_1'", ()))
+    for ask in (lambda: _look(app), lambda: seed(app, OWNER, expected_version=version)):
+        with pytest.raises(ApiError) as refused:
+            ask()
+        assert "because no agent leads: alpha. Choose an agent as the lead" in refused.value.message
+        assert refused.value.detail == {"reason": "lead_is_no_agent", "projects": ["alpha"]}
+    assert not app.db.query("SELECT 1 FROM project_access_seed")
+    _run(app, ("UPDATE projects SET lead_id='leader' WHERE id='pr_1'", ()))
+    assert _look(app).version == version  # the road that it names works
