@@ -1,13 +1,15 @@
 /* CL-969: one thread. What somebody typed is never lost, and the line under the own message says what the server says. */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
+import NewThreadPage from "@plugins/threads/web/New";
 import { Messages } from "@plugins/threads/web/Thread";
 
 const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock("../api/client", async (real) => ({ ...(await real<object>()), api: { get, post, put: vi.fn(), del: vi.fn() } }));
 vi.mock("../state/session", () => ({ useSession: () => ({ principal: { id: "pp_jo" }, isAdmin: true, status: "authed" }) }));
+vi.mock("@plugins/threads/web/parts", async (real) => ({ ...(await real<object>()), Frame: ({ children }: { children: (archived: null) => unknown }) => children(null) })); // the project's bar around it
 vi.mock("../api/session", async (real) => ({ ...(await real<object>()), useAuthed: () => true }));
 
 import { ApiError } from "../api/client";
@@ -39,6 +41,36 @@ it("keeps the text in the field when it could not be sent, and says why", async 
   expect(await screen.findByText("Not saved. You may write 20 an hour.")).toBeInTheDocument();
   expect(field).toHaveValue("I will ask.");
   expect(post.mock.calls[0]).toEqual(post.mock.calls[1]); // the same id again: what did arrive is not saved twice
+});
+
+it("empties the fields of what was sent only: what was typed meanwhile stays", async () => {
+  show();
+  const type = (name: string, value: string) => fireEvent.change(screen.getByRole("textbox", { name }), { target: { value } });
+  const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+  const sending = () => { let end = { ok: () => {}, no: () => {} }; post.mockReturnValueOnce(new Promise((ok, no) => { end = { ok: () => ok({}), no: () => no(new ApiError(0, "network", "no answer")) }; })); press("Send"); return end; };
+  const field = await screen.findByRole("textbox", { name: "Message" });
+  type("Message", "First");
+  press("Add details");
+  type("Details", "He comes at 08:00.");
+  let sent = sending();
+  await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+  type("Message", "First and a second thought");
+  type("Details", "He comes at 08:00. Or at 09:00.");
+  await act(async () => sent.no());
+  await screen.findByText("Not sent. There is no connection. Your text is kept.");
+  expect([field, screen.getByRole("textbox", { name: "Details" })].map((x) => (x as HTMLTextAreaElement).value)).toEqual(["First and a second thought", "He comes at 08:00. Or at 09:00."]);
+  sent = sending();
+  await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+  type("Message", "First and a second thought. And a third");
+  type("Details", "Something else"); // not what was sent with more behind it: it stays whole
+  await act(async () => sent.ok());
+  await vi.waitFor(() => expect(field).toHaveValue(". And a third"));
+  expect(screen.getByRole("textbox", { name: "Details" })).toHaveValue("Something else");
+  sent = sending();
+  await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(3));
+  await act(async () => sent.ok());
+  await vi.waitFor(() => expect(field).toHaveValue(""));
+  expect(screen.queryByRole("textbox", { name: "Details" })).toBeNull();
 });
 
 it.each([
@@ -101,4 +133,19 @@ it("an answer after a row of my own messages counts as read, and with nothing ne
   };
   expect(await open(1)).toEqual([[["/api/threads/th_1/read", { readFrom: 1, readTo: 100 }]], true]);
   expect(await open(0)).toEqual([[], false]);
+});
+
+it("takes no more words while a new thread is being saved, and gives the fields back when it was not", async () => {
+  get.mockResolvedValue({ threads: [], nextCursor: null, outside: false });
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter initialEntries={["/p/acme/threads/new"]}><BuiltinContext.Provider value="threads"><Routes><Route path="/p/:slug/threads/new" element={<NewThreadPage />} /></Routes></BuiltinContext.Provider></MemoryRouter></QueryClientProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Add details" }));
+  const fields = ["Title", "Message", "Details"].map((name) => screen.getByRole("textbox", { name }));
+  for (const field of fields) fireEvent.change(field, { target: { value: "Paper" } });
+  let no = () => {};
+  post.mockReturnValueOnce(new Promise((_, fail) => { no = () => fail(new ApiError(0, "network", "no answer")); }));
+  fireEvent.click(screen.getByRole("button", { name: "Start thread" }));
+  await vi.waitFor(() => { for (const field of fields) expect(field).toHaveAttribute("readonly"); });
+  await act(async () => no());
+  await vi.waitFor(() => { for (const field of fields) expect(field).not.toHaveAttribute("readonly"); });
+  for (const field of fields) expect(field).toHaveValue("Paper");
 });

@@ -43,23 +43,30 @@ export function useMessage() {
   const [more, setMore] = useState(false);
   const sent = useRef({ text: "", id: "" });
   return {
-    spoken, setSpoken, longer, setLonger, more, setMore,
+    spoken, setSpoken, longer, setLonger, more: more || longer !== "", setMore,
     empty: spoken.trim() === "",
     body: (title = "") => {
       const text = JSON.stringify([title, spoken, longer]);
       if (sent.current.text !== text) sent.current = { text, id: crypto.randomUUID() };
       return { spoken, longer, clientId: sent.current.id };
     },
-    clear: () => { setSpoken(""); setLonger(""); setMore(false); sent.current = { text: "", id: "" }; },
+    /** `gone` was saved: only that leaves the fields. What was typed behind it meanwhile stays, and a text that was changed stays whole. */
+    clear: (gone: { spoken: string; longer: string }) => {
+      const rest = (was: string) => (now: string) => (was !== "" && now.startsWith(was) ? now.slice(was.length).trimStart() : now);
+      setSpoken(rest(gone.spoken));
+      setLonger(rest(gone.longer));
+      setMore((now) => now && !more); // opened meanwhile: it stays open
+      sent.current = { text: "", id: "" };
+    },
   };
 }
 export type Message = ReturnType<typeof useMessage>;
 
 /** The longer text beside the message, only when somebody asks for it. */
-export function Details({ m }: Readonly<{ m: Message }>) {
+export function Details({ m, readOnly }: Readonly<{ m: Message; readOnly?: boolean }>) {
   const { t } = useT();
   return m.more
-    ? <Field control="textarea" rows={4} label={t("form.details")} value={m.longer} onChange={(e) => m.setLonger(e.target.value)} autoFocus data-testid="thread-details" />
+    ? <Field control="textarea" rows={4} label={t("form.details")} value={m.longer} onChange={(e) => m.setLonger(e.target.value)} readOnly={readOnly} autoFocus data-testid="thread-details" />
     : <Button variant="ghost" size="sm" className="thread-add-details" onClick={() => m.setMore(true)} data-testid="thread-details-add">{t("form.details.add")}</Button>;
 }
 

@@ -16,6 +16,7 @@ export default function NewThreadPage() {
   const open = useOpenThread(slug);
   const failure = useFailure(open.error);
   const start = () => open.mutate({ title, ...m.body(title) }, { onSuccess: (r) => void navigate(`/p/${slug}/threads/${r.thread.id}`, { replace: true }) });
+  const readOnly = open.isPending; // the page goes on to the new thread: a word typed now would be lost
   const buttons = (
     <>
       <Button to={`/p/${slug}/threads`}>{t("common.cancel")}</Button>
@@ -28,9 +29,9 @@ export default function NewThreadPage() {
         <form className="thread-form" aria-label={t("new")} onSubmit={(e) => { e.preventDefault(); start(); }}>
           <h2 className="thread-title">{t("new")}</h2>
           <OutsideNote on={list.data?.pages[0]?.outside === true} />
-          <Field label={t("form.title")} value={title} maxLength={TITLE_MAX} onChange={(e) => setTitle(e.target.value)} autoFocus data-testid="thread-title" />
-          <Field control="textarea" rows={4} label={t("form.message")} hint={t("form.note")} {...messageField(m)} data-testid="thread-message" />
-          <Details m={m} />
+          <Field label={t("form.title")} value={title} maxLength={TITLE_MAX} onChange={(e) => setTitle(e.target.value)} readOnly={readOnly} autoFocus data-testid="thread-title" />
+          <Field control="textarea" rows={4} label={t("form.message")} hint={t("form.note")} {...messageField(m)} readOnly={readOnly} data-testid="thread-message" />
+          <Details m={m} readOnly={readOnly} />
           {failure ? <FieldError role="alert">{failure}</FieldError> : null}
           {phone ? <FormActions label={t("new")}>{buttons}</FormActions> : <div className="thread-form-foot">{buttons}</div>}
         </form>

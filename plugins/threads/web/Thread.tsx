@@ -45,7 +45,11 @@ function Send({ thread }: Readonly<{ thread: ThreadOut }>) {
   const m = useMessage();
   const write = useWriteThread(thread.id);
   const failure = useFailure(write.error);
-  const send = () => { if (!m.empty && !write.isPending) write.mutate(m.body(), { onSuccess: m.clear }); };
+  const send = () => {
+    if (m.empty || write.isPending) return;
+    const message = m.body();
+    write.mutate(message, { onSuccess: () => m.clear(message) });
+  };
   return (
     <div className="thread-send">
       {failure ? <FieldError role="alert">{failure}</FieldError> : null}
