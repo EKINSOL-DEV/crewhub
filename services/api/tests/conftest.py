@@ -109,6 +109,21 @@ def pytest_runtest_setup(item: Any) -> None:
     )  # before any fixture of the test (a module fixture too) is built; None for a stand-in item (test_live_paths_guard calls this hook by hand)
 
 
+# CL-923: a launcher also switches off the keeping of bytecode while a test module still loads others. Those were then rewritten (their asserts, by pytest) in every worker of every
+# run: 0.15 s before the first test. Each test module is loaded with the flag as it was at the start.
+from _pytest.assertion.rewrite import AssertionRewritingHook as _RewritingHook  # noqa: E402
+
+_real_exec_module = _RewritingHook.exec_module
+
+
+def _exec_module(self: Any, module: Any) -> None:
+    sys.dont_write_bytecode = _BYTECODE_OFF_AT_START
+    _real_exec_module(self, module)
+
+
+_RewritingHook.exec_module = _exec_module  # type: ignore[method-assign]
+
+
 def pytest_collectstart(collector: Any) -> None:
     """CL-638: a start made while a test module is imported (collected) belongs to that module; from the first collected module on, a start outside any module is judged too."""
     if isinstance(collector, pytest.Module):
