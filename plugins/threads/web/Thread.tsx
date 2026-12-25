@@ -117,7 +117,7 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
     window.addEventListener("resize", look);
     return () => { clearTimeout(timer); document.removeEventListener("scroll", look, true); document.removeEventListener("visibilitychange", look); window.removeEventListener("resize", look); };
   }, [before, first, last, readTo, mark]);
-  /* The field stands over the messages: when it grows (more lines, the details) at the end of the thread, the last message stays above it. */
+  /* The field stands over the messages: how high it is tells the links and buttons in them how far they come up for the keyboard (threads.css), and when it grows (more lines, the details) at the end of the thread, the last message stays above it. */
   const there = thread !== undefined;
   useEffect(() => {
     const foot = end.current?.previousElementSibling;
@@ -126,6 +126,7 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
     const growing = new ResizeObserver(() => {
       const at = foot.getBoundingClientRect(), more = at.height - high, bottom = messages.current?.lastElementChild?.getBoundingClientRect().bottom ?? 0;
       high = at.height;
+      messages.current?.style.setProperty("--thread-field", `${high}px`);
       if (more > 0 && bottom > at.top && bottom <= at.top + more) end.current?.scrollIntoView({ block: "end" });
     });
     growing.observe(foot);
