@@ -88,7 +88,7 @@ export function useProjectBar({ slug, current, archived, search, filtersOn = 0, 
         <Menu
           name={t("mobile.sections")}
           initialFocus="checked"
-          trigger={{ variant: "ghost", size: "sm", label: page ?? place, caret: true }}
+          trigger={{ variant: "ghost", size: "sm", label: <span className="appbar-name">{page ?? place}</span>, caret: true }}
           items={items}
         />
         {page || sub ? <small>{page ? place : sub}</small> : null}

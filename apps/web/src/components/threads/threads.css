@@ -15,10 +15,15 @@
 .thread-longer { margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--border); color: var(--text-muted); }
 .thread-send { display: grid; gap: var(--space-2); padding: var(--space-3); background: var(--surface); }
 .thread-send .hint { margin: 0; }
-/* The two warnings run on in one text, and the button follows them: on a narrow screen that saves a row. */
-.thread-notes > .hint { display: inline; }
-.thread-notes > .btn { margin: 0; vertical-align: middle; }
-.thread-notes > .field { margin-top: var(--space-2); }
+.thread-notes { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-1) var(--space-2); }
+.thread-notes > .hint:nth-last-child(n + 3), .thread-notes > .field { grid-column: 1 / -1; }
+/* On a narrow screen the two warnings run on in one text and the button stands behind them: they take two rows less. */
+@media (max-width: 40rem) {
+  .thread-notes { display: block; line-height: var(--leading-snug); font-size: var(--text-xs); }
+  .thread-notes > .hint { display: inline; }
+  .thread-notes > .btn { margin-block: calc(-1 * var(--space-2)); vertical-align: middle; }
+  .thread-notes > .field { margin-top: var(--space-2); }
+}
 .thread-way { margin: var(--space-1) 0 0; }
 .thread-end { scroll-margin-bottom: 12rem; } /* under a phone's menu bar too */
 .thread-send > .chat-compose { padding: 0; border-top: 0; }
