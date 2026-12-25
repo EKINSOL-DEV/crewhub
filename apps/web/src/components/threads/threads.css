@@ -1,5 +1,5 @@
 /* CL-969: the pages of Threads (plugins/threads/web). The kit's rows, comments and fields; here stands only layout, and the dashed edge of an outside agent's message. */
-.threads-column { max-width: 52rem; margin-inline: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+.threads-column { width: 100%; max-width: 52rem; margin-inline: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
 .threads-head { display: flex; justify-content: flex-end; }
 .threads-column > .card { overflow: hidden; }
 .threads-list > li:last-child > .row-stack { border-bottom: 0; }
