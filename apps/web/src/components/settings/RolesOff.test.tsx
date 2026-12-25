@@ -58,7 +58,7 @@ it.each([["off", "no longer refuses an agent anything"], ["log", "refuses nothin
   await screen.findByTestId("roles-off");
   fireEvent.click(button("Turn the roles off"));
   expect(await screen.findByText(new RegExp(`and that is .*${says}`))).toBeInTheDocument();
-  expect(screen.getByText(/^Where Intake is on, nobody can send, read or answer requests/)).toBeInTheDocument();
+  expect(screen.getByText(/^Where Intake is on, its pages close/)).toBeInTheDocument();
 });
 
 it("turns them off after the second click, says so and goes away", async () => {
