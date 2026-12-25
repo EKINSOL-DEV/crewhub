@@ -2,15 +2,26 @@
 
 import secrets
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from typing import Any
 
 import pytest
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.agents import AgentKeys, key_digest
 from crewhub_loops.auth.deps import Principal
+from crewhub_loops.auth.write_boundary import judge
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import agents, threads
+from crewhub_loops.domain import (
+    agents,
+    comments,
+    deliveries,
+    dm,
+    role_asks,
+    thread_notices,
+    threads,
+    tickets,
+)
 from crewhub_loops.domain.event_visibility import Viewer, stream_clause
 from world_db import migrated
 
@@ -23,7 +34,7 @@ def db() -> Iterator[Database]:
     migrated(db)
     with db.write() as conn:
         for who, external in (("some-bot", 1), ("web-lead", 0)):
-            conn.execute("INSERT INTO principals VALUES (?, 'agent', ?, 't')", (who, who))
+            conn.execute("INSERT INTO principals VALUES (?, 'agent', ?, '2020')", (who, who))
             conn.execute(
                 "INSERT INTO agents (principal_id, herdr_session, role, external) VALUES (?, 's', 'lead', ?)",
                 (who, external),
@@ -95,6 +106,8 @@ def agent(name: str) -> Principal:
 BOT, LEAD, OTHER = agent("some-bot"), agent("web-lead"), agent("api-lead")
 ADMIN = Principal(id="ada", kind="user", display_name="Ada", via="session", role="admin")
 PERSON = Principal(id="ada", kind="user", display_name="Ada", via="session", role="member")
+# signed in before the restriction: what the login said then does not count
+GUEST = Principal(id="guest", kind="user", display_name="Guest", via="session", role="member")
 KEPT = "SELECT (SELECT count(*) FROM threads) + (SELECT count(*) FROM thread_messages) + (SELECT count(*) FROM events) AS n"
 
 
@@ -114,9 +127,10 @@ def on(db: Database) -> Database:
         conn.execute(
             "INSERT INTO agents (principal_id, herdr_session, role) VALUES ('api-lead', 's', 'lead')"
         )
-        conn.execute("INSERT INTO principals VALUES ('ada', 'user', 'Ada', 't')")
+        for person in ("ada", "guest"):
+            conn.execute("INSERT INTO principals VALUES (?, 'user', ?, '2020')", (person, person))
         conn.execute(
-            "INSERT INTO users (principal_id, role, updated_at) VALUES ('ada', 'admin', 't')"
+            "INSERT INTO users (principal_id, role, updated_at) VALUES ('ada', 'admin', 't'), ('guest', 'member', 't')"
         )
         conn.execute(
             "INSERT INTO agent_projects (agent_id, project_id, added_by, added_at) VALUES ('some-bot', 'pr_1', 'ada', 't')"
@@ -162,23 +176,72 @@ def test_what_is_sent_twice_is_saved_once(on: Database) -> None:
     answer(on, thread, BOT, "And the phone?", "b")
     with pytest.raises(ApiError, match="another message"):
         answer(on, thread, BOT, "Something else", "b")
-    assert number(on, KEPT) == kept == 1 + 2 + 2
+    assert number(on, KEPT) == kept == 1 + 2 + 2 + 2  # with the line to the lead and its delivery
+
+
+def test_an_id_that_was_used_in_another_project_gives_nothing_of_it_away(on: Database) -> None:
+    """The outside agent opened a thread in `api`, and is no member there any more."""
+    with on.write() as conn:
+        conn.execute(
+            "INSERT INTO projects (id, slug, key, name, lead_id, created_at, updated_at) VALUES ('pr_2', 'api', 'API', 'Api', 'web-lead', 't', 't')"
+        )
+        conn.execute("INSERT INTO project_plugins VALUES ('pr_2', 'threads', 1, 1, 't', 'ada')")
+        conn.execute("INSERT INTO agent_projects VALUES ('some-bot', 'pr_2', 'ada', 't')")
+    message = threads.said("Is it done?", "", "a")
+    there = threads.open_thread(on, None, "api", BOT, title="A secret name", message=message)
+    here = start(on, sent="b")
+    with on.write() as conn:
+        conn.execute("DELETE FROM agent_projects WHERE project_id = 'pr_2'")
+    kept = number(on, KEPT)
+    for ask in (lambda: start(on), lambda: answer(on, here, BOT, "Is it done?", "a")):
+        with pytest.raises(ApiError) as refused:
+            ask()
+        assert str(refused.value) == "conflict: clientId already identifies another message"
+        assert not refused.value.detail
+    said: list[tuple[object, ...]] = []
+    for ask in (
+        lambda: threads.get_thread(on, BOT, there),
+        lambda: threads.get_thread(on, BOT, "th_000000000000"),
+        lambda: threads.open_thread(on, None, "api", BOT, title="x", message=message),
+        lambda: threads.open_thread(on, None, "none", BOT, title="x", message=message),
+    ):
+        with pytest.raises(ApiError) as refused:
+            ask()
+        said.append((refused.value.status, str(refused.value), refused.value.detail))
+    assert said[0] == said[1] and said[2] == said[3]
+    assert number(on, KEPT) == kept
 
 
 def test_the_event_of_a_message_holds_no_word_of_it(on: Database) -> None:
     thread = start(on)
     rows = on.query("SELECT type, actor_id, project_id, ticket_id, payload FROM events")
-    assert [tuple(row) for row in rows] == [
-        ("thread.written", "some-bot", "pr_1", None, f'{{"threadId":"{thread}","number":1}}')
+    assert tuple(rows[0]) == (
+        "thread.written", "some-bot", "pr_1", None, f'{{"threadId":"{thread}","number":1}}',
+    )  # fmt: skip
+    line = "A message waits in Threads of web. Read it with: crewhub thread list --project web --unread"
+    assert [str(row["body_text"]) for row in on.query("SELECT body_text FROM dm_messages")] == [
+        line
     ]
 
 
-@pytest.mark.parametrize("who", [BOT, OTHER])
-def test_for_an_agent_of_another_project_it_is_not_there(on: Database, who: Principal) -> None:
-    """A lead of another project, and the outside agent once it is no member any more."""
+@pytest.mark.parametrize("who", [BOT, OTHER, GUEST])
+def test_who_is_not_of_the_project_never_hears_that_a_thread_is_there(
+    on: Database, who: Principal
+) -> None:
+    """A lead of another project, a person who is restricted to Intake, and an outside agent that
+    was asked on one ticket by its name: there it may comment, and nothing more."""
     thread = start(on)
     with on.write() as conn:
         conn.execute("DELETE FROM agent_projects")
+        conn.execute("INSERT INTO restriction_events VALUES (1, 'guest', 'set', 'op', 'ada', 't')")
+    if who is BOT:
+        made = tickets.create_ticket(on, None, actor_id="ada", project="web", title="A ticket")
+        ref, asked = str(made["key"]), "Can you look, @some-bot?"
+        comments.create_comment(
+            on, None, ref, actor_id="ada", body=tickets.plain_doc(asked), body_text=asked
+        )
+        ticket = tickets.get_ticket(on, ref)
+        assert judge(on, BOT, "pr_1", ticket, comment_only=True).leg == "mention"
     kept = number(on, KEPT)
     for ask in (
         lambda: threads.get_thread(on, who, thread),
@@ -276,3 +339,126 @@ def test_an_outside_agent_can_always_be_stopped(on: Database, wrote: bool) -> No
     with pytest.raises(ApiError, match="switch it off instead; nothing was removed"):
         agents.remove_agent(on, None, actor=ADMIN, name="some-bot")
     assert [tuple(row) for row in on.query(rows)] == before and len(before) == 2
+
+
+def test_a_person_is_asked_for_the_role_as_with_a_comment_an_admin_too(
+    on: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ref = str(tickets.create_ticket(on, None, actor_id="ada", project="web", title="A")["key"])
+    thread = start(on, PERSON)
+
+    def comment(who: str) -> None:
+        body = tickets.plain_doc("Hello")
+        comments.create_comment(on, None, ref, actor_id=who, body=body, body_text="Hello")
+
+    def roads(who: Principal) -> tuple[Callable[[], object], ...]:
+        return (
+            lambda: comment(who.id),
+            lambda: start(on, who, sent="b"),
+            lambda: answer(on, thread, who, "Hello", "c"),
+        )
+
+    with on.write() as conn:
+        conn.execute("INSERT INTO project_access_seed VALUES (1, 'seed1', 'ada', 't')")
+        conn.execute(
+            "INSERT INTO project_access_revisions (project_id, revision, operation_id, plan_kind, saved_by, saved_at) VALUES ('pr_1', 1, 'seed1', 'seed', 'ada', 't')"
+        )
+        conn.execute(
+            "INSERT INTO global_features (key, value, updated_at, updated_by) VALUES ('roles_enforced', 'true', 't', 'ada')"
+        )
+    for road in roads(GUEST):  # a person without a role here
+        with pytest.raises(ApiError, match="do not allow this: write comments"):
+            road()
+    with on.write() as conn:
+        conn.execute(
+            "INSERT INTO project_roles VALUES ('pr_1', 'guest', 'contributor', 'admin', 1, NULL)"
+        )
+    asked: list[tuple[str, str, str]] = []
+    real = role_asks.ask
+
+    def ask(tx: Any, *what: str, **more: Any) -> None:
+        asked.append(what)  # type: ignore[arg-type]
+        real(tx, *what, **more)
+
+    monkeypatch.setattr(role_asks, "ask", ask)
+    for who in (GUEST, ADMIN):  # an admin needs no role, and is asked all the same
+        asked.clear()
+        for road in roads(who):
+            road()
+        assert asked == [(who.id, "comment.create", "pr_1")] * 3
+
+
+# -- the line to the lead (`domain/thread_notices.py`) -------------------------------------------
+
+
+def lines(db: Database) -> list[tuple[str, str, str | None]]:
+    rows = db.query("SELECT recipient_id, state, last_error FROM deliveries ORDER BY rowid")
+    return [tuple(row) for row in rows]
+
+
+def test_the_lead_is_told_once_until_it_heard_and_an_answer_tells_nobody(on: Database) -> None:
+    thread = start(on)
+    answer(on, thread, PERSON, "And the phone?", "b")
+    assert lines(on) == [("web-lead", "pending", None)]
+    assert thread_notices.last_told(on, "pr_1", "web-lead") is None
+    claimed = deliveries.claim(on, None, public_url="http://x", actor_id="system")
+    assert claimed is not None
+    sent = str(claimed["delivery"]["id"]), str(claimed["attempt_id"])
+    deliveries.started(on, None, *sent)
+    assert thread_notices.last_told(on, "pr_1", "web-lead") is None  # not known yet to arrive
+    deliveries.forwarded(on, None, *sent, "system")
+    assert (thread_notices.last_told(on, "pr_1", "web-lead") or "") > "2"
+    answer(on, thread, LEAD, "Yes", "c")
+    assert len(lines(on)) == 1
+    answer(on, thread, BOT, "Thank you", "d")
+    assert len(lines(on)) == 2
+
+
+OFF = "UPDATE project_plugins SET enabled = 0"
+
+
+@pytest.mark.parametrize(
+    ("change", "typed"),
+    [
+        (OFF, False),
+        ("DELETE FROM external_agent_wakes", False),
+        ("DELETE FROM agent_projects", False),
+        ("UPDATE agents SET disabled = 1 WHERE principal_id = 'some-bot'", False),
+        ("UPDATE projects SET lead_id = 'api-lead'", False),
+        ("INSERT INTO thread_reads SELECT id, 'web-lead', 1, 't' FROM threads", False),
+        ("", False),
+        (OFF, True),
+        ("", True),
+    ],
+)
+def test_a_line_that_waits_goes_out_only_while_something_waits(
+    on: Database, change: str, typed: bool
+) -> None:
+    """Asked at the claim, and once more right before it is typed."""
+    start(on)
+
+    def claim() -> dict[str, Any] | None:
+        return deliveries.claim(on, None, public_url="http://x", actor_id="system")
+
+    claimed = claim() if typed else None
+    with on.write() as conn:
+        conn.execute(change)
+    if claimed is None:
+        assert (claim() is None) == bool(change)
+    else:
+        sent = str(claimed["delivery"]["id"]), str(claimed["attempt_id"])
+        if change:
+            with pytest.raises(ApiError, match="Nothing waits in Threads for this lead any more"):
+                deliveries.started(on, None, *sent)
+        else:
+            deliveries.started(on, None, *sent)
+    ended = ("obsolete", "threads_over") if change else ("claimed", None)
+    assert lines(on) == [("web-lead", *ended)]
+
+
+def test_a_message_is_saved_also_when_the_lead_cannot_be_told(
+    on: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delattr(dm, "notice")
+    start(on)
+    assert (unread(on, LEAD), lines(on)) == ([1], [])

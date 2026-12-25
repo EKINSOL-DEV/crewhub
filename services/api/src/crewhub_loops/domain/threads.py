@@ -16,8 +16,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from crewhub_loops.api.errors import ApiError
-from crewhub_loops.domain import external_limits, plugins, role_asks
+from crewhub_loops.domain import external_limits, plugins, role_asks, thread_notices
 from crewhub_loops.domain.common import Reader, decode_cursor, encode_cursor, strip_control
+from crewhub_loops.domain.project_access import is_restricted
 from crewhub_loops.domain.projects import get_project, require_active_project
 from crewhub_loops.domain.reports import refuse_key_like
 from crewhub_loops.domain.tx import Tx, write_tx
@@ -102,10 +103,11 @@ def is_on(reader: Reader, project_id: str) -> bool:
 
 
 def may_read(reader: Reader, principal: Principal, project_id: str) -> bool:
-    """A person, or an agent of the project: a member, its lead or an operator (`judge`, the one
-    rule), wherever the switch of the write boundary stands."""
+    """A person who is not restricted to Intake, or an agent of the project: a member, its lead or
+    an operator (`judge`, the one rule), wherever the switch of the write boundary stands. A tie
+    with one ticket opens no thread."""
     if principal.kind == "user":
-        return True
+        return not (principal.restricted or is_restricted(reader, principal.id))
     from crewhub_loops.auth.write_boundary import (
         judge,  # noqa: PLC0415 - the auth layer imports the domain
     )
@@ -140,16 +142,22 @@ def get_thread(
 # -- writing --------------------------------------------------------------------------------------
 
 
-def _sent_before(tx: Tx, actor_id: str, message: Said, thread_id: str | None) -> str | None:
+def _sent_before(
+    tx: Tx, actor_id: str, message: Said, project_id: str, thread_id: str | None
+) -> str | None:
     """The thread of the message that this sender already sent under this id, or None. `thread_id`:
-    where it goes now; None for a thread that it opens."""
+    where it goes now; None for a thread that it opens in this project. An id that was used anywhere
+    else is refused in the same words, whether or not the sender can still see that thread."""
     row = tx.query_one(
-        "SELECT * FROM thread_messages WHERE author_id = ? AND client_id = ?",
+        "SELECT m.*, t.project_id FROM thread_messages m JOIN threads t ON t.id = m.thread_id"
+        " WHERE m.author_id = ? AND m.client_id = ?",
         (actor_id, message.client_id),
     )
     if row is None:
         return None
-    there = row["number"] == 1 if thread_id is None else row["thread_id"] == thread_id
+    there = row["project_id"] == project_id and (
+        row["number"] == 1 if thread_id is None else row["thread_id"] == thread_id
+    )
     same = row["erased_at"] is not None or (row["spoken"], row["longer"]) == (
         message.spoken,
         message.longer,
@@ -159,17 +167,16 @@ def _sent_before(tx: Tx, actor_id: str, message: Said, thread_id: str | None) ->
     return str(row["thread_id"])
 
 
-def _may_write(tx: Tx, principal: Principal, project_id: str) -> str | None:
-    """The questions before anything is saved: the roles, and whom it would wake. The lead that
-    hears of it, or None: an answer of the lead itself wakes nobody, so no two agents can keep each
-    other going. A sender that may not wake the lead is refused whole."""
+def _may_write(tx: Tx, principal: Principal, project_id: str) -> sqlite3.Row | None:
+    """The questions before anything is saved: the roles, and whom it would wake. The project whose
+    lead hears of it, or None: an answer of the lead itself wakes nobody, so no two agents can keep
+    each other going. A sender that may not wake the lead is refused whole."""
     project = require_active_project(tx, project_id)
     role_asks.ask(tx, principal.id, "comment.create", project_id)
-    lead = str(project["lead_id"])
-    if lead == principal.id:
+    if project["lead_id"] == principal.id:
         return None
-    external_limits.may_wake(tx, principal.id, lead)
-    return lead
+    external_limits.may_wake(tx, principal.id, str(project["lead_id"]))
+    return project
 
 
 def _new_thread(tx: Tx, author_id: str, project_id: str, title: str) -> str:
@@ -227,12 +234,14 @@ def open_thread(
         project_id = str(get_project(tx, slug)["id"])
         _open_to(tx, principal, project_id, "Project", saving=True)
         name = _title(title)
-        before = _sent_before(tx, principal.id, message, None)
+        before = _sent_before(tx, principal.id, message, project_id, None)
         if before is not None:
             return before
-        _may_write(tx, principal, project_id)
+        wakes = _may_write(tx, principal, project_id)
         thread_id = _new_thread(tx, principal.id, project_id, name)
         _message(tx, principal, get_thread(tx, principal, thread_id), message)
+        if wakes is not None:
+            thread_notices.wake_lead(tx, wakes)
         return thread_id
 
 
@@ -241,9 +250,13 @@ def write(
 ) -> None:
     with write_tx(db, bus) as tx:
         thread = get_thread(tx, principal, thread_id, saving=True)
-        if _sent_before(tx, principal.id, message, thread_id) is None:
-            _may_write(tx, principal, str(thread["project_id"]))
-            _message(tx, principal, thread, message)
+        project_id = str(thread["project_id"])
+        if _sent_before(tx, principal.id, message, project_id, thread_id) is not None:
+            return
+        wakes = _may_write(tx, principal, project_id)
+        _message(tx, principal, thread, message)
+        if wakes is not None:
+            thread_notices.wake_lead(tx, wakes)
 
 
 def mark_read(db: Database, thread_id: str, principal: Principal, *, read_to: int) -> None:
