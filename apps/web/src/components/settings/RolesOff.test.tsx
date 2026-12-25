@@ -51,6 +51,7 @@ it.each(["off", "log", "on", broken()])("on Log it says that nothing was refused
   expect(screen.getByText(/On Log the project roles refused nothing yet\./)).toBeInTheDocument();
   expect(screen.queryByText(/no longer refuses/)).toBeNull();
   expect(screen.queryByText(/Where Intake is on/)).toBeNull(); // on Log it was closed already
+  expect(screen.queryByText(/Where a plugin has a check/)).toBeNull(); // and these stopped already
 });
 
 it.each([["off", "no longer refuses an agent anything"], ["log", "refuses nothing"], ["on", "keeps refusing"]])("says before the click what the boundary does then, when it is %s", async (mode, says) => {
@@ -59,6 +60,7 @@ it.each([["off", "no longer refuses an agent anything"], ["log", "refuses nothin
   fireEvent.click(button("Turn the roles off"));
   expect(await screen.findByText(new RegExp(`and that is .*${says}`))).toBeInTheDocument();
   expect(screen.getByText(/^Where Intake is on, its pages close/)).toBeInTheDocument();
+  expect(screen.getByText("Where a plugin has a check that can refuse a change, that check stops too, until the project roles are on again.")).toBeInTheDocument();
 });
 
 it("turns them off after the second click, says so and goes away", async () => {
