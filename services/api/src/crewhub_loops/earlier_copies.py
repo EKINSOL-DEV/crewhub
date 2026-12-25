@@ -1,8 +1,10 @@
 """CL-962: copies from before the database of now, for whoever finds a page that asks to set up
 crewhub anew while their work was here. A copy older than this database can only be of an earlier
-one. Its name says when it was made, so nothing is opened: only an empty one is left out."""
+one. Its name says when it was made. What holds no work is left out: an empty file, and a database
+without an account, which a night after an empty start leaves too."""
 
 import re
+import sqlite3
 from contextlib import suppress
 from pathlib import Path
 
@@ -17,8 +19,23 @@ _COPY = re.compile(
 _RESCUED = re.compile(r"crewhub-rescued-(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)")
 
 
-def _made(folder: Path, names: re.Pattern[str]) -> list[str]:
-    """When each copy in a folder was made. One that is a folder has its database inside."""
+def _no_account(copy: Path) -> bool:
+    """Only when it says so itself. An archive is not opened, and one that cannot be read counts:
+    better a copy too many on the page than none for whoever lost their work."""
+    if copy.suffix != ".db":
+        return False
+    try:
+        conn = sqlite3.connect(f"{copy.resolve().as_uri()}?mode=ro&immutable=1", uri=True)
+        try:
+            return conn.execute("SELECT 1 FROM users LIMIT 1").fetchone() is None
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError):
+        return False
+
+
+def _made(folder: Path, names: re.Pattern[str]) -> list[tuple[str, Path]]:
+    """Each copy in a folder and when it was made. One that is a folder has its database inside."""
     made = []
     with suppress(OSError):  # not there, or not ours to read
         for path in folder.iterdir():
@@ -26,7 +43,7 @@ def _made(folder: Path, names: re.Pattern[str]) -> list[str]:
                 with suppress(OSError):
                     file = path if path.suffix else path / "crewhub.db"
                     if file.is_file() and file.stat().st_size:
-                        made.append("{}-{}-{}T{}:{}:{}".format(*found.groups()))
+                        made.append(("{}-{}-{}T{}:{}:{}".format(*found.groups()), file))
     return made
 
 
@@ -38,9 +55,11 @@ def newest_day(db: Database, state_dir: Path) -> str | None:
     folders = [state_dir / "backup"]
     if state_dir.name == "state":  # the installed service and the desktop app: beside it
         folders.append(state_dir.parent / "backup")
-    made = [moment for folder in folders for moment in _made(folder, _COPY)]
+    made = [copy for folder in folders for copy in _made(folder, _COPY)]
     made += _made(state_dir, _RESCUED)
     with suppress(RuntimeError):  # no home folder. A copy goes there when that disk is full
         made += _made(Path.home(), _RESCUED)
-    earlier = [moment for moment in made if moment < str(row["created_at"])[:19]]
-    return max(earlier)[:10] if earlier else None
+    for moment, copy in sorted(made, reverse=True):
+        if moment < str(row["created_at"])[:19] and not _no_account(copy):
+            return moment[:10]
+    return None

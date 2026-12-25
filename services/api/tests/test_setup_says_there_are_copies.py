@@ -1,6 +1,7 @@
 """CL-962: who lost their work finds the page that sets up crewhub anew. It says that there are
 copies of an earlier database: the day of the newest, and only while there is no account."""
 
+import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -79,3 +80,24 @@ def test_what_nobody_can_put_back_is_not_named(tmp_path: Path, db: Database, nam
 def test_an_empty_file_is_no_copy(tmp_path: Path, db: Database, name: str) -> None:
     put(tmp_path / name, "")
     assert newest_day(db, tmp_path / "state") is None
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["state/backup/crewhub-20261119T023000Z.db", "backup/state-20261119-023000-daily/crewhub.db"],
+)
+def test_a_copy_of_an_empty_database_is_not_the_newest(
+    tmp_path: Path, db: Database, name: str
+) -> None:
+    """Who began empty twice: the night between them made a copy too, and it holds no work."""
+    put(tmp_path / name.replace("20261119", "20261118"))
+    put(tmp_path / name, "")
+    copy = sqlite3.connect(tmp_path / name)
+    copy.execute("PRAGMA synchronous = OFF")
+    copy.execute("CREATE TABLE users (principal_id TEXT)")
+    copy.commit()
+    assert newest_day(db, tmp_path / "state") == "2026-11-18"
+    copy.execute("INSERT INTO users VALUES ('owner')")
+    copy.commit()
+    copy.close()
+    assert newest_day(db, tmp_path / "state") == "2026-11-19"
