@@ -30,7 +30,7 @@ def _asked(tx: Tx, principal: Principal, thread_id: str) -> str:
     """The project, when this admin may erase there."""
     project_id = str(threads.get_thread(tx, principal, thread_id)["project_id"])
     require_active_project(tx, project_id)
-    role_asks.ask(tx, principal.id, ACTION, project_id)
+    role_asks.ask(tx, principal.id, "comment.erase_text", project_id)
     return project_id
 
 

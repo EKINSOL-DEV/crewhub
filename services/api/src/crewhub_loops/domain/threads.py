@@ -275,6 +275,18 @@ def may_close(reader: Reader, principal: Principal, project_id: str) -> bool:
     return lead is not None and lead["lead_id"] == principal.id
 
 
+def can_close(db: Database, principal: Principal, project_id: str) -> bool:
+    """Whether the page shows the button: what `close` asks, for a project of this reader."""
+    with db.reading() as reader:
+        project = reader.query_one("SELECT archived_at FROM projects WHERE id = ?", (project_id,))
+        return (
+            project is not None
+            and project["archived_at"] is None
+            and may_close(reader, principal, project_id)
+            and role_asks.would_allow(reader, principal.id, "comment.create", project_id)
+        )
+
+
 def close(
     db: Database, bus: Bus | None, thread_id: str, principal: Principal, *, seen: int | None
 ) -> None:

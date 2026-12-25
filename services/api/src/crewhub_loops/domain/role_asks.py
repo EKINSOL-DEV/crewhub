@@ -27,6 +27,7 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import caller, permission_check
 from crewhub_loops.auth import permission_catalogue as catalogue
 from crewhub_loops.auth.permission_roles import Role
+from crewhub_loops.db.reading import ReadTx
 from crewhub_loops.domain import delegations, held_roles, project_access, ties
 from crewhub_loops.domain.tx import Tx
 
@@ -199,7 +200,7 @@ def _by_the_owner(
 
 
 def _answer(
-    tx: Tx, actor_id: str, action_id: str, project_id: str, on: ties.Thing | None
+    tx: Tx | ReadTx, actor_id: str, action_id: str, project_id: str, on: ties.Thing | None
 ) -> Answer:
     """From the account's standing and its roles; after their no, from a tie with this one
     thing. A tie never goes above the ceiling."""
@@ -446,6 +447,19 @@ def ask(
         raise no_role(action_id, answer.almost)
     if position == "on" and tx.vetoes is not None and not takes_back:
         tx.vetoes.ask(tx, project_id, action_id, None)
+
+
+def would_allow(reader: ReadTx, actor_id: str, action_id: str, project_id: str) -> bool:
+    """What `ask` would answer now, for a button: by the roles alone, without a tie, a confirmed
+    request or a check of a plugin. It decides nothing: the write asks for itself."""
+    position = project_access.position_or_none(reader)
+    if position != "on":
+        return position is not None
+    try:
+        return _answer(reader, actor_id, action_id, project_id, None).allowed
+    except Exception:
+        log.exception("The roles could not be asked about %s", action_id)
+        return False
 
 
 def no_role(action_id: str, almost: str | None = None) -> ApiError:

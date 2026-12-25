@@ -280,6 +280,17 @@ def test_who_is_not_of_the_project_never_hears_that_a_thread_is_there(
         assert heard(on, Viewer(id=viewer)) == sees, viewer
 
 
+def roles_on(on: Database) -> None:
+    with on.write() as conn:
+        conn.execute("INSERT INTO project_access_seed VALUES (1, 'seed1', 'ada', 't')")
+        conn.execute(
+            "INSERT INTO project_access_revisions (project_id, revision, operation_id, plan_kind, saved_by, saved_at) VALUES ('pr_1', 1, 'seed1', 'seed', 'ada', 't')"
+        )
+        conn.execute(
+            "INSERT INTO global_features (key, value, updated_at, updated_by) VALUES ('roles_enforced', 'true', 't', 'ada')"
+        )
+
+
 def shut(db: Database, thread: str, who: Principal = PERSON, seen: int | None = 1) -> None:
     threads.close(db, None, thread, who, seen=seen)
 
@@ -323,6 +334,38 @@ def test_only_a_person_or_the_lead_closes_a_thread(on: Database) -> None:
     shut(on, thread, LEAD)
     with pytest.raises(sqlite3.IntegrityError), on.write() as conn:  # so an outside agent never
         conn.execute("UPDATE projects SET lead_id = 'some-bot'")
+
+
+def test_the_button_to_close_and_the_server_say_the_same(on: Database) -> None:
+    """Every reader, with the roles off and on, and in the archive: who sees the button can close, and who does not is refused."""
+    thread = start(on)
+
+    def closes(who: Principal) -> bool:
+        try:
+            shut(on, thread, who)
+            shut(on, thread, who, None)
+        except ApiError:
+            return False
+        return True
+
+    def who_can() -> set[str]:
+        shown = {}
+        for who in (ADMIN, GUEST, LEAD, BOT):
+            shown[who.id] = threads.can_close(on, who, "pr_1")
+            assert shown[who.id] == closes(who), who.id
+        return {name for name, yes in shown.items() if yes}
+
+    assert who_can() == {"ada", "guest", "web-lead"}
+    roles_on(on)
+    assert "guest" not in who_can()  # reads, and has no role here
+    with on.write() as conn:
+        conn.execute(
+            "INSERT INTO project_roles VALUES ('pr_1', 'guest', 'contributor', 'admin', 1, NULL)"
+        )
+    assert {"ada", "guest"} <= who_can()
+    with on.write() as conn:
+        conn.execute("UPDATE projects SET archived_at = 't'")
+    assert who_can() == set()
 
 
 def test_a_thread_is_not_closed_over_a_message_that_was_not_seen(on: Database) -> None:
@@ -542,14 +585,7 @@ def test_a_person_is_asked_for_the_role_as_with_a_comment_an_admin_too(
             lambda: answer(on, thread, who, "Hello", "c"),
         )
 
-    with on.write() as conn:
-        conn.execute("INSERT INTO project_access_seed VALUES (1, 'seed1', 'ada', 't')")
-        conn.execute(
-            "INSERT INTO project_access_revisions (project_id, revision, operation_id, plan_kind, saved_by, saved_at) VALUES ('pr_1', 1, 'seed1', 'seed', 'ada', 't')"
-        )
-        conn.execute(
-            "INSERT INTO global_features (key, value, updated_at, updated_by) VALUES ('roles_enforced', 'true', 't', 'ada')"
-        )
+    roles_on(on)
     for road in roads(GUEST):  # a person without a role here
         with pytest.raises(ApiError, match="do not allow this: write comments"):
             road()

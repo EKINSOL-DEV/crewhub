@@ -37,6 +37,7 @@ from crewhub_loops.contracts.threads import (
     ThreadsResponse,
     WriteThreadRequest,
 )
+from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import comment_erase, thread_erase, thread_search
 from crewhub_loops.domain import threads as service
 from crewhub_loops.domain.common import Reader
@@ -72,13 +73,15 @@ def _erased(lookup: Lookup, by: str | None, at: str | None) -> Erased | None:
 
 
 def _out(
-    reader: Reader,
+    db: Database,
     principal: Principal,
     rows: list[sqlite3.Row],
     found: dict[str, int] | None = None,
 ) -> list[ThreadOut]:
-    lookup = Lookup(reader)
-    last = {row["id"]: service.messages(reader, row["id"], limit=1)[0][0] for row in rows}
+    lookup = Lookup(db)
+    # asked once for each project, however many threads there are
+    closes = {p: service.can_close(db, principal, p) for p in {row["project_id"] for row in rows}}
+    last = {row["id"]: service.messages(db, row["id"], limit=1)[0][0] for row in rows}
     return [
         ThreadOut(
             id=row["id"],
@@ -97,24 +100,23 @@ def _out(
             )
             if row["closed_at"]
             else None,
-            can_close=not row["project_archived"]
-            and service.may_close(reader, principal, row["project_id"]),
+            can_close=closes[row["project_id"]],
             can_erase=comment_erase.may(principal) and not row["project_archived"],
             unread=row["unread"],
             read_to=row["read_to"],
-            outside=service.outside_reads(reader, row["project_id"]),
+            outside=service.outside_reads(db, row["project_id"]),
             started_outside=bool(row["started_outside"]),
             lead=lookup.require_principal(row["lead_id"]),
-            lead_told=service.lead_told(reader, row),
+            lead_told=service.lead_told(db, row),
             lead_read_to=row["lead_read_to"],
-            found=_found(reader, row["id"], (found or {}).get(row["id"])),
+            found=_found(db, row["id"], (found or {}).get(row["id"])),
         )
         for row in rows
     ]
 
 
-def _one(reader: Reader, principal: Principal, thread_id: str) -> ThreadOut:
-    return _out(reader, principal, [service.shown(reader, principal, thread_id)])[0]
+def _one(db: Database, principal: Principal, thread_id: str) -> ThreadOut:
+    return _out(db, principal, [service.shown(db, principal, thread_id)])[0]
 
 
 @router.get("/threads")
