@@ -137,6 +137,8 @@ function Form({ section, change, onDone }: { section: PluginSettingSectionOut; c
   const [wrong, setWrong] = useState<Record<string, string>>({});
   const [failed, setFailed] = useState<string>();
   const now = (f: SettingField) => typed[f.name] ?? typedOf(f, section.values);
+  const form = useRef<HTMLFormElement>(null);
+  useEffect(() => form.current?.querySelector<HTMLElement>("input, select, textarea")?.focus(), []); // the button that opened it is gone; the name of the form is read with the field
 
   function save(e: FormEvent) {
     e.preventDefault();
@@ -160,10 +162,13 @@ function Form({ section, change, onDone }: { section: PluginSettingSectionOut; c
     change.mutate({ what: "draft", section: section.id, body: { ...seen, values } }, {
       onSuccess: () => { toast(t("plugins.settings.saved")); onDone(); },
       onError: (error) => {
+        // the page was read again: from here a save counts from what stands there now, so it is said when that is not what was sent
         const latest = change.latest(section.id);
-        if (latest && (isConflict(error) || faultOf(error))) setSeen({ draftRev: latest.draftRev, revision: latest.revision });
+        const moved = latest !== undefined && (latest.draftRev !== seen.draftRev || latest.revision !== seen.revision);
+        if (moved && (isConflict(error) || faultOf(error))) setSeen({ draftRev: latest.draftRev, revision: latest.revision });
+        const mine = moved && latest.revision === seen.revision && latest.draft !== null && changed(latest.fields, latest.draft.values, values).length === 0; // a fault can come after the save
         const at = fieldOf(error);
-        const text = whyNot(error, "plugins.settings.conflict.typed");
+        const text = faultOf(error) && moved && !mine ? t("plugins.settings.fault.typed") : whyNot(error, "plugins.settings.conflict.typed");
         if (at && section.fields.some((f) => f.name === at)) setWrong({ [at]: text });
         else setFailed(text);
       },
@@ -171,7 +176,7 @@ function Form({ section, change, onDone }: { section: PluginSettingSectionOut; c
   }
 
   return (
-    <form className="stack" noValidate onSubmit={save}>
+    <form ref={form} className="stack" aria-label={t("plugins.settings.form", { section: section.title })} noValidate onSubmit={save}>
       {section.fields.map((f) => <Input key={f.name} field={f} value={now(f)} error={wrong[f.name]} onChange={(value) => setTyped((old) => ({ ...old, [f.name]: value }))} />)}
       {failed ? <p role="alert" className="hint-error">{failed}</p> : null}
       <div className="cluster">
@@ -185,12 +190,14 @@ function Form({ section, change, onDone }: { section: PluginSettingSectionOut; c
 /** What a dialog asks about, as it was on the screen when it opened: the answer goes back with those numbers. */
 type Asking = { section: PluginSettingSectionOut; back?: PluginSettingRevisionOut };
 
-function Ask({ asking, change, onClose, onRefused, onDone }: { asking: Asking; change: Change; onClose: () => void; onRefused: (text: string) => void; onDone: () => void }) {
+function Ask({ asking, change, onClose, onRefused, onLate, onDone }: { asking: Asking; change: Change; onClose: () => void; onRefused: (text: string) => void; onLate: (text: string) => void; onDone: () => void }) {
   const { t } = useT();
   const { toast } = useToast();
   const whyNot = useWhyNot();
   const [reason, setReason] = useState("");
   const [failed, setFailed] = useState<{ text: string; atReason: boolean }>();
+  const open = useRef(false);
+  useEffect(() => { open.current = true; return () => { open.current = false; }; }, []);
   const { section, back } = asking;
   const to = back ? asPublished(section.fields, back.values) : (section.draft?.values ?? section.values);
   const send = () => {
@@ -198,11 +205,12 @@ function Ask({ asking, change, onClose, onRefused, onDone }: { asking: Asking; c
     const one: PluginSettingChange = back ? { what: "back", section: section.id, body: { ...body, to: back.revision } } : { what: "publish", section: section.id, body };
     setFailed(undefined);
     change.mutate(one, {
-      onSuccess: (saved) => { toast(t("plugins.settings.published", { n: saved.revision })); onDone(); },
+      onSuccess: (saved) => { toast(t("plugins.settings.published", { n: saved.revision })); if (open.current) onDone(); },
       onError: (error) => {
         const text = whyNot(error, "plugins.settings.conflict");
         const atReason = fieldOf(error) === "reason";
-        if (atReason || faultOf(error)) setFailed({ text, atReason }); // the window stays, with the reason
+        if (!open.current) onLate(text); // closed before the answer: the page says it
+        else if (atReason || faultOf(error)) setFailed({ text, atReason }); // the window stays, with the reason
         else onRefused(text);
       },
     });
@@ -239,7 +247,7 @@ function Draft({ section, children }: { section: PluginSettingSectionOut; childr
   );
 }
 
-function Earlier({ section, onBack }: { section: PluginSettingSectionOut; onBack: (version: PluginSettingRevisionOut) => void }) {
+function Earlier({ section, busy, onBack }: { section: PluginSettingSectionOut; busy: boolean; onBack: (version: PluginSettingRevisionOut) => void }) {
   const { t } = useT();
   const who = useWho();
   const earlier = section.history.slice(1);
@@ -253,7 +261,7 @@ function Earlier({ section, onBack }: { section: PluginSettingSectionOut; onBack
             <li key={version.revision} className="stack">
               <p>{t("plugins.settings.version", { n: version.revision, who: who(version.publishedBy), date: formatDay(version.publishedAt) })}</p>
               <Why version={version} />
-              <div><Button size="sm" aria-label={t("plugins.settings.back.name", { n: version.revision })} onClick={() => onBack(version)}>{t("plugins.settings.back")}</Button></div>
+              <div><Button size="sm" disabled={busy} aria-label={t("plugins.settings.back.name", { n: version.revision })} onClick={() => onBack(version)}>{t("plugins.settings.back")}</Button></div>
             </li>
           ))}
         </ul>
@@ -273,14 +281,16 @@ function Section({ pluginId, section }: { pluginId: string; section: PluginSetti
   const [editing, setEditing] = useState(false);
   const [asking, setAsking] = useState<Asking | null>(null);
   const [failed, setFailed] = useState<string>();
-  const [settled, setSettled] = useState(0);
-  useEffect(() => { if (settled > 0) heading.current?.focus(); }, [settled]); // the button that was pressed is gone; after the window has closed, for nothing behind it takes the focus
+  const [dropping, setDropping] = useState<PluginSettingSectionOut>(section); // the draft the question was asked about
+  const [landed, setLanded] = useState(0);
+  useEffect(() => { if (landed > 0) heading.current?.focus(); }, [landed]); // the button that was pressed is gone or cannot be used; after the window has closed, for nothing behind it takes the focus
   const id = `plugin-${pluginId}-settings-${section.id}`;
   const start = (what: () => void) => { setFailed(undefined); what(); };
-  const settle = () => { setEditing(false); setAsking(null); setSettled((n) => n + 1); };
-  const drop = () => change.mutate({ what: "discard", section: section.id, body: { draftRev: section.draftRev, revision: section.revision } }, {
+  const land = () => setLanded((n) => n + 1);
+  const settle = () => { setEditing(false); setAsking(null); land(); };
+  const drop = () => change.mutate({ what: "discard", section: section.id, body: { draftRev: dropping.draftRev, revision: dropping.revision } }, {
     onSuccess: () => { toast(t("plugins.settings.discarded")); settle(); },
-    onError: (error) => setFailed(whyNot(error, "plugins.settings.conflict")),
+    onError: (error) => { setFailed(whyNot(error, "plugins.settings.conflict")); land(); },
   });
   return (
     <section className="stack plugin-settings-section" aria-labelledby={id} data-testid={`plugin-settings-${pluginId}-${section.id}`}>
@@ -293,7 +303,7 @@ function Section({ pluginId, section }: { pluginId: string; section: PluginSetti
             <Button disabled={change.isPending} onClick={() => start(() => setEditing(true))}>{t("plugins.settings.changeDraft")}</Button>
             {discard.open
               ? <ConfirmRow confirm={discard} question={t("plugins.settings.discard.ask")} onConfirm={drop} disabled={change.isPending} />
-              : <Button variant="ghost" ref={discard.trigger} disabled={change.isPending} onClick={() => start(discard.ask)}>{t("plugins.settings.discard")}</Button>}
+              : <Button variant="ghost" ref={discard.trigger} disabled={change.isPending} onClick={() => start(() => { setDropping(section); discard.ask(); })}>{t("plugins.settings.discard")}</Button>}
           </div>
         )}
       </Draft>
@@ -301,10 +311,10 @@ function Section({ pluginId, section }: { pluginId: string; section: PluginSetti
       {editing ? <Form section={section} change={change} onDone={settle} /> : (
         <>
           {section.draft ? null : <div><Button disabled={change.isPending} onClick={() => start(() => setEditing(true))}>{t("plugins.settings.change")}</Button></div>}
-          <Earlier section={section} onBack={(back) => start(() => setAsking({ section, back }))} />
+          <Earlier section={section} busy={change.isPending} onBack={(back) => start(() => setAsking({ section, back }))} />
         </>
       )}
-      {asking ? <Ask asking={asking} change={change} onClose={() => setAsking(null)} onRefused={(text) => { setAsking(null); setFailed(text); }} onDone={settle} /> : null}
+      {asking ? <Ask asking={asking} change={change} onClose={() => { setAsking(null); if (change.isPending) land(); }} onRefused={(text) => { setAsking(null); setFailed(text); land(); }} onLate={setFailed} onDone={settle} /> : null}
     </section>
   );
 }

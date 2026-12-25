@@ -19,6 +19,8 @@ let hasSettings = true;
 let sent: { method: string; path: string; body: Record<string, unknown> }[] = [];
 let refuse: { status: number; code: string; message: string; detail?: unknown } | null = null; // the next change only
 let loadFails = false;
+let lands = false; // the next refused change was saved all the same, as after a fault on the way back
+let hold: Promise<void> | null = null; // the answer to a change waits for this
 
 vi.mock("../state/session", () => ({ useSession: () => ({ isAdmin: who.isAdmin }) }));
 vi.mock("../components/board/queries", () => ({ useProjectsAuthed: () => ({ data: { projects: [] } }) }));
@@ -51,7 +53,7 @@ function serve(url: string, init?: RequestInit): Response {
   }
   const body = JSON.parse(String(init?.body)) as { draftRev: number; revision: number; values: PluginSettingSectionOut["values"]; reason: string; to: number };
   sent.push({ method, path: url, body });
-  if (refuse) { const e = refuse; refuse = null; return error(e); }
+  if (refuse) { const e = refuse; refuse = null; if (lands) draft(body.values); return error(e); }
   if (body.draftRev !== section.draftRev || body.revision !== section.revision) return error({ status: 409, code: "version_conflict", message: "stale" });
   switch (url.split("/").pop()) {
     case "draft": draft(body.values); break;
@@ -65,9 +67,9 @@ function serve(url: string, init?: RequestInit): Response {
 beforeEach(() => {
   HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.open = true; };
   HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) { this.open = false; };
-  who.isAdmin = true; hasSettings = true; refuse = null; loadFails = false; sent = []; said.length = 0;
+  who.isAdmin = true; hasSettings = true; refuse = null; loadFails = false; lands = false; hold = null; sent = []; said.length = 0;
   section = { id: "texts", title: "Texts", fields: FIELDS, revision: 0, values: DEFAULTS, draftRev: 0, draft: null, history: [] };
-  vi.stubGlobal("fetch", (url: string, init?: RequestInit) => Promise.resolve(serve(url, init)));
+  vi.stubGlobal("fetch", (url: string, init?: RequestInit) => init?.method && init.method !== "GET" && hold ? hold.then(() => serve(url, init)) : Promise.resolve(serve(url, init)));
 });
 
 const page = () => render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } })}><SettingsPluginsPage /></QueryClientProvider>);
@@ -291,6 +293,145 @@ it("a line break, which the server refuses, is said at its field and is not drop
   type("Greeting", "one two");
   press("Save draft");
   await waitFor(() => expect(section.draft?.values.greeting).toBe("one two"));
+});
+
+it("after a fault nothing of somebody else is overwritten without a word: theirs is shown, it is said, and what was typed stays", async () => {
+  await open();
+  press("Change");
+  type("Greeting", "Mine");
+  draft({ greeting: "Theirs" }, "u2");
+  refuse = { status: 500, code: "internal_error", message: "x" };
+  press("Save draft");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Something went wrong in crewhub, and somebody else changed these settings meanwhile. What you typed is still here, but it is not what is saved now. Look at what is there now, then save again.");
+  expect(within(screen.getByTestId("plugin-draft-texts")).getByText("Theirs")).toBeInTheDocument();
+  expect(screen.getByLabelText("Greeting")).toHaveValue("Mine");
+  expect(section.draft?.values.greeting).toBe("Theirs");
+  press("Save draft"); // told now, so this one is meant
+  await waitFor(() => expect(section.draft?.values.greeting).toBe("Mine"));
+});
+
+it("after a fault whose page could not be read again, a second save is refused when somebody was first", async () => {
+  await open();
+  press("Change");
+  type("Greeting", "Mine");
+  draft({ greeting: "Theirs" }, "u2");
+  refuse = { status: 500, code: "internal_error", message: "x" }; loadFails = true;
+  press("Save draft");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Look whether your change was saved");
+  loadFails = false;
+  press("Save draft");
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Somebody else changed these settings, so nothing was saved."));
+  expect(section.draft?.values.greeting).toBe("Theirs");
+});
+
+it("after a fault that saved the draft all the same, it is not called somebody else's, and saving goes on", async () => {
+  await open();
+  press("Change");
+  type("Greeting", "Mine");
+  refuse = { status: 500, code: "internal_error", message: "x" }; lands = true;
+  press("Save draft");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Look whether your change was saved");
+  expect(screen.queryByText(/[Ss]omebody else/)).toBeNull();
+  type("Greeting", "Mine too");
+  press("Save draft");
+  await waitFor(() => expect(section.draft?.values.greeting).toBe("Mine too"));
+});
+
+it("the focus goes into the named form, and to the section when the form or the draft is gone or a discard is refused", async () => {
+  await open();
+  press("Change");
+  expect(screen.getByLabelText("Greeting")).toHaveFocus();
+  expect(screen.getByRole("form", { name: "Change Texts" })).toContainElement(screen.getByLabelText("Greeting"));
+  type("Days", "9");
+  press("Save draft");
+  await screen.findByTestId("plugin-draft-texts");
+  expect(screen.getByText("Texts")).toHaveFocus();
+  press("Change the draft");
+  expect(screen.getByLabelText("Greeting")).toHaveFocus();
+  press("Cancel");
+  expect(screen.getByText("Texts")).toHaveFocus();
+  press("Discard draft");
+  refuse = { status: 409, code: "conflict", message: "There is no draft" };
+  press("Confirm");
+  expect(await screen.findByRole("alert")).toHaveTextContent("There is no draft");
+  expect(screen.getByText("Texts")).toHaveFocus();
+});
+
+it("a refused Publish gives the focus to the section, also when its button is gone", async () => {
+  draft({ days: 9 });
+  await open();
+  screen.getByRole("button", { name: "Publish" }).focus();
+  press("Publish");
+  type("Reason", "mine");
+  draft(null, "u2");
+  press("Publish", dialog());
+  expect(await screen.findByRole("alert")).toHaveTextContent("Somebody else changed these settings");
+  expect(screen.queryByRole("button", { name: "Publish" })).toBeNull();
+  expect(screen.getByText("Texts")).toHaveFocus();
+});
+
+it("Discard throws away only the draft it asked about", async () => {
+  draft({ days: 9 });
+  const client = new QueryClient();
+  render(<QueryClientProvider client={client}><SettingsPluginsPage /></QueryClientProvider>);
+  await screen.findByTestId("plugin-settings-demo-texts");
+  press("Discard draft");
+  draft({ days: 25 }, "u2");
+  await client.invalidateQueries({ queryKey: ["plugin-settings", "demo"] });
+  await waitFor(() => expect(within(screen.getByTestId("plugin-draft-texts")).getByText("25")).toBeInTheDocument());
+  press("Confirm");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Somebody else changed these settings, so nothing was changed now.");
+  expect(section.draft?.values.days).toBe(25);
+});
+
+it("a fault after the window was closed is still told, and no other window opens before the answer", async () => {
+  publish({ days: 2 }, "one", null);
+  publish({ days: 3 }, "two", null);
+  draft({ days: 9 });
+  await open();
+  let go = () => {};
+  hold = new Promise((done) => { go = done; });
+  press("Publish");
+  type("Reason", "why");
+  refuse = { status: 500, code: "internal_error", message: "x" };
+  press("Publish", dialog());
+  await waitFor(() => expect(dialog().getByRole("button", { name: "Publish" })).toBeDisabled());
+  press("Close", dialog());
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByText("Texts")).toHaveFocus(); // the button it came from cannot take it now
+  expect(within(screen.getByTestId("plugin-history-texts")).getByRole("button", { name: "Go back to version 1", hidden: true })).toBeDisabled();
+  go();
+  expect(await screen.findByRole("alert")).toHaveTextContent("Look whether your change was saved");
+});
+
+it("the text of a plugin or a person is text, never HTML", async () => {
+  const evil = (n: number) => `<img src="x" alt="e${n}"><b>e${n}</b>`;
+  const [title, name, usual, choice, value, reason, other] = [1, 2, 3, 4, 5, 6, 7].map(evil);
+  const fields = [{ ...FIELDS[0], title: name, default: usual, maxLength: 200 }, { ...FIELDS[3], choices: ["warm", choice] }];
+  const first = { greeting: value, tone: choice };
+  const version = (revision: number, why: string) => ({ revision, values: first, pluginVersion: "1.0.0", backTo: null, reason: why, publishedBy: "u1", publishedAt: "2026-03-04T10:00:00Z" });
+  section = { id: "texts", title, fields, revision: 2, values: first, draftRev: 1, draft: { values: { greeting: usual, tone: "warm" }, basedOn: 2, savedBy: "u1", savedAt: "2026-03-05T10:00:00Z" }, history: [version(2, reason), version(1, other)] };
+  const at = await open();
+  const clean = () => expect(document.querySelectorAll("img, b")).toHaveLength(0);
+  expect(at.getByRole("heading", { name: title })).toBeInTheDocument();
+  expect(at.getAllByText(name)).toHaveLength(2); // live and draft
+  for (const text of [value, choice]) expect(at.getAllByText(text)).toHaveLength(2);
+  for (const text of [`Reason: ${reason}`, `Reason: ${other}`, usual]) expect(at.getByText(text)).toBeInTheDocument();
+  clean();
+  press("Publish");
+  expect(screen.getByRole("dialog")).toHaveTextContent(`Publish ${title}?`);
+  clean();
+  press("Cancel", dialog());
+  press("Change the draft");
+  expect(screen.getByText(`Default: ${usual}`)).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: choice })).toBeInTheDocument();
+  clean();
+});
+
+it("each section has its own name for a screen reader", async () => {
+  await open();
+  expect(within(screen.getByRole("region", { name: "Texts" })).getByRole("button", { name: "Change" })).toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "Settings" })).getByRole("region", { name: "Texts" })).toBeInTheDocument();
 });
 
 it("loading that failed is said, with a way to try again", async () => {
