@@ -176,8 +176,11 @@ left, the page shows it, there is no button, and crewhub refuses it.
   is called `before-roles-<time>.db` (UTC) and lies in the folder `backup`, beside the database.
   crewhub never removes it. It does not answer while it copies.
 - The roles are not on afterwards. What anybody may do stays the same until the roles are switched on.
+  The comparison looks at the rights of crewhub itself, not at the pages of a plugin. The example plugin
+  Hello is such a case: anybody who can log in may change its greeting now. Once the roles are on that
+  asks the right to change the project (`project.configure`), and among people only an admin has it.
   From then on every new project, member and lead gets its roles by itself.
-- It cannot be undone as a whole. An admin can give roles by hand and take those away again.
+- It cannot be undone as a whole. An admin can give roles by hand, and take away a role that was given by hand or that a person has from their account.
 
 **Before you do it: afterwards there is no simple way back to an older version.** An older version may
 refuse the database. When it does start, it does not know the roles: a project that is made there has
@@ -330,6 +333,36 @@ The rules:
 - Contents that cannot be read give nobody a role. What this version does not know never counts.
 - A role with contents of its own does not get an action that a later version adds to the standard.
 - Going back to one older version of a role is not built.
+
+### What else a right does
+
+Some rights do more than their name says, because one step does several things at once. Only the right
+of that step is asked. Whoever takes a right out of a role should look here for the other way.
+
+- **Hand over a milestone** (`milestone.handoff`) also assigns its tickets that nobody has, moves them
+  to Planned, releases them when they are held, and starts the milestone. Reviewer has it by the
+  standard. So somebody who has only Reviewer cannot assign a ticket or release a held one directly,
+  but can do both by handing over a milestone.
+- **Make a ticket** (`ticket.create`) also gives the new ticket its kind, its priority, an assignee,
+  links and a person it waits on.
+- **Choose the tickets of a milestone** (`milestone.members`) also makes a new ticket in that milestone,
+  and puts a ticket in it or takes it out, without `ticket.milestone`.
+- **Prepare a release** (`release.draft`) also makes the ticket of that release and archives the tickets
+  in it. Changing the release (`release.edit`) archives and restores the tickets that go in and out, and
+  deleting it (`release.delete`) restores them.
+- **Change what a ticket waits on** (`ticket.set_wait`) also empties it, without `ticket.withdraw_wait`.
+- **Report progress** (`ticket.progress`): an agent that reports a question puts a question card on the
+  ticket, and the ticket then waits on that person.
+- **The lead agent takes a ticket that nobody has** when it moves it, comments on it or lets it wait on
+  somebody. That asks only the right for what it did.
+- **Assign a ticket** (`ticket.assign`) also ends its parking when it goes to whoever parked it.
+- **Change the labels of a ticket** also sets the label `awaiting-deploy` (see above).
+
+A person without the right to work here can still be chosen: crewhub does not warn when a ticket is
+assigned to somebody with only Viewer or only Reviewer, waits on them, or carries a card for them. While
+the roles are on they can then do only what their roles allow. Give them a role, or choose somebody else.
+
+### How a change of status is asked
 
 Somebody who moves a ticket is asked for one right: the standard one of that move, or the one that a
 rule of the project names in its place. Never both. Making a ticket directly in a status asks the
