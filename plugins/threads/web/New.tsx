@@ -1,5 +1,5 @@
 /* /p/:slug/threads/new (CL-969): a title and the first message. */
-import { Button, Field, FieldError, FormActions, NO_ACTION, useNavigate, usePageLayout, useParams, useProjectsAuthed, useState, useT } from "@crewhub/plugin-sdk/pages";
+import { Button, Field, FieldError, FormActions, NO_ACTION, useNavigate, usePageLayout, useParams, useState, useT } from "@crewhub/plugin-sdk/pages";
 import { useOpenThread, useThreads } from "./api";
 import { Details, Frame, messageField, OutsideNote, useFailure, useMessage } from "./parts";
 
@@ -11,7 +11,6 @@ export default function NewThreadPage() {
   const navigate = useNavigate();
   const phone = usePageLayout();
   const list = useThreads(slug); // whether Threads is on, and whether an outside agent reads along
-  const lead = useProjectsAuthed().data?.projects.find((p) => p.slug === slug)?.lead.displayName;
   const [title, setTitle] = useState("");
   const m = useMessage();
   const open = useOpenThread(slug);
@@ -30,7 +29,7 @@ export default function NewThreadPage() {
           <h2 className="thread-title">{t("new")}</h2>
           <OutsideNote on={list.data?.pages[0]?.outside === true} />
           <Field label={t("form.title")} value={title} maxLength={TITLE_MAX} onChange={(e) => setTitle(e.target.value)} autoFocus data-testid="thread-title" />
-          <Field control="textarea" rows={4} label={t("form.message")} hint={lead ? t("form.hint", { name: lead }) : undefined} {...messageField(m)} data-testid="thread-message" />
+          <Field control="textarea" rows={4} label={t("form.message")} hint={t("form.note")} {...messageField(m)} data-testid="thread-message" />
           <Details m={m} />
           {failure ? <FieldError role="alert">{failure}</FieldError> : null}
           {phone ? <FormActions label={t("new")}>{buttons}</FormActions> : <div className="thread-form-foot">{buttons}</div>}

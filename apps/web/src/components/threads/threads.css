@@ -14,7 +14,12 @@
 .thread-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .thread-longer { margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--border); color: var(--text-muted); }
 .thread-send { display: grid; gap: var(--space-2); padding: var(--space-3); background: var(--surface); }
-.thread-send > .hint { margin: 0; }
+.thread-send .hint { margin: 0; }
+.thread-send-more { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.thread-send-more > .field { flex: 1 0 100%; }
+.thread-way { margin: var(--space-1) 0 0; }
+.thread-foot { margin-bottom: 5rem; } /* the chat dock floats over the end of the page: the field stays above it */
+.thread-end { scroll-margin-bottom: 12rem; } /* under a phone's menu bar too */
 .thread-send > .chat-compose { padding: 0; border-top: 0; }
 .thread-add-details { justify-self: start; margin-left: calc(-1 * var(--control-pad-x-sm)); }
 .thread-form { display: grid; gap: var(--space-4); margin: 0; }

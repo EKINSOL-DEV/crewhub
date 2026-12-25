@@ -1,6 +1,6 @@
 /* /p/:slug/threads/:id (CL-969): one thread. It opens at its end; what is on the screen counts as read; under the newest message stands how far it got with the lead. */
 import {
-  Avatar, Button, Card, Chip, Field, FieldError, Icon, isSendChord, Linkified, LoadError, NO_ACTION, Notice, type ThreadMessageOut, type ThreadOut, Time, useEffect, usePageLayout, useParams, useRef, useSession, useState, useT,
+  Avatar, Button, Card, Field, FieldError, Icon, isSendChord, Linkified, LoadError, NO_ACTION, Notice, type ThreadMessageOut, type ThreadOut, Time, useEffect, usePageLayout, useParams, useRef, useSession, useState, useT,
 } from "@crewhub/plugin-sdk/pages";
 import { isMissing, isOff, useMarkRead, useThread, useWriteThread } from "./api";
 import { Details, Frame, messageField, OutsideNote, useFailure, useMessage } from "./parts";
@@ -23,12 +23,8 @@ function MessageItem({ m, under }: Readonly<{ m: ThreadMessageOut; under?: strin
             <p className="thread-text"><Linkified text={m.spoken} /></p>
             {open ? <p className="thread-text thread-longer"><Linkified text={m.longer} /></p> : null}
           </div>
-          {m.longer || under ? (
-            <div className="comment-actions">
-              {m.longer ? <Button variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>{t(open ? "details.hide" : "details.show")}</Button> : null}
-              {under ? <Chip tone="delivery" icon={<Icon name="clock" size="sm" />} data-testid="thread-way">{under}</Chip> : null}
-            </div>
-          ) : null}
+          {m.longer ? <div className="comment-actions"><Button variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>{t(open ? "details.hide" : "details.show")}</Button></div> : null}
+          {under ? <p className="hint thread-way" data-testid="thread-way">{under}</p> : null}
         </div>
       </article>
     </li>
@@ -53,8 +49,8 @@ function Send({ thread }: Readonly<{ thread: ThreadOut }>) {
   return (
     <div className="thread-send">
       <OutsideNote on={thread.outside} />
-      {failure ? <FieldError role="alert">{failure}</FieldError> : <p className="hint">{t("form.note")}</p>}
-      <Details m={m} />
+      {failure ? <FieldError role="alert">{failure}</FieldError> : null}
+      <div className="thread-send-more"><p className="hint">{t("form.note")}</p><Details m={m} /></div>
       <form className="chat-compose" onSubmit={(e) => { e.preventDefault(); send(); }}>
         <Field control="textarea" autoGrow rows={1} label={t("form.message")} hideLabel placeholder={t("form.message")} {...messageField(m)} onKeyDown={(e) => { if (isSendChord(e)) { e.preventDefault(); send(); } }} data-testid="thread-write" />
         <Button variant="accent" type="submit" disabled={m.empty || write.isPending} data-testid="thread-send">{t("form.send")}</Button>
