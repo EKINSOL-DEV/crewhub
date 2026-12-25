@@ -12,7 +12,7 @@ import { Button, Card, Chip, Field, useCardDialog } from "../primitives";
 type T = ReturnType<typeof useT>["t"];
 
 /** What stands in the way, in one line. */
-function inTheWay(t: T, o: FillingObstacle): string {
+function inTheWay(t: T, o: FillingObstacle, boundary: string): string {
   const projects = o.projects.join(", ");
   if (o.unreadable) return `${t(`firstFilling.unread.${o.kind}`, { projects })} ${t("firstFilling.unread")}`;
   if (o.kind !== "rights") return t(`firstFilling.way.${o.kind}`, { projects });
@@ -20,6 +20,7 @@ function inTheWay(t: T, o: FillingObstacle): string {
     t(o.changed === 1 ? "firstFilling.way.rightsOne" : "firstFilling.way.rights", { projects, changed: o.changed }),
     o.disabled ? t("firstFilling.way.disabled", { disabled: o.disabled }) : "",
     o.archived ? t("firstFilling.way.archived", { archived: o.archived }) : "",
+    boundary === "on" ? "" : t("firstFilling.way.boundary", { switch: t("agents.features.boundary.label") }),
     t("firstFilling.way.see"),
   ].filter(Boolean).join(" ");
 }
@@ -114,7 +115,7 @@ export function FirstFilling({ report, ...asked }: Asked & { report: PermissionR
       {way.length === 0 ? <p>{t("firstFilling.clear")}</p> : <>
         <p>{t("firstFilling.blocked")}</p>
         <ul>
-          {way.flatMap((o) => (o.kind === "not_ready" ? o.sentences : [inTheWay(t, o)])).map((line) => <li key={line}>{line}</li>)}
+          {way.flatMap((o) => (o.kind === "not_ready" ? o.sentences : [inTheWay(t, o, report.agentWriteBoundary)])).map((line) => <li key={line}>{line}</li>)}
         </ul>
       </>}
       {items.length > 0 && <WhoGetsWhat items={items} />}

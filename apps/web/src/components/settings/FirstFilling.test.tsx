@@ -78,3 +78,16 @@ it("asks for a new look when something changed", () => {
   fireEvent.click(screen.getByRole("button", { name: "Fill in the roles", hidden: true }));
   expect(onChanged).toHaveBeenCalledOnce();
 });
+
+it("says to turn the write boundary on first, only while it is not on and rights would change", () => {
+  const first = /First turn “Agent write boundary” on, on this page, and compare again\./;
+  const rights = way("rights", { projects: ["design"], changed: 110 });
+  const view = render(<Page shown={{ ...report([rights]), agentWriteBoundary: "log" }} />);
+  expect(screen.getByRole("listitem")).toHaveTextContent(first);
+  view.unmount();
+  const on = render(<Page shown={report([rights])} />);
+  expect(screen.getByRole("listitem")).not.toHaveTextContent(first);
+  on.unmount();
+  render(<Page shown={{ ...report([way("intake", { projects: ["design"] })]), agentWriteBoundary: "log" }} />);
+  expect(screen.getByRole("listitem")).not.toHaveTextContent(first);
+});

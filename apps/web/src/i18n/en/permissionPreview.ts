@@ -82,6 +82,7 @@ const permissionPreview: Record<string, string> = {
   "firstFilling.way.rightsOne": "In {projects} the rights of one account would change.",
   "firstFilling.way.disabled": "Switched off: {disabled}.",
   "firstFilling.way.archived": "In an archived project: {archived}.",
+  "firstFilling.way.boundary": "First turn “{switch}” on, on this page, and compare again. While it is not on, what an agent may do outside its own projects counts as lost.",
   "firstFilling.way.see": "The comparison below shows who and what.",
   "firstFilling.unread": "As long as this cannot be read, nothing is filled in. Look at the log of the server.",
   "firstFilling.unread.frozen": "crewhub cannot read whether your account is being moved.",
