@@ -12,7 +12,7 @@ from crewhub_loops.auth.permission_roles import ROLES
 from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import project_access as access
-from crewhub_loops.domain import role_changes, role_contents, write_journal
+from crewhub_loops.domain import role_changes, role_contents, stood_then, write_journal
 from crewhub_loops.domain.held_roles import BY_HAND, held_roles
 from crewhub_loops.domain.restriction import standing_given
 from crewhub_loops.domain.tx import write_tx
@@ -420,6 +420,24 @@ def test_taking_a_role_away_works_whatever_else_is_broken(db: Database, trouble:
     assert not [r for r in rows if (r.principal_id, r.role) == ("sam", role)]
     last = access.revisions(db, "pr_1")[-1]
     assert (last.saved_by, last.note) == ("ada", f"Took the role {role} from sam")
+
+
+def test_a_fault_about_the_agents_that_were_asked_stops_giving_and_never_taking(
+    db: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unreadable(*_: object, **__: object) -> None:
+        raise sqlite3.OperationalError("the history")
+
+    monkeypatch.setattr(stood_then, "after_change", unreadable)
+    shown = _show(db, "take", "planner", "sam")
+    assert shown["agentsAsked"] is None
+    _do(db, "take", "planner", "sam", shown=shown)
+    assert _held(db, "sam") == PERSON - {"planner"}
+    before = len(access.revisions(db, "pr_1"))
+    with pytest.raises(sqlite3.OperationalError):
+        _do(db, "give", "planner", "sam")
+    assert _held(db, "sam") == PERSON - {"planner"}
+    assert len(access.revisions(db, "pr_1")) == before
 
 
 def test_giving_goes_through_whole_or_not_at_all(db: Database) -> None:

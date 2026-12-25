@@ -151,9 +151,10 @@ The rules:
 - Taking the last of Contributor and Planner from a person also shuts out agents from outside the
   project: they can no longer do what that person asked them to do here. While the write boundary for
   agents is on, that counts at once, also with the roles off or on Log. Somebody else in the project
-  must ask them again. Giving one of the two back lets them in again. This goes by the name of the
-  role, also when the project changed what it contains. The preview says it in `agentsAsked`:
-  `shut_out`, `let_in`, or `null` when nothing changes for them.
+  must ask them again. Giving one of the two back lets them in again, but only for what that person
+  asked while they could work here. This goes by the name of the role, also when the project changed
+  what it contains. The preview says it in `agentsAsked`: `shut_out`, `let_in`, or `null` when
+  nothing changes for them.
 - A role that an agent has from its place (a member, the lead) ends when that changes. Project admin of
   an agent ends when its project admin right is taken away.
 - Making a ticket is one right. Whoever has it may give the new ticket an assignee, links and a person
