@@ -189,6 +189,15 @@ def test_reapproval_follows_access_growth_including_weaker_protections() -> None
         assert not old.covers(changed)
 
 
+def test_a_check_that_becomes_required_asks_a_new_approval() -> None:
+    """A required check that is broken stops the work, so no update may give itself that."""
+    old = AccessRequest(
+        "pr_1", ReviewedManifest.of(_manifest()), (replace(RULE, required=frozenset()),)
+    )
+    assert old.covers(old)
+    assert not old.covers(replace(old, permissions=(RULE,)))
+
+
 def test_ranges_compare_actual_releases_and_prereleases() -> None:
     assert includes_range(">=1.2.0 <2.0.0", "1.2.0+build")
     assert includes_range(">1.9.9", ">=1.9.10 <1.10.0")

@@ -133,12 +133,9 @@ class AccessRequest:
             return False
         for now in current.permissions:
             before = self.permission(now.action, now.status)
-            # Adding a veto widens control. Removing a required protection widens access.
-            if (
-                before is None
-                or not now.guards <= before.guards
-                or not before.required <= now.required
-            ):
+            # Adding a veto widens control. Removing a required protection widens access, and a
+            # check that becomes required stops the work when it is broken (`plugin_vetoes`).
+            if before is None or not now.guards <= before.guards or before.required != now.required:
                 return False
         return True
 
