@@ -3142,11 +3142,11 @@ def _revoke_plugin_access(w: World, who: Principal, state: str | None, road: Roa
 def _role_contents(w: World, who: Principal, state: str | None, road: Road) -> Any:
     url = road[1].format(slug=PROJECT)
     with first_version(w):
+        alive_session(w, who)  # before the preview: a new person makes that stale
         made_from = w.admin("GET", url).json()["contentsRevision"]
         body = {"roles": {"reviewer": ["ticket.close"]}, "contentsRevision": made_from}
         shown = w.admin("POST", f"{url}/preview", json=body)
         assert shown.status_code == 200, shown.text
-        alive_session(w, who)
         sent = {**body, "hash": shown.json()["hash"], "reason": "Less"}
         got = w.send(who, "POST", url, json=sent, headers={"cookie": f"{SESSION_COOKIE}=parity"})
         page = w.admin("GET", url).json()
