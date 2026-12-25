@@ -84,6 +84,28 @@ def test_a_search_is_bounded_and_says_so(on: Database, monkeypatch: pytest.Monke
             thread_search.search(on, ADMIN, wrong)
 
 
+def test_it_never_says_that_it_saw_everything_when_something_was_left_out(
+    on: Database,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The time runs out at every moment there is, one after the other. The other way round may happen: all was read, and it says that it was not sure."""
+    for i in range(3):
+        thread = begin(on, f"Thread {i}", "x" if i else "the paper")
+        answered = threads.said("the paper" if i == 1 else "y", "", f"again-{i}")
+        threads.write(on, None, thread, LEAD, message=answered)
+    everything = len(thread_search.search(on, ADMIN, "paper").rows)
+    assert everything == 2
+    seen = []
+    for moment in range(20):
+        ticks = iter(range(10**6))
+        monkeypatch.setattr(thread_search, "WORK_MAX", moment)
+        monkeypatch.setattr(time, "thread_time", lambda ticks=ticks: next(ticks))
+        found = thread_search.search(on, ADMIN, "paper")
+        assert len(found.rows) == everything or not found.complete, moment
+        seen.append((len(found.rows), found.complete))
+    assert (0, False) in seen and (1, False) in seen and seen[-1] == (2, True)
+
+
 def test_one_search_each_and_two_on_the_server(on: Database) -> None:  # noqa: F811
     room = thread_search.room_of(on)
 

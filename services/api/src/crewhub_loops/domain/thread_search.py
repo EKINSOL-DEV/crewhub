@@ -111,7 +111,7 @@ def _wanted(words: str) -> list[str]:
         raise ApiError(
             "validation_error",
             f"Search for 1 to {WORDS_MAX} characters, with a letter or a digit.",
-            {"field": "q"},
+            {"field": "words"},
         )
     return [word for word in map(fold, words.split()) if word]
 
