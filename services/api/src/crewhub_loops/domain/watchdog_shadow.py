@@ -84,7 +84,7 @@ STOP_JOIN_S = 2.0  # the ONE deadline of a stop
 PENDING_MAX = 64  # distinct (hook, kind, day) counts waiting to be written; more share one bucket
 TAINTS_MAX = 16  # distinct (reason, day) taints waiting to be written
 BUSY_WAIT_S = 0.5  # the worker waits this long for the database, per write and in all of a stop
-BUSY_LOOK_S = 0.02  # and looks this often whether it still may
+BUSY_LOOK_S = 0.002  # and looks this often whether it still may: a queue fills up fast
 IDLE_POLL_S = 0.25  # an idle worker looks at the abandonment flag this often
 LATE_WRITE_WAIT_S = 0.05  # a loss after the last flush waits this long for the database, no more
 ITEMS_MAX = 200  # ordinary questions per tick, independent of the grouping comparisons
@@ -748,7 +748,7 @@ class Shadow:
 
 def observe(shadow: Shadow | None, reader: Reader) -> Observation:
     """Only an EvidenceReader tied to this process's store can report readiness.
-    A read on the worker's own connection can make its nonblocking write lose a batch.
+    A long read on the worker's own connection can still make its write lose a batch.
     Sample on both sides of the read, without holding the worker's lock across any query.
     The admission count catches a whole batch that came and went in between."""
     if shadow is None:
