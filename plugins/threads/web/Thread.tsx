@@ -1,4 +1,4 @@
-/* /p/:slug/threads/:id (CL-969): one thread. It opens at its end; what is on the screen counts as read; under the newest message stands how far it got with the lead. */
+/* /p/:slug/threads/:id (CL-969): one thread. It opens at the first new message; what has been on the screen counts as read; under the newest message stands how far it got with the lead. */
 import {
   Avatar, Button, Card, Field, FieldError, Icon, isSendChord, Linkified, LoadError, NO_ACTION, Notice, type ThreadMessageOut, type ThreadOut, Time, useEffect, usePageLayout, useParams, useRef, useSession, useState, useT,
 } from "@crewhub/plugin-sdk/pages";
@@ -68,31 +68,45 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
   const all = query.data ? [...query.data.pages].reverse().flatMap((p) => p.messages) : [];
   const last = all.at(-1)?.number ?? 0, first = all[0]?.number ?? 0;
   const way = useWay(thread);
+  const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = query;
   const [before, setBefore] = useState<number | null>(null); // where this reader was when the page opened: the line "New" stays there
-  if (before === null && thread) setBefore(thread.readTo);
-  const firstNew = before ? all.find((x) => x.number > before && x.author.id !== me)?.number : undefined;
-  const end = useRef<HTMLDivElement>(null);
-  const marked = useRef(0);
+  if (before === null && thread && query.isFetchedAfterMount) setBefore(thread.readTo);
+  const firstNew = before === null ? undefined : all.find((x) => x.number > before && x.author.id !== me)?.number;
+  const end = useRef<HTMLDivElement>(null), messages = useRef<HTMLOListElement>(null);
+  const marked = useRef(0), came = useRef(0);
   const readTo = thread?.readTo ?? 0;
   const own = all.at(-1)?.author.id === me;
-  const came = useRef(0);
-  /* To the end when the page opens and after an own message; a new one of somebody else moves the page only for who was near the end already. */
+  const missing = first > (before ?? 0) + 1; // new ones from before the first one here
   useEffect(() => {
+    if (before !== null && missing && hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage();
+  }, [before, missing, hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
+  /* The page opens at the first new message, or at the end when nothing is new. After that an own message goes to the end; one of somebody else moves the page only for who was near the end already. */
+  useEffect(() => {
+    if (before === null || last <= came.current || (missing && !isFetchNextPageError)) return;
     const near = (end.current?.getBoundingClientRect().top ?? 0) < window.innerHeight + 400;
-    if (last > came.current && (came.current === 0 || own || near)) end.current?.scrollIntoView({ block: "end" });
+    if (came.current === 0 && firstNew !== undefined) messages.current?.querySelector(`[data-number="${firstNew}"]`)?.scrollIntoView({ block: "start" });
+    else if (came.current === 0 || own || near) end.current?.scrollIntoView({ block: "end" });
     came.current = last;
-  }, [last, own]);
+  }, [before, missing, isFetchNextPageError, last, own, firstNew]);
+  /* Read is what has been on the screen, above the field: loaded is not seen. */
   useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const seen = () => {
       const read = Math.max(readTo, marked.current);
-      if (document.hidden || last <= read || first > read + 1) return; // older new ones are not here yet: "Show earlier messages" brings them
-      marked.current = last;
-      mark({ readFrom: first, readTo: last }, { onError: () => { marked.current = 0; } });
+      if (document.hidden || came.current === 0 || first > read + 1) return;
+      const bottom = Math.min(window.innerHeight, end.current?.previousElementSibling?.getBoundingClientRect().top ?? Infinity);
+      const to = [...(messages.current?.querySelectorAll<HTMLElement>("[data-number]") ?? [])].filter((x) => x.getBoundingClientRect().top + 48 <= bottom).at(-1)?.dataset.number;
+      if (to === undefined || Number(to) <= read) return;
+      marked.current = Number(to);
+      mark({ readFrom: first, readTo: Number(to) }, { onError: () => { marked.current = 0; } });
     };
-    seen();
-    document.addEventListener("visibilitychange", seen);
-    return () => document.removeEventListener("visibilitychange", seen);
-  }, [first, last, readTo, mark]);
+    const soon = () => { clearTimeout(timer); timer = setTimeout(seen, 300); };
+    soon();
+    document.addEventListener("scroll", soon, true); // the page itself, or the part of it that scrolls
+    document.addEventListener("visibilitychange", soon);
+    window.addEventListener("resize", soon);
+    return () => { clearTimeout(timer); document.removeEventListener("scroll", soon, true); document.removeEventListener("visibilitychange", soon); window.removeEventListener("resize", soon); };
+  }, [before, first, last, readTo, mark]);
   const list = `/p/${slug}/threads`;
   if (isMissing(query.error)) return <Notice title={t("missing.title")} text={t("missing.text")} way={{ label: t("back"), to: list }} alert={false} testId="thread-missing" />;
   return (
@@ -107,9 +121,9 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
             <p className="hint">{t(thread.messages === 1 ? "started.one" : "started.other", { name: thread.author.displayName, n: thread.messages })}</p>
           </header>
           {query.hasNextPage ? <Button size="sm" className="threads-more" disabled={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>{t("earlier")}</Button> : null}
-          <ol className="thread" aria-label={t("messages")}>
+          <ol ref={messages} className="thread" aria-label={t("messages")}>
             {all.flatMap((x) => [
-              ...(x.number === firstNew ? [<li key="new" className="system-line" data-marker="" role="separator">{t("marker")}</li>] : []),
+              ...(x.number === firstNew && firstNew > 1 ? [<li key="new" className="system-line" data-marker="" role="separator">{t("marker")}</li>] : []),
               <MessageItem key={x.number} m={x} under={x.number === last && last === thread.messages ? way : undefined} />,
             ])}
           </ol>

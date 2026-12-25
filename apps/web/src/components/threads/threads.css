@@ -25,6 +25,7 @@
   .thread-notes > .field { margin-top: var(--space-2); }
 }
 .thread-way { margin: var(--space-1) 0 0; }
+.thread > li[data-number] { scroll-margin-top: 9rem; } /* the first new message: under the bars, with the line "New" above it in view */
 .thread-end { scroll-margin-bottom: 12rem; } /* under a phone's menu bar too */
 .thread-send > .chat-compose { padding: 0; border-top: 0; }
 .thread-add-details { justify-self: start; margin-left: calc(-1 * var(--control-pad-x-sm)); }
