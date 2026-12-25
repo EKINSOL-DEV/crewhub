@@ -119,16 +119,19 @@ def _home() -> list[Path]:
         return []
 
 
-def build_state(settings: Settings) -> AppState:
+def build_state(settings: Settings, found: journal_days.Found | None = None) -> AppState:
+    """`found`: what the write journal found of the last stop, when this start migrated already
+    (`migration_copy.run`)."""
     db = has_run.open_database(settings)
     file = DatabaseFile(db, Path(db.path).parent, settings.state_dir, *_home())
     # CL-444: a database that did not exist keeps no seeded account row; CL-536: the service
     # profile migrates only with a backup proof (the container road is unchanged)
     with db.exclusive("start-up: the gated migration, before the app serves") as conn:
         # before the migration: only what others wrote since the last stop can differ
-        found = journal_days.look_back(db.path, conn)
+        found = found or journal_days.look_back(db.path, conn)
         event = role_counts.last_event(conn)
         backup_gate.migrate(conn, settings)
+        found = journal_days.look_again(conn, found)
     state = AppState(settings=settings, db=db, bus=Bus())
     state.services["database_file"] = file
     beside = None if db.path == ":memory:" else Path(db.path)
@@ -381,7 +384,10 @@ def _last_write(db: Database, clock: ShutdownClock, *, safe: bool) -> None:
 
 
 def create_app(
-    settings: Settings | None = None, *, shutdown: ShutdownClock | None = None
+    settings: Settings | None = None,
+    *,
+    shutdown: ShutdownClock | None = None,
+    found: journal_days.Found | None = None,
 ) -> FastAPI:
     settings = settings or Settings()
 
@@ -389,7 +395,9 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         clock = shutdown or ShutdownClock()
         log_switches(settings)  # CL-862: before anything a switch could stop
-        state = build_state(settings)
+        nonlocal found
+        looked, found = found, None  # of this one start: the next one looks itself
+        state = build_state(settings, looked)
         # CL-691: the three lists of owner-request operations are equal, or the start stops with
         # one sentence. HERE: the first point after the migrations (`build_state`), and before the
         # lifespan ends, so before uvicorn serves a request (the sockets `serve.py` bound earlier

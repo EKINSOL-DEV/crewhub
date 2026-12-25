@@ -133,7 +133,8 @@ def _said_since_log(reader: Tx | ReadTx) -> tuple[journal_days.SinceLog | None, 
 # Why the time since the click on Log is not proven, and the way to begin again.
 NOT_WATCHED = (
     "The write journal did not watch the whole time since the roles went on Log: crewhub stopped"
-    " without closing well, was away for too long, or could not keep what it had counted."
+    " without closing well, was away for too long, could not keep what it had counted, or could not"
+    " show that nothing changed while it was stopped."
 )
 LOST = {
     "clock": "The clock of this computer jumped after the roles went on Log, so a part of what the"

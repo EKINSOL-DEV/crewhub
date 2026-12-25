@@ -265,14 +265,17 @@ def one_sentence_when_full(app: ASGIApp, settings: Settings) -> ASGIApp:
 class AppFactory:
     """Keep the deadline local to the server and the app it starts."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, found: journal_days.Found | None = None) -> None:
         self.shutdown = ShutdownClock()
         self.settings = settings
+        self.found = found
 
     def __call__(self) -> ASGIApp:
         from crewhub_loops.api.main import create_app
 
-        return one_sentence_when_full(create_app(shutdown=self.shutdown), self.settings)
+        return one_sentence_when_full(
+            create_app(shutdown=self.shutdown, found=self.found), self.settings
+        )
 
 
 async def close_sharing(
@@ -358,11 +361,11 @@ class Server(uvicorn.Server):
         await super().shutdown(sockets)
 
 
-def make_config(settings: Settings) -> uvicorn.Config:
+def make_config(settings: Settings, found: journal_days.Found | None = None) -> uvicorn.Config:
     """`proxy_headers=False`: nginx is the only TCP client and forwarded headers are never
-    trusted; the socket has no proxy at all."""
+    trusted; the socket has no proxy at all. `found`: what this start saw before it migrated."""
     return uvicorn.Config(
-        AppFactory(settings),
+        AppFactory(settings, found),
         factory=True,
         http=AbortingHttpProtocol,
         host=settings.host,
@@ -570,12 +573,12 @@ def _start(settings: Settings, args: list[str], servers: list[Server]) -> None:
         except backup_gate.BackupGateRefused as exc:
             log.error("%s", exc)
             sys.exit(EXIT_REFUSED)
-        have = refuse_newer_database(settings)
+        have, found = refuse_newer_database(settings), None
         try:
             if have is not None:
                 backup_gate.check(settings, have, len(discover()))  # say why BEFORE anything binds
             if copies:  # CL-926: also before anything binds
-                migration_copy.run(settings, lock, damaged_ok="--migrate-damaged" in args)
+                found = migration_copy.run(settings, lock, damaged_ok="--migrate-damaged" in args)
             if args:
                 if sys.platform == "darwin" and settings.service_profile:
                     from crewhub_loops import service_handoff  # noqa: PLC0415 - Mac updates only
@@ -614,7 +617,7 @@ def _start(settings: Settings, args: list[str], servers: list[Server]) -> None:
             zone,
             source,
         )
-        server = Server(make_config(settings))
+        server = Server(make_config(settings, found))
         servers.append(server)
         server.copies = settings.state_dir / "backup"  # also when this start makes none
         serve(server, unix, tcp_sock)

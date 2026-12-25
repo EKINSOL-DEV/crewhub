@@ -305,6 +305,22 @@ def look_back(path: str, conn: sqlite3.Connection, now: datetime | None = None) 
         return Found()
 
 
+def look_again(conn: sqlite3.Connection, found: Found) -> Found:
+    """After the migration, right before the watch begins: a copy can have taken minutes, and a
+    command can have written meanwhile. The sum is not made again: after a migration it never fits.
+    As the first look, it never stops a start."""
+    if found.at is None or not (found.why is None or found.same):
+        return found  # it proves nothing already
+    try:
+        stop, why = _nothing_since(conn, _wall())
+        if stop is None or _when(stop["at"]) != found.at:
+            return Found()
+        return Found(found.at, why) if why else found
+    except Exception as exc:  # noqa: BLE001
+        log.warning("the last stop of the write journal is unreadable (%s)", type(exc).__name__)
+        return Found()
+
+
 def _worked_since(conn: sqlite3.Connection, at: datetime) -> bool:
     """An older version ran in between: it knows nothing of the stop, and an account it changed or a
     key it let in makes no event. Only moments are read, never a key. The second of the stop itself
@@ -324,32 +340,14 @@ def _worked_since(conn: sqlite3.Connection, at: datetime) -> bool:
 
 
 def _look_back(path: str, conn: sqlite3.Connection, now: datetime) -> Found:
-    def rows(prefix: str) -> list[str]:
-        sql = "SELECT value FROM meta WHERE key >= ? AND key < ?"
-        return [str(r[0]) for r in conn.execute(sql, (prefix, prefix + "~"))]
-
     if conn.execute("PRAGMA main.table_info(meta)").fetchone() is None:
         return Found()
-    row = conn.execute("SELECT value FROM meta WHERE key = ?", (STOP,)).fetchone()
-    if row is None:
-        return Found()
-    stop = json.loads(row[0])
-    if stop["v"] != 1:
+    stop, why = _nothing_since(conn, now)
+    if stop is None:
         return Found()
     at = _when(stop["at"])
-    if now < at:
-        return Found(at, "clock")
-    if now - at > HOLE:
-        return Found(at, "hole")
-
-    def by_command() -> bool:
-        ran = [_when(json.loads(v)["last"]) for v in rows(COMMAND)]
-        days = [d for d in map(Day.read, rows(DAY)) if d is not None]
-        ran += [_when(b["at"]) for d in days for b in d.broken if b["why"] == "command"]
-        return any(at <= t <= now for t in ran)
-
-    if _last_event(conn) > int(stop["event"]) or _worked_since(conn, at):
-        return Found(at, "command" if by_command() else "went_on")
+    if why is not None:
+        return Found(at, why)
     other = stop["lists"] != lists()
     if stop["sum"] is None:
         why = stop["why"] if stop["why"] in WHY else "broken_off"
@@ -362,8 +360,38 @@ def _look_back(path: str, conn: sqlite3.Connection, now: datetime) -> Found:
     if found.value is None:
         return Found(at, found.why)
     if found.value != stop["sum"]:
-        return Found(at, "command" if by_command() else "differs")
+        return Found(at, "command" if _by_command(conn, at, now) else "differs")
     return Found(at)
+
+
+def _nothing_since(
+    conn: sqlite3.Connection, now: datetime
+) -> tuple[dict[str, Any] | None, str | None]:
+    """The row of the last clean stop, and why it is no good any more: the time, or that somebody
+    worked since. No row: nothing to join up with."""
+    row = conn.execute("SELECT value FROM meta WHERE key = ?", (STOP,)).fetchone()
+    stop = None if row is None else json.loads(row[0])
+    if stop is None or stop["v"] != 1:
+        return None, None
+    at = _when(stop["at"])
+    if now < at:
+        return stop, "clock"
+    if now - at > HOLE:
+        return stop, "hole"
+    if _last_event(conn) > int(stop["event"]) or _worked_since(conn, at):
+        return stop, "command" if _by_command(conn, at, now) else "went_on"
+    return stop, None
+
+
+def _by_command(conn: sqlite3.Connection, at: datetime, now: datetime) -> bool:
+    def rows(prefix: str) -> list[str]:
+        sql = "SELECT value FROM meta WHERE key >= ? AND key < ?"
+        return [str(r[0]) for r in conn.execute(sql, (prefix, prefix + "~"))]
+
+    ran = [_when(json.loads(v)["last"]) for v in rows(COMMAND)]
+    days = [d for d in map(Day.read, rows(DAY)) if d is not None]
+    ran += [_when(b["at"]) for d in days for b in d.broken if b["why"] == "command"]
+    return any(at <= t <= now for t in ran)
 
 
 # -- while it runs ------------------------------------------------------------------------------

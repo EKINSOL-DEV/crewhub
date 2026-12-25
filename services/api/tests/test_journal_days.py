@@ -1,20 +1,24 @@
 """CL-853: which days the write journal watched whole, for the people who decide about the roles."""
 
 import ast
+import asyncio
 import json
 import re
 import sqlite3
 import time
 from collections.abc import Iterator
+from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 import crewhub_loops
+from conftest import settled_template
+from crewhub_loops import backup_gate, serve
 from crewhub_loops.api import main
 from crewhub_loops.contracts.auth import WriteJournalDays
 from crewhub_loops.db.connection import Database
@@ -845,32 +849,41 @@ NEW_TABLES = ("external_agent_limits", "external_agent_wakes")  # of migration 1
 LIMITS = dict(discover())[134]
 
 
+def take_134_away(conn: sqlite3.Connection) -> None:
+    for name in ("trg_external_agent_wakes", "trg_external_agent_limit"):
+        conn.execute(f"DROP TRIGGER {name}")
+    conn.execute("DROP INDEX idx_events_written")
+    for name in reversed(NEW_TABLES):
+        conn.execute(f"DROP TABLE {name}")
+
+
 class Restarts:
     """The version of before migration 134 runs since `NOON`, Log went on at `CLICK`, and the next
-    version starts on what a real stop left: its row and its stretch, or neither."""
+    version starts on what a real stop left: its row and its stretch, or neither. Every start is a
+    process of its own: it lays its own journal, on the tables of its own version."""
 
     def __init__(self, db: Database, mp: pytest.MonkeyPatch) -> None:
         self.db, self.clock, self.mp, self.counted = db, Clock(), mp, 0
         mp.setattr(jd, "_wall", lambda: self.clock.at)
         mp.setattr(jd, "_worked_since", lambda *_: False)  # the rows of a test have the real time
         mp.setattr(write_journal, "counts", lambda: {("t", "insert", "uncovered"): self.counted})
-        # one process stands for two versions here, so the journal itself does not watch
-        mp.setattr(write_journal, "whole", lambda: "on")
+        self.new, self.migrated = (jd.GOVERNED, jd.WRITERS), False
+        self.lists({k: g for k, g in jd.GOVERNED.items() if k not in NEW_TABLES}, "before 134")
         with db.exclusive("a test: the database of before 134") as conn:
-            for name in ("trg_external_agent_wakes", "trg_external_agent_limit"):
-                conn.execute(f"DROP TRIGGER {name}")
-            conn.execute("DROP INDEX idx_events_written")
-            for name in reversed(NEW_TABLES):
-                conn.execute(f"DROP TABLE {name}")
-        self.new = (jd.GOVERNED, jd.WRITERS)
-        mp.setattr(jd, "GOVERNED", {k: g for k, g in jd.GOVERNED.items() if k not in NEW_TABLES})
-        mp.setattr(jd, "WRITERS", "of the version before")
-        self.migrated = False
+            take_134_away(conn)
         self.start()
         self.clock.on(minutes=10)
 
+    def lists(self, governed: dict[str, Any], writers: str) -> None:
+        self.mp.setattr(jd, "GOVERNED", governed)
+        self.mp.setattr(write_journal, "GOVERNED", governed)
+        self.mp.setattr(jd, "WRITERS", writers)
+
     def start(self) -> None:
         with self.db.exclusive("a start") as conn:
+            write_journal._clear(conn)  # another process has another connection
+            write_journal.reset_process_state()
+            self.counted = 0
             found = jd.look_back(self.db.path, conn, self.clock.at)
             if not self.migrated and jd.GOVERNED is self.new[0]:
                 conn.executescript(LIMITS.read_text())
@@ -880,8 +893,8 @@ class Restarts:
         self.watch.begin()
 
     def update(self) -> None:
-        self.mp.setattr(jd, "GOVERNED", self.new[0])
-        self.mp.setattr(jd, "WRITERS", self.new[1])
+        """The next start is of the new version. Nothing of the old one runs after this."""
+        self.lists(*self.new)
 
     def stop(self, left: float = 5.0) -> None:
         self.watch.stop(lambda: left)
@@ -964,9 +977,9 @@ def test_hours_that_can_have_lost_their_numbers_are_no_proof(
         runs.clock.on(minutes=1)
     if case != "hard, the same version":
         runs.stop(0.0 if case == "no time for the sum" else 5.0)
+        if case == "an event during the stop":
+            write(runs.db)  # by the old version, once more
         runs.update()
-    if case == "an event during the stop":
-        write(runs.db)
     if case == "a write past crewhub during the stop":
         with runs.db.write() as conn:
             conn.execute("UPDATE tickets SET title = 'by hand'")
@@ -977,3 +990,132 @@ def test_hours_that_can_have_lost_their_numbers_are_no_proof(
         runs.clock.on(seconds=5)
         runs.start()
     assert (runs.seen().lost, runs.seen().watching) == (why, True)
+
+
+class Built(Exception):  # noqa: N818 - no error
+    """The start came as far as the state of the server."""
+
+
+class RealStart:
+    """A database file of before migration 134, stopped by that version, and then whole starts of
+    this one along `serve._start`, up to where the server would serve."""
+
+    def __init__(self, folder: Path, mp: pytest.MonkeyPatch, copy: str, clean: bool) -> None:
+        folder.mkdir(mode=0o700)
+        self.settings = Settings(
+            state_dir=folder,
+            db_path=folder / "crewhub.db",
+            plugins_dir=folder / "none",
+            migration_copy=copy,
+        )
+        self.mp, self.states = mp, []
+        clock = Clock(jd._wall() - timedelta(minutes=5))
+        self.click = clock.at + timedelta(minutes=1)
+        new = jd.GOVERNED
+        with mp.context() as before:
+            old = {k: g for k, g in new.items() if k not in NEW_TABLES}
+            before.setattr(jd, "GOVERNED", old)
+            before.setattr(write_journal, "GOVERNED", old)
+            before.setattr(jd, "WRITERS", "before 134")
+            with closing(sqlite3.connect(self.settings.db_path, isolation_level=None)) as conn:
+                settled_template().backup(conn)
+                conn.execute("PRAGMA journal_mode = WAL")
+                take_134_away(conn)
+                conn.execute("PRAGMA user_version = 133")
+            write_journal.reset_process_state()
+            db = Database(self.settings.db_path)
+            watch = jd.Watch(db, jd.Found(), wall=lambda: clock.at, running=lambda: clock.ran)
+            watch.begin()
+            clock.on(minutes=4)
+            if clean:
+                watch.stop(lambda: 5.0)
+            db.close()
+        build = main.build_state
+
+        def built(*args: Any, **more: Any) -> None:
+            self.states.append(build(*args, **more))
+            raise Built
+
+        async def until_built(server: Any) -> None:
+            ask = AsyncMock(return_value={"type": "lifespan.startup"})
+            await server.config.app()({"type": "lifespan"}, ask, AsyncMock())
+
+        mp.setattr(main, "build_state", built)
+        mp.setattr(main, "Settings", lambda: self.settings)
+        mp.setattr(serve, "bind_unix", Mock())
+        mp.setattr(serve, "bind_tcp", Mock())
+        mp.setattr(serve, "serve", lambda server, *_: asyncio.run(until_built(server)))
+
+    def start(self) -> None:
+        write_journal.reset_process_state()  # another process
+        serve._start(self.settings, [], [])
+
+    def seen(self) -> jd.SinceLog:
+        with pytest.raises(Built):
+            self.start()
+        db = self.states[-1].db
+        assert db.pragma("user_version") == len(discover())
+        found = jd.since_log(db, self.click)
+        db.close()
+        return found
+
+
+@pytest.mark.parametrize("copy", ["on", "off"])
+@pytest.mark.parametrize("clean", [True, False])
+def test_a_real_start_compares_before_it_migrates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, copy: str, clean: bool
+) -> None:
+    found = RealStart(tmp_path / "state", monkeypatch, copy, clean).seen()
+    assert (found.uncovered, found.watching, found.lost) == (0, True, None if clean else "gap")
+
+
+@pytest.mark.parametrize(
+    ("dies", "lost"), [("before the migration", None), ("after the migration", "gap")]
+)
+def test_a_start_after_one_that_failed_looks_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dies: str, lost: str | None
+) -> None:
+    """Nothing of an earlier start is used: after its migration the sum fits no more."""
+    real = RealStart(tmp_path / "state", monkeypatch, "on", clean=True)
+    with monkeypatch.context() as mp:
+        if dies == "before the migration":
+            mp.setattr(backup_gate, "make", Mock(side_effect=OSError("no room")))
+        else:
+            mp.setattr(serve, "bind_unix", Mock(side_effect=serve.SocketPathError("no")))
+        with pytest.raises(SystemExit):
+            real.start()
+    assert real.seen().lost == lost
+
+
+@pytest.mark.parametrize("why", ["went_on", "hole"])
+def test_what_happens_while_the_copy_is_made_is_asked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    real = RealStart(tmp_path / "state", monkeypatch, "on", clean=True)
+
+    def meanwhile(_: Path) -> Mock:  # after the migration, before the state is built
+        if why == "hole":  # the copy took so long
+            late = jd._wall() + jd.HOLE
+            monkeypatch.setattr(jd, "_wall", lambda: late)
+        else:
+            with closing(sqlite3.connect(real.settings.db_path, isolation_level=None)) as conn:
+                conn.execute(
+                    "INSERT INTO events (ts, type, actor_id, payload) VALUES ('t', 'x', 'y', '{}')"
+                )
+        return Mock()
+
+    monkeypatch.setattr(serve, "bind_unix", meanwhile)
+    with pytest.raises(Built):
+        real.start()
+    db = real.states[-1].db
+    assert why in whys(db, jd._wall().date()) and jd.since_log(db, real.click).lost is not None
+    db.close()
+
+
+@pytest.mark.parametrize("copy", ["on", "off"])
+def test_a_look_that_fails_holds_back_no_start_and_proves_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, copy: str
+) -> None:
+    real = RealStart(tmp_path / "state", monkeypatch, copy, clean=True)
+    monkeypatch.setattr(jd, "_look_back", Mock(side_effect=sqlite3.OperationalError("locked")))
+    assert real.seen().lost == "gap" and jd._look_back.call_count == 1

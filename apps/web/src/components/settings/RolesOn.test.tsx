@@ -209,6 +209,13 @@ it("says that nobody watched the restart, and that Log saw nothing", async () =>
   expect(screen.getByText(/Nobody watched the minutes of the restart itself/)).toBeInTheDocument();
 });
 
+it.each([{ counting: false }, { unreadable: true }])("does not say that nobody asked when Log could not count: %s", async (fault) => {
+  early([], undefined, { ...counts(0, 0), ...fault });
+  fireEvent.click(await screen.findByRole("button", { name: EARLY }));
+  expect(await screen.findByText(/^What Log counted cannot be read now/)).toBeInTheDocument();
+  expect(screen.queryByText(/No agent has asked/)).toBeNull();
+});
+
 it("offers it for nothing but the day", async () => {
   early([line("boundary", "on")]);
   await screen.findByTestId("roles-on");

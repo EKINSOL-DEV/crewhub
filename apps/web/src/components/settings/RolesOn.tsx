@@ -31,7 +31,7 @@ function LogSaw({ watchedSince }: { watchedSince: string | null }) {
   const { t, lang } = useT();
   const { data, isPending } = useRoleCounts();
   if (isPending) return null;
-  if (!data?.since || data.unreadable) return <p role="alert">{t("rolesOn.early.unknown")}</p>;
+  if (!data?.since || data.unreadable || !data.counting) return <p role="alert">{t("rolesOn.early.unknown")}</p>;
   const from = data.since.slice(0, 10), days = data.days.filter((day) => day.day >= from), when = (iso: string) => formatMomentSentence(t, iso, { lang });
   const asked = days.reduce((n, day) => n + day.questions, 0), refused = days.reduce((n, day) => n + day.refused, 0);
   return (
