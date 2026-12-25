@@ -178,7 +178,7 @@ const tick = () => screen.getByRole("checkbox", { name: "I do not wait for a who
 it("without a whole day the owner ticks it, says why, and only then can turn them on", async () => {
   early();
   fireEvent.click(await screen.findByRole("button", { name: EARLY }));
-  expect(await screen.findByText(/agents asked the roles 7 times\. The roles would have refused 1 of those/)).toBeInTheDocument();
+  expect(await screen.findByText(/agents asked the roles 7 times\. The roles would have refused 1 of those\. This counts agents only\. What the roles would refuse a person stands on this page too, under “What the project roles would have said”/)).toBeInTheDocument();
   expect(screen.getByText("crewhub has watched its own writes without a gap since then.")).toBeInTheDocument();
   expect(tick()).not.toBeChecked();
   expect(confirm("Turn the roles on")).toBeDisabled();
