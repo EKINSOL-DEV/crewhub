@@ -562,6 +562,60 @@ def test_while_it_is_on_the_owner_sees_what_it_refused_and_only_that(
     assert shown()["refused"] is None
 
 
+@pytest.mark.parametrize("mode", ["log", "on"])
+def test_an_admin_sees_who_was_refused_in_threads_and_no_word_of_the_thread(
+    own_client: TestClient, caplog: pytest.LogCaptureFixture, mode: str
+) -> None:
+    """CL-969: whoever is refused hears no reason. The record of 30 days, and while it is on the
+    owner's list, have the refusal as of every other road."""
+    client, here = own_client, "/api/projects/crewhub-loops/threads"
+    words = ["A secret name", "A secret word", "Another name", "Another word"]
+    as_(client, PERSON)
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    with db.write() as conn:
+        conn.execute(
+            "INSERT INTO project_plugins SELECT id, 'threads', 1, 1, 't', ? FROM projects",
+            (PERSON.id,),
+        )
+        conn.execute("DELETE FROM global_features WHERE key = 'agent_write_boundary'")
+        conn.execute(
+            "INSERT INTO global_features (key, value, updated_at, updated_by)"
+            " VALUES ('agent_write_boundary', ?, ?, ?)",
+            (f'"{mode}"', now_iso(), PERSON.id),
+        )
+    first = {"title": words[0], "spoken": words[1], "clientId": "a"}
+    made = client.post(here, json=first)
+    assert made.status_code == 201, made.text
+    at = f"/api/threads/{made.json()['thread']['id']}"
+    caplog.set_level("INFO")
+    as_(client, REACH_LEAD)
+    for road, body in (
+        (here, {"title": words[2], "spoken": words[3], "clientId": "b"}),
+        (f"{at}/messages", {"spoken": words[3], "clientId": "c"}),
+        (f"{at}/read", {"readTo": 1}),
+    ):
+        assert client.post(road, json=body).json()["error"]["code"] == "not_found"
+    assert [(r["actor_id"], r["target_id"], r["road"]) for r in rows(client)] == [
+        ("reach-lead", "crewhub-loops", "/api/projects/{slug}/threads"),
+        ("reach-lead", "crewhub-loops", "/api/threads/{thread_id}/messages"),
+        ("reach-lead", "crewhub-loops", "/api/threads/{thread_id}/read"),
+    ]
+    as_(client, OPERATOR)
+    record = client.get("/api/write-boundary/record?days=30")
+    as_(client, PERSON)
+    listed = client.post("/api/write-boundary/before-on")
+    if mode == "on":
+        [row] = listed.json()["refused"]["rows"]
+        assert (row["agentId"], row["projectSlug"], row["refusals"]) == (
+            "reach-lead",
+            "crewhub-loops",
+            3,
+        )
+    assert "reach-lead" in record.text
+    for text in (record.text, listed.text, caplog.text, str(rows(client))):
+        assert not [word for word in words if word in text]
+
+
 def test_the_cap_writes_a_marker_then_counts_in_the_period(
     own_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
