@@ -153,8 +153,7 @@ The rules:
   agents is on, that counts at once, also with the roles off or on Log. Somebody else in the project
   must ask them again. An admin can undo that by giving one of the two back: what that person asked
   before counts again at once. What they asked in between, they must ask again.
-  Giving one of the two back lets them in again, but only for what that person asked while they could work here. This goes by the name of the role, also when the project changed
-  what it contains. The preview says it in `agentsAsked`: `shut_out`, `let_in`, or `null` when
+  This goes by the name of the role, also when the project changed what it contains. The preview says it in `agentsAsked`: `shut_out`, `let_in`, or `null` when
   nothing changes for them.
 - A role that an agent has from its place (a member, the lead) ends when that changes. Project admin of
   an agent ends when its project admin right is taken away.
