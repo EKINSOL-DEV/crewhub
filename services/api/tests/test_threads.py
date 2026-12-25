@@ -336,6 +336,15 @@ def test_only_a_person_or_the_lead_closes_a_thread(on: Database) -> None:
         conn.execute("UPDATE projects SET lead_id = 'some-bot'")
 
 
+def test_in_the_archive_a_closed_thread_does_not_say_that_it_can_be_opened(on: Database) -> None:
+    thread = start(on)
+    shut(on, thread)
+    with on.write() as conn:
+        conn.execute("UPDATE projects SET archived_at = 't'")
+    with pytest.raises(ApiError, match="This project is archived"):
+        answer(on, thread, PERSON, "Hello", "b")
+
+
 def test_the_open_and_the_closed_threads_are_asked_apart(on: Database) -> None:
     one, two = start(on), start(on, sent="b")
     shut(on, one, PERSON)

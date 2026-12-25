@@ -259,6 +259,7 @@ def write(
         if _sent_before(tx, principal.id, message, project_id, thread_id) is not None:
             return
         if thread["closed_at"] is not None:
+            require_active_project(tx, project_id)  # in the archive nobody can open it again
             raise ApiError("conflict", CLOSED)
         wakes = _may_write(tx, principal, project_id)
         _message(tx, principal, thread, message)

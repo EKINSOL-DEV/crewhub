@@ -81,8 +81,9 @@ def test_only_an_admin_on_the_page_erases_and_only_once(on: Database) -> None:  
                 ask()
             assert (no.value.status, no.value.message) == (403, comment_erase.NOT_ALLOWED)
     assert holds(on, ODD["spoken"]) and holds(on, ODD["title"])
-    with pytest.raises(ApiError, match="Message not found"):
-        thread_erase.erase_message(on, None, thread, 2, ADMIN)
+    for nothing in (2, -1, 10**30):  # the last one is longer than a number in the database
+        with pytest.raises(ApiError, match="Message not found"):
+            thread_erase.erase_message(on, None, thread, nothing, ADMIN)
     thread_erase.erase_message(on, None, thread, 1, ADMIN)
     thread_erase.erase_title(on, None, thread, ADMIN)
     for again in (

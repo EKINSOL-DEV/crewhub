@@ -63,7 +63,7 @@ def erase_message(
         project_id = _asked(tx, principal, thread_id)
         row = tx.query_one(
             "SELECT erased_at FROM thread_messages WHERE thread_id = ? AND number = ?",
-            (thread_id, number),
+            (thread_id, min(max(number, 0), 2**53)),  # what is longer fits in no column
         )
         if row is None:
             raise ApiError("not_found", "Message not found")
