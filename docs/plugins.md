@@ -466,7 +466,7 @@ def register(ctx: Any) -> None:
 - The server looks each time: the same lead with its own key, the time not over, the plugin on and approved as when the brief was made. Otherwise the answer is `not_found`, the same for everybody.
 - Check the answer yourself: it is text of an agent. Briefs are gone after a restart. A missing answer must never mean yes.
 
-**SDK 2 registration.** Set `"sdk": 2` and a compatible range such as `"requires": {"hooks": ">=2.1.0 <3.0.0"}` in `plugin.json`. Use a lower bound that includes every API you call. Version 2.1.0 introduced the router, timers and database access on the SDK 2 context. The [hook API index](plugin-api/index.json) gives the server version for this checkout, currently `2.10.0`.
+**SDK 2 registration.** Set `"sdk": 2` and a compatible range such as `"requires": {"hooks": ">=2.1.0 <3.0.0"}` in `plugin.json`. Use a lower bound that includes every API you call. Version 2.1.0 introduced the router, timers and database access on the SDK 2 context. The [hook API index](plugin-api/index.json) gives the server version for this checkout, currently `2.11.0`.
 
 Before upgrading, check each SDK 2 range and the table prefixes of installed plugins and plugins whose tables you kept. A missing range stops startup with `hooks_invalid`. A range that excludes this version leaves the plugin out (section 2). Two installed plugins with overlapping prefixes stop startup with `prefix_overlap`, also when one of them has no tables; an overlap with kept tables leaves the plugin out. Section 4 gives the rule and its one exception, a built-in without tables. Resolve collisions before upgrading. Keep existing plugin data intact.
 
