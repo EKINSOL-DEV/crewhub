@@ -848,14 +848,18 @@ def test_only_the_fixed_words_are_kept() -> None:
 # -- On without a whole day on Log: what is proven since the click --------------------------------
 
 CLICK = NOON + timedelta(minutes=5)
-NEW_TABLES = ("external_agent_limits", "external_agent_wakes")  # of migration 134
-LIMITS = dict(discover())[134]
+# of migration 134, and of 135 behind it
+NEW_TABLES = (
+    "external_agent_limits external_agent_wakes threads thread_messages thread_reads".split()
+)
+SINCE_134 = [path for number, path in discover() if number >= 134]
 
 
 def take_134_away(conn: sqlite3.Connection) -> None:
     for name in ("trg_external_agent_wakes", "trg_external_agent_limit"):
         conn.execute(f"DROP TRIGGER {name}")
-    conn.execute("DROP INDEX idx_events_written")
+    for name in ("idx_events_written", "idx_events_thread_written"):
+        conn.execute(f"DROP INDEX {name}")
     for name in reversed(NEW_TABLES):
         conn.execute(f"DROP TABLE {name}")
 
@@ -892,7 +896,8 @@ class Restarts:
             self.counted = 0
             found = jd.look_back(self.db.path, conn, self.clock.at)
             if not self.migrated and jd.GOVERNED is self.new[0]:
-                conn.executescript(LIMITS.read_text())
+                for path in SINCE_134:
+                    conn.executescript(path.read_text())
                 self.migrated = True
         clock = self.clock
         self.watch = jd.Watch(self.db, found, wall=lambda: clock.at, running=lambda: clock.ran)
