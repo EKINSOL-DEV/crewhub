@@ -24,6 +24,7 @@ from crewhub_loops.domain.intake_service import Intake
 from crewhub_loops.domain.plugin_intake_runs import LeadRuns
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.plugins import intake_package
+from test_intake_kept_check import web_of
 from test_intake_lead import LEAD
 from test_intake_service import ADMIN, OTHER, PROJECT, REQUESTER, SECOND, TRIAGER
 from test_plugin_intake_host import app as app
@@ -89,10 +90,7 @@ def test_a_road_refuses_everybody_without_its_role(app: AppState, road: tuple[st
     with write_tx(app.db, app.bus) as tx:
         Intake(tx, REQUESTER, PROJECT, host).submit("r1", "Title", "Text")
     body, needs = ROADS[road]
-    web = FastAPI()
-    web.state.chl = app
-    install_error_handlers(web)
-    web.include_router(application_routes(host))
+    web = web_of(app, host)
     path = (ROOT + road[1]).format(project_id=PROJECT, request_id="r1", attachment_id="f1")
 
     def status(actor: Principal, *roles: str) -> int:
@@ -123,10 +121,7 @@ def test_switched_off_a_triager_still_reads_the_requests_and_nobody_changes_one(
     with write_tx(app.db, app.bus) as tx:
         Intake(tx, REQUESTER, PROJECT, host).submit("r1", "Kept", "Text")
     _switch(app, "plugins", False, 1, ADMIN, plugin="intake")
-    web = FastAPI()
-    web.state.chl = app
-    install_error_handlers(web)
-    web.include_router(application_routes(host))
+    web = web_of(app, host)
     client = TestClient(web, raise_server_exceptions=False)
     web.dependency_overrides[require_human] = lambda: TRIAGER
     [kept] = client.get("/api/intake/pr_1/inbox").json()["requests"]
@@ -172,10 +167,7 @@ def test_through_the_routes_a_restricted_person_gets_one_answer_to_every_refusal
     with write_tx(app.db, app.bus) as tx:
         Intake(tx, OTHER, PROJECT, host).submit("r1", "Theirs", "Text")
         Intake(tx, REQUESTER, PROJECT, host).submit("r2", "Mine", "Text")
-    web = FastAPI()
-    web.state.chl = app
-    install_error_handlers(web)
-    web.include_router(application_routes(host))
+    web = web_of(app, host)
     web.dependency_overrides[require_human] = lambda: REQUESTER
     client = TestClient(web, raise_server_exceptions=False)
     reply = {"revision": 1, "body": "B"}

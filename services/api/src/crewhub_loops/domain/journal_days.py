@@ -33,6 +33,7 @@ log = logging.getLogger(__name__)
 
 DAY, COMMAND, STOP = "write_journal_day:", "write_journal_command:", "write_journal_stop"
 KEPT = 60  # days
+MARKS = 20  # so many are kept of one day
 HOLE = timedelta(minutes=10)  # longer away is an interruption, whatever was written
 START_S = 2.0  # what the sum may take at a start; at a stop: what is left
 RESERVE_S = 0.3  # what a stop keeps for writing the result and closing the database
@@ -136,13 +137,17 @@ class Day:
     lists: str
     stretches: list[dict[str, Any]] = field(default_factory=list)
     broken: list[dict[str, str]] = field(default_factory=list)
+    # starts after a clean stop of another version whose sum was still right (`Found.same`)
+    restarts: list[dict[str, str]] = field(default_factory=list)
 
     @classmethod
     def read(cls, text: str) -> Day | None:
         try:
             raw = json.loads(text)
             day = cls(str(raw["lists"]), list(raw["stretches"]), list(raw["broken"]))
-            good = raw["v"] == 1
+            day.restarts = list(raw.get("restarts", []))
+            good = all(_when(r["stop"]) <= _when(r["start"]) for r in day.restarts)
+            good = good and raw["v"] == 1
             for s in day.stretches:
                 good = good and _when(s["from"]) <= _when(s["to"])
                 good = good and all(type(s[k]) is int and s[k] >= 0 for k in KINDS)
@@ -175,7 +180,8 @@ class Day:
         return self.until(day) == _iso(_midnight(day + timedelta(days=1)))
 
     def value(self) -> dict[str, Any]:
-        return {"v": 1, "lists": self.lists, "stretches": self.stretches, "broken": self.broken}
+        kept = {"v": 1, "lists": self.lists, "stretches": self.stretches, "broken": self.broken}
+        return {**kept, "restarts": self.restarts} if self.restarts else kept
 
 
 def _change(tx: Tx, day: date, at: datetime, change: Callable[[Day], None]) -> None:
@@ -189,8 +195,8 @@ def _change(tx: Tx, day: date, at: datetime, change: Callable[[Day], None]) -> N
         kept.lists = now
         kept.broken.append({"at": _iso(at), "why": "lists"})
     change(kept)
-    if len(kept.broken) > 20:  # what an admin must be told is not cut off
-        kept.broken = sorted(kept.broken, key=lambda b: b["why"] != "differs")[:20]
+    if len(kept.broken) > MARKS:  # what an admin must be told is not cut off
+        kept.broken = sorted(kept.broken, key=lambda b: b["why"] != "differs")[:MARKS]
     _store(tx, DAY + day.isoformat(), kept.value(), at)
 
 
@@ -286,6 +292,7 @@ class Found:
 
     at: datetime | None = None
     why: str | None = None
+    same: bool = False  # another version stopped, and its sum is still right
 
 
 def look_back(path: str, conn: sqlite3.Connection, now: datetime | None = None) -> Found:
@@ -294,6 +301,22 @@ def look_back(path: str, conn: sqlite3.Connection, now: datetime | None = None) 
     try:
         return _look_back(path, conn, now or _wall())
     except Exception as exc:  # noqa: BLE001 - no proof, so the day does not count
+        log.warning("the last stop of the write journal is unreadable (%s)", type(exc).__name__)
+        return Found()
+
+
+def look_again(conn: sqlite3.Connection, found: Found) -> Found:
+    """After the migration, right before the watch begins: a copy can have taken minutes, and a
+    command can have written meanwhile. The sum is not made again: after a migration it never fits.
+    As the first look, it never stops a start."""
+    if found.at is None or not (found.why is None or found.same):
+        return found  # it proves nothing already
+    try:
+        stop, why = _nothing_since(conn, _wall())
+        if stop is None or _when(stop["at"]) != found.at:
+            return Found()
+        return Found(found.at, why) if why else found
+    except Exception as exc:  # noqa: BLE001
         log.warning("the last stop of the write journal is unreadable (%s)", type(exc).__name__)
         return Found()
 
@@ -317,42 +340,58 @@ def _worked_since(conn: sqlite3.Connection, at: datetime) -> bool:
 
 
 def _look_back(path: str, conn: sqlite3.Connection, now: datetime) -> Found:
+    if conn.execute("PRAGMA main.table_info(meta)").fetchone() is None:
+        return Found()
+    stop, why = _nothing_since(conn, now)
+    if stop is None:
+        return Found()
+    at = _when(stop["at"])
+    if why is not None:
+        return Found(at, why)
+    other = stop["lists"] != lists()
+    if stop["sum"] is None:
+        why = stop["why"] if stop["why"] in WHY else "broken_off"
+        return Found(at, "lists" if other else why)
+    found = _sum(path, conn, START_S)
+    if other:
+        # The day does not count, but the sum can still be the same: a table that this version adds
+        # is not there yet, before its migration. Then nothing was written since the stop.
+        return Found(at, "lists", same=found.value == stop["sum"])
+    if found.value is None:
+        return Found(at, found.why)
+    if found.value != stop["sum"]:
+        return Found(at, "command" if _by_command(conn, at, now) else "differs")
+    return Found(at)
+
+
+def _nothing_since(
+    conn: sqlite3.Connection, now: datetime
+) -> tuple[dict[str, Any] | None, str | None]:
+    """The row of the last clean stop, and why it is no good any more: the time, or that somebody
+    worked since. No row: nothing to join up with."""
+    row = conn.execute("SELECT value FROM meta WHERE key = ?", (STOP,)).fetchone()
+    stop = None if row is None else json.loads(row[0])
+    if stop is None or stop["v"] != 1:
+        return None, None
+    at = _when(stop["at"])
+    if now < at:
+        return stop, "clock"
+    if now - at > HOLE:
+        return stop, "hole"
+    if _last_event(conn) > int(stop["event"]) or _worked_since(conn, at):
+        return stop, "command" if _by_command(conn, at, now) else "went_on"
+    return stop, None
+
+
+def _by_command(conn: sqlite3.Connection, at: datetime, now: datetime) -> bool:
     def rows(prefix: str) -> list[str]:
         sql = "SELECT value FROM meta WHERE key >= ? AND key < ?"
         return [str(r[0]) for r in conn.execute(sql, (prefix, prefix + "~"))]
 
-    if conn.execute("PRAGMA main.table_info(meta)").fetchone() is None:
-        return Found()
-    row = conn.execute("SELECT value FROM meta WHERE key = ?", (STOP,)).fetchone()
-    if row is None:
-        return Found()
-    stop = json.loads(row[0])
-    if stop["v"] != 1:
-        return Found()
-    at = _when(stop["at"])
-    if now < at:
-        return Found(at, "clock")
-    if now - at > HOLE:
-        return Found(at, "hole")
-    if stop["lists"] != lists():
-        return Found(at, "lists")
-    if stop["sum"] is None:
-        return Found(at, stop["why"] if stop["why"] in WHY else "broken_off")
-
-    def by_command() -> bool:
-        ran = [_when(json.loads(v)["last"]) for v in rows(COMMAND)]
-        days = [d for d in map(Day.read, rows(DAY)) if d is not None]
-        ran += [_when(b["at"]) for d in days for b in d.broken if b["why"] == "command"]
-        return any(at <= t <= now for t in ran)
-
-    if _last_event(conn) > int(stop["event"]) or _worked_since(conn, at):
-        return Found(at, "command" if by_command() else "went_on")
-    found = _sum(path, conn, START_S)
-    if found.value is None:
-        return Found(at, found.why)
-    if found.value != stop["sum"]:
-        return Found(at, "command" if by_command() else "differs")
-    return Found(at)
+    ran = [_when(json.loads(v)["last"]) for v in rows(COMMAND)]
+    days = [d for d in map(Day.read, rows(DAY)) if d is not None]
+    ran += [_when(b["at"]) for d in days for b in d.broken if b["why"] == "command"]
+    return any(at <= t <= now for t in ran)
 
 
 # -- while it runs ------------------------------------------------------------------------------
@@ -405,6 +444,10 @@ class Watch:
         self._seen = (now, running())
         self._since: datetime | None = now if found.why or found.at is None else found.at
         self._base = _numbers()
+        # what only this start can see: the first look throws the row of the stop away
+        self._restart = (
+            {"stop": _iso(found.at), "start": _iso(now)} if found.at and found.same else None
+        )
         self._jumped = False
         self._dead: str | None = None
         self._pending: list[tuple[datetime, str]] = []
@@ -474,6 +517,9 @@ class Watch:
         with write_tx(self._db) as tx:
             if self._first:
                 _forget_stop(tx)
+                if (one := self._restart) is not None:
+                    started = _when(one["start"])
+                    _change(tx, started.date(), started, lambda day: day.restarts.append(one))
             for at, why in self._pending:
                 _breaks(tx, at, why)
             while since is not None and since.date() < now.date():
@@ -741,6 +787,62 @@ def uncovered_since(reader: Reader, first: str) -> int:
             raise ValueError("a kept day of the write journal cannot be read")
         total += ran["uncovered"] + sum(s["uncovered"] for s in day.stretches)
     return total
+
+
+@dataclass(frozen=True)
+class SinceLog:
+    """What the journal can say about the time since the click on Log, without a whole day."""
+
+    uncovered: int  # kept and still in memory; of the whole day of the click, also before it
+    unknown: int  # actions that somebody names and crewhub does not know
+    watching: bool  # now
+    lost: str | None  # why a part of that time is not proven (`WHY`, or `gap`)
+    alone: datetime | None  # watched without any gap from here until now
+
+
+def since_log(reader: Reader, click: datetime) -> SinceLog:
+    """The stretches from the click until now have to join up. One hole is let through: from the end
+    of the last stretch of another version, kept with its own numbers at a clean stop, until the
+    start that found the row of exactly that stop within `HOLE`, with a sum that was still right
+    (`Day.restarts`). Why a day is broken says nothing here: after a hard stop that can be the same.
+    Every other hole can have taken numbers with it, and then 0 is no proof."""
+    memory = _in_memory()  # before the days, as in `judged`
+    watch = _watching[0]() if _watching else None
+    now, click = _wall(), click.replace(microsecond=0)
+    begun = None if watch is None or watch._pending else watch._since
+    watching = begun is not None and write_journal.whole() == "on"
+    # a write of just after midnight can stand on the day before it: the look comes later
+    first = (click - timedelta(seconds=2 * TICK_S)).date().isoformat()
+    uncovered = memory + uncovered_since(reader, first)  # a day that cannot be read is a fault
+    unknown = len(write_journal.unknown_words())
+    spans: list[tuple[datetime, datetime]] = []
+    restarts: set[tuple[datetime, datetime]] = set()
+    lost: str | None = None
+    for name, text in sorted(_rows(reader, DAY).items()):
+        day = Day.read(text) if _is_day(name) and name >= first else None
+        if day is None:
+            continue
+        restarts |= {(_when(r["stop"]), _when(r["start"])) for r in day.restarts}
+        spans += [(_when(s["from"]), _when(s["to"])) for s in day.stretches]
+        if len(day.broken) >= MARKS:
+            lost = "gap"  # there can have been more
+        for at, why in ((_when(b["at"]), b["why"]) for b in day.broken):
+            if at >= click and why != "lists":  # that one is said after a hard stop too
+                lost = lost or why
+    if begun is None:
+        return SinceLog(uncovered, unknown, False, lost or "gap", None)
+    spans.append((begun, max(now, begun)))
+    reached: datetime | None = None
+    alone: datetime | None = None
+    for a, b in sorted(span for span in spans if span[1] >= click):
+        if reached is None:
+            joins, alone = a <= click, max(a, click)
+        else:
+            joins = a <= reached or (reached, a) in restarts
+            alone = alone if a <= reached else a
+        lost = lost if joins else lost or "gap"
+        reached = b if reached is None else max(reached, b)
+    return SinceLog(uncovered, unknown, watching, lost, alone)
 
 
 def _is_day(name: str) -> bool:

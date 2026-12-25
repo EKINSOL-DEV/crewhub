@@ -24,9 +24,10 @@ is the whole mechanism, so that the slice that wires it (W3e-2) only has to hand
   with at most `PENDING_MAX` entries (more share one bucket and taint the boot) and at most
   `TAINTS_MAX` (reason, day) taints. The queue holds `queue_max` lists of at most `ITEMS_MAX`
   ordinary questions plus one per grouping kind. A boot that lost anything is never marked clean.
-* The WORKER writes, and only it (the caller of `stop` never touches the database). It takes the
-  PROCESS lock of the database without waiting: if that is busy, the batch is lost and tainted
-  (`write_busy`). The SQLite write lock is another matter: `write_tx` waits for it as every
+* The WORKER writes, and only it (the caller of `stop` never touches the database). It waits for the
+  PROCESS lock of the database at most `BUSY_WAIT_S` and holds nothing itself meanwhile (a stop, or
+  a queue that fills up, ends that wait sooner): if it is still busy then, the batch is lost and
+  tainted (`write_busy`). The SQLite write lock is another matter: `write_tx` waits for it as every
   writer of this server does (the busy timeout, and `Database.write`'s two further tries), and the
   worker holds the process lock meanwhile. So `submit` and `stop` never wait for SQLite, but an
   ORDINARY user of the database (the watchdog's own tick, `Database.close`) needs that same process
@@ -82,6 +83,8 @@ SLOW_S = 0.05  # a call slower than this is flagged
 STOP_JOIN_S = 2.0  # the ONE deadline of a stop
 PENDING_MAX = 64  # distinct (hook, kind, day) counts waiting to be written; more share one bucket
 TAINTS_MAX = 16  # distinct (reason, day) taints waiting to be written
+BUSY_WAIT_S = 0.5  # the worker waits this long for the database, per write and in all of a stop
+BUSY_LOOK_S = 0.002  # and looks this often whether it still may: a queue fills up fast
 IDLE_POLL_S = 0.25  # an idle worker looks at the abandonment flag this often
 LATE_WRITE_WAIT_S = 0.05  # a loss after the last flush waits this long for the database, no more
 ITEMS_MAX = 200  # ordinary questions per tick, independent of the grouping comparisons
@@ -349,6 +352,7 @@ class Shadow:
         self._inflight = 0  # submits between their admission and their hand-over
         self._final = False  # the worker's last flush took what was waiting: later losses write
         self._abandoned = threading.Event()  # stop gave up on the worker
+        self._wait_until = float("inf")  # a stop sets the last moment to wait for the database
         self._boot: int | None = None
         self._thread: threading.Thread | None = None
         self.written = 0
@@ -427,7 +431,10 @@ class Shadow:
     def stop(self, join_s: float = STOP_JOIN_S) -> StopReport:
         """ONE monotonic deadline, taken at entry: taking the lock, the join and the abandonment all
         spend the same allowance. Touches no database. See the module's text."""
-        deadline = time.monotonic() + join_s
+        begun = time.monotonic()
+        deadline = begun + join_s
+        # one allowance for every write still to come, so that the worker can end within ours
+        self._wait_until = min(self._wait_until, begun + min(BUSY_WAIT_S, join_s / 2))
         report = StopReport()
         if not self._cond.acquire(timeout=max(0.0, join_s)):
             self._abandoned.set()  # a lock held that long: give up on everything
@@ -677,7 +684,8 @@ class Shadow:
 
     def _flush(self, results: list[Result], *, final: bool = False) -> None:
         """ONE ordinary write transaction for the results and everything waiting. Never retried: a
-        process lock not free at once, or a failed write, loses the batch and taints."""
+        process lock not free in time (`_take_database`), or a failed write, loses the batch and
+        taints."""
         with self._cond:
             if self._abandoned.is_set() or self._boot is None:
                 return
@@ -691,7 +699,7 @@ class Shadow:
             return
         skipped = [(FEATURE, h, k, d, n) for (h, k, d), n in lost.items()]
         written = [(FEATURE, reason, day) for reason, day in taints]
-        if not self._db.lock.acquire(blocking=False):  # busy NOW: no waiting, no loop
+        if not self._take_database():
             self._requeue(lost, taints, "write_busy")
             return
         try:
@@ -706,6 +714,20 @@ class Shadow:
             log.warning("watchdog shadow: a write failed (%s)", type(exc).__name__)
         finally:
             self._db.lock.release()
+
+    def _take_database(self) -> bool:
+        """The process lock, within `BUSY_WAIT_S`. The worker holds no lock while it waits, so
+        nobody waits for it. It gives up sooner when a stop asks that, and when the queue is half
+        full: a question that finds no place there would not be asked at all."""
+        until = time.monotonic() + BUSY_WAIT_S
+        while True:
+            left = min(until, self._wait_until) - time.monotonic()
+            if self._abandoned.is_set() or len(self._pending) * 2 >= self._queue_max:
+                left = 0.0
+            if self._db.lock.acquire(timeout=max(0.0, min(left, BUSY_LOOK_S))):
+                return True
+            if left <= 0:
+                return False
 
     def _requeue(
         self,
@@ -726,7 +748,7 @@ class Shadow:
 
 def observe(shadow: Shadow | None, reader: Reader) -> Observation:
     """Only an EvidenceReader tied to this process's store can report readiness.
-    A read on the worker's own connection can make its nonblocking write lose a batch.
+    A long read on the worker's own connection can still make its write lose a batch.
     Sample on both sides of the read, without holding the worker's lock across any query.
     The admission count catches a whole batch that came and went in between."""
     if shadow is None:

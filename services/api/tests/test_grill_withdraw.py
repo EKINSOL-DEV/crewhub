@@ -193,6 +193,9 @@ def test_another_round_and_the_wait_stay_until_no_open_round_is_left(client: Tes
 
 def test_only_the_asker_the_lead_an_operator_or_an_admin_withdraws(client: TestClient) -> None:
     """The assignee did not ask this round and the member person was not asked to decide: both refused."""
+    with client.app.state.chl.db.write() as conn:  # type: ignore[attr-defined]
+        # one database for the file: another test may have made it a member of the project
+        conn.execute("DELETE FROM agent_projects WHERE agent_id = 'catalog-lead'")
     key = _press_ticket(client, assignee="catalog-lead")
     one = _ask(client, key, PRESS_LEAD, ["Lead's?"])
     for who in (CATALOG, MEMBER):

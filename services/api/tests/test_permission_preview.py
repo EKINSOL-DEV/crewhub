@@ -292,6 +292,28 @@ def test_owner_preview_checks_the_first_revision_even_for_projects_on_later_page
         assert {item["project"] for item in first.json()["items"]} == {"alpha"}
 
 
+def test_who_can_no_longer_make_a_ticket_in_done_has_one_line_for_it(project_db: Database) -> None:
+    """The page refuses a list that holds a change twice, so then nobody sees the comparison."""
+    with project_db.write() as conn:
+        conn.execute("INSERT INTO project_access_seed VALUES (1,'seed1','ada','t')")
+        conn.execute(
+            "INSERT INTO project_access_revisions"
+            " (project_id,revision,operation_id,plan_kind,saved_by,saved_at)"
+            " VALUES ('pr_1',1,'create','new_project','ada','t')"
+        )
+        conn.execute("INSERT INTO principals VALUES ('sam','user','Sam','t')")
+        conn.execute("INSERT INTO users (principal_id,role,updated_at) VALUES ('sam','member','t')")
+        conn.execute(  # and no Reviewer
+            "INSERT INTO project_roles VALUES ('pr_1','sam','contributor','admin',1,NULL)"
+        )
+    said = client(project_db).post(URL, headers=ORIGIN, json={}).json()
+    (sam,) = (row for row in said["items"] if row["principalId"] == "sam")
+    changes = [(row["kind"], row["id"]) for row in sam["changes"]]
+    assert ("action", "ticket.create_done") in changes
+    assert changes.count(("transition", "create:done")) == 1
+    assert len(changes) == len(set(changes))
+
+
 def test_page_boundary_preserves_archived_projects_and_empty_results(project_db: Database) -> None:
     with project_db.write() as conn:
         conn.execute(

@@ -8,7 +8,10 @@ import pytest
 from crewhub_loops.api.routers import project_access as router
 from crewhub_loops.domain import filling_obstacles, filling_open, project_access
 from first_filling import NamedCopy
+from full_schema import full_schema  # noqa: F401  (a fixture)
 from owner_id import OWNER_ID
+
+pytestmark = pytest.mark.usefixtures("full_schema")  # a 400 answer asks for the schema
 
 URL, REASON = "/api/access/first-filling", "The roles start here"
 

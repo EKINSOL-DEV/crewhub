@@ -7,6 +7,7 @@ import sqlite3
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from itertools import product
 from pathlib import Path
 from threading import Barrier
 from types import SimpleNamespace
@@ -18,6 +19,7 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import role_counts
 from crewhub_loops.domain import (
     audit,
+    features,
     journal_days,
     project_access,
     roles_open,
@@ -26,8 +28,11 @@ from crewhub_loops.domain import (
 )
 from crewhub_loops.domain.tx import Tx
 from crewhub_loops.plugins import fit
+from full_schema import full_schema  # noqa: F401  (a fixture)
 from owner_id import OWNER_ID
 from test_real_door_roles_off import _away, _events, _lines, _stored, _switch, _tables_back
+
+pytestmark = pytest.mark.usefixtures("full_schema")  # a 400 answer asks for the schema
 
 __all__ = ["_tables_back"]  # the fixture that puts the tables back, for this module too
 
@@ -135,8 +140,8 @@ def test_on_is_refused_to_everybody_but_the_owner_on_the_page(ready: Any) -> Non
     owner = ready.session(OWNER_ID)
     origin = {"origin": ready.origin}
     before = _all(ready.db)
-    for to in ("log", "on"):
-        body = {"to": to, "revision": roles_switch.revision(ready.db)}
+    for to, tick in (("log", {}), ("on", {}), ("on", A_TICK)):
+        body = {"to": to, "revision": roles_switch.revision(ready.db), **tick}
         said = {
             "nobody": ready.anonymous().post(ON, json=body, headers=origin),
             "another admin": ready.session("ann").post(ON, json=body, headers=origin),
@@ -164,7 +169,7 @@ def test_neither_route_can_be_asked_for_on_a_card(ready: Any, operation: str) ->
 
 def test_the_write_itself_asks_for_the_owner_too(ready: Any) -> None:
     ready.session("ann")
-    for who in ("ann", "loop-lead", "system"):
+    for who, why in product(("ann", "loop-lead", "system"), (None, WHY)):
         with pytest.raises(ApiError) as no:
             roles_switch.turn(
                 ready.db,
@@ -173,6 +178,7 @@ def test_the_write_itself_asks_for_the_owner_too(ready: Any) -> None:
                 expected=roles_switch.revision(ready.db),
                 actor_id=who,
                 owner_user_id=OWNER_ID,
+                without_day=why,
             )
         assert no.value.status == 403
     assert _stored(ready.db) == '"log"'
@@ -437,6 +443,22 @@ def test_the_switch_asks_the_days_that_were_counted_on_log(
     _refused(ready, turn, "x")
 
 
+def test_back_from_on_to_log_keeps_the_day_and_a_new_log_after_off_does_not(
+    ready: Any, turn: Turn, counted: Counted
+) -> None:
+    counted.click()
+    counted.keep(1)
+    assert turn("on").status_code == 200
+    assert turn("log").status_code == 200 and _stored(ready.db) == '"log"'
+    assert _lines(ready.db)[-1]["what"] == "on -> log"
+    mode = features.write_boundary_mode(ready.db, owner_user_id=OWNER_ID)
+    assert mode == "on"  # its own setting
+    assert turn("on").status_code == 200  # the counted day is still there
+    roles_switch.turn_off(ready.db, None, actor_id=OWNER_ID, owner_user_id=OWNER_ID)
+    assert turn("log").status_code == 200
+    assert NO_LOG_DAY in _refused(ready, turn, "log_days")
+
+
 @pytest.mark.parametrize(
     ("days", "at", "counts"),
     [(2, "23:59:59.999", True), (1, "00:00:00.000", False), (1, "00:00:00.001", False)],
@@ -613,6 +635,129 @@ def test_the_switch_asks_the_days_that_the_write_journal_kept(
         mp.setattr(write_journal, "unknown_words", lambda: ["odd.word"])
         assert "The write journal does not watch" in _refused(ready, turn, "journal_days")
     assert turn("on").status_code == 200
+
+
+WHY = "The owner does not wait for Sunday"
+A_TICK = {"withoutWholeDay": True, "reason": WHY}
+
+
+@pytest.fixture
+def no_day(ready: Any, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """On Log since five minutes, no whole day anywhere, and a journal that watched all of it."""
+    now = datetime.now(UTC).replace(microsecond=0)
+    click = now - timedelta(minutes=5)
+    watch = SimpleNamespace(_since=click - timedelta(hours=1), _pending=[], _base={"uncovered": 0})
+    monkeypatch.setattr(roles_switch, "days_on_log", lambda *_: 0)
+    monkeypatch.setattr(roles_switch.journal_days, "judged", JUDGED)
+    monkeypatch.setattr(roles_switch.role_count_days, "on_log_since", lambda _: click)
+    monkeypatch.setattr(journal_days, "_watching", [lambda: watch])
+    monkeypatch.setattr(write_journal, "whole", lambda: "on")
+    monkeypatch.setattr(write_journal, "unknown_words", list)
+    counted: dict[tuple[str, str, str], int] = {}
+    monkeypatch.setattr(write_journal, "counts", lambda: counted)
+    return SimpleNamespace(watch=watch, counted=counted, click=click, now=now)
+
+
+def _ask(door: Any, page: Any, **more: Any) -> Any:
+    body = {"to": "on", "revision": roles_switch.revision(door.db), **more}
+    return page.post(ON, json=body, headers={"origin": door.origin})
+
+
+def test_with_the_tick_and_a_reason_the_owner_does_not_wait_for_a_day(
+    ready: Any, turn: Turn, no_day: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    _refused(ready, turn, "log_days", "journal_days")  # an older page, or no tick
+    owner = ready.session(OWNER_ID)
+    said = owner.get(STATE, params={"missing": "true"}).json()
+    assert [m["id"] for m in said["missing"]] == ["log_days", "journal_days"]
+    since = role_counts.iso(no_day.click)
+    assert said["withoutDay"] == {"missing": [], "watchedSince": since}
+    assert _ask(ready, owner, withoutWholeDay=True, reason=f"  {WHY}\n").status_code == 200
+    assert _stored(ready.db) == "true"
+    row = ready.db.query_one("SELECT * FROM audit_entries ORDER BY id DESC LIMIT 1")
+    after = roles_switch.revision(ready.db)
+    assert json.loads(row["evidence"]) == {"revision": after, "value": True, **A_TICK}
+    assert (row["actor_id"], row["transition"]) == (OWNER_ID, "log -> on")
+    told = ready.db.query("SELECT payload FROM events WHERE type = 'feature.updated'")
+    assert WHY not in caplog.text + "".join(str(r["payload"]) for r in told)
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        {"withoutWholeDay": True},
+        {"withoutWholeDay": True, "reason": " \n "},
+        {"withoutWholeDay": True, "reason": "\u200b"},
+        {"withoutWholeDay": True, "reason": "x" * 201},
+        {"withoutWholeDay": "true", "reason": WHY},
+        {"withoutWholeDay": 1, "reason": WHY},
+        {"reason": WHY},
+        {"to": "log", **A_TICK},
+    ],
+)
+def test_a_tick_without_a_reason_or_in_the_wrong_place_is_refused(
+    ready: Any, no_day: Any, more: dict[str, Any]
+) -> None:
+    before = _all(ready.db)
+    assert _ask(ready, ready.session(OWNER_ID), **more).status_code in (400, 422)
+    assert _all(ready.db) == before
+
+
+OFF_AND_LOG = "Turn the roles off and put them on Log again"
+
+
+@pytest.mark.parametrize(
+    ("case", "words"),
+    [
+        ("uncovered", "were not covered: 1."),
+        ("unknown", "an action that crewhub does not know"),
+        ("off", "does not watch now"),
+        ("no watch", "does not watch now"),
+        ("not kept yet", "does not watch now"),
+        ("hard stop", OFF_AND_LOG),
+        ("clock", "The clock of this computer jumped"),
+        ("no click", OFF_AND_LOG),
+        ("unreadable", "could not look at everything"),
+        ("boundary", "The agent write boundary is not On."),
+    ],
+)
+def test_the_tick_opens_nothing_but_the_day(
+    ready: Any, no_day: Any, monkeypatch: pytest.MonkeyPatch, case: str, words: str
+) -> None:
+    today = f"{journal_days.DAY}{no_day.click.date()}"
+    row = {"v": 1, "lists": journal_days.lists(), "stretches": [], "broken": []}
+    if case == "uncovered":
+        no_day.counted["tickets", "update", "uncovered"] = 1
+    elif case == "unknown":
+        monkeypatch.setattr(write_journal, "unknown_words", lambda: ["odd.word"])
+    elif case == "off":
+        monkeypatch.setattr(write_journal, "whole", lambda: "off")
+    elif case == "no watch":
+        monkeypatch.setattr(journal_days, "_watching", [])
+    elif case == "not kept yet":
+        no_day.watch._pending = [(no_day.now, "clock")]
+    elif case == "hard stop":
+        no_day.watch._since = no_day.now
+    elif case == "no click":
+        monkeypatch.setattr(roles_switch.role_count_days, "on_log_since", lambda _: None)
+    elif case == "boundary":
+        _boundary(ready.db, '"log"')
+    if case == "clock":
+        row["broken"] = [{"at": role_counts.iso(no_day.now), "why": "clock"}]
+    if case in ("clock", "unreadable"):
+        with ready.db.write() as conn:
+            conn.execute(
+                "INSERT INTO meta (key, value, updated_at) VALUES (?, ?, 't')",
+                (today, json.dumps(row) if case == "clock" else "?"),
+            )
+    before, owner = _all(ready.db), ready.session(OWNER_ID)
+    error = _ask(ready, owner, **A_TICK).json()["error"]
+    assert (error["code"], error["detail"]["reason"]) == ("conflict", "roles_not_ready")
+    (one,) = error["detail"]["missing"]
+    assert words in one["sentence"] and WHY not in json.dumps(error)
+    assert _all(ready.db) == before
+    page = owner.get(STATE, params={"missing": "true"}).json()["withoutDay"]["missing"]
+    assert [m["sentence"] for m in page] == [one["sentence"]]
 
 
 def test_on_names_everything_that_is_missing_at_once(

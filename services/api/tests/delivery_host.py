@@ -89,7 +89,7 @@ class World:
         self.results: list[list[dict[str, str]]] = []
         with self.db.write() as conn:
             conn.execute(
-                "UPDATE deliveries SET state = 'obsolete', attempted_session = 's',"
+                "UPDATE deliveries SET state = 'obsolete', seen_at = NULL, attempted_session = 's',"
                 " attempt_started_at = NULL, created_at = '2026-12-01', updated_at = '2026-12-01'"
             )
             conn.execute("DELETE FROM notifications")

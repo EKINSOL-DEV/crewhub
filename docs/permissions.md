@@ -233,7 +233,25 @@ on it, since the day counted on Log or today, no action
 that crewhub does not know, and a journal that watches now and has watched today without a gap since
 midnight.
 
+The owner can choose not to wait for a whole day. Then the request also has `"withoutWholeDay":
+true` and a `reason` of one line; one without the other is refused, and so is `withoutWholeDay` with
+`log`. Only the whole day on Log and the good day of the write journal are then not asked. All the
+rest stays, and the write journal is asked about the time since the click on Log: no uncovered write
+(from the whole day of that click, also in what is still in memory), no action that crewhub does not
+know, a journal that watches now, and no part of that time that nobody watched. One hole is let
+through: a clean stop of another version of crewhub and the start of this one within ten minutes,
+when the sum of the watched tables that the stop kept is still right just before that start
+migrates. After a hard stop, a jump of the clock, a longer absence, a change while crewhub was
+stopped or a command that was cut off the answer is no, because the numbers can be gone; turning the
+roles off and putting them on Log again starts a new count. The audit line of the switch then says
+`withoutWholeDay` and the `reason`. In `GET /api/access/state?missing=true`, `withoutDay` has the
+`missing` list for this choice, and in `watchedSince` from when the write journal watched without a
+gap.
+
 While the roles are on, a plugin of somebody else cannot be switched on. Switching off always works.
+
+From On the owner can also go back to Log, on the same page; that asks only what Log asks, and the
+write boundary for agents then counts again as its own setting stands.
 
 What only people can say (something was reviewed, tried or chosen) stands in
 `domain/roles_open.py`, one sentence each. A line that is left refuses On, and some lines refuse Log

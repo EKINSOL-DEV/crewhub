@@ -470,7 +470,9 @@ def test_every_start_drops_a_setup_code_that_was_shown_before(
         watchdog_mode="off",
         service_profile=True,
     )
-    monkeypatch.setattr(api_main, "build_state", lambda s: AppState(settings=s, db=db, bus=Bus()))
+    monkeypatch.setattr(
+        api_main, "build_state", lambda s, _: AppState(settings=s, db=db, bus=Bus())
+    )
     with TestClient(api_main.create_app(settings)):
         assert setup_token.get(db, setup_token.DIGEST) is None, (
             "a code shown by an earlier run is worthless from the first request on"
@@ -541,7 +543,9 @@ def test_a_readiness_file_of_an_earlier_run_never_admits_a_job(
         config_dir=GENERIC, state_dir=tmp_path / "xs2/state", uploads_dir=tmp_path / "uploads", socket_path=run_dir / "api.sock",
         db_path=Path(":memory:"), watchdog_mode="off", service_profile=True,
     )  # fmt: skip
-    monkeypatch.setattr(api_main, "build_state", lambda s: AppState(settings=s, db=db, bus=Bus()))
+    monkeypatch.setattr(
+        api_main, "build_state", lambda s, _: AppState(settings=s, db=db, bus=Bus())
+    )
     with TestClient(api_main.create_app(settings)):
         assert not (run_dir / "keys-ready").exists(), (
             "dropped before the API can be seen as started"

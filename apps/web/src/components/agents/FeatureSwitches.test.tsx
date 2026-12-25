@@ -25,7 +25,7 @@ const show = (value: string, held: GlobalFeatureResponse["held"]) => {
   render(<QueryClientProvider client={new QueryClient()}><FeatureSwitches /></QueryClientProvider>);
   return screen.findByRole<HTMLSelectElement>("combobox", { name: "Agent write boundary" });
 };
-const ON = /^Because the project roles are on, an agent that writes outside its projects is refused now, except where somebody let it in\./;
+const ON = /^Because the project roles are on, an agent that writes outside its projects is refused now, except where somebody let it in\. This setting does not count while they are on: the boundary then works as On\.$/;
 
 it("shows the stored setting, says why it does not count, and promises nothing when it is changed", async () => {
   const field = await show("log", "roles");

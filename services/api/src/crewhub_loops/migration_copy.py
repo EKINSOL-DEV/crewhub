@@ -24,12 +24,16 @@ import time
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from crewhub_loops import checked_copy, disk_room, has_run
 from crewhub_loops.db.migrate import current_version, discover
 from crewhub_loops.owner_lock import OwnerLock
 from crewhub_loops.plugins.errors import PluginError
 from crewhub_loops.settings import Settings
+
+if TYPE_CHECKING:
+    from crewhub_loops.domain import journal_days
 
 log = logging.getLogger(__name__)
 
@@ -305,29 +309,36 @@ def is_due(settings: Settings) -> bool:
         ) from None
 
 
-def run(settings: Settings, lock: OwnerLock | None, *, damaged_ok: bool = False) -> None:
+def run(
+    settings: Settings, lock: OwnerLock | None, *, damaged_ok: bool = False
+) -> "journal_days.Found | None":
     """The step before a start, before anything listens: copy, and migrate the program. When only a
     plugin waits: just the copy. It wants the owner lock itself: until the loader has migrated the
-    plugins nothing else keeps another server or start out. (Windows has no such lock.)"""
+    plugins nothing else keeps another server or start out. (Windows has no such lock.)
+    When it migrates it answers what the write journal found right before that, for this start only;
+    None: nothing was migrated, so the server can still look itself."""
     from crewhub_loops import backup_gate  # noqa: PLC0415 - it imports this module
+    from crewhub_loops.domain.journal_days import look_back  # noqa: PLC0415
 
     if lock is None and sys.platform != "win32":
         raise ValueError("the owner lock is held through this step")
     if not is_due(settings):
-        return
+        return None
     db = has_run.open_database(settings)
     try:
         with db.exclusive("the migration step before a start: no other thread") as conn:
             version = current_version(conn)
             if version < len(discover()):
+                found = look_back(db.path, conn)
                 backup_gate.migrate(conn, settings, damaged_ok=damaged_ok)
-                return
+                return found
             conn.execute("BEGIN IMMEDIATE")
             try:
                 folder = settings.state_dir / "backup"
                 make(settings.db_path, folder, f"plugins-at-{version}", damaged_ok)
             finally:
                 conn.execute("ROLLBACK")
+            return None
     except (sqlite3.Error, OSError, ValueError) as exc:
         code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
         outside = isinstance(exc, OSError) or code in OUTSIDE

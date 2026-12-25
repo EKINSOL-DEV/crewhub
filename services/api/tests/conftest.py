@@ -109,6 +109,21 @@ def pytest_runtest_setup(item: Any) -> None:
     )  # before any fixture of the test (a module fixture too) is built; None for a stand-in item (test_live_paths_guard calls this hook by hand)
 
 
+# CL-923: a launcher also switches off the keeping of bytecode while a test module still loads others. Those were then rewritten (their asserts, by pytest) in every worker of every
+# run: 0.15 s before the first test. Each test module is loaded with the flag as it was at the start.
+from _pytest.assertion.rewrite import AssertionRewritingHook as _RewritingHook  # noqa: E402
+
+_real_exec_module = _RewritingHook.exec_module
+
+
+def _exec_module(self: Any, module: Any) -> None:
+    sys.dont_write_bytecode = _BYTECODE_OFF_AT_START
+    _real_exec_module(self, module)
+
+
+_RewritingHook.exec_module = _exec_module  # type: ignore[method-assign]
+
+
 def pytest_collectstart(collector: Any) -> None:
     """CL-638: a start made while a test module is imported (collected) belongs to that module; from the first collected module on, a start outside any module is judged too."""
     if isinstance(collector, pytest.Module):
@@ -583,27 +598,76 @@ _building_route_set = [False]
 _run_folder: list[Path] = []  # empty in a run without workers: it builds what it needs
 
 
-def _run_schema(
-    app: FastAPI, key: frozenset[tuple[str, tuple[str, ...]]], build: Any = _real_openapi
-) -> dict[str, Any]:
-    if not _run_folder:
-        return build(app)
+def _schema_file(key: frozenset[tuple[str, tuple[str, ...]]]) -> Path:
     import hashlib
     import json
 
     name = hashlib.sha256(json.dumps(sorted(key)).encode()).hexdigest()
-    file = _run_folder[0] / f"schema-{name}.json"
-    with (_run_folder[0] / f"schema-{name}.lock").open("w") as lock:
+    return _run_folder[0] / f"schema-{name}.json"
+
+
+def _run_schema(
+    app: FastAPI,
+    key: frozenset[tuple[str, tuple[str, ...]]],
+    build: Any = _real_openapi,
+    *,
+    held: Any = None,
+    of_a_test: bool = False,
+) -> dict[str, Any]:
+    if not _run_folder:
+        return build(app)
+    import json
+
+    file = _schema_file(key)
+    with held or file.with_suffix(".lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # the second worker waits for the first, not builds too
         if file.exists():
             return json.loads(file.read_text())
         schema = build(app)
+        if of_a_test:
+            return schema
         text = json.dumps(schema)
         if json.loads(text) == schema:  # what a file cannot hold is not shared
             whole = file.with_suffix(".part")
             whole.write_text(text)
             whole.replace(file)
         return schema
+
+
+# The schema of the core route set is needed in every worker, but not before its first test. xdist starts no test until every worker has collected, so a worker that builds it
+# before that holds them all up (0.7 s of every run). The first worker takes the lock of it at the session start and builds it right after it told what it collected. The others
+# read the file between two tests, as soon as it is there; a test that needs it before that waits for the lock.
+_core_app: list[
+    tuple[FastAPI, Any]
+] = []  # in the first worker, until it is built: the app, the lock
+_core_waits = [False]  # in the other workers, until it is read
+
+
+def _leave_core_schema_for_later(app: FastAPI, worker: str) -> None:
+    if worker == "gw0":
+        lock = _schema_file(_core_key[0]).with_suffix(".lock").open("w")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _core_app.append((app, lock))
+    else:
+        _core_waits[0] = True
+
+
+@pytest.hookimpl(trylast=True)  # after xdist's own, which tells the controller what was collected
+def pytest_collection_finish() -> None:
+    while _core_app:
+        app, lock = _core_app.pop()
+        _schemas[_core_key[0]] = _run_schema(app, _core_key[0], held=lock)
+
+
+def _read_core_schema() -> None:
+    """Between two tests."""
+    if _core_key[0] in _schemas:
+        _core_waits[0] = False
+    elif (file := _schema_file(_core_key[0])).exists():
+        import json
+
+        _schemas[_core_key[0]] = json.loads(file.read_text())
+        _core_waits[0] = False
 
 
 def _cached_openapi(self: FastAPI) -> dict[str, Any]:
@@ -625,7 +689,12 @@ def _cached_openapi(self: FastAPI) -> dict[str, Any]:
     if self.openapi_schema is not None:
         return self.openapi_schema
     if key not in _schemas:
-        _schemas[key] = _run_schema(self, key) if _building_route_set[0] else _real_openapi(self)
+        if _building_route_set[0]:
+            _schemas[key] = _run_schema(self, key)
+        elif _core_waits[0] and key == _core_key[0]:
+            _schemas[key] = _run_schema(self, key, of_a_test=True)
+        else:
+            _schemas[key] = _real_openapi(self)
     self.openapi_schema = _schemas[key]
     return self.openapi_schema
 
@@ -634,10 +703,14 @@ FastAPI.openapi = _cached_openapi  # type: ignore[method-assign]
 
 
 def _warm_route_set(
-    state: Path, plugins_dir: Path | None, *, schema: bool = True
+    state: Path,
+    plugins_dir: Path | None,
+    *,
+    schema: bool = True,
+    keep: list[FastAPI] | None = None,
 ) -> frozenset[tuple[str, tuple[str, ...]]]:
     """CL-425: build one route set's schema outside any test (`plugins_dir=None`: the repository's plugins); returns its key.
-    `schema=False` (CL-923): start and stop the app only."""
+    `schema=False` (CL-923): start and stop the app only. `keep`: the app is put there."""
     from fastapi.testclient import TestClient
 
     from crewhub_loops.api.main import create_app
@@ -660,6 +733,8 @@ def _warm_route_set(
                 client.app.openapi()  # type: ignore[attr-defined]
             finally:
                 _building_route_set[0] = False
+        if keep is not None:
+            keep.append(client.app)  # type: ignore[arg-type]
         return _route_key(client.app)  # type: ignore[arg-type]
 
 
@@ -861,9 +936,13 @@ def pytest_sessionstart(session: Any) -> None:
         (root / "no-plugins").mkdir()
         # CL-923: the default app is started, but its schema (0.5 s) is built only in a worker that runs a module asking for it: tests/full_schema.py.
         _warm_route_set(root / "default", None, schema=False)
+        core: list[FastAPI] = []
+        alone = not _run_folder  # one process builds the core schema here
         _core_key[:] = [
-            _warm_route_set(root / "no-plugins-state", root / "no-plugins")
+            _warm_route_set(root / "no-plugins-state", root / "no-plugins", schema=alone, keep=core)
         ]  # CL-875: the core route set the bitbucket-only identity is measured against
+        if not alone:
+            _leave_core_schema_for_later(core[0], session.config.workerinput["workerid"])
 
     # The objects every test shares (the modules, the route sets and schemas built above) are moved out of the collector's reach, and the collector does not run
     # INSIDE a test: a full collection walks the whole heap (160 ms here) and landed, by chance, in whichever test allocated at that moment: that was most of the
@@ -900,6 +979,8 @@ def pytest_runtest_logfinish(nodeid: str, location: Any) -> None:
     global _finished
     sys.dont_write_bytecode = _BYTECODE_OFF_AT_START  # CL-756: a test that loaded a launcher leaves no flag for the next one's imports
     _finished += 1
+    if _core_waits[0]:
+        _read_core_schema()
     if _finished % GC_EVERY == 0:
         collect_between_tests()
 

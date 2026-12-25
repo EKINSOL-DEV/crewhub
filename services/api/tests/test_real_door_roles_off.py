@@ -17,7 +17,10 @@ from crewhub_loops.domain import (
     write_journal,
 )
 from crewhub_loops.domain.tx import Tx
+from full_schema import full_schema  # noqa: F401  (a fixture)
 from owner_id import OWNER_ID
+
+pytestmark = pytest.mark.usefixtures("full_schema")  # a 400 answer asks for the schema
 
 OFF = "/api/project-access/enforcing/off"
 KEY = "roles_enforced"
