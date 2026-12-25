@@ -1,6 +1,7 @@
 """CL-969: finding a thread by its title or a message (`domain/thread_search.py`). In memory."""
 
 import time
+from typing import Any
 
 import pytest
 
@@ -96,7 +97,8 @@ def test_it_never_says_that_it_saw_everything_when_something_was_left_out(
     everything = len(thread_search.search(on, ADMIN, "paper").rows)
     assert everything == 2
     seen = []
-    for moment in range(20):
+    monkeypatch.setattr(thread_search, "REST", 0)
+    for moment in range(60):
         ticks = iter(range(10**6))
         monkeypatch.setattr(thread_search, "WORK_MAX", moment)
         monkeypatch.setattr(time, "thread_time", lambda ticks=ticks: next(ticks))
@@ -104,6 +106,69 @@ def test_it_never_says_that_it_saw_everything_when_something_was_left_out(
         assert len(found.rows) == everything or not found.complete, moment
         seen.append((len(found.rows), found.complete))
     assert (0, False) in seen and (1, False) in seen and seen[-1] == (2, True)
+
+
+def test_one_read_takes_little_and_the_others_go_first_in_between(
+    on: Database,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    long = begin(on, "Long", "y", "né " * 13_000)
+    short = begin(on, "Short", "y")
+    for i in range(50):
+        threads.write(on, None, short, LEAD, message=threads.said("né", "", f"s{i}"))
+        if i % 10 == 0:
+            much = threads.said("y", "né " * 13_000, f"l{i}")
+            threads.write(on, None, long, LEAD, message=much)
+    reads: list[tuple[int, int]] = []
+    rests: list[float] = []
+    real = on.query
+
+    def query(sql: str, params: Any = ()) -> list[Any]:
+        rows = real(sql, params)
+        if "spoken, longer" in sql:
+            reads.append((len(rows), sum(len(row["longer"]) for row in rows)))
+        return rows
+
+    monkeypatch.setattr(on, "query", query)
+    monkeypatch.setattr(time, "sleep", rests.append)
+    monkeypatch.setattr(thread_search, "TURN", 0)
+    assert thread_search.search(on, ADMIN, "nowhere").complete
+    assert max(rows for rows, _ in reads) == thread_search.AT_ONCE == 20
+    assert max(text for _, text in reads) < thread_search.STEP
+    assert len(rests) > 6 * 39_000 / thread_search.PIECE  # also inside one long text
+
+
+@pytest.mark.parametrize("size", [1, 2, 3])
+def test_a_text_in_pieces_compares_like_a_whole_one(
+    monkeypatch: pytest.MonkeyPatch, size: int
+) -> None:
+    monkeypatch.setattr(thread_search, "PIECE", size)
+    text = "Cafe\u0301 CL-969 \u0f73 \u05d0\u0591\u05b0 \ufb2c end"
+    assert thread_search._Work().fold(text) == thread_search.fold(text)
+
+
+@pytest.mark.parametrize("slug", ["web", None])
+def test_who_is_taken_out_during_a_search_gets_nothing_of_it(
+    on: Database,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    slug: str | None,
+) -> None:
+    begin(on, "Menu", "The paper")
+    real = thread_search._look
+
+    def look(*what: Any) -> Any:
+        found = real(*what)
+        with on.write() as conn:
+            conn.execute("DELETE FROM agent_projects WHERE agent_id = 'some-bot'")
+        return found
+
+    monkeypatch.setattr(thread_search, "_look", look)
+    if slug is None:
+        found = thread_search.search(on, BOT, "paper")
+        assert (found.rows, found.more) == ([], False)
+    else:
+        with pytest.raises(ApiError, match="Project not found"):
+            thread_search.search(on, BOT, "paper", slug=slug)
 
 
 def test_one_search_each_and_two_on_the_server(on: Database) -> None:  # noqa: F811

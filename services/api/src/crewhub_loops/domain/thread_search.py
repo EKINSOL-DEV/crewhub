@@ -1,8 +1,8 @@
 """CL-969: finding a thread by its title or by a message in it.
 
 It reads the texts as they stand at that moment and keeps nothing: an index or a copy would hold a
-text that an admin erased. So every search reads what this reader may read, a part at a time, and
-the database is free in between. That is work, so it is bounded for everybody (`Room`, `WORK_MAX`).
+text that an admin erased. So every search reads what this reader may read, a small part at a time,
+and others go first in between. That is work, so it is bounded for everybody (`Room`, `WORK_MAX`).
 """
 
 from __future__ import annotations
@@ -30,7 +30,9 @@ if TYPE_CHECKING:
 WORDS_MAX = 100
 READ_MAX = 100_000_000  # characters of messages in one search; after that it says it stopped
 WORK_MAX = 1.0  # seconds of work of the processor in one search; then too
-AT_ONCE = 200  # messages in one read
+AT_ONCE, STEP = 20, 50_000  # messages in one read, and about how many characters
+PIECE = 8_000  # characters of a long text that are compared without letting others go first
+TURN, REST = 0.002, 0.001  # seconds: after so much work a search waits so long for the others
 TOGETHER = 2  # searches on the whole server
 PER_MINUTE = 10  # searches of one outside agent; its writes in an hour are counted apart
 # what does not count: spaces, dashes, and the accents that `NFKD` takes off their letters
@@ -106,6 +108,22 @@ def fold(text: str) -> str:
     return _GONE.sub("", unicodedata.normalize("NFKD", text.casefold()))
 
 
+def _starts(char: str) -> bool:
+    """Whether a text may be cut before it: nothing in it moves over the cut in `NFKD`."""
+    return unicodedata.combining(unicodedata.normalize("NFKD", char)[0]) == 0
+
+
+def _pieces(text: str) -> Iterator[str]:
+    at = 0
+    while len(text) - at > PIECE:
+        end = at + PIECE
+        while end < len(text) and not _starts(text[end]):
+            end += 1
+        yield text[at:end]
+        at = end
+    yield text[at:]
+
+
 def _wanted(words: str) -> list[str]:
     if len(words) > WORDS_MAX or not any(c.isalnum() for c in words):
         raise ApiError(
@@ -121,9 +139,23 @@ class _Work:
 
     def __init__(self) -> None:
         self._read, self._until = 0, time.thread_time() + WORK_MAX
+        self._turn = time.thread_time() + TURN
 
     def read(self, characters: int) -> None:
         self._read += characters
+
+    def fold(self, text: str) -> str:
+        """`fold`, and others go first between the pieces of a long text."""
+        parts = []
+        for piece in _pieces(text):
+            parts.append(fold(piece))
+            self.rest()
+        return "".join(parts)
+
+    def rest(self) -> None:
+        if time.thread_time() >= self._turn:
+            time.sleep(REST)
+            self._turn = time.thread_time() + TURN
 
     @property
     def done(self) -> bool:
@@ -132,22 +164,26 @@ class _Work:
 
 def _in_messages(reader: Reader, thread_id: str, wanted: list[str], work: _Work) -> int | None:
     """The newest message of the thread that has every word."""
-    before = 2**53
+    before, many = 2**53, 1
     while not work.done:
         rows = reader.query(
             "SELECT number, spoken, longer FROM thread_messages WHERE thread_id = ? AND number < ?"
             " ORDER BY number DESC LIMIT ?",
-            (thread_id, before, AT_ONCE),
+            (thread_id, before, many),
         )
         for row in rows:
             if work.done:
                 return None
             work.read(len(row["spoken"]) + len(row["longer"]))
-            text = f"{fold(row['spoken'])}\n{fold(row['longer'])}"  # no word runs over from one
+            # no word runs over from one
+            text = f"{work.fold(row['spoken'])}\n{work.fold(row['longer'])}"
             if all(word in text for word in wanted):
                 return int(row["number"])
-        if len(rows) < AT_ONCE:
+        if len(rows) < many:
             break
+        # twice as many, unless the longest of these says that it would be too much text
+        longest = max(len(row["spoken"]) + len(row["longer"]) for row in rows)
+        many = max(1, min(AT_ONCE, 2 * many, STEP // max(longest, 1)))
         before = int(rows[-1]["number"])
     return None
 
@@ -169,6 +205,11 @@ def search(
     outside = principal.kind == "agent" and external_limits.is_external(db, principal.id)
     with room_of(db).one(principal.id, outside=outside):
         ids, messages, complete = _look(db, where, params, wanted, limit)
+    # asked again: somebody can be taken out of the project during the search
+    where, params = threads.of_reader(db, principal, slug=slug, unread=unread)
+    rows = db.query(f"SELECT t.id FROM threads t WHERE {where}", params)  # noqa: S608
+    still = {str(row["id"]) for row in rows}
+    ids = [i for i in ids if i in still]
     return Found(threads.rows_of(db, principal, ids[:limit]), messages, len(ids) > limit, complete)
 
 
@@ -182,7 +223,7 @@ def _look(
         f" WHERE {where} ORDER BY t.closed_at IS NOT NULL, t.last_message_at DESC, t.id DESC",
         params,
     )
-    titles = {str(row["id"]): fold(row["title"]) for row in names}
+    titles = {str(row["id"]): work.fold(row["title"]) for row in names}
     ids = [i for i, title in titles.items() if all(word in title for word in wanted)]
     named, messages, complete = set(ids), dict[str, int](), True
     for thread_id in titles:
