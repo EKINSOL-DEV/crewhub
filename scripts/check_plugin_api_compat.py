@@ -30,7 +30,7 @@ must be exactly the current files, never the marker or an older release. That st
 baseline, one at a time, and each removal must be refused (`unguarded`); `--promote` does the same before it writes anything.
 
 THE NUMBER GOES UP WITH EVERY ADDITION (`raised`): the current files are also compared with the BASE's own current files. Something
-added (a name, an argument, a field, a wider limit) asks the big step in the same pull request, 2.11.0 to 2.12.0. Any other change of
+added (a name, an argument, a field, or anything that accepts more than before) asks the big step in the same pull request, 2.11.0 to 2.12.0. Any other change of
 the API asks at least the small step, 2.11.0 to 2.11.1: the text of a hook, or a name that was never released and goes away. The prose
 of plugin.json and another spelling of the same type ask nothing, as in the comparison with the release.
 
@@ -56,7 +56,9 @@ cannot be read gives a fixed sentence. Every file is read strictly (no duplicate
 
 import argparse
 import ast
+import contextlib
 import copy
+import io
 import json
 import os
 import re
@@ -535,6 +537,10 @@ def added(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
         fields += len(set(n_props) - set(o_props))
         pairs = [(_strip(o_props[f]), _strip(n_props[f])) for f in set(o_props) & set(n_props)]
         wider += sum(not _same(a, b) and _only_wider(a, b) for a, b in pairs)
+        wider += len((set(o_obj.get("required", [])) - set(n_obj.get("required", []))) & set(n_props))
+    # what a plugin builds and may leave out now; in a view that crewhub builds it gives a plugin nothing new
+    answers = [(o_views[v]["fields"], n_views[v]["fields"]) for v in set(o_views) & set(n_views) if n_views[v]["built_by"] == "plugin"]
+    optional = sum(a[f]["required"] and not b[f]["required"] for a, b in answers for f in set(a) & set(b))
     counts = (
         (len(set(n_specs) - set(o_specs)), "hook", "hooks"),
         (sum(len(set(n_specs[h]["args"]) - set(o_specs[h]["args"])) for h in both), "argument of a hook", "arguments of a hook"),
@@ -544,6 +550,7 @@ def added(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
         (len(set(n["ctx"]) - set(o["ctx"])), "name of `ctx`", "names of `ctx`"),
         (len(set(n_views) - set(o_views)), "view", "views"),
         (sum(len(set(n_views[v]["fields"]) - set(o_views[v]["fields"])) for v in set(o_views) & set(n_views)), "field of a view", "fields of a view"),
+        (optional, "field of a view that a plugin may leave out now", "fields of a view that a plugin may leave out now"),
         (sum(n_jobs[k] < o_jobs[k] for k in ("min", "core_min")) + (n_jobs["max"] > o_jobs["max"]), "wider limit of a job", "wider limits of a job"),
         (fields, "field of plugin.json", "fields of plugin.json"),
         (wider, "field of plugin.json that accepts more", "fields of plugin.json that accept more"),
@@ -1059,7 +1066,7 @@ def self_test() -> list[str]:
         pass
     setting = os.environ.pop("PLUGIN_API_BASE", None)  # the check before a merge sets it: the self-test says itself when it is there
     try:
-        return failures + _self_test_files() + _self_test_env() + _self_test_promoted() + _self_test_brought_back() + _self_test_raised()
+        return failures + _self_test_files() + _self_test_env() + _self_test_promoted() + _self_test_brought_back() + _self_test_raised() + _self_test_main()
     finally:
         if setting is not None:
             os.environ["PLUGIN_API_BASE"] = setting
@@ -1238,6 +1245,9 @@ def _self_test_raised() -> list[str]:
         ("a field of plugin.json", lambda d: man(d)["properties"].update(zznew={"type": "string"}), "1 field of plugin.json)"),
         ("a $defs field", lambda d: man(d)["$defs"]["ZzReq"]["properties"].update(zznew={"type": "string"}), "1 field of plugin.json)"),
         ("a field that accepts more", lambda d: man(d)["properties"]["zzid"].update(maxLength=41), "1 field of plugin.json that accepts more)"),
+        ("a field that is no longer required", lambda d: man(d).update(required=[]), "1 field of plugin.json that accepts more)"),
+        ("an answer that may be left out", lambda d: api(d)["views"]["ZzAnswer"]["fields"]["zzc"].update(required=False),
+         "1 field of a view that a plugin may leave out now)"),
         ("a command and an event", lambda d: (api(d)["commands"].append("zznew"), api(d)["events"].append(dict(api(d)["events"][0], type="zznew"))),
          "1 event, 1 command)"),
     ]  # fmt: skip
@@ -1270,6 +1280,8 @@ def _self_test_raised() -> list[str]:
         ("the text of a hook", lambda d: api(d)["specs"][0].update(doc="zz other words")),
         ("a command gone", lambda d: api(d)["commands"].clear()),
         ("a field of plugin.json gone", lambda d: man(d)["properties"].pop("zzopt")),
+        ("a required field of plugin.json gone", lambda d: (man(d)["properties"].pop("zzid"), man(d).update(required=[]))),
+        ("a field that crewhub itself always filled in", lambda d: api(d)["views"]["ZzFact"]["fields"]["zza"].update(required=False)),
     ]
     for label, change in changes:
         now = base()
@@ -1291,6 +1303,37 @@ def _self_test_raised() -> list[str]:
     expect("an unreadable base that nobody named", NOT_COMPARED, "cannot be read", gone, now, named=False)
     expect("an unreadable base in CI", 0, "NOTE", gone, now, ci=True)
     expect("a base of another shape", 1, "expected shape", lambda: {"hook-api.json": {"version": "2.1.0"}}, now)
+    return failures
+
+
+def _self_test_main() -> list[str]:
+    """`main` uses both answers, and `raised` by itself reads the base's own current files, not its release. In memory: git is a stand-in."""
+    failures = []
+    names = globals()
+    kept = {name: names[name] for name in ("self_test", "check", "raised", "_git")}
+    argv, more = sys.argv, fixture()
+    more["hook-api.json"]["ctx"].append("zznew")
+
+    def git(*args: str) -> bytes:
+        if args[0] != "cat-file":
+            return b"docs/plugin-api"
+        folder, name = args[2].rsplit(":", 1)[1].rsplit("/", 1)
+        return json.dumps((more if folder.endswith("released") else fixture())[name]).encode()
+
+    try:
+        sys.argv = argv[:1]
+        for looked, number, rc in ((0, 0, 0), (0, 1, 1), (0, 3, 3), (3, 0, 3), (3, 1, 1), (1, 0, 1)):
+            names.update(self_test=list, check=lambda looked=looked, **_: (looked, ["first"]), raised=lambda number=number: (number, ["second"]))
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                got = main()
+            if got != rc or out.getvalue().split() != (["first"] if looked == 1 else ["first", "second"]):
+                failures.append(f"self-test: main with {looked} and {number}: expected exit {rc} and every line, got {got}")
+        names.update(kept, _git=git)
+        if raised(current=lambda: more, ci=False, named=True)[0] != 1:
+            failures.append("self-test: the number of the plugin API is not compared with the base's own current files")
+    finally:
+        names.update(kept)
+        sys.argv = argv
     return failures
 
 
