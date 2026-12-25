@@ -16,7 +16,10 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.routers import events as events_router
 from crewhub_loops.domain import restriction
 from crewhub_loops.domain.deliveries import claim_notification
+from full_schema import full_schema  # noqa: F401  (a fixture)
 from owner_id import OWNER_ID
+
+pytestmark = pytest.mark.usefixtures("full_schema")  # a 400 answer asks for the schema
 
 
 def _mark(real_door: Any, person: str, *, kick: bool = True) -> None:

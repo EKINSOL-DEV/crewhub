@@ -27,8 +27,11 @@ from crewhub_loops.domain import (
 )
 from crewhub_loops.domain.tx import Tx
 from crewhub_loops.plugins import fit
+from full_schema import full_schema  # noqa: F401  (a fixture)
 from owner_id import OWNER_ID
 from test_real_door_roles_off import _away, _events, _lines, _stored, _switch, _tables_back
+
+pytestmark = pytest.mark.usefixtures("full_schema")  # a 400 answer asks for the schema
 
 __all__ = ["_tables_back"]  # the fixture that puts the tables back, for this module too
 
