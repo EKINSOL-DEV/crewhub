@@ -41,6 +41,8 @@ it("refreshes slowly when limited, never at a try, retries on request and catche
   const invalidate = vi.spyOn(client, "invalidateQueries");
   const request = vi.fn(async () => new Response(null, { status: 429 }));
   vi.stubGlobal("fetch", request);
+  // Each wait gets up to a quarter longer by chance. Here an eighth: 15 s is 16.875 s, then 30 s is 33.75 s.
+  vi.spyOn(Math, "random").mockReturnValue(0.5);
   restricted = true;
   const view = renderHook(() => ({ live: useLiveStatus(), retry: useRetryStream() }), {
     wrapper: ({ children }) => <QueryClientProvider client={client}><EventsProvider>{children}</EventsProvider></QueryClientProvider>,
@@ -48,9 +50,11 @@ it("refreshes slowly when limited, never at a try, retries on request and catche
   expect(request).not.toHaveBeenCalled();
   restricted = false;
   view.rerender();
-  await act(() => vi.advanceTimersByTimeAsync(55_000));
+  for (const [wait, calls] of [[16_874, 1], [1, 2], [33_749, 2], [1, 3], [4_375, 3]] as const) {
+    await act(() => vi.advanceTimersByTimeAsync(wait));
+    expect(request).toHaveBeenCalledTimes(calls);
+  }
   expect(view.result.current.live).toBe("limited");
-  expect(request).toHaveBeenCalledTimes(3);
   expect(invalidate).not.toHaveBeenCalled();
   await act(() => vi.advanceTimersByTimeAsync(35_000));
   expect(invalidate.mock.calls.filter(([filter]) => filter?.queryKey?.[0] === "board")).toHaveLength(1);
