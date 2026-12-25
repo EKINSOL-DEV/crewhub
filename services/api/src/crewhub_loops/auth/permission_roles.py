@@ -85,7 +85,9 @@ PLANNER = _role(
 )
 REVIEWER = _role(
     "reviewer",
-    "Closes, rejects, reopens and archives; marks ready to put live; drafts and publishes releases",
+    "Closes, rejects, reopens and archives; marks ready to put live; prepares a release and asks"
+    " the lead to publish it. A person who is no admin does not publish it, tag it or note it in"
+    " the app, and only the owner deploys",
     "ticket.close",
     "ticket.reject",
     "ticket.reopen",

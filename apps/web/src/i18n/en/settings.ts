@@ -219,7 +219,7 @@ const settings: Record<string, string> = {
   "accessRole.about.viewer": "Reads the project and changes nothing.",
   "accessRole.about.contributor": "Makes tickets, works on them and comments.",
   "accessRole.about.planner": "Does what a contributor does, and plans the work.",
-  "accessRole.about.reviewer": "Closes, rejects and archives tickets, and publishes releases.",
+  "accessRole.about.reviewer": "Closes, rejects and archives tickets. Prepares a release and asks the lead to publish it. Publishing stays with admins and the lead, and a deploy with the owner.",
   "accessRole.about.lead_agent": "For the agent that leads the project, beside Contributor and Planner: among other things it asks people questions, proposes automations and marks tickets as ready for the next deploy.",
   "accessRole.about.kept_agent_work": "For an agent that works in this project, beside Contributor: among other things it plans tickets, asks people questions and proposes automations. It publishes a release only when it is the lead that was asked for that release, and only while a person's request to publish it is open.",
   "accessRole.about.project_admin": "For a person: makes milestones, reads requests, erases their text and files, and chooses what requesters see after acceptance. The other settings and the labels of the project stay with admins.",
