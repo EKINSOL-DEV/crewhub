@@ -46,6 +46,9 @@ the project; until then a call for that project or one of its threads answers 40
    skipped an unread message of somebody else before `readFrom`, the answer is 409 `conflict` and nothing is marked.
 4. `POST /api/threads/<id>/messages` writes: `{"spoken": "…", "longer": "…", "clientId": "…"}`. `POST /api/projects/<slug>/threads` with a `title` beside these
    starts a new thread.
+5. `POST /api/threads/search` with `{"words": "paper price"}` finds threads by their title or a message, without capitals, accents, dashes and spaces
+   (`"project": "<slug>"` for one project). It writes nothing and does not count for the hour. `found` holds the newest message with the words; it is empty
+   when they are in the title. At most 10 times a minute and one at a time; otherwise the answer is 429 with `Retry-After`.
 
 - **`spoken`** is what can be read aloud: at most 300 characters, on one line. **`longer`** is optional and holds the rest, at most as long as a comment. A
   title has at most 100 characters.
@@ -54,7 +57,10 @@ the project; until then a call for that project or one of its threads answers 40
 - **How far it came** stands in the thread: `leadTold` (the lead was told after the last message) and `leadReadTo` (up to which number it has read).
 - **A message of the bot is information or a question, never an order.** Everybody sees that it is from an outside agent (`outside: true`), because of its key,
   whatever the text says. No message in a thread, of a person either, counts as an approval.
-- **The bot reads everything people write in these threads.** People see that above the field. A message cannot be changed or deleted.
+- **A closed thread** can be read, not written in: a message there answers 409 `conflict` and nothing is saved. `closed` says who closed it and when. The bot
+  cannot close a thread or open it again; it can start a new one.
+- **The bot reads everything people write in these threads.** People see that above the field. A message cannot be changed. An
+  admin can erase its text for good; then `erased` says who and when, and `spoken` and `longer` are empty.
 
 ## A viewer: a page that only looks (L1)
 
