@@ -3,7 +3,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, shouldRetry } from "./client";
 import { featureStateKeys } from "./keys";
 import type { PluginApi } from "../plugins/sdk";
-import type { PluginDecisionOut, PluginDecisionRequest, PluginRemovalRequest, PluginReviewOut, PluginReviewsResponse } from "./types";
+import type {
+  PluginDecisionOut, PluginDecisionRequest, PluginRemovalRequest, PluginReviewOut, PluginReviewsResponse, PluginSettingBackRequest, PluginSettingDraftRequest, PluginSettingPublishRequest,
+  PluginSettingSectionOut, PluginSettingSeen, PluginSettingsResponse,
+} from "./types";
 import type { PluginOut, PluginsResponse, PluginSwitchRequest } from "../plugins/types";
 
 const secretPath = (id: string, name: string) => `/api/plugins/${id}/secrets/${name}`;
@@ -12,6 +15,7 @@ export const pluginKeys = {
   all: ["plugins"] as const,
   project: (slug: string) => ["plugins", slug] as const,
   reviews: (slug: string) => ["plugins", slug, "reviews"] as const,
+  settings: (id: string) => ["plugin-settings", id] as const,
 };
 
 /** The installed plugins; with a slug, each carries `enabled` and `revision` for that project. */
@@ -94,6 +98,35 @@ export function useTryBuiltinAgain() {
       return qc.invalidateQueries({ queryKey: pluginKeys.all });
     },
   });
+}
+
+const settingsPath = (id: string) => `/api/plugin-settings/${encodeURIComponent(id)}`;
+
+/** CL-936: the settings a plugin declares: what is live, the draft and the published versions. The server gives them to a human admin only. */
+export function usePluginSettings(id: string) {
+  return useQuery({ queryKey: pluginKeys.settings(id), queryFn: () => api.get<PluginSettingsResponse>(settingsPath(id)), retry: shouldRetry });
+}
+
+export type PluginSettingChange =
+  | { what: "draft"; section: string; body: PluginSettingDraftRequest }
+  | { what: "discard"; section: string; body: PluginSettingSeen }
+  | { what: "publish"; section: string; body: PluginSettingPublishRequest }
+  | { what: "back"; section: string; body: PluginSettingBackRequest };
+
+/** One change of one section. The body names the draft and the version the person saw, so a page that is behind is refused; after every answer the settings are read again, before the caller hears of it. `latest` is a section as last read. */
+export function useChangePluginSettings(id: string) {
+  const qc = useQueryClient();
+  const key = pluginKeys.settings(id);
+  const change = useMutation({
+    mutationFn: ({ what, section, body }: PluginSettingChange) => {
+      const path = `${settingsPath(id)}/${encodeURIComponent(section)}/${what}`;
+      return what === "draft" ? api.put<PluginSettingSectionOut>(path, body) : api.post<PluginSettingSectionOut>(path, body);
+    },
+    retry: false,
+    onSuccess: (saved) => qc.setQueryData<PluginSettingsResponse>(key, (old) => old && { ...old, sections: old.sections.map((s) => (s.id === saved.id ? saved : s)) }),
+    onSettled: () => qc.invalidateQueries({ queryKey: key }),
+  });
+  return { ...change, latest: (section: string) => qc.getQueryData<PluginSettingsResponse>(key)?.sections.find((s) => s.id === section) };
 }
 
 /** The api helper of one plugin, bound to /api/plugins/<id>. */
