@@ -26,6 +26,7 @@
 .thread-form-foot { display: flex; justify-content: flex-end; gap: var(--space-2); }
 /* The phone: the rows run to the edges, everything else has the page's side space; the field stands right above the menu bar. */
 .phone-threads > .threads-column { gap: 0; }
+.phone-threads:has(.thread-send) { padding-bottom: 0; }
 .phone-threads .thread-form { padding: var(--space-4) var(--space-4) 0; }
 .phone-threads .thread-form > .phone-flow-actions { margin-inline: calc(-1 * var(--space-4)); }
 .phone-threads .thread-head, .phone-threads .thread { padding: var(--space-4); }

@@ -75,7 +75,14 @@ function Messages({ id, slug, archived }: Readonly<{ id: string; slug: string; a
   const end = useRef<HTMLDivElement>(null);
   const marked = useRef(0);
   const readTo = thread?.readTo ?? 0;
-  useEffect(() => { if (last > 0) end.current?.scrollIntoView({ block: "end" }); }, [last]);
+  const own = all.at(-1)?.author.id === me;
+  const came = useRef(0);
+  /* To the end when the page opens and after an own message; a new one of somebody else moves the page only for who was near the end already. */
+  useEffect(() => {
+    const near = (end.current?.getBoundingClientRect().top ?? 0) < window.innerHeight + 400;
+    if (last > came.current && (came.current === 0 || own || near)) end.current?.scrollIntoView({ block: "end" });
+    came.current = last;
+  }, [last, own]);
   useEffect(() => {
     const seen = () => {
       if (document.hidden || last <= Math.max(readTo, marked.current)) return;

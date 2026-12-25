@@ -104,7 +104,7 @@ Settings > Agents > the bot's page > **What this bot may do**. For a bot that wr
   an `@name`, a comment on a ticket that agent holds, an assignment, or a new ticket in a project it leads. The answer is 403 `wake_not_allowed`:
   "Not saved. You may not wake Web lead. The owner chooses whom you may wake." A comment that wakes nobody is saved. When a change of the bot
   makes another ticket free, the change is saved, and that ticket's agent hears of it only when it is on the list.
-- **Comments and new tickets an hour.** 20 unless the owner chooses another number, from 1 to 120, counted together over all projects and all keys
+- **Comments, new tickets and thread messages an hour.** 20 unless the owner chooses another number, from 1 to 120, counted together over all projects and all keys
   of the bot. A subtask, a comment on a report and each question of a card count too; a refused write does not. Over it the answer is 429
   `outside_limit` with `Retry-After`: "Not saved. You may write 20 comments, tickets and thread messages an hour. Try again in 12
   minutes."
