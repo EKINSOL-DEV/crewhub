@@ -15,7 +15,11 @@ NOW = "2026-01-01T00:00:00.000Z"
 TICKET_REASONS = (
     "new_ticket", "assigned", "comment", "mention", "quick_ask", "planned", "release", "stalled", "unblocked",
 )  # fmt: skip
-KEPT = "type IN ('index', 'trigger') AND tbl_name = 'deliveries' AND sql IS NOT NULL"
+# the trigger that 134 adds later is not one of these
+KEPT = (
+    "type IN ('index', 'trigger') AND tbl_name = 'deliveries' AND sql IS NOT NULL"
+    " AND name != 'trg_external_agent_wakes'"
+)
 
 
 def _at_086() -> sqlite3.Connection:

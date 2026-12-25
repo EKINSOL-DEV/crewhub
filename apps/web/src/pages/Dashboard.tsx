@@ -7,6 +7,7 @@ import { WaitingList } from "../components/dashboard/WaitingList";
 import { NotRunningLeads, useNotRunningLeads } from "../components/agents/LeadStart";
 import { StalledList } from "../components/watchdog/StalledList";
 import { IntakeWaiting, useIntakeWaiting } from "../intake/Waiting";
+import { CheckTrouble } from "../plugins/CheckTrouble";
 import { useT } from "../i18n";
 import { usePageLayout } from "../mobile/layout";
 import { useSession } from "../state/session";
@@ -40,6 +41,7 @@ function DesktopDashboard() {
           <IntakeWaiting />
         </header>
         <OnboardingNotice admin={isAdmin} />
+        <CheckTrouble link />
         <NotRunningLeads leads={notRunning} />
         <div className="dash">
           <QuickAsk />

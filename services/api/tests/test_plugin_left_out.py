@@ -109,6 +109,15 @@ MISFITS: list[tuple[str, dict[str, Any], str]] = [
         {"sdk": 99, "access": {"permissions": [{"action": "ticket.edit"}]}},
         "sdk_version",
     ),
+    (
+        "wants-more",  # a check that no plugin may have
+        {
+            "sdk": 2,
+            "requires": {"hooks": ">=2.0.0 <3.0.0"},
+            "access": {"permissions": [{"action": "comment.create", "guards": ["a"]}]},
+        },
+        "check_not_allowed",
+    ),
 ]
 
 

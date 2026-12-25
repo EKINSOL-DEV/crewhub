@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import { I18N } from "../i18n";
 import type { LeftOutPlugin } from "../plugins/types";
 
-const reasons: LeftOutPlugin["reason"][] = ["reserved_id", "prefix_overlap", "hook_version", "sdk_version", "requires_left_out"];
+const reasons: LeftOutPlugin["reason"][] = ["reserved_id", "prefix_overlap", "hook_version", "sdk_version", "check_not_allowed", "requires_left_out"];
 const leftOut = reasons.map((reason, n): LeftOutPlugin => ({
   id: reason === "prefix_overlap" ? "scheduled-tasks-paused" : `p${n}`, title: `Plugin ${n}`, version: "1.0.0", reason, message: `sentence ${n}`, chain: reason === "requires_left_out" ? ["p9", "p0"] : [], strange: [],
 }));

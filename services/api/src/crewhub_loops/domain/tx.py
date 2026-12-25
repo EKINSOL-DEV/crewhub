@@ -30,7 +30,13 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.auth import caller, role_counts
 from crewhub_loops.contracts.common import HistoryField
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import beside, intake_mark, write_journal
+from crewhub_loops.domain import (
+    beside,
+    external_limits,
+    intake_mark,
+    plugin_checks,
+    write_journal,
+)
 from crewhub_loops.domain.in_time import Waited
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.timeutil import now_iso
@@ -122,8 +128,14 @@ class Tx:
         # CL-853: what the roles answered (`role_asks`), and how many at each open savepoint
         self.role_answers: list[Any] = []
         self._answered: list[tuple[str, int]] = []
+        self.writer: str | None = None  # whose write this is, under any name (`external_limits`)
         self.wrote = False  # CL-853: a row changed in it (set by `write_tx`, before COMMIT)
         self.asked = False  # CL-853: the roles were asked in it, or it says why not (`role_asks`)
+        # CL-854: who asks the checks of plugins, what said yes in this write, and the time it took
+        self.vetoes: plugin_checks.Asks | None = None
+        self.checked: set[tuple[str, str, str, str | None]] = set()
+        self.checks_waited = 0.0
+        self.checks_ran: dict[plugin_checks.Watch, float] = {}
         self._savepoints = 0
         # S5: the database's event observer (None: nothing subscribed), set by `write_tx`
         self.observer: Callable[..., None] | None = None
@@ -292,6 +304,8 @@ class Tx:
         Every mutation emits, so this is where an identity migration's write freeze is enforced,
         inside the transaction of the write (a check before it would race the freeze)."""
         self.assert_not_frozen(actor_id)
+        if type_ in external_limits.COUNTED:
+            external_limits.require_room(self, actor_id)
         if project_id is None and ticket_id is not None:
             row = self.query_one("SELECT project_id FROM tickets WHERE id = ?", (ticket_id,))
             project_id = None if row is None else str(row["project_id"])
@@ -374,6 +388,8 @@ class Tx:
         ticket_id: str,
         reason: str,
         comment_id: str | None = None,
+        *,
+        addressed: bool = True,
     ) -> str | None:
         """Insert a `pending` delivery for `event_seq` and emit its `delivery.created` event.
 
@@ -382,6 +398,9 @@ class Tx:
         `trg_tutorial_no_delivery` trigger ignores the row), nothing is written and the result
         is None. The two other places that insert a delivery (a DM, a lane alert) check
         `dispatch_open` themselves.
+
+        An external bot wakes only who is on its list (`external_limits.may_wake`): the write is
+        refused, or with `addressed=False` (nobody was addressed) only this line is not made.
         """
         if not self.dispatch_open():
             return None
@@ -395,6 +414,10 @@ class Tx:
         )
         if parent is None:
             raise ValueError(f"unknown event seq {event_seq}")
+        if not external_limits.may_wake(
+            self, str(parent["actor_id"]), recipient_id, addressed=addressed
+        ):
+            return None
         delivery_id = new_id(PREFIXES["delivery"])
         now = now_iso()
         inserted = self._sql(
@@ -441,6 +464,7 @@ class Tx:
         )
         if project is None or project["tutorial_run_id"] is not None:
             return None
+        external_limits.may_wake(self, str(parent["actor_id"]), recipient_id)
         delivery_id = new_id(PREFIXES["delivery"])
         now = now_iso()
         self._sql(
@@ -644,6 +668,8 @@ def write_tx(
     back too (one that makes a table, or saves by itself, is not seen). Only a write that may not be
     saved without the record of changes gives it (a fixed list: `tests/test_before_save.py`); every
     other write goes on when that record fails, taking access away above all."""
+    if plugin_checks.checking.get():
+        raise RuntimeError("A check of a plugin may not write")
     outcome: dict[str, bool] = {}
     with (
         role_counts.around(db, outcome) as counted,
@@ -654,6 +680,7 @@ def write_tx(
         counted.append(tx)  # CL-853: what the roles answered, once this is saved or taken back
         tx.beside = notes
         tx.observer = db.event_observer
+        tx.vetoes = plugin_checks.of(db)
         tx.database = db.path
         tx.verified_plugin_storage = verified_storage(db)
         if write_journal.strict_on():

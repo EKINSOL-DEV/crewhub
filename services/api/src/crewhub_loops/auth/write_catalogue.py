@@ -129,6 +129,9 @@ GOVERNED: dict[str, Governed] = {
     "principals": Governed("id", None, None),
     "users": Governed("principal_id", None, None),
     "agents": Governed("principal_id", None, None),
+    # Which agents an external bot wakes, and how much it writes in an hour (CL-314).
+    "external_agent_limits": Governed("agent_id", None, None),
+    "external_agent_wakes": Governed("agent_id", "lead_id", None),
     "agent_keys": Governed(
         "agent_id",
         "fingerprint",

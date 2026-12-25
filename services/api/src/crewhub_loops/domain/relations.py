@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import role_asks
+from crewhub_loops.domain import external_limits, role_asks
 from crewhub_loops.domain.common import NOT_DELIVERED, Reader, create_deliveries, load_party
 from crewhub_loops.domain.projects import require_active_project
 from crewhub_loops.domain.routing import Route
@@ -218,6 +218,9 @@ def add_block(
             (blocker["id"], blocked["id"], UNTIL_REVIEW, actor_id, now_iso()),
         )
         _record(tx, blocked, blocker, actor_id, added=True)
+        if external_limits.is_external(tx, actor_id) and is_blocked(tx, str(blocked["id"])):
+            # now, and not when the postman finds it: then nobody knows whose block ended it
+            supersede_unblocked(tx, str(blocked["id"]), actor_id)
         return get_ticket(tx, str(blocked["id"]))
 
 
@@ -267,6 +270,9 @@ def _dependents(reader: Reader, blocker_id: str) -> list[str]:
 
 
 UNBLOCK_SUPERSEDED = "blocked_again"
+# Ended by an external bot that may not wake the recipient, so it can make no new line either: this
+# one waits again when that bot frees the ticket (`_wait_again`).
+UNBLOCK_BY_BOT = "blocked_by_external_bot"
 
 
 def supersede_unblocked(tx: Tx, ticket_id: str, actor_id: str) -> int:
@@ -281,8 +287,31 @@ def supersede_unblocked(tx: Tx, ticket_id: str, actor_id: str) -> int:
         (ticket_id,),
     )
     for row in rows:
-        deliveries.settle_obsolete(tx, row, actor_id, UNBLOCK_SUPERSEDED)
+        told = external_limits.may_wake(tx, actor_id, str(row["recipient_id"]), addressed=False)
+        code = UNBLOCK_SUPERSEDED if told else UNBLOCK_BY_BOT
+        deliveries.settle_obsolete(tx, row, actor_id, code)
     return len(rows)
+
+
+def _wait_again(tx: Tx, ticket_id: str, recipient_id: str, actor_id: str) -> None:
+    """`actor_id`, an external bot that may not wake the recipient, freed the ticket: nobody is
+    woken for that. But a line that a bot's block had ended before it was sent waits again: the
+    SAME line, so it is typed at most once, however often the bot blocks and frees."""
+    from crewhub_loops.domain import deliveries  # noqa: PLC0415 - deliveries imports this module
+
+    row = tx.query_one(
+        "SELECT d.*, e.actor_id AS made_by FROM deliveries d JOIN events e ON e.seq = d.event_seq"
+        " WHERE d.ticket_id = ? AND d.recipient_id = ? AND d.reason = 'unblocked'"
+        " ORDER BY d.event_seq DESC LIMIT 1",
+        (ticket_id, recipient_id),
+    )
+    if (
+        row is not None
+        and row["state"] == "obsolete"
+        and row["last_error"] == UNBLOCK_BY_BOT
+        and external_limits.may_wake(tx, str(row["made_by"]), recipient_id, addressed=False)
+    ):
+        deliveries.wait_again(tx, row, actor_id)
 
 
 @contextmanager
@@ -317,24 +346,31 @@ def releasing(
             or row["project_archived_at"] is not None
         ):
             continue
-        supersede_unblocked(tx, tid, actor_id)  # at most one unblock line in flight per ticket
+        recipient = _recipient(tx, row)
+        wakes = recipient is None or external_limits.may_wake(
+            tx, actor_id, recipient, addressed=False
+        )
+        if wakes:
+            supersede_unblocked(tx, tid, actor_id)  # at most one unblock line in flight per ticket
         seq = tx.emit(
             "ticket.updated",
             actor_id=actor_id,
             ticket_id=tid,
             payload={"changed": ["blocked"], "unblockedBy": blocker["key"], "how": how},
         )
-        recipient = _recipient(tx, row)
-        if recipient is not None:
-            create_deliveries(tx, seq, tid, [Route(recipient, "unblocked")])
+        if recipient is not None and wakes:
+            create_deliveries(tx, seq, tid, [Route(recipient, "unblocked")], addressed=False)
+        elif recipient is not None:
+            # the move was about the blocker: an external bot addressed nobody here
+            _wait_again(tx, tid, recipient, actor_id)
 
 
 def unblocked_delivery_valid(reader: Reader, row: sqlite3.Row) -> bool:
     """Pre-send revalidation of an `unblocked` delivery (T50's pattern): the ticket must still be
     free of active blockers, open (not Done, not archived) and not held, AND the line's own
-    reason must still hold: its blocker (`unblockedBy` of the delivery's event) is still in
-    Review/Done or archived (`how` = review), or the relation is still gone (`how` = removed).
-    Else nothing to say, or not this line."""
+    reason must still hold: its blocker (`unblockedBy` of the delivery's event) is in Review/Done
+    or archived, or the relation is gone. Either will do: a line that waits again (`_wait_again`)
+    can be true by the other one, and `unblocked_by_removal` says which. Else nothing to say."""
     tid = str(row["ticket_id"])
     ticket = reader.query_one(
         "SELECT status, archived_at, held_at FROM tickets WHERE id = ?", (tid,)
@@ -349,18 +385,20 @@ def unblocked_delivery_valid(reader: Reader, row: sqlite3.Row) -> bool:
         return False
     event = reader.query_one("SELECT payload FROM events WHERE seq = ?", (row["event_seq"],))
     payload = {} if event is None else json.loads(str(event["payload"]))
+    key = str(payload.get("unblockedBy", ""))
     blocker = reader.query_one(
-        "SELECT id, status, archived_at, resolution FROM tickets WHERE key = ?",
-        (str(payload.get("unblockedBy", "")),),
+        "SELECT id, status, archived_at, resolution FROM tickets WHERE key = ?", (key,)
     )
-    if blocker is None:
-        return False
-    if payload.get("how") == "removed":
-        return (
-            reader.query_one(
-                "SELECT 1 FROM ticket_relations WHERE blocker_id = ? AND blocked_id = ?",
-                (blocker["id"], tid),
-            )
-            is None
+    return blocker is not None and (unblocked_by_removal(reader, key, tid) or _released(blocker))
+
+
+def unblocked_by_removal(reader: Reader, blocker_key: str, ticket_id: str) -> bool:
+    """The ticket is free of this blocker because the relation is gone, whatever its status is."""
+    return (
+        reader.query_one(
+            "SELECT 1 FROM ticket_relations r JOIN tickets b ON b.id = r.blocker_id"
+            " WHERE b.key = ? AND r.blocked_id = ?",
+            (blocker_key, ticket_id),
         )
-    return _released(blocker)
+        is None
+    )

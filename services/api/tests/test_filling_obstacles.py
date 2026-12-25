@@ -143,10 +143,13 @@ def test_a_switch_that_the_database_does_not_give_is_unreadable() -> None:
 # Every table that the comparison or the filling touches, also through a trigger. `test_the_list_is_whole` asks the database itself.
 TABLES = (
     "agent_actions agent_projects agent_rights agents audit_entries bundled_removals delegations"
-    " events global_features meta milestones principals project_access_revisions"
+    " events external_agent_limits global_features meta milestones principals project_access_revisions"
     " project_access_seed project_feature_state project_own_role_actions project_own_roles project_plugins"
     " project_roles project_status_rules projects restriction_events sessions tickets users"
 ).split()
+# SQLite names these while it compiles a line of `events`: that table has a trigger, and then it also prepares to look at the tables that point
+# at an event. It never reads them in the filling.
+ONLY_NAMED = ("deliveries", "milestone_handoff_tickets")
 
 
 def _strange_intake(app: AppState) -> None:
@@ -181,6 +184,15 @@ def test_a_table_that_is_gone_is_never_nothing_in_the_way(app: AppState, table: 
         assert conn.total_changes == before and not conn.in_transaction
 
 
+@pytest.mark.parametrize("table", ONLY_NAMED)
+def test_a_table_that_is_only_named_stands_in_the_way_of_nothing(app: AppState, table: str) -> None:
+    write_journal.sandbox(app.db)
+    with app.db.exclusive("a test: a table is gone") as conn:
+        conn.execute("PRAGMA foreign_keys=OFF")
+        conn.execute(f"DROP TABLE {table}")
+    assert _kinds(app) == [] and seed(app, OWNER, expected_version=_look(app).version)
+
+
 def test_the_list_is_whole(app: AppState) -> None:
     """A table that the filling starts to need is missed here, and then gets its own case above."""
     _strange_intake(app)
@@ -200,7 +212,7 @@ def test_the_list_is_whole(app: AppState) -> None:
     seed(app, OWNER, expected_version=_look(app).version)
     with app.db.exclusive("a test: done") as conn:
         conn.set_authorizer(None)
-    assert used & stored == set(TABLES)
+    assert used & stored == {*TABLES, *ONLY_NAMED}
 
 
 @pytest.mark.parametrize("half_read", [False, True])

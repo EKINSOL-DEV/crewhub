@@ -36,6 +36,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from crewhub_loops.db.connection import AuthorizerBusyError, Database
+from crewhub_loops.domain import plugin_checks
 from crewhub_loops.plugins.errors import PluginError
 
 _OK = sqlite3.SQLITE_OK
@@ -115,11 +116,21 @@ def _report_slipped() -> None:
         pass
 
 
+def refuse_in_check(plugin_id: str) -> None:
+    """CL-854: the write that asks a check holds the one connection, so a check that reads would
+    wait for its own write until it is too late. Refused at once, in words for who wrote it."""
+    if plugin_checks.checking.get():
+        said = f"plugin {plugin_id}: a check may not use the database: it decides on `change` alone"
+        log.warning("%s", said)
+        raise PluginError(said, reason="database_in_check", plugin=plugin_id)
+
+
 @contextmanager
 def authorized(db: Database, plugin_id: str, prefix: str, *, may_write: bool) -> Iterator[None]:
     """Hold the connection to a plugin's rule for the statements run inside the block (ONE call:
     the rows must be fetched inside it), under the database's lock, then put it back whatever
     happened. The connection never leaves `Database` (`authorizing` sets and clears the rule)."""
+    refuse_in_check(plugin_id)  # also with a `ctx.read` that was taken before the check
     owner = threading.get_ident()
     own = prefix.lower()
     refused: list[str] = []

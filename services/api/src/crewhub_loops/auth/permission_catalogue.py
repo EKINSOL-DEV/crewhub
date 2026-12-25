@@ -1321,6 +1321,7 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("DELETE", "/api/agents/{name}"): "identity_and_host",
     ("PATCH", "/api/agents/{name}"): "identity_and_host",
     ("PUT", "/api/agents/{name}/coordinator"): "identity_and_host",
+    ("PUT", "/api/agents/{name}/external-limits"): "identity_and_host",
     ("DELETE", "/api/agents/{name}/image"): "identity_and_host",
     ("PUT", "/api/agents/{name}/image"): "identity_and_host",
     ("POST", "/api/agents/{name}/keys"): "identity_and_host",

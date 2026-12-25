@@ -239,6 +239,7 @@ MIRRORED: tuple[str, ...] = (
     "LaneJobsOut",
     "LaneMarkRequest",
     "LaneMarkResponse",
+    "ExternalLimitsRequest",
     "LaneModelRequest",
     "LaneObservations",
     "LaneObservationsResult",

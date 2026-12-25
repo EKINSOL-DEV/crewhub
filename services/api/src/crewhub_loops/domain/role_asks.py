@@ -415,11 +415,13 @@ def ask(
     *,
     thing: str | None = None,
     on: ties.Thing | None = None,
+    takes_back: bool = False,
 ) -> None:
     """May this account do this in this project? `thing` is the id of the label, repository,
     milestone or member that it is about; none for the project itself or for something new. `on` is
     the ticket, comment, release, report, file or milestone, with its kind, for an agent that has a
-    tie with it; without it only the roles count. Ask BEFORE the change, while the rows still say
+    tie with it; without it only the roles count. `takes_back`: it undoes what the action does, so
+    no check of a plugin is asked (`plugin_vetoes`). Ask BEFORE the change, while the rows still say
     where the thing stands."""
     if actor_id == SYSTEM:
         return
@@ -442,6 +444,8 @@ def ask(
         if on is not None and on[0] == "ticket":
             _hide(tx, project_id)
         raise no_role(action_id, answer.almost)
+    if position == "on" and tx.vetoes is not None and not takes_back:
+        tx.vetoes.ask(tx, project_id, action_id, None)
 
 
 def no_role(action_id: str, almost: str | None = None) -> ApiError:
@@ -460,10 +464,13 @@ def ask_change(
     project_id: str,
     judge: Callable[[], Answer | None],
     refused: Callable[[Answer], ApiError],
+    move: tuple[str, str] | None = None,
 ) -> Answer | None:
     """The same question for a change of status, which the rules of the project may answer
     (`status_rules`). `judge` reads the rules and the roles; None: nothing to ask. A fault in it
-    is treated as in `ask`. Returns what they said on `log`, where nobody is stopped by it."""
+    is treated as in `ask`. `move`: the standard right of this change and the new status, for the
+    checks of plugins; a rule of the project does not change what they are asked. Returns what the
+    roles said on `log`, where nobody is stopped by it."""
     if actor_id == SYSTEM:
         return None
     tx.asked = True  # wherever the switch stands, so a forgotten question shows before it is on
@@ -487,6 +494,8 @@ def ask_change(
     if stopped:
         _hide(tx, project_id)
         raise refused(answer)
+    if position == "on" and tx.vetoes is not None and move is not None:
+        tx.vetoes.ask(tx, project_id, *move)
     return kept if position == "log" else None
 
 

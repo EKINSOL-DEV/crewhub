@@ -262,6 +262,7 @@ export type ApiErrorCode =
   | 'not_your_team'
   | 'open_elsewhere'
   | 'open_failed'
+  | 'outside_limit'
   | 'park_by_assignee'
   | 'pending_create'
   | 'plugin_off'
@@ -293,6 +294,7 @@ export type ApiErrorCode =
   | 'roles_switch_unreadable'
   | 'use_trust'
   | 'view_closed'
+  | 'wake_not_allowed'
 
 type ActivityActorKind = 'user' | 'agent' | 'system'
 
@@ -354,7 +356,7 @@ type JobsUpdater = 'on' | 'off' | 'unknown'
 
 type LaneStatus = 'working' | 'idle' | 'done' | 'blocked' | 'unknown'
 
-type LeftOutReason = 'reserved_id' | 'prefix_overlap' | 'hook_version' | 'sdk_version' | 'requires_left_out'
+type LeftOutReason = 'reserved_id' | 'prefix_overlap' | 'hook_version' | 'sdk_version' | 'check_not_allowed' | 'requires_left_out'
 
 type ObstacleKind = 'frozen' | 'filled' | 'not_ready' | 'switch' | 'intake' | 'record' | 'mapping' | 'rights'
 
@@ -513,6 +515,19 @@ export interface AgentRightOut {
   grantedAt: string
 }
 
+/** What an external bot that writes may do (CL-314): the agents it may wake, and how many comments and new tickets it may write in an hour. */
+interface ExternalLimitsOut {
+  perHour: number
+  wakes: string[]
+}
+
+/** The whole list and the number, as the page showed them at `revision`. */
+export interface ExternalLimitsRequest {
+  perHour: number
+  wakes: string[]
+  revision: number
+}
+
 export interface AgentDetailOut {
   revision?: number
   id: string
@@ -539,6 +554,8 @@ export interface AgentDetailOut {
   reader?: boolean
   /** L1: an external bot that only looks (the installation's reads and the stream, never a write) */
   viewer?: boolean
+  /** an external bot that writes; admins only */
+  externalLimits: ExternalLimitsOut | null
   /** CL-314: deliveries it has not acked for more than a day */
   notPickedUp: number
   /** CL-329: its tool says the login expired; since when */
@@ -3821,6 +3838,16 @@ interface KeptSecretOut {
   running: boolean
 }
 
+/** CL-854: a plugin whose check needs an admin. `failed` and `gone`: it is not asked now, so changes go through without it. `slow`: it answers, and everybody who saves waits for it. */
+interface CheckTroubleOut {
+  id: string
+  /** one short line between quotes, as in the sentences of the server */
+  title: string
+  state: 'failed' | 'gone' | 'slow'
+  /** `slow`: how often within the hour */
+  times: number
+}
+
 export interface PluginsResponse {
   plugins: PluginOut[]
   /** CL-915: installed, not running */
@@ -3837,6 +3864,8 @@ export interface PluginsResponse {
   decides: DecidesOut[] | null
   /** Settings only, and only for an admin; left out of the answer for anybody else */
   keptSecrets: KeptSecretOut[] | null
+  /** only for an admin; left out of the answer for anybody else, and while there is none */
+  checkTrouble: CheckTroubleOut[] | null
 }
 
 export interface PluginSwitchRequest {
@@ -3888,6 +3917,8 @@ export interface PluginReviewOut {
   actions: PluginDecision[]
   /** Intake, with accepted requests: after an approval it is chosen again what requesters see */
   chooseAgain: boolean
+  /** a plugin of somebody else: after three faults its checks stand still and changes go through */
+  checksGiveUp: boolean
 }
 
 export interface PluginReviewsResponse {

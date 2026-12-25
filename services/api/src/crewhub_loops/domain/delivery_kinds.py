@@ -36,7 +36,11 @@ from crewhub_loops.domain.deliveries import (
 )
 from crewhub_loops.domain.delivery_kind_base import BaseKind, ClaimVerdict, StartChecks
 from crewhub_loops.domain.delivery_text import one_line, with_workflow
-from crewhub_loops.domain.relations import active_blocker_keys, unblocked_delivery_valid
+from crewhub_loops.domain.relations import (
+    active_blocker_keys,
+    unblocked_by_removal,
+    unblocked_delivery_valid,
+)
 from crewhub_loops.domain.shadow_tap import ShadowCompose
 from crewhub_loops.domain.subtasks import compress_keys, open_children_text
 from crewhub_loops.domain.tx import Tx
@@ -190,7 +194,10 @@ def _unblocked_message(reader: Reader, row: sqlite3.Row, prefix: str, key: str, 
     event = reader.query_one("SELECT payload FROM events WHERE seq = ?", (row["event_seq"],))
     payload = {} if event is None else json.loads(event["payload"])
     by = one_line(str(payload.get("unblockedBy", "?")))
-    why = "no longer blocks it" if payload.get("how") == "removed" else "is in Review"
+    removed = unblocked_by_removal(
+        reader, str(payload.get("unblockedBy", "")), str(row["ticket_id"])
+    )
+    why = "no longer blocks it" if removed else "is in Review"
     return f"{prefix} unblocked {key}: {by} {why}: {base}"
 
 

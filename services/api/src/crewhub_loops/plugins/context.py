@@ -7,13 +7,15 @@ rejects secrets, outbound hosts and installation-wide routes.
 
 A plugin runs trusted Python in the API process and requires code review."""
 
+import json
 import logging
 import re
 import sqlite3
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, NoReturn
 
 import httpx
@@ -45,12 +47,12 @@ from crewhub_loops.domain.hosts import working_host
 from crewhub_loops.domain.projects import get_project, get_project_by_id, require_active_project
 from crewhub_loops.domain.tickets import get_ticket
 from crewhub_loops.domain.tx import Tx, write_tx
-from crewhub_loops.plugins import loader_state
+from crewhub_loops.plugins import click, loader_state
 from crewhub_loops.plugins.errors import CoreRefusal, PluginError
 from crewhub_loops.plugins.http import plugin_client
 from crewhub_loops.plugins.migrations import prefix_of
 from crewhub_loops.plugins.reviewed import ReviewedManifest
-from crewhub_loops.plugins.sql_guard import authorized
+from crewhub_loops.plugins.sql_guard import authorized, refuse_in_check
 from crewhub_loops.plugins.window import Window, WindowControl
 from crewhub_loops.timeutil import now_iso
 
@@ -302,6 +304,7 @@ def _gate(ctx: "ContextBase") -> None:
             " a timer, not while register(ctx) runs",
             "hooks_invalid",
         )
+    refuse_in_check(state.plugin_id)
 
 
 def core_refusal(state: "loader_state.State", message: str, reason: str = "refused") -> CoreRefusal:
@@ -365,6 +368,16 @@ class NestedWriteError(PluginError, ApiError):
         self.detail, self.headers = {"plugin": plugin_id}, None
 
 
+def _is_repository_of(tx: Tx, values: dict[str, str], projects: Collection[str]) -> bool:
+    """A live repository of one of these projects."""
+    known = tx.query_one(
+        "SELECT 1 FROM project_repos WHERE owner = ? AND name = ? AND retired_at IS NULL"
+        " AND project_id IN (SELECT value FROM json_each(?))",
+        (values.get("owner"), values.get("repo"), json.dumps(list(projects))),
+    )
+    return known is not None
+
+
 class ContextBase:
     """The SDK 2 context provides the router, the readers and writers, the
     helpers, the timers and the secret handle. The context DECIDES nothing by itself: the plugin
@@ -383,6 +396,8 @@ class ContextBase:
         secret: Callable[[str], str | None],
         transport: httpx.BaseTransport | None = None,
         feature_states: FeatureStateStore | None = None,
+        may_use: Callable[[str], bool] = lambda _: False,
+        timer_tasks: frozenset[str] = frozenset(),
     ) -> None:
         self.id = manifest.id  # the plugin's to read; nothing decides from it
         loader_state.register(
@@ -393,6 +408,8 @@ class ContextBase:
                 router,
                 secret,
                 WindowControl(),
+                may_use,
+                timer_tasks,
             ),
         )
         # CL-852 (S3): who is switched on where is read through the feature state store; a context
@@ -539,7 +556,9 @@ class ContextBase:
         """One comment on a ticket, as `actor_id`, through the comment function (never a table
         write). CL-624: a plugin's text is COMPOSED by its code (the hello plugin copies a stored
         greeting into it): redacted first (`agent_validation.redact_copied`). Set `copied` when
-        forwarding stored text so handles in it do not address anyone."""
+        forwarding stored text so handles in it do not address anyone. CL-854: only while a click
+        on this plugin runs, only as the person who clicked, only in the project of the click while
+        the plugin is on there, and never on a request that only reads."""
         reviewed = self._st.reviewed
         if "comment.create" not in reviewed.commands:
             raise core_refusal(
@@ -550,13 +569,23 @@ class ContextBase:
         if actor_id == role_asks.SYSTEM:  # nobody asks the roles about crewhub itself
             raise core_refusal(self._st, f"plugin {reviewed.id}: it cannot write as crewhub itself")
         body, body_text = comments.plugin_text_envelope(text, copied=copied)
-        with self._core_write("comment"), write_tx(self._db, self._bus) as tx:
+        db = self._db  # shut while `register` runs: that refusal comes first
+        with (
+            self._core_write("comment"),
+            click.until_saved(self._st.plugin_id, actor_id) as now,
+            write_tx(db, self._bus) as tx,
+        ):
             ticket = get_ticket(tx, ref)
             project, on = str(ticket["project_id"]), ("ticket", str(ticket["id"]))
             if plugin_permissions.reviewed_before(tx, project, self._st.plugin_id):
                 refusal = UnscopedCommentError(self._st.plugin_id)
                 self._st.control.record(refusal)
                 raise refusal
+            self._still_on(project)
+            if now.method not in click.CHANGES:
+                raise ApiError("forbidden", click.ONLY_READ)
+            if project not in now.projects:
+                raise ApiError("forbidden", click.OTHER_PROJECT)
             row = comments.create_comment_in_tx(
                 tx,
                 ref,
@@ -570,6 +599,37 @@ class ContextBase:
             else:
                 role_asks.ask(tx, actor_id, "comment.create", project, on=on)
             return row
+
+    def _still_on(self, *projects: str) -> None:
+        """Asked inside the write: nobody can switch the plugin off between this and the COMMIT."""
+        if not all(self._st.may_use(project) for project in projects):
+            raise ApiError(
+                "plugin_off",
+                f"The {self._st.reviewed.title} plugin is off for this project:"
+                " an admin switches it on in Settings > Plugins",
+                status=409,
+            )
+
+    def _timer_may_ask(self, tx: Tx, task: str, values: dict[str, str], asked_by: str) -> None:
+        """The one exception to the click (CL-854): our own timer (`bundled.timer_tasks`), for its
+        own fixed tasks, in the name of who switched the plugin on in a project where it is on now,
+        and only about a repository of that project."""
+        mine = [p.project_id for p in self._enabled(tx, -1) if p.updated_by == asked_by]
+        if task not in self._st.timer_tasks or not mine:
+            raise ApiError("forbidden", click.NO_CLICK)
+        if not values:
+            return  # what this computer may still ask: about no project
+        if not _is_repository_of(tx, values, mine):
+            raise ApiError("forbidden", click.NO_CLICK)
+
+    def _click_may_ask(
+        self, tx: Tx, task: str, values: dict[str, str], projects: tuple[str, ...]
+    ) -> None:
+        """The plugin is still on, and a GitHub repository is one of the clicked project. Of a
+        Bitbucket repository the server cannot know that: only the plugin's own tables name it."""
+        self._still_on(*projects)
+        if task.startswith("git.gh.") and values and not _is_repository_of(tx, values, projects):
+            raise ApiError("forbidden", click.OTHER_REPOSITORY)
 
     def twg_installed(self, host_id: str) -> bool | None:
         """Whether the computer's latest report says `twg` is installed: None when it has no report
@@ -621,21 +681,24 @@ class ContextBase:
         if self._st.reviewed.access is not None:
             raise core_refusal(self._st, "Project access cannot use an unscoped switch list")
         with self._db.reading() as reader:
-            # Exclude reviewed projects before applying the caller's limit. An unrelated
-            # project with no receipt must still be visible to its original timer.
-            excluded = frozenset(
-                str(row["project_id"])
-                for row in reader.query(
-                    "SELECT DISTINCT project_id FROM plugin_permission_receipts WHERE plugin_id=?",
-                    (self._st.plugin_id,),
-                )
-            )
             return [
                 EnabledProject(id=r.project_id, updated_by=r.updated_by, refuse=self._removed)
-                for r in feature_enablement.enabled_in(
-                    reader, self._states, self._st.plugin_id, limit, excluded=excluded
-                )
+                for r in self._enabled(reader, limit)
             ]
+
+    def _enabled(self, reader: Reader, limit: int) -> list[feature_enablement.EnabledIn]:
+        # Exclude reviewed projects before applying the caller's limit. An unrelated
+        # project with no receipt must still be visible to its original timer.
+        excluded = frozenset(
+            str(row["project_id"])
+            for row in reader.query(
+                "SELECT DISTINCT project_id FROM plugin_permission_receipts WHERE plugin_id=?",
+                (self._st.plugin_id,),
+            )
+        )
+        return feature_enablement.enabled_in(
+            reader, self._states, self._st.plugin_id, limit, excluded=excluded
+        )
 
     def enabled_by(self, project_id: str) -> str | None:
         """Who switched THIS plugin on (or last changed it) for the project, enabled or not; None
@@ -667,7 +730,10 @@ class ContextBase:
         path or an argument. At most ONE unanswered task per plugin per host: a second ask
         returns the open one, with ITS values. `asked_by` is the person whose request this is (the
         route's own principal): a person, else refused. `asked_by` is not proof against a hostile
-        plugin: plugins are trusted code."""
+        plugin: plugins are trusted code. CL-854: only while that person's click on this plugin
+        runs, while the plugin is on in the project of the click, and for a GitHub repository only
+        about one of that project. Our own Git timer is the one
+        exception (`_timer_may_ask`)."""
         with self._core_write("host_task"):
             host = host_tasks.plugin_ask_host(
                 self._db,
@@ -677,7 +743,8 @@ class ContextBase:
                 is_human=asked_by.is_human,
                 host=host,
             )
-            return host_tasks.ask(
+            ask = partial(
+                host_tasks.ask,
                 self._db,
                 self._bus,
                 plugin=self._st.plugin_id,
@@ -686,6 +753,10 @@ class ContextBase:
                 host_id=host,
                 asked_by=asked_by.id,
             )
+            if self._st.timer_tasks and click.in_timer(self._st.plugin_id):
+                return ask(may=lambda tx: self._timer_may_ask(tx, name, values, asked_by.id))
+            with click.until_saved(self._st.plugin_id, asked_by.id) as now:
+                return ask(may=lambda tx: self._click_may_ask(tx, name, values, now.projects))
 
     def host_task_result(self, task_id: str) -> dict[str, Any] | None:
         """One of THIS plugin's tasks as it stands now (`state`, `answer`, and with `ok` its

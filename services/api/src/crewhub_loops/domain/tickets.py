@@ -701,23 +701,33 @@ def _ask_create(
 
 
 def _ask_update(
-    tx: Tx, actor_id: str, ticket: sqlite3.Row, changed: Set[str], *, claimed: bool
+    tx: Tx,
+    actor_id: str,
+    ticket: sqlite3.Row,
+    changed: Set[str],
+    *,
+    claimed: bool,
+    emptied: Set[str] = frozenset(),
 ) -> None:
     """The roles, for the fields that really change (`_patch_effects` names the same actions). The
-    lead that takes an unassigned ticket by setting a wait assigns nothing."""
+    lead that takes an unassigned ticket by setting a wait assigns nothing. `emptied`: the fields
+    that hold nothing after this. Taking somebody off a ticket, or a ticket out of its milestone,
+    is never held back by the check of a plugin."""
     project_id, on = str(ticket["project_id"]), ("ticket", str(ticket["id"]))
     if changed & {"title", "body"}:
         role_asks.ask(tx, actor_id, "ticket.edit_text", project_id, on=on)
     if changed & {"kind", "priority", "labels"}:
         role_asks.ask(tx, actor_id, "ticket.set_fields", project_id, on=on)
     if "assignee_id" in changed and not claimed:
-        role_asks.ask(tx, actor_id, "ticket.assign", project_id, on=on)
+        off = "assignee_id" in emptied
+        role_asks.ask(tx, actor_id, "ticket.assign", project_id, on=on, takes_back=off)
         if subtasks.is_subtask(ticket):
-            role_asks.ask(tx, actor_id, "ticket.subtask", project_id, on=on)
+            role_asks.ask(tx, actor_id, "ticket.subtask", project_id, on=on, takes_back=off)
     if "waiting_on_id" in changed:
         role_asks.ask(tx, actor_id, "ticket.set_wait", project_id, on=on)
     if "milestone_id" in changed:
-        role_asks.ask(tx, actor_id, "ticket.milestone", project_id)
+        off = "milestone_id" in emptied
+        role_asks.ask(tx, actor_id, "ticket.milestone", project_id, takes_back=off)
     if "held_at" in changed:
         role_asks.ask(tx, actor_id, "ticket.release_held", project_id)
 
@@ -1098,7 +1108,8 @@ def update_ticket(
         changed = {"body" if f == "body_json" else f for f in sets}
         if label_change is not None:
             changed.add("labels")
-        _ask_update(tx, actor_id, ticket, changed, claimed=claimed)
+        emptied = {f for f in ("assignee_id", "milestone_id") if f in sets and sets[f] is None}
+        _ask_update(tx, actor_id, ticket, changed, claimed=claimed, emptied=emptied)
         if member_ops and changes["milestone_id"] is not None:
             lifecycle.require_started(db, "milestones")
         if label_change is not None and AWAITING_DEPLOY_ID in changed_ids:

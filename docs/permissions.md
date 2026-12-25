@@ -132,6 +132,9 @@ The rules:
 - A project without a first version of its roles gives nothing.
 - Only a person can be given Project admin. Only a person or an admin can be given Triager or
   Sensitive reviewer. A restricted person can only be given Intake, and an agent never gets it.
+- Project admin does not make a person an admin. It gives them milestones, reading requests, erasing the
+  text or a file of a request, and choosing what a requester sees after acceptance. The other settings of
+  the project, its labels, its members and its lead stay with admins, whatever the role contains.
 - The lead's triage role is never given by hand. The lead has it while Intake is on, the agent is
   switched on and the project is not archived. When it could not be given, `leadTriageMissing` in
   the overview says so and what to do.

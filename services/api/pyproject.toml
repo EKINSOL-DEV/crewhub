@@ -5,7 +5,7 @@ description = "crewhub-loops API: projects, tickets, comments, links, agent sock
 requires-python = ">=3.13,<3.14"
 license = { text = "AGPL-3.0-only" }
 dependencies = [
-  "fastapi>=0.115",
+  "fastapi>=0.121",
   # pinned: the socket + TCP listeners share one lifespan (PLAN §8, T7)
   "uvicorn[standard]==0.53.*",
   "pydantic>=2.8",

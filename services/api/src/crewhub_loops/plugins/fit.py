@@ -1,13 +1,14 @@
 """CL-915: which installed plugin no longer FITS this version of the server, and is left out.
 
 An update must not stop a server over a plugin of somebody else that was fine before. Such a plugin
-is left out, and the server starts, for four reasons only: its id is one the server now
-uses itself, its table prefix overlaps tables kept here, its hook API range excludes this server, or
-its SDK is not one this server speaks. A plugin that needs a left-out plugin is left out with it,
-with the chain in the reason. A changed or damaged package of `NOT_OURS_IS_LEFT_OUT` is left out
-too. Everything else stops the start as before: a genuine plugin of this program
-(`SHIPPED_PLUGINS`) that does not fit, a changed one outside `NOT_OURS_IS_LEFT_OUT`, an invalid
-`plugin.json`, two installed plugins that overlap, a failing import, `register` or migration.
+is left out, and the server starts, for five reasons only: its id is one the server now
+uses itself, its table prefix overlaps tables kept here, its hook API range excludes this server,
+its SDK is not one this server speaks, or it wants to check a write that no plugin may check
+(`plugin_vetoes`). A plugin that needs a left-out plugin is left out with it, with the chain in the
+reason. A changed or damaged package of `NOT_OURS_IS_LEFT_OUT` is left out too. Everything else
+stops the start as before: a genuine plugin of this program (`SHIPPED_PLUGINS`) that does not fit, a
+changed one outside `NOT_OURS_IS_LEFT_OUT`, an invalid `plugin.json`, two installed plugins that
+overlap, a failing import, `register` or migration.
 
 Decided before any plugin migrates or is imported: a left-out plugin runs no code and no migration,
 and has no route, timer or hook. Its tables, secrets and project switches stay as they are. Pure:

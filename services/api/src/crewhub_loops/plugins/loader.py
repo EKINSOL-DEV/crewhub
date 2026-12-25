@@ -47,8 +47,10 @@ from crewhub_loops.domain import (
     intake_mark,
     lifecycle,
     plugin_answers,
+    plugin_checks,
     plugin_permissions,
     plugin_status,
+    plugin_vetoes,
 )
 from crewhub_loops.domain.feature_inventory import AUTOMATIONS_ID, default_of
 from crewhub_loops.domain.plugins import tell_admins_left_out
@@ -57,6 +59,7 @@ from crewhub_loops.domain.tickets import get_ticket
 from crewhub_loops.domain.tx import mark_storage
 from crewhub_loops.plugins import (
     bundled,
+    click,
     fit,
     hook_load,
     intake_guard,
@@ -110,6 +113,8 @@ class Installed:
     # No production runner is installed. A future host adapter must bound each
     # invocation and terminate it before returning, without sharing the writer.
     guard_dispatch: plugin_permissions.GuardDispatch | None = field(default=None, repr=False)
+    # CL-854: the place and the faults of a plugin of somebody else that may check a write
+    watch: plugin_checks.Watch | None = field(default=None, repr=False)
 
     @property
     def reserved_intake(self) -> bool:
@@ -253,6 +258,16 @@ def _read_checked(folder: Path) -> tuple[PluginManifest, fit.Misfit | None]:
                 reason="invalid_manifest",
                 plugin=name,
             ) from None
+        wanted = plugin_vetoes.not_allowed(ReviewedManifest.of(manifest))
+        if wanted is not None:
+            misfit = fit.Misfit(
+                "check_not_allowed",
+                PluginError(
+                    f"plugin {name}: it wants to check {wanted}, and a plugin may not check that",
+                    reason="invalid_manifest",
+                    plugin=name,
+                ),
+            )
     if name == CORE_PLUGIN:
         raise PluginError(
             f"plugin {name}: this id is the core's own", reason="invalid_manifest", plugin=name
@@ -538,7 +553,11 @@ def _enforced(plugin_id: str, title: str) -> params.Depends:
     builder key are refused), and when the path names a project (`{slug}`) or a ticket (`{ref}`)
     the plugin must be ON there."""
 
-    def dependency(request: Request, _: Annotated[Principal, Depends(require_human)]) -> None:
+    def dependency(
+        request: Request,
+        person: Annotated[Principal, Depends(require_human)],
+        now: Annotated[click.Click, Depends(click.keep, scope="function")],
+    ) -> None:
         path = request.path_params
         state: AppState = request.app.state.chl
         projects: list[str] = []
@@ -577,6 +596,9 @@ def _enforced(plugin_id: str, title: str) -> params.Depends:
                     " an admin switches it on in Settings > Plugins"
                 )
             raise ApiError("plugin_off", message, status=409)
+        now.who, now.plugin, now.projects = person.id, plugin_id, tuple(projects)
+        now.method = request.method
+        now.path = str(request.scope["route"].path).removeprefix(f"/api/plugins/{plugin_id}")
 
     depends: params.Depends = Depends(dependency)
     return depends
@@ -704,7 +726,10 @@ class _SourceOnly(importlib.machinery.SourceFileLoader):
 
 def _loader(manifest: PluginManifest, folder: Path, path: Path, module_name: str):  # type: ignore[no-untyped-def]
     """A bundled built-in is read again right before it runs (a package that changed since
-    discovery stops the start) and imported from source only; every other plugin as ever."""
+    discovery stops the start) and imported from source only; every other plugin as ever. Our Git
+    too is imported from source only (CL-854): its sum counts the source and not Python's cache."""
+    if manifest.id in bundled.TIMER_TASKS:
+        return _SourceOnly(module_name, str(path))
     if manifest.id not in bundled.BUNDLED_BUILT_INS:
         return None
     if not bundled.is_bundled(folder, manifest):
@@ -877,13 +902,14 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
             log.error("plugin %s: left out (%s)", left.id, left.reason)
         _tell_not_ours(found, directory, state.settings, registry.deciding_lifecycles)
         guards: dict[str, params.Depends] = {}  # the loader's own record of each router's guard
+        folders = {m.id: f for f, m in found}
         prepared = hook_load.prepare(
             # Intake is ours and stands in core: it has a rank like every plugin
             manifests=[*(m for _, m in found), intake_package.MANIFEST],
             sdk2=found,
             load_module=_load_module,
             make_context=lambda manifest: _sdk2_context(
-                state, secrets, transport, manifest, guards
+                state, secrets, transport, manifest, guards, folders.get(manifest.id)
             ),
             refuse_routes=lambda reviewed, ctx: _refuse_sdk2_routes(reviewed, ctx, guards),
             isolated=found.genuine,  # CL-859 R1a: the one verdict of discovery
@@ -1003,6 +1029,7 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
         ", ".join(sorted(registry.installed)) or "none",
     )
     state.services["plugins"] = registry
+    plugin_vetoes.install(state, registry)
     registry.unload_registered = hook_load.unloader(state.services, registry.progress)
     registry.report_observation = hook_load.report_observer(state.services)
     assert_plain_inclusions(app)  # CL-610.19: also for a router a plugin included in its own
@@ -1139,6 +1166,7 @@ def _sdk2_context(  # type: ignore[no-untyped-def]
     transport,
     manifest: PluginManifest,
     guards: dict[str, params.Depends],
+    folder: Path | None = None,
 ) -> Sdk2Context:
     router = _plugin_router(manifest)
     guards[manifest.id] = router.dependencies[0]  # the loader's own record of its guard
@@ -1151,6 +1179,7 @@ def _sdk2_context(  # type: ignore[no-untyped-def]
         transport,
         state.feature_states,
         lambda project: _switched_on(state, project, manifest.id),
+        bundled.timer_tasks(folder, manifest) if folder is not None else frozenset(),
     )
 
 
@@ -1168,6 +1197,10 @@ def _mount_sdk2(
         installed.permission_policy = plugin_permissions.PluginPolicy.declared(
             state.reviewed, ctx.hooks.checks()
         )
+        if plugin_vetoes.may_check(state.reviewed):  # `OPEN_FOR`: nobody now
+            installed.watch = plugin_checks.Watch(manifest.id, manifest.title)
+            installed.guard_owner = ctx
+            installed.guard_dispatch = installed.watch.run
 
 
 def _report_observation(registry: PluginRegistry) -> None:
@@ -1392,8 +1425,13 @@ def start_plugin_timers(registry: PluginRegistry) -> None:
     for installed in registry.list():
         if installed.context is None:
             continue
+        if loader_state.of(installed.context).timer_tasks:  # read again, now its code was loaded
+            folder = bundled.program_plugins_dir() / installed.manifest.id
+            if not bundled.timer_tasks(folder, installed.manifest):
+                loader_state.no_timer_tasks(installed.context)
         for seconds, fn in installed.context.timers:
-            timer = _Timer(installed.manifest.id, seconds, fn)
+            plugin = installed.manifest.id
+            timer = _Timer(plugin, seconds, partial(click.run_timer, plugin, fn))
             timer.task = asyncio.get_running_loop().create_task(_timer_loop(timer))
             registry.timers.append(timer)
     for hearer in registry.after_events:  # stopped with the timers, inside the same budget

@@ -94,6 +94,22 @@ class AgentRightOut(Response):
     granted_at: str
 
 
+class ExternalLimitsOut(Response):
+    """What an external bot that writes may do (CL-314): the agents it may wake, and how many
+    comments and new tickets it may write in an hour."""
+
+    per_hour: int
+    wakes: list[str]
+
+
+class ExternalLimitsRequest(Request):
+    """The whole list and the number, as the page showed them at `revision`."""
+
+    per_hour: int
+    wakes: list[str]
+    revision: int
+
+
 class AgentDetailOut(AgentOut):
     is_crewhub_lead: bool
     is_coordinator: bool = False  # the alert recipient and the Inbox of the quick-ask (CL-43 O6a)
@@ -112,6 +128,7 @@ class AgentDetailOut(AgentOut):
     )
     # L1: an external bot that only looks (the installation's reads and the stream, never a write)
     viewer: bool = False
+    external_limits: ExternalLimitsOut | None = None  # an external bot that writes; admins only
     not_picked_up: int = 0  # CL-314: deliveries it has not acked for more than a day
     needs_login_since: str | None = None  # CL-329: its tool says the login expired; since when
     # CL-584: the uploaded picture of the agent, `/api/agents/<name>/image?v=<id>`, or null: the

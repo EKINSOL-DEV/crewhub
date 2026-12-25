@@ -13,6 +13,7 @@ from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import (
     audit,
     delegations,
+    external_limits,
     lead_triage,
     removed_agents,
     request_ends,
@@ -443,5 +444,97 @@ def set_agent_flag(
             target_id=name,
             evidence={"revision": revision + 1},
             outcome="granted" if value else "revoked",
+        )
+        delegations.emit(tx, "agent.updated", actor_id=principal.id, payload={"agentId": name})
+
+
+def _end_waiting(tx: Tx, name: str, removed: list[str], actor_id: str) -> int:
+    """What the bot already sent to who went off the list, and is not being typed yet; also what
+    could not be delivered, which an operator could queue again. An `uncertain` line stays: it may
+    have been typed, and its late receipt still has to find it."""
+    from crewhub_loops.domain.deliveries import settle_obsolete
+
+    ended = 0
+    for agent in removed:
+        for line in tx.query(
+            "SELECT d.* FROM deliveries d JOIN events e ON e.seq = d.event_seq"
+            " WHERE d.recipient_id = ? AND e.actor_id = ? AND (d.state IN ('pending', 'unroutable')"
+            " OR (d.state = 'claimed' AND d.attempt_started_at IS NULL))",
+            (agent, name),
+        ):
+            settle_obsolete(tx, line, actor_id, external_limits.NOT_ON_LIST)
+            ended += 1
+    return ended
+
+
+def set_external_limits(
+    db: Database,
+    bus: Bus | None,
+    principal: Principal,
+    owner_user_id: str,
+    *,
+    name: str,
+    per_hour: int,
+    wakes: list[str],
+    revision: int,
+) -> None:
+    """The whole list and the number, as the page shows them. More is the owner's to give, as the
+    bot itself is; every human admin may take away, so an emergency never waits for the owner."""
+    from crewhub_loops.domain.agent_access import require_human_admin
+    from crewhub_loops.domain.common import load_party
+    from crewhub_loops.domain.features import require_owner_ready
+
+    with write_tx(db, bus) as tx:
+        require_human_admin(tx, principal.id)
+        row = tx.query_one(
+            "SELECT external, reader, viewer, revision FROM agents WHERE principal_id = ?", (name,)
+        )
+        if row is None:
+            raise ApiError("not_found", "Agent not found")
+        if not row["external"] or row["reader"] or row["viewer"]:
+            raise ApiError("conflict", "Only an external bot that writes has these limits")
+        if row["revision"] != revision:
+            raise ApiError("version_conflict", "Agent revision changed", status=409)
+        if not 1 <= per_hour <= external_limits.MAX_PER_HOUR:
+            raise ApiError(
+                "validation_error",
+                f"Choose a number from 1 to {external_limits.MAX_PER_HOUR}",
+                {"field": "perHour"},
+            )
+        if len(set(wakes)) != len(wakes) or len(wakes) > external_limits.MAX_WAKES:
+            raise ApiError("validation_error", "Invalid list of agents", {"field": "wakes"})
+        before = external_limits.limits_of(tx, name)
+        added = sorted(set(wakes) - set(before.wakes))
+        removed = sorted(set(before.wakes) - set(wakes))
+        if added or per_hour > before.per_hour:
+            require_owner_ready(tx, owner_user_id)
+            require_owner(tx, principal.id, owner_user_id)
+        for agent in added:
+            party = load_party(tx, agent)
+            if party is None or not party.receives_deliveries or agent == name:
+                raise ApiError(
+                    "validation_error",
+                    "An enabled agent that takes work is required",
+                    {"field": "wakes"},
+                )
+        if not added and not removed and per_hour == before.per_hour:
+            return
+        external_limits.store(tx, name, before, per_hour, added, removed)
+        _next_revision(tx, name)
+        ended = _end_waiting(tx, name, removed, principal.id)
+        audit.record(
+            tx,
+            actor_id=principal.id,
+            action="agents.external_limits",
+            target_id=name,
+            evidence={
+                "added": added,
+                "removed": removed,
+                "from": before.per_hour,
+                "to": per_hour,
+                "settledDeliveries": ended,
+                "revision": revision + 1,
+            },
+            outcome="changed",
         )
         delegations.emit(tx, "agent.updated", actor_id=principal.id, payload={"agentId": name})

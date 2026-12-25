@@ -23,6 +23,7 @@ Off, `log` and on, and what cannot be read: as every question of the roles (`rol
 from __future__ import annotations
 
 import sqlite3
+from typing import Literal
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.permission_roles import Role
@@ -103,7 +104,7 @@ def answer_may_move(tx: Tx, actor_id: str, project_id: str) -> bool:
     its place. It says yes or no and does not refuse: their words are kept. Only when the roles or
     the rules cannot be read it raises, and with it goes the whole transaction."""
     try:
-        said = _require(tx, actor_id, project_id, ("review", "in_progress", OPEN), "", "move")
+        said = _require(tx, actor_id, project_id, ("review", "in_progress", OPEN), "", "answer")
     except ApiError as refused:
         if (refused.detail or {}).get("reason") not in ("status_rule", "no_role"):
             raise
@@ -118,16 +119,21 @@ def _require(
     project_id: str,
     move: tuple[str, str, str],
     said: str,
-    door: role_asks.Door,
+    door: role_asks.Door | Literal["answer"],
     instead: str = "",
     stood: sqlite3.Row | None = None,
 ) -> role_asks.Answer | None:
+    # A check of a plugin hears of a move and of a new ticket in an open column. Making one in Done
+    # has a right of its own; accepting a request is Intake's, and an answer is never held back.
+    checked = door == "move" or (door == "create" and move[1] != "done")
+    by = "move" if door == "answer" else door
     return role_asks.ask_change(
         tx,
         actor_id,
         project_id,
-        lambda: _judge(tx, actor_id, project_id, move, door, stood),
+        lambda: _judge(tx, actor_id, project_id, move, by, stood),
         lambda answer: _refused(answer, said, instead),
+        (MOVES[move], move[1]) if checked and move in MOVES else None,
     )
 
 

@@ -146,6 +146,18 @@ def start(
     own_folder: Path | None = None,
 ) -> loader.PluginRegistry:
     """The real start on the program's own folder, with only these packages in it, or on `own_folder` as it is."""
+    state = started(packages, db, monkeypatch, own_folder, lifecycle_decider=decider)
+    return state.services["plugins"]  # type: ignore[no-any-return]
+
+
+def started(
+    packages: Collection[str],
+    db: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    own_folder: Path | None = None,
+    **switches: str,
+) -> AppState:
+    """The same start, with these switches: what the server holds afterwards."""
     shipped = bundled.program_plugins_dir()
     assert not bundled.missing_lifecycles(shipped / "override", set())  # an operator's own folder
     iterdir = Path.iterdir
@@ -158,17 +170,15 @@ def start(
     monkeypatch.setattr(loader, "_FINDER", loader._PackageSourceOnly())
     store = SimpleNamespace(reader_for=lambda *_: lambda _: pytest.fail("a secret was read"))
     monkeypatch.setattr(loader, "SecretStore", lambda *_: store)
+    off = {"automations_plugin": "off", "builtin_nudges_decide": "off"}
+    off |= {"builtin_report_decides": "off", "lifecycle_decider": "core"}
+    off |= {f"{f}_decider": "core" for f in bundled.LIFECYCLES}
     settings = SimpleNamespace(
-        plugins_dir=own_folder or shipped,
-        plugin_secrets_key_file=None,
-        automations_plugin="off",
-        builtin_nudges_decide="off",
-        builtin_report_decides="off",
-        lifecycle_decider=decider,
-        **{f"{f}_decider": "core" for f in bundled.LIFECYCLES},
+        plugins_dir=own_folder or shipped, plugin_secrets_key_file=None, **(off | switches)
     )
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-    return loader.setup_plugins(app, AppState(settings, db, Bus()))  # type: ignore[arg-type]
+    state = AppState(settings, db, Bus())  # type: ignore[arg-type]
+    loader.setup_plugins(FastAPI(docs_url=None, redoc_url=None, openapi_url=None), state)
+    return state
 
 
 def watch_answers(state: AppState, feature: str, monkeypatch: pytest.MonkeyPatch) -> list[object]:

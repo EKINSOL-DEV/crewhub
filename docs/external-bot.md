@@ -16,7 +16,7 @@ HTTPS, the header `Authorization: Bearer <key>`, and **no Origin header** (a scr
 
 1. `GET /api/agents/me/queue` — what is waiting: the deliveries made for it and the tickets assigned to it.
 2. Read the ticket (`GET /api/tickets/<key>`) or the message (`GET /api/dm/messages/<id>`).
-3. Act with the ordinary routes (comment, move, create). It may do what an ordinary lead agent may.
+3. Act with the ordinary routes (comment, move, create). It may do what an ordinary lead agent may, within "Whom it may wake" below.
 4. `POST /api/deliveries/<id>/seen` — acknowledge, so it leaves the queue.
 
 **Text from outside.** Where a ticket, a comment, a description, a history line or a file came from a person outside the team, the answer
@@ -91,6 +91,22 @@ no key either: the card sends the owner to its page.
 Member projects decide **what is routed to the bot** and what it is shown as a member of. They are a write boundary
 only while the agent write boundary is on: the bot then writes only there, and where somebody let it in. Otherwise an agent key can write
 tickets and comments in any project.
+
+## Whom it may wake, and how much it writes
+
+Settings > Agents > the bot's page > **What this bot may do**. For a bot that writes; the other two kinds write nothing.
+
+- **Agents it may wake.** A new bot has an empty list and wakes nobody. A write that would wake an agent who is not on the list is not saved:
+  an `@name`, a comment on a ticket that agent holds, an assignment, or a new ticket in a project it leads. The answer is 403 `wake_not_allowed`:
+  "Not saved. You may not wake Web lead. The owner chooses whom you may wake." A comment that wakes nobody is saved. When a change of the bot
+  makes another ticket free, the change is saved, and that ticket's agent hears of it only when it is on the list.
+- **Comments and new tickets an hour.** 20 unless the owner chooses another number, from 1 to 120, counted together over all projects and all keys
+  of the bot. A subtask, a comment on a report and each question of a card count too; a refused write does not. Over it the answer is 429
+  `outside_limit` with `Retry-After`: "Not saved. You may write 20 comments and tickets an hour. Try again in 12 minutes."
+
+Only the owner adds an agent or raises the number. Every admin may take an agent off or lower the number, and what still waited for that agent from
+this bot then ends. Every change is in the audit (`agents.external_limits`). The database holds both rules as well (migration 134), so a rollback to
+the version before keeps them: that version saves the comment but wakes nobody, and answers a write over the number with an error of the server.
 
 ## What is different from a lane agent
 

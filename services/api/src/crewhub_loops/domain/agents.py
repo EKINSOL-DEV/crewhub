@@ -28,6 +28,7 @@ from crewhub_loops.domain import agent_validation as rules
 from crewhub_loops.domain import (
     audit,
     delegations,
+    external_limits,
     inventory,
     removal_rest,
     request_ends,
@@ -43,6 +44,7 @@ from crewhub_loops.domain.agent_access import (
 )
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.delegations import delegated_write
+from crewhub_loops.domain.external_limits import Limits
 from crewhub_loops.domain.features import require_owner_ready
 from crewhub_loops.domain.planned import PLANNED
 from crewhub_loops.domain.projects import get_project, require_active_project
@@ -132,6 +134,7 @@ class AgentExtras:
     viewer: bool = False  # L1: an external bot that only looks (CrewHub World)
     not_picked_up: int = 0  # CL-314: its deliveries unacked for more than a day (a number)
     needs_login_since: str | None = None  # CL-329: its tool says the login expired (first seen)
+    external_limits: Limits | None = None  # an external bot that writes; admins only
     image_id: str | None = (
         None  # CL-584: the id of its uploaded picture (instead of the letter), or None
     )
@@ -248,6 +251,9 @@ def agent_extras(reader: Reader, *, with_rights: bool) -> dict[str, AgentExtras]
         if found is not None:
             found.lane = _lane_view(r)
     if with_rights:
+        for agent_id, extra in extras.items():
+            if extra.external and not extra.reader and not extra.viewer:
+                extra.external_limits = external_limits.limits_of(reader, agent_id)
         for r in reader.query(
             'SELECT ar.id, ar.agent_id, ar."right", ar.granted_by, ar.granted_at, p.slug, p.key'
             " FROM agent_rights ar LEFT JOIN projects p ON p.id = ar.project_id"
@@ -1495,7 +1501,8 @@ def _delete_agent_rows(
     # request that only names the agent as `requested_by` is another principal's and stays.
     if tx.execute("DELETE FROM lead_start_requests WHERE agent_id = ?", (name,)).rowcount:
         removed.append("start requests")
-    with authorize(tx, IDENTITY, one_row("agents", DELETE, name)):
+    gone = (*one_row("agents", DELETE, name), *external_limits.gone(tx, name))
+    with authorize(tx, IDENTITY, gone):
         tx.execute("DELETE FROM agents WHERE principal_id = ?", (name,))
     if _only_archived_projects_point_at(tx, name):
         # the principal stays: its name is history on the archived project; the agent is gone

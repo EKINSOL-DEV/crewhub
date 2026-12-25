@@ -114,7 +114,8 @@ def set_ready(
             removal = ReadyRemoval(ticket_id, "unmark", actions) if tx.write_journal_on else None
             if not clear_awaiting_deploy(tx, ticket_id, actor_id, removal=removal):
                 return ticket
-            role_asks.ask(tx, actor_id, "ticket.mark_ready", str(ticket["project_id"]))
+            project_id = str(ticket["project_id"])
+            role_asks.ask(tx, actor_id, "ticket.mark_ready", project_id, takes_back=True)
         bookkeeping = Entry(
             "tickets", "update", ticket_id, columns=frozenset({"bookkeeping"}), actions=actions
         )

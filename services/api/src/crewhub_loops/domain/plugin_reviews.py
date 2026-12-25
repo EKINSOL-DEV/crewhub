@@ -114,6 +114,7 @@ def _review(
         approved=_scope(admin.plugin) if admin else None,
         state="restore" if restore else "historical",
         actions=[],
+        checks_give_up=item is not None and item.watch is not None,
     )
     if admin or obsolete:
         row.actions.append("revoke")

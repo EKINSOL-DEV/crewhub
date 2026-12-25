@@ -124,9 +124,18 @@ class Sdk2Context(ContextBase):
         transport: httpx.BaseTransport | None = None,
         feature_states: FeatureStateStore | None = None,
         may_use: Callable[[str], bool] = lambda _: False,
+        timer_tasks: frozenset[str] = frozenset(),
     ) -> None:
         super().__init__(
-            manifest.model_copy(deep=True), db, bus, router, secret, transport, feature_states
+            manifest.model_copy(deep=True),
+            db,
+            bus,
+            router,
+            secret,
+            transport,
+            feature_states,
+            may_use,
+            timer_tasks,
         )
         access = loader_state.of(self).reviewed.access
         self.briefs = Briefs(db, manifest.id, manifest.channel, may_use)

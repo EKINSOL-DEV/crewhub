@@ -286,12 +286,18 @@ def has_subtasks(reader: Reader) -> bool:
 
 
 def create_deliveries(
-    tx: Tx, event_seq: int, ticket_id: str, routes: Sequence[Route], comment_id: str | None = None
+    tx: Tx,
+    event_seq: int,
+    ticket_id: str,
+    routes: Sequence[Route],
+    comment_id: str | None = None,
+    *,
+    addressed: bool = True,
 ) -> list[str]:
     """One delivery (and its `delivery.created` event) per route, in the caller's transaction.
     A ticket labelled `smoke` (routing.SMOKE_LABEL) gets none: smoke data never wakes a lane, and
     nor does a subtask of a held parent (it is held with it, CL-111 S3). While dispatch is gated
-    (`Tx.add_delivery`) none is made either."""
+    (`Tx.add_delivery`, which `addressed` is for) none is made either."""
     if routes and tx.query_one(
         "SELECT 1 FROM ticket_labels tl JOIN labels l ON l.id = tl.label_id"
         " WHERE tl.ticket_id = ? AND l.name = ?",
@@ -311,7 +317,14 @@ def create_deliveries(
     ):
         return []
     made = (
-        tx.add_delivery(event_seq, route.recipient_id, ticket_id, route.reason, comment_id)
+        tx.add_delivery(
+            event_seq,
+            route.recipient_id,
+            ticket_id,
+            route.reason,
+            comment_id,
+            addressed=addressed,
+        )
         for route in routes
     )
     return [delivery_id for delivery_id in made if delivery_id is not None]

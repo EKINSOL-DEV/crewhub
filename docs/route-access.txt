@@ -124,6 +124,8 @@ PATCH	/api/agents/{name}	write-boundary	exempt:agent_administration	all
 GET	/api/agents/{name}/changes	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
 PUT	/api/agents/{name}/coordinator	guard	api.routers.auth.auth_of, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
 PUT	/api/agents/{name}/coordinator	write-boundary	exempt:agent_administration	all
+PUT	/api/agents/{name}/external-limits	guard	api.routers.auth.auth_of, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
+PUT	/api/agents/{name}/external-limits	write-boundary	person-only	all
 DELETE	/api/agents/{name}/image	guard	api.routers.attachments.uploads_service, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
 DELETE	/api/agents/{name}/image	write-boundary	exempt:agent_administration	all
 GET	/api/agents/{name}/image	guard	api.routers.attachments.uploads_service, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all
@@ -651,26 +653,26 @@ PUT	/api/plugin-settings/{plugin_id}/{section}/draft	write-boundary	person-only	
 POST	/api/plugin-settings/{plugin_id}/{section}/publish	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
 POST	/api/plugin-settings/{plugin_id}/{section}/publish	write-boundary	person-only	all
 GET	/api/plugins	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
-GET	/api/plugins/bitbucket/projects/{slug}/machine	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.loader._enforced(plugin_id='bitbucket', title='Bitbucket')	all
-GET	/api/plugins/bitbucket/projects/{slug}/pull-requests	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.loader._enforced(plugin_id='bitbucket', title='Bitbucket')	all
-POST	/api/plugins/bitbucket/projects/{slug}/refresh	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.loader._enforced(plugin_id='bitbucket', title='Bitbucket')	all
+GET	/api/plugins/bitbucket/projects/{slug}/machine	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.click.keep, plugins.loader._enforced(plugin_id='bitbucket', title='Bitbucket')	all
+GET	/api/plugins/bitbucket/projects/{slug}/pull-requests	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.click.keep, plugins.loader._enforced(plugin_id='bitbucket', title='Bitbucket')	all
+POST	/api/plugins/bitbucket/projects/{slug}/refresh	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.click.keep, plugins.loader._enforced(plugin_id='bitbucket', title='Bitbucket')	all
 POST	/api/plugins/bitbucket/projects/{slug}/refresh	write-boundary	person-only	all
-GET	/api/plugins/bitbucket/projects/{slug}/repo	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.loader._enforced(plugin_id='bitbucket', title='Bitbucket')	all
-PUT	/api/plugins/bitbucket/projects/{slug}/repo	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.loader._enforced(plugin_id='bitbucket', title='Bitbucket')	all
+GET	/api/plugins/bitbucket/projects/{slug}/repo	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.click.keep, plugins.loader._enforced(plugin_id='bitbucket', title='Bitbucket')	all
+PUT	/api/plugins/bitbucket/projects/{slug}/repo	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.click.keep, plugins.loader._enforced(plugin_id='bitbucket', title='Bitbucket')	all
 PUT	/api/plugins/bitbucket/projects/{slug}/repo	write-boundary	person-only	all
-GET	/api/plugins/git/projects/{slug}/commits	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.loader._enforced(plugin_id='git', title='Git')	all
-GET	/api/plugins/git/projects/{slug}/issues	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.loader._enforced(plugin_id='git', title='Git')	all
-GET	/api/plugins/git/projects/{slug}/overview	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.loader._enforced(plugin_id='git', title='Git')	all
-GET	/api/plugins/git/projects/{slug}/pull-requests	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.loader._enforced(plugin_id='git', title='Git')	all
-POST	/api/plugins/git/projects/{slug}/refresh	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.loader._enforced(plugin_id='git', title='Git')	all
+GET	/api/plugins/git/projects/{slug}/commits	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.click.keep, plugins.loader._enforced(plugin_id='git', title='Git')	all
+GET	/api/plugins/git/projects/{slug}/issues	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.click.keep, plugins.loader._enforced(plugin_id='git', title='Git')	all
+GET	/api/plugins/git/projects/{slug}/overview	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.click.keep, plugins.loader._enforced(plugin_id='git', title='Git')	all
+GET	/api/plugins/git/projects/{slug}/pull-requests	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.click.keep, plugins.loader._enforced(plugin_id='git', title='Git')	all
+POST	/api/plugins/git/projects/{slug}/refresh	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.click.keep, plugins.loader._enforced(plugin_id='git', title='Git')	all
 POST	/api/plugins/git/projects/{slug}/refresh	write-boundary	person-only	all
-GET	/api/plugins/git/projects/{slug}/tickets/{ref}/git	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.loader._enforced(plugin_id='git', title='Git')	all
-POST	/api/plugins/git/projects/{slug}/tickets/{ref}/git/search	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.loader._enforced(plugin_id='git', title='Git')	all
+GET	/api/plugins/git/projects/{slug}/tickets/{ref}/git	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.click.keep, plugins.loader._enforced(plugin_id='git', title='Git')	all
+POST	/api/plugins/git/projects/{slug}/tickets/{ref}/git/search	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.click.keep, plugins.loader._enforced(plugin_id='git', title='Git')	all
 POST	/api/plugins/git/projects/{slug}/tickets/{ref}/git/search	write-boundary	person-only	all
-GET	/api/plugins/hello/projects/{slug}/greeting	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.loader._enforced(plugin_id='hello', title='Hello')	all
-PUT	/api/plugins/hello/projects/{slug}/greeting	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.loader._enforced(plugin_id='hello', title='Hello')	all
+GET	/api/plugins/hello/projects/{slug}/greeting	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.click.keep, plugins.loader._enforced(plugin_id='hello', title='Hello')	all
+PUT	/api/plugins/hello/projects/{slug}/greeting	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.click.keep, plugins.loader._enforced(plugin_id='hello', title='Hello')	all
 PUT	/api/plugins/hello/projects/{slug}/greeting	write-boundary	person-only	all
-POST	/api/plugins/hello/tickets/{ref}/say-hello	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.loader._enforced(plugin_id='hello', title='Hello')	all
+POST	/api/plugins/hello/tickets/{ref}/say-hello	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal, plugins.click.keep, plugins.loader._enforced(plugin_id='hello', title='Hello')	all
 POST	/api/plugins/hello/tickets/{ref}/say-hello	write-boundary	person-only	all
 DELETE	/api/plugins/{plugin_id}/secrets/{name}	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.scoped_principal	all
 DELETE	/api/plugins/{plugin_id}/secrets/{name}	write-boundary	person-only	all

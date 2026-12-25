@@ -13,7 +13,7 @@ signature) keeps hostile code out. A scan refuses `ctx._...` and an import of th
 plugin code."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from weakref import WeakKeyDictionary
 
 from fastapi import APIRouter
@@ -29,6 +29,10 @@ class State:
     router: APIRouter
     secret: Callable[[str], str | None]
     control: WindowControl
+    # is this plugin on in that project, now (CL-854)
+    may_use: Callable[[str], bool] = lambda _: False
+    # what its timer may ask this computer without a click: `bundled.timer_tasks`, else nothing
+    timer_tasks: frozenset[str] = frozenset()
 
 
 _TABLE: "WeakKeyDictionary[object, State]" = WeakKeyDictionary()
@@ -39,6 +43,11 @@ def register(ctx: object, state: State) -> None:
     if ctx in _TABLE:
         raise RuntimeError("a context is registered once")
     _TABLE[ctx] = state
+
+
+def no_timer_tasks(ctx: object) -> None:
+    """Its package changed during the start: its timer asks nothing. Only ever taken away."""
+    _TABLE[ctx] = replace(_TABLE[ctx], timer_tasks=frozenset())
 
 
 def forget(ctx: object) -> None:

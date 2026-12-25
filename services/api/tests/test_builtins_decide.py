@@ -7,6 +7,7 @@ import threading
 from collections.abc import Iterator
 from contextlib import closing
 from datetime import timedelta
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
@@ -94,6 +95,107 @@ def test_a_report_by_the_plugin_reads_the_same_and_waits_when_the_plugin_says_no
     assert not plugin_answers.decides(plugin_answers.REPORTS)
 
 
+class NoRealSecond(threading.Condition):
+    """The wait of a write for a plugin, on the clock of the test: it lets the plugin begin, notes
+    how long the write would have waited for it, and lets that time pass at once."""
+
+    def __init__(self, never: SimpleNamespace) -> None:
+        super().__init__()
+        self.never = never
+
+    def wait_for(self, predicate: Any, timeout: float | None = None) -> bool:
+        never = self.never
+        if never.go.is_set():
+            return super().wait_for(predicate, 5)
+        while not predicate() and not never.began.is_set():
+            self.wait(0.001)
+        if not predicate():
+            never.waited.append(float("inf") if timeout is None else timeout)
+            never.now += never.waited[-1]
+        return bool(predicate())
+
+
+@pytest.fixture
+def never() -> Iterator[Any]:
+    """A plugin that begins and never answers, until `answers`."""
+    it = SimpleNamespace(now=0.0, waited=[], go=threading.Event(), began=threading.Event())
+
+    def hang(*_: Any) -> None:
+        it.began.set()
+        it.go.wait(5)
+
+    def asked_at(feature: str) -> InTime:
+        """Its real place, with the limit it has on a server, on the clock of the test."""
+        both = tuple(InTime(name, clock=lambda: it.now) for name in (feature, f"{feature} (page)"))
+        both[0]._cond = NoRealSecond(it)
+        plugin_answers._armed[0][feature] = both  # type: ignore[index]
+        return both[0]
+
+    def answers() -> None:
+        it.go.set()
+        for thread in threading.enumerate():
+            if thread.name.startswith("asks-"):
+                thread.join(5)
+
+    it.hang, it.asked_at, it.answers = hang, asked_at, answers
+    yield it
+    it.go.set()
+
+
+def test_a_report_plugin_that_never_answers_holds_one_second_and_the_report_comes_later(
+    state: Any, never: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, real = state.db, shadow_setup._ask
+    made = wired(state, builtin_report_decides="on")
+    plugin = never.asked_at(plugin_answers.REPORTS)
+    monkeypatch.setattr(shadow_setup, "_ask", never.hang)
+    draft = _draft(db, monkeypatch)
+    monkeypatch.setattr(reports, "SYSTEM_REPORTS_PER_DAY", 1)
+    due = "SELECT state, report_retry_at IS NOT NULL FROM releases"
+    services, found = {**state.services, "report_input": None}, {}
+    found["release-report"] = Builtin("release-report", "ok")
+
+    def shown() -> str:
+        return who.who_decides(services, db, found)["release-report"]
+
+    def tried(at: int) -> bool:
+        _at(monkeypatch, at)
+        never.now = float(at)
+        return reports.retry_due_release_report(db, None)
+
+    _publish(db, None, draft)  # the publication itself goes through
+    assert never.waited == [1.0] and (saved(db), rows(db, due)) == ([], [("published", 1)])
+    assert plugin.closed and shown() == "plugin"
+    for at, says in ((61, "plugin"), (181, "too_late")):  # it still hangs: nobody waits again
+        assert tried(at) and never.waited == [1.0]
+        assert (shown(), saved(db), rows(db, due)) == (says, [], [("published", 1)])
+    never.answers()
+    monkeypatch.setattr(shadow_setup, "_ask", real)
+    assert tried(421)  # it is back, and stays closed until an admin says "Try again"
+    assert (shown(), saved(db), rows(db, due)) == ("too_late", [], [("published", 1)])
+    assert plugin.reopen() and shown() == "plugin"
+    assert tried(901) and not tried(9000)
+    assert [title for title, *_ in saved(db)] == ["Release 1.2.3"]
+    assert rows(db, due) == [("published", 0)]
+    made.close(stopped=True, deadline=float("inf"))
+
+
+@pytest.mark.parametrize("feature", sorted(plugin_answers.FEATURES))
+def test_an_admin_sees_that_a_plugin_was_closed_after_three_times_in_an_hour(
+    state: Any, never: Any, feature: str
+) -> None:
+    plugin_answers.arm(frozenset({feature}), lambda _, in_time: in_time(never.hang), never)
+    plugin, found = never.asked_at(feature), {feature: Builtin(feature, "ok")}
+    says = []
+    for at in (0, 100, 200):
+        never.now = float(at)
+        with write_tx(state.db, None) as tx:
+            assert plugin_answers.ask(feature, object, tx) is None
+        says.append(who.who_decides({}, state.db, found)[feature])
+    assert says == ["plugin", "plugin", "too_late"] and never.waited == [1.0]
+    assert plugin.shut
+
+
 def test_the_report_comparison_counts_what_was_published_and_ends_clean(
     state: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -123,6 +225,38 @@ def test_the_report_comparison_counts_what_was_published_and_ends_clean(
     assert rows(db, "SELECT count(*) FROM builtin_shadow_taints") == [(0,)]
     both = wired(state, builtin_report_shadow="on", builtin_report_decides="on")
     assert both.report_input is None  # its own words are never evidence about itself
+
+
+def test_a_report_comparison_that_hangs_holds_up_neither_the_round_nor_the_stop(
+    state: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db, go, asked = state.db, threading.Event(), []
+    short = partial(InTime, limit=0.01)
+    monkeypatch.setattr(shadow_setup, "InTime", short, raising=False)
+    monkeypatch.setattr(shadow_setup, "_ask", lambda *_: asked.append(1) or go.wait(5))
+    made = wired(state, builtin_nudges_decide="on", builtin_report_shadow="on")
+    draft = _draft(db, monkeypatch)
+    monkeypatch.setattr(reports, "SYSTEM_REPORTS_PER_DAY", 1)
+    _publish(db, None, draft, target=made.report_input)
+    (sample,) = made.report_input._items.queue  # type: ignore[union-attr]
+
+    def rounds() -> None:
+        made.tick()
+        made.report_input._items.put_nowait(sample)  # type: ignore[union-attr]
+        made.tick()  # the first question still hangs: this one is not asked, and nobody waits
+        made.report_input._items.put_nowait(sample)  # type: ignore[union-attr]
+        made.close(stopped=True, deadline=float("inf"))
+
+    watchdogs = threading.Thread(target=rounds)
+    watchdogs.start()
+    watchdogs.join(1)
+    held_up = watchdogs.is_alive()
+    go.set()
+    watchdogs.join(5)
+    assert not held_up and asked == [1]
+    assert rows(db, "SELECT outcome, count FROM builtin_shadow") == [("skipped", 3)]
+    assert set(rows(db, "SELECT reason FROM builtin_shadow_taints")) == {("worker_hung",)}
+    assert rows(db, "SELECT stopped_at FROM builtin_shadow_boots") == [(None,)]  # does not count
 
 
 # ---- nudges ---------------------------------------------------------------------------------------

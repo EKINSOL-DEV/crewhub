@@ -32,7 +32,7 @@ from crewhub_loops.db.connection import (
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.plugins.context import NestedWriteError
 from crewhub_loops.plugins.hook_context import Sdk2Context
-from sdk2_context import opened_sdk2_context
+from sdk2_context import clicked, opened_sdk2_context
 from world_db import migrated
 
 HERE = "test_nested_write_block::"
@@ -334,11 +334,21 @@ def plugin_world() -> tuple[Database, Sdk2Context]:
 
 TASK = "twg.bitbucket.prs"
 PERSON = Principal(id="u_owner", kind="user", display_name="Owner", via="session", role="admin")
+
+
+def comment(ctx: Sdk2Context) -> object:
+    with clicked("mine", "u_owner"):
+        return ctx.comment("T-1", actor_id="u_owner", text="hello")
+
+
+def host_task(ctx: Sdk2Context) -> object:
+    with clicked("mine", "u_owner"):
+        return ctx.host_task(TASK, {"workspace": "ws", "repo": "r"}, "h1", asked_by=PERSON)
+
+
 CALLS: dict[str, Callable[[Sdk2Context], object]] = {
-    "comment": lambda ctx: ctx.comment("T-1", actor_id="u_owner", text="hello"),
-    "host_task": lambda ctx: ctx.host_task(
-        TASK, {"workspace": "ws", "repo": "r"}, "h1", asked_by=PERSON
-    ),
+    "comment": lambda ctx: comment(ctx),
+    "host_task": lambda ctx: host_task(ctx),
     "host_task_result": lambda ctx: ctx.host_task_result("ht_1"),
 }
 
@@ -391,7 +401,7 @@ def test_a_route_that_lets_the_refusal_out_answers_409() -> None:
     @app.post("/nested")
     def nested() -> None:
         with ctx.write():
-            ctx.comment("T-1", actor_id="u_owner", text="hello")
+            comment(ctx)
 
     answer = TestClient(app, raise_server_exceptions=False).post("/nested")
     assert (

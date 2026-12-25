@@ -30,9 +30,10 @@ import importlib.metadata
 import json
 import logging
 import sys
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from types import MappingProxyType
 from typing import Any
 
 from crewhub_loops.contracts.plugins import PluginManifest
@@ -78,6 +79,12 @@ LIFECYCLES: frozenset[str] = frozenset(
         "releases",
         "milestones",
     }
+)
+# CL-854: a plugin asks this computer for a task only while a person's click runs. The one exception
+# is the timer of our own Git, for these tasks (`timer_tasks`). It is in the inventory too, so that
+# the package decides and not its name; it is no built-in and gets nothing else from it.
+TIMER_TASKS: Mapping[str, frozenset[str]] = MappingProxyType(
+    {"git": frozenset({"git.gh.commits", "git.gh.prs", "git.gh.issues", "git.gh.rate"})}
 )
 INVENTORY_FILE = "bundled.json"
 # What Finder leaves in a folder that somebody opens on a Mac. This exact name, no pattern.
@@ -161,7 +168,7 @@ def inventory(root: Path) -> dict[str, dict[str, Any]]:
         plugin_id = entry.get("id") if isinstance(entry, dict) else None
         if (
             not isinstance(plugin_id, str)
-            or plugin_id not in BUNDLED_BUILT_INS
+            or plugin_id not in BUNDLED_BUILT_INS | TIMER_TASKS.keys()
             or plugin_id in found
             or not isinstance(entry.get("version"), str)
             or entry.get("sdk") != 2
@@ -312,7 +319,42 @@ def absolute_imports_known(folder: Path) -> bool:
 def is_bundled(folder: Path, manifest: PluginManifest) -> bool:
     """True only for a genuine bundled built-in (see the module text). Reads the whole package once
     more to hash it."""
-    if manifest.id not in BUNDLED_BUILT_INS or manifest.sdk != 2:
+    if manifest.id not in BUNDLED_BUILT_INS:
+        return False
+    return _is_reviewed(folder, manifest) and absolute_imports_known(folder)
+
+
+def python_cache(folder: Path) -> frozenset[str]:
+    """What Python left in a package of `TIMER_TASKS`. It does not count there: an older version or
+    a test can have left it, an update leaves it in place, and the loader never runs it."""
+    try:
+        return frozenset(
+            p.relative_to(folder).as_posix()
+            for p in folder.rglob("*")
+            if "__pycache__" in p.relative_to(folder).parts
+        )
+    except OSError:
+        return frozenset()
+
+
+def timer_tasks(folder: Path, manifest: PluginManifest) -> frozenset[str]:
+    """What the timer of this plugin may ask without a click: `TIMER_TASKS`, for the package that
+    came with this program only, else nothing."""
+    tasks = TIMER_TASKS.get(manifest.id)
+    if tasks is None:
+        return frozenset()
+    if _is_reviewed(folder, manifest, but=python_cache(folder)):
+        return tasks
+    log.warning(
+        "plugin %s: not the package that came with this version: its timer asks nothing",
+        manifest.id,
+    )
+    return frozenset()
+
+
+def _is_reviewed(folder: Path, manifest: PluginManifest, *, but: Collection[str] = ()) -> bool:
+    """The folder is the program's own and holds exactly the package of the inventory."""
+    if manifest.sdk != 2:
         return False
     if folder.name != manifest.id or folder.is_symlink():
         return False
@@ -322,12 +364,8 @@ def is_bundled(folder: Path, manifest: PluginManifest) -> bool:
     entry = inventory(root).get(manifest.id)
     if entry is None or entry.get("version") != manifest.version or entry.get("sdk") != 2:
         return False
-    digest = package_sha256(folder)
-    return (
-        digest is not None
-        and entry.get("package_sha256") == digest
-        and absolute_imports_known(folder)
-    )
+    digest = package_sha256(folder, but=but)
+    return digest is not None and entry.get("package_sha256") == digest
 
 
 @dataclass(frozen=True)

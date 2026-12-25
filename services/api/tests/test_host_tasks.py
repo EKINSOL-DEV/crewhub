@@ -24,7 +24,7 @@ from crewhub_loops.plugins.loader import PluginRegistry, discover_plugins, read_
 from crewhub_loops.timeutil import now_iso
 from other_host import record_other_host
 from owner_id import OWNER_ID
-from sdk2_context import opened_sdk2_context
+from sdk2_context import clicked, on_everywhere, opened_sdk2_context
 from shared_app import served, shared_app
 
 ADMIN = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
@@ -119,7 +119,10 @@ def app(real_door: object, monkeypatch: pytest.MonkeyPatch) -> Iterator[FastAPI]
 @pytest.fixture
 def world(app: FastAPI) -> Iterator[World]:
     with served(app) as client:
-        yield World(client, app.state.chl.settings.public_url)
+        made = World(client, app.state.chl.settings.public_url)
+        on_everywhere(made.bb)
+        with clicked("bbplug", ADMIN.id):
+            yield made
 
 
 def test_the_task_of_a_plugin_that_is_left_out_is_not_handed_out(
@@ -239,7 +242,8 @@ def test_the_real_bitbucket_sdk2_context_asks_only_what_it_declared_for_a_person
     leader = Principal(
         id="leader", kind="agent", display_name="leader", via="key", agent_role="lead"
     )
-    asked = bb.host_task(TASK, values, asked_by=ada)  # this computer, a person: asked
+    with clicked("bitbucket", "ada"):
+        asked = bb.host_task(TASK, values, asked_by=ada)  # this computer, a person: asked
     assert asked["values"] == values and bb.host_task_result(asked["id"]) is not None
     assert (
         db.query_one("SELECT host_id FROM host_tasks WHERE id = ?", (asked["id"],))["host_id"]
@@ -258,7 +262,7 @@ def test_the_real_bitbucket_sdk2_context_asks_only_what_it_declared_for_a_person
         bb.host_task(TASK, values, asked_by=leader)
     assert agent.value.status == 403
     for host in ("hs_" + "0" * 12, elsewhere):  # no such host; a registered one that is not local
-        with pytest.raises(ApiError) as wrong:
+        with pytest.raises(ApiError) as wrong, clicked("bitbucket", "ada"):
             bb.host_task(TASK, values, host, asked_by=ada)
         assert wrong.value.code == "not_found", host
 
