@@ -130,6 +130,8 @@ def test_for_everybody_else_it_is_as_if_there_were_no_thread(real_door: Any, bou
                 client.post(SEARCH, json={"words": "thread", "project": project}, headers=mine),
                 client.post(f"{at}/messages/1/erase", headers=mine),
                 client.post(f"{at}/title/erase", headers=mine),
+                client.post(f"{at}/close", json={"seen": 1}, headers=mine),
+                client.post(f"{at}/reopen", headers=mine),
             )
         ]
 
@@ -149,7 +151,8 @@ def test_for_everybody_else_it_is_as_if_there_were_no_thread(real_door: Any, bou
 def test_who_may_read_may_search_and_a_search_writes_nothing(
     real_door: Any, boundary: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """One table for both: the list of threads and a search give every reader the same yes or no, also with Threads off and in an archived project."""
+    """Why the write boundary leaves the search alone (`read_only_validate`): it writes nothing, and the same function decides who may search as for the list.
+    One table for both: the list of threads and a search give every reader the same yes or no, also with Threads off and in an archived project."""
     monkeypatch.setattr(thread_search, "PER_MINUTE", 100)
     door, o = real_door, {"origin": real_door.origin}
     owner = door.session(OWNER_ID, "admin")

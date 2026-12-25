@@ -1027,12 +1027,16 @@ GET	/api/threads	guard	api.routers.threads.installed, auth.deps.bound_principal,
 POST	/api/threads/search	guard	api.routers.threads.installed, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 POST	/api/threads/search	write-boundary	exempt:read_only_validate	all
 GET	/api/threads/{thread_id}	guard	api.routers.threads.installed, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+POST	/api/threads/{thread_id}/close	guard	api.routers.threads.installed, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+POST	/api/threads/{thread_id}/close	write-boundary	covered:thread	all
 POST	/api/threads/{thread_id}/messages	guard	api.routers.threads.installed, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 POST	/api/threads/{thread_id}/messages	write-boundary	covered:thread	all
 POST	/api/threads/{thread_id}/messages/{number}/erase	guard	api.routers.threads.installed, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 POST	/api/threads/{thread_id}/messages/{number}/erase	write-boundary	person-only	all
 POST	/api/threads/{thread_id}/read	guard	api.routers.threads.installed, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 POST	/api/threads/{thread_id}/read	write-boundary	covered:thread	all
+POST	/api/threads/{thread_id}/reopen	guard	api.routers.threads.installed, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+POST	/api/threads/{thread_id}/reopen	write-boundary	covered:thread	all
 POST	/api/threads/{thread_id}/title/erase	guard	api.routers.threads.installed, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 POST	/api/threads/{thread_id}/title/erase	write-boundary	person-only	all
 GET	/api/ticket-templates	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all

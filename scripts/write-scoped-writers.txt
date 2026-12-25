@@ -77,6 +77,7 @@ domain/threads.py::_mark | thread_reads | - | -
 domain/threads.py::_message | thread_messages | - | -
 domain/threads.py::_message | threads | - | -
 domain/threads.py::_new_thread | threads | - | -
+domain/threads.py::_set_closed | threads | - | -
 domain/ticket_write.py::change_ticket | tickets | - | -
 domain/tickets.py::_store_patch | tickets | - | -
 domain/tickets.py::_write_labels | ticket_labels | - | -

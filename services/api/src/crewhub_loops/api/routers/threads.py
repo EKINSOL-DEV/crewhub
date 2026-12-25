@@ -7,6 +7,8 @@ see a thread or its project hears what an unknown id gives.
     POST   /api/projects/{slug}/threads       W  open one, with its first message
     POST   /api/threads/{thread_id}/messages  W  write in it
     POST   /api/threads/{thread_id}/read      W  mark as read up to a number
+    POST   /api/threads/{thread_id}/close     W  nobody writes in it any more
+    POST   /api/threads/{thread_id}/reopen    W  and again they can
     POST   /api/threads/{thread_id}/messages/{number}/erase  W  its text, for good (an admin)
     POST   /api/threads/{thread_id}/title/erase              W  the title, for good (an admin)"""
 
@@ -21,10 +23,12 @@ from crewhub_loops.auth.deps import Principal, PrincipalDep, require_human, requ
 from crewhub_loops.auth.write_boundary import write_boundary
 from crewhub_loops.contracts.comments import Erased
 from crewhub_loops.contracts.threads import (
+    CloseThreadRequest,
     OpenThreadRequest,
     ReadThreadRequest,
     SearchThreadsRequest,
     SearchThreadsResponse,
+    ThreadClosedOut,
     ThreadFoundOut,
     ThreadMessageOut,
     ThreadMessagesResponse,
@@ -88,6 +92,13 @@ def _out(
             last_author=lookup.require_principal(last[row["id"]]["author_id"]),
             last_spoken=last[row["id"]]["spoken"],
             last_erased=last[row["id"]]["erased_at"] is not None,
+            closed=ThreadClosedOut(
+                by=lookup.require_principal(row["closed_by"]), at=row["closed_at"]
+            )
+            if row["closed_at"]
+            else None,
+            can_close=not row["project_archived"]
+            and service.may_close(reader, principal, row["project_id"]),
             can_erase=comment_erase.may(principal) and not row["project_archived"],
             unread=row["unread"],
             read_to=row["read_to"],
@@ -200,6 +211,20 @@ def mark_read(
         state.db, thread_id, principal, read_from=body.read_from, read_to=body.read_to
     )
     return Response(status_code=204)
+
+
+@router.post("/threads/{thread_id}/close")
+def close(
+    thread_id: str, body: CloseThreadRequest, principal: PrincipalDep, state: StateDep
+) -> ThreadResponse:
+    service.close(state.db, state.bus, thread_id, principal, seen=body.seen)
+    return ThreadResponse(thread=_one(state.db, principal, thread_id))
+
+
+@router.post("/threads/{thread_id}/reopen")
+def reopen(thread_id: str, principal: PrincipalDep, state: StateDep) -> ThreadResponse:
+    service.close(state.db, state.bus, thread_id, principal, seen=None)
+    return ThreadResponse(thread=_one(state.db, principal, thread_id))
 
 
 HumanDep = Annotated[Principal, Depends(require_human)]

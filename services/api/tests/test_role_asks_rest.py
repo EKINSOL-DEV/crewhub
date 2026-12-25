@@ -167,6 +167,14 @@ CASES = [
     ),
     *(
         of(
+            "comment.create:close-thread-roads",
+            ("POST", f"/api/threads/{{thread_id}}/{end}"),
+            "comment.create",
+        )
+        for end in ("close", "reopen")
+    ),
+    *(
+        of(
             "comment.erase_text:threads-roads",
             ("POST", f"/api/threads/{{thread_id}}/{end}"),
             "comment.erase_text",

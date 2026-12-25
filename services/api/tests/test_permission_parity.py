@@ -3009,6 +3009,8 @@ ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
     "comment.create": {
         ("POST", "/api/projects/{slug}/threads"): "comment.create:threads-roads",
         ("POST", "/api/threads/{thread_id}/messages"): "comment.create:threads-roads",
+        ("POST", "/api/threads/{thread_id}/close"): "comment.create:close-thread-roads",
+        ("POST", "/api/threads/{thread_id}/reopen"): "comment.create:close-thread-roads",
     },
     "project.reports": {
         ("POST", "/api/projects/{slug}/reports/{number}/comments"): "project.reports:comment-road",
@@ -3332,6 +3334,42 @@ def _write_in_threads(w: World, who: Principal, state: str | None, road: Road) -
             del body["title"]
         got = w.send(who, "POST", url, json={**body, "clientId": uuid.uuid4().hex})
     wrote(got, lambda b: b["thread"]["lastMessageAt"] != "", 201)
+    return got
+
+
+def _close_thread(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    """An agent as the lead of the project; one that is not: `test_threads.py`."""
+    app = w.client.app.state.chl  # type: ignore[attr-defined]
+    here = project_id(w, PROJECT)
+    lead = app.db.query_one("SELECT lead_id FROM projects WHERE id = ?", (here,))["lead_id"]
+    with app.db.write() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO project_plugins VALUES (?, 'threads', 1, 1, 't', ?)",
+            (here, OWNER_ID),
+        )
+        if who.kind == "agent":
+            conn.execute("UPDATE projects SET lead_id = ? WHERE id = ?", (who.id, here))
+    body = {"title": "T", "spoken": "Hello", "clientId": uuid.uuid4().hex}
+    try:
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setitem(app.services["plugins"].installed, "threads", object())
+            made = w.admin("POST", f"/api/projects/{PROJECT}/threads", json=body)
+            assert made.status_code == 201, made.text
+            url = f"/api/threads/{made.json()['thread']['id']}"
+            opens = road[1].endswith("/reopen")
+            if opens:
+                assert w.admin("POST", f"{url}/close", json={"seen": 1}).status_code == 200
+            got = w.send(
+                who,
+                "POST",
+                f"{url}/reopen" if opens else f"{url}/close",
+                json=None if opens else {"seen": 1},
+            )
+            closed = w.admin("GET", url).json()["thread"]["closed"] is not None
+    finally:
+        with app.db.write() as conn:
+            conn.execute("UPDATE projects SET lead_id = ? WHERE id = ?", (lead, here))
+    assert closed == ((got.status_code == 200) != opens)
     return got
 
 
@@ -4564,6 +4602,7 @@ VARIANT_PROBES: dict[str, VariantProbe] = {
     "project.links:change-and-delete-roads": _change_project_link,
     "project.repo_admin:unretire-and-release-target": _restore_or_target,
     "comment.create:threads-roads": _write_in_threads,
+    "comment.create:close-thread-roads": _close_thread,
     "project.reports:comment-road": _report_comment,
     "project.reports_bulk:undo-road": _undo_reports,
     "project.reports_change:delete-archive-restore-comment-roads": _change_report,

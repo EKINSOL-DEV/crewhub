@@ -4959,6 +4959,11 @@ export interface TeamSnapshot {
   sessions: TeamSession[]
 }
 
+interface ThreadClosedOut {
+  by: PrincipalRef
+  at: string
+}
+
 /** The newest message with the words of a search. */
 interface ThreadFoundOut {
   number: number
@@ -4980,6 +4985,10 @@ export interface ThreadOut {
   lastAuthor: PrincipalRef
   lastSpoken: string
   lastErased: boolean
+  /** nobody can write in it until it is opened again */
+  closed: ThreadClosedOut | null
+  /** whoever asks may close it, or open it again */
+  canClose: boolean
   /** whoever asks may erase its title and its messages */
   canErase: boolean
   /** by whoever asks */

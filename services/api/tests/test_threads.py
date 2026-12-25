@@ -280,6 +280,75 @@ def test_who_is_not_of_the_project_never_hears_that_a_thread_is_there(
         assert heard(on, Viewer(id=viewer)) == sees, viewer
 
 
+def shut(db: Database, thread: str, who: Principal = PERSON, seen: int | None = 1) -> None:
+    threads.close(db, None, thread, who, seen=seen)
+
+
+def test_nobody_writes_in_a_closed_thread_until_it_is_opened_again(on: Database) -> None:
+    thread = start(on)
+    answer(on, thread, BOT, "Tell me when", "b")
+    shut(on, thread, seen=2)
+    kept = number(on, KEPT)
+    for who in (BOT, LEAD, PERSON):
+        with pytest.raises(ApiError) as no:
+            answer(on, thread, who, "One thing more", "z")
+        assert (no.value.status, no.value.message) == (
+            409,
+            "Not saved. This thread is closed. A person or the lead of this project can open it"
+            " again.",
+        )
+    assert start(on) == thread  # sent again after a lost connection: it was saved before
+    answer(on, thread, BOT, "Tell me when", "b")
+    assert number(on, KEPT) == kept
+    assert unread(on, LEAD) == [2]  # it can still be read
+    row = threads.shown(on, BOT, thread)
+    assert row["closed_by"] == "ada" and row["closed_at"]
+    shut(on, thread, LEAD, None)
+    answer(on, thread, BOT, "One thing more", "z")
+    assert threads.shown(on, BOT, thread)["closed_by"] is None
+
+
+def test_only_a_person_or_the_lead_closes_a_thread(on: Database) -> None:
+    thread = start(on)
+    with on.write() as conn:
+        conn.execute("INSERT INTO agent_projects VALUES ('api-lead', 'pr_1', 'ada', 't')")
+    for who in (BOT, OTHER):
+        for seen in (1, None):
+            with pytest.raises(ApiError) as no:
+                shut(on, thread, who, seen)
+            assert (no.value.status, no.value.message) == (
+                403,
+                "Only a person or the lead of this project can close a thread or open it again.",
+            )
+    shut(on, thread, LEAD)
+    with pytest.raises(sqlite3.IntegrityError), on.write() as conn:  # so an outside agent never
+        conn.execute("UPDATE projects SET lead_id = 'some-bot'")
+
+
+def test_a_thread_is_not_closed_over_a_message_that_was_not_seen(on: Database) -> None:
+    thread = start(on)
+    answer(on, thread, LEAD, "Yes", "b")
+    with pytest.raises(ApiError) as no:
+        shut(on, thread, seen=1)
+    assert (no.value.status, no.value.message) == (
+        409,
+        "Not closed. Somebody wrote in this thread in between. Read it first.",
+    )
+    shut(on, thread, seen=2)
+    said = "SELECT count(*) AS n FROM events WHERE type = 'thread.changed'"
+    first = threads.shown(on, PERSON, thread)["closed_at"]
+    shut(on, thread, LEAD, seen=2)  # closed already: who was first stays, and no event
+    row = threads.shown(on, PERSON, thread)
+    assert (row["closed_by"], row["closed_at"], number(on, said)) == ("ada", first, 1)
+    shut(on, thread, seen=None)
+    shut(on, thread, seen=None)
+    assert number(on, said) == 2
+    lines = "SELECT count(*) AS n FROM deliveries"
+    told = number(on, lines)
+    shut(on, thread, seen=2)
+    assert number(on, lines) == told  # nobody is woken
+
+
 def test_every_kind_of_event_of_threads_has_the_same_readers(on: Database) -> None:
     """One rule for all of them, a kind that comes later too: who hears of one hears of each."""
     kinds = sorted(kind for kind in EVENT_TYPES if kind.startswith("thread."))

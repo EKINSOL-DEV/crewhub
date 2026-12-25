@@ -8,6 +8,11 @@ from crewhub_loops.contracts.comments import Erased
 from crewhub_loops.contracts.common import Page, PrincipalRef, ProjectRef, Request, Response
 
 
+class ThreadClosedOut(Response):
+    by: PrincipalRef
+    at: str
+
+
 class ThreadFoundOut(Response):
     """The newest message with the words of a search."""
 
@@ -28,6 +33,8 @@ class ThreadOut(Response):
     last_author: PrincipalRef
     last_spoken: str
     last_erased: bool
+    closed: ThreadClosedOut | None  # nobody can write in it until it is opened again
+    can_close: bool  # whoever asks may close it, or open it again
     can_erase: bool  # whoever asks may erase its title and its messages
     unread: int  # by whoever asks
     read_to: int  # the number up to which whoever asks has read
@@ -89,6 +96,12 @@ class WriteThreadRequest(Request):
     spoken: str
     longer: str = ""
     client_id: str
+
+
+class CloseThreadRequest(Request):
+    """The last message that whoever closes it has seen: nothing is closed over a newer one."""
+
+    seen: Annotated[int, Field(ge=1, le=2**53)]
 
 
 class OpenThreadRequest(WriteThreadRequest):
