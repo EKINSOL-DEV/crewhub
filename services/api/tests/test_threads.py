@@ -149,6 +149,14 @@ def answer(db: Database, thread: str, who: Principal, spoken: str, sent: str) ->
     threads.write(db, None, thread, who, message=threads.said(spoken, "", sent))
 
 
+def heard(db: Database, viewer: Viewer) -> int:
+    """How many events of threads this reader of the events gets."""
+    rule, params = stream_clause(viewer)
+    return len(
+        db.query(f"SELECT 1 FROM events e WHERE e.type = 'thread.written' AND {rule}", params)
+    )
+
+
 def unread(db: Database, who: Principal) -> list[int]:
     rows, _ = threads.list_threads(db, who, unread=True)
     return [int(row["unread"]) for row in rows]
@@ -268,11 +276,24 @@ def test_who_is_not_of_the_project_never_hears_that_a_thread_is_there(
         assert refused.value.status == 404
     assert threads.list_threads(on, who) == ([], None) and number(on, KEPT) == kept
     for viewer, sees in ((who.id, 0), ("web-lead", 1), ("ada", 1)):
-        rule, params = stream_clause(Viewer(id=viewer))
-        seen = on.query(
-            f"SELECT 1 FROM events e WHERE e.type = 'thread.written' AND {rule}", params
+        assert heard(on, Viewer(id=viewer)) == sees, viewer
+
+
+@pytest.mark.parametrize("flag", ["viewer", "reader", "is_builder_reader"])
+def test_a_key_that_only_reads_hears_of_no_thread_as_a_member_either(
+    on: Database, flag: str
+) -> None:
+    start(on)
+    role, external = ("probe", 0) if flag == "is_builder_reader" else ("lead", 1)
+    with on.write() as conn:
+        conn.execute("UPDATE agents SET is_builder_reader = 0")
+        conn.execute("INSERT INTO principals VALUES ('only-reads', 'agent', 'x', 't')")
+        conn.execute(
+            f"INSERT INTO agents (principal_id, herdr_session, role, external, {flag}) VALUES ('only-reads', '', ?, ?, 1)",
+            (role, external),
         )
-        assert len(seen) == sees, viewer
+        conn.execute("INSERT INTO agent_projects VALUES ('only-reads', 'pr_1', 'ada', 't')")
+    assert (heard(on, Viewer(id="only-reads")), heard(on, Viewer(id="some-bot"))) == (0, 1)
 
 
 def test_a_lead_that_may_not_be_woken_refuses_the_message_whole(on: Database) -> None:
@@ -296,9 +317,13 @@ def test_threads_that_is_off_says_so_and_keeps_everything(on: Database) -> None:
     with pytest.raises(ApiError, match="^feature_off: Threads is off in this project.$"):
         threads.get_thread(on, PERSON, thread)
     assert threads.list_threads(on, PERSON) == ([], None)
+    everybody = [Viewer(id=name) for name in ("some-bot", "web-lead", "ada")]
+    everybody.append(Viewer(id="api-lead", operator=True))
+    assert [heard(on, viewer) for viewer in everybody] == [0] * 4  # also what is from before
     with on.write() as conn:
         conn.execute("UPDATE project_plugins SET enabled = 1")
     assert unread(on, LEAD) == [1]
+    assert [heard(on, viewer) for viewer in everybody] == [1] * 4
 
 
 def test_the_texts_have_their_maximum_and_stay_on_their_line() -> None:

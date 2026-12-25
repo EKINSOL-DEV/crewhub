@@ -110,6 +110,11 @@ def _database() -> Database:
             "INSERT INTO projects (id, slug, key, name, lead_id, created_at, updated_at) VALUES ('pr_X', 'acme-map', 'AM', 'Acme Map', 'boss', ?, ?)",
             (TS, TS),
         )
+        conn.execute(  # Threads is on, and the viewer key's agent is a member there: it reads no thread all the same
+            "INSERT INTO project_plugins VALUES ('pr_X', 'threads', 1, 1, ?, ?)",
+            (TS, OWNER_ID),
+        )
+        conn.execute("INSERT INTO agent_projects VALUES ('vwr', 'pr_X', ?, ?)", (OWNER_ID, TS))
     return db
 
 

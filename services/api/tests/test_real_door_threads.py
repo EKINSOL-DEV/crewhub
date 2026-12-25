@@ -108,6 +108,12 @@ def test_for_everybody_else_it_is_as_if_there_were_no_thread(real_door: Any, bou
     events = "SELECT count(*) AS n FROM events WHERE type = 'thread.written'"
     who = {"restricted": restricted, "one ticket": bot, "other lead": door.key("boss")}
     who |= {kind: door.key(kind, kind) for kind in ("reader", "viewer", "builder")}
+    with door.db.write() as conn:  # members of the project, and still they read no thread
+        conn.execute(
+            "INSERT OR IGNORE INTO agent_projects SELECT a.principal_id, p.id, ?, 't' FROM agents a, projects p"
+            " WHERE p.slug = ? AND (a.reader = 1 OR a.viewer = 1 OR a.is_builder_reader = 1)",
+            (OWNER_ID, HERE),
+        )
 
     def answers(client: Any, thread: str, project: str) -> list[tuple[int, str]]:
         at, mine = f"/api/threads/{thread}", {} if "authorization" in client.headers else o
