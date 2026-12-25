@@ -17,7 +17,7 @@ const page = (earlierCopy: string | null) => {
 
 test("it says from which day the newest copy is", async () => {
   const view = await page("2026-11-20").findByTestId("setup-earlier");
-  expect(view.textContent).toBe("crewhub has copies of an earlier database on this computer, the newest from 20 November 2026. Was your work here before? Then do not set up anew: the guide says how to put a copy back.");
+  expect(view.textContent).toBe('The computer crewhub runs on has copies of an earlier database, the newest from 20 November 2026. Is your work gone? Then do not create an account yet: the guide says how to put a copy back, under "Is your work gone?". Did you choose to begin anew? Then go on.');
 });
 
 test("without an earlier copy it says nothing", async () => {
