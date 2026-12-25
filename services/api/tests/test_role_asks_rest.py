@@ -161,6 +161,10 @@ CASES = [
     probed(("POST", f"{P}/reports"), "project.reports"),
     probed(("POST", f"{P}/reports/export"), "project.reports_export"),
     of("project.reports:comment-road", ("POST", f"{REPORT}/comments"), "project.reports"),
+    *(
+        of("comment.create:threads-roads", road, "comment.create")
+        for road in (("POST", f"{P}/threads"), ("POST", "/api/threads/{thread_id}/messages"))
+    ),
     probed(("PATCH", REPORT), "project.reports_change"),
     of(CHANGE_REPORT, ("DELETE", REPORT), "project.reports_change"),
     of(CHANGE_REPORT, ("POST", f"{REPORT}/archive"), "project.reports_change"),

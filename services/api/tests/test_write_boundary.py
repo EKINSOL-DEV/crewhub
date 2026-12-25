@@ -495,12 +495,14 @@ def test_a_milestone_or_release_that_is_switched_off_gives_no_reason(
 def test_the_question_asks_a_road_that_is_there_for_every_way_to_name_a_target(
     client: TestClient,
 ) -> None:
-    from crewhub_loops.api.ordinary_read import READS
+    from crewhub_loops.api.ordinary_read import NEVER_SAID, READS
     from crewhub_loops.api.security import iter_api_routes
 
     assert isinstance(client.app, FastAPI)
     mounted = {r.path for r in iter_api_routes(client.app) if "GET" in (r.methods or set())}
-    assert set(READS) == {how for _, how in write_boundary.COVERED} == set(write_boundary._MISSING)
+    assert not NEVER_SAID & set(READS)
+    asked = set(READS) | NEVER_SAID
+    assert asked == {how for _, how in write_boundary.COVERED} == set(write_boundary._MISSING)
     assert set(READS.values()) <= mounted
 
 

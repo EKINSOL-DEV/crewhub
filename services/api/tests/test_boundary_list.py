@@ -455,6 +455,7 @@ def test_only_one_road_sets_the_write_boundary() -> None:
 # while the tests ran the real roads (23/12); or, by name, why the list does not count it.
 _LEAD = "it asks for the lead or a member whatever the mode is, so On takes it from nobody"
 _PERSON = "only a person may do it"
+_THREADS = "whatever the mode is, only who is of the project finds a thread"  # its door test
 _REPORT, _RELEASE = "/api/projects/{slug}/reports", "/api/releases/{release_id}"
 _LINKS = "/api/projects/{slug}/links"
 ROADS = {
@@ -509,6 +510,9 @@ ROADS = {
     f"POST {_LINKS}": _LEAD,
     f"PATCH {_LINKS}/{{link_id}}": _LEAD,
     f"DELETE {_LINKS}/{{link_id}}": _LEAD,
+    "POST /api/projects/{slug}/threads": _THREADS,
+    "POST /api/threads/{thread_id}/messages": _THREADS,
+    "POST /api/threads/{thread_id}/read": _THREADS,
     "POST /api/projects/{slug}/automations/proposals": _LEAD,
     "POST /api/projects/{slug}/scheduled-tasks/proposals": _LEAD,
     "POST /api/intake/{project_id}/lead/next": _LEAD,
