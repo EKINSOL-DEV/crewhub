@@ -1,14 +1,16 @@
 """CL-969: Threads (migration 135). In memory. What the tables themselves hold, whatever program writes them."""
 
+import secrets
 import sqlite3
 from collections.abc import Iterator
 
 import pytest
 
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth.agents import AgentKeys, key_digest
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import threads
+from crewhub_loops.domain import agents, threads
 from crewhub_loops.domain.event_visibility import Viewer, stream_clause
 from world_db import migrated
 
@@ -91,6 +93,7 @@ def agent(name: str) -> Principal:
 
 
 BOT, LEAD, OTHER = agent("some-bot"), agent("web-lead"), agent("api-lead")
+ADMIN = Principal(id="ada", kind="user", display_name="Ada", via="session", role="admin")
 PERSON = Principal(id="ada", kind="user", display_name="Ada", via="session", role="member")
 KEPT = "SELECT (SELECT count(*) FROM threads) + (SELECT count(*) FROM thread_messages) + (SELECT count(*) FROM events) AS n"
 
@@ -113,7 +116,7 @@ def on(db: Database) -> Database:
         )
         conn.execute("INSERT INTO principals VALUES ('ada', 'user', 'Ada', 't')")
         conn.execute(
-            "INSERT INTO users (principal_id, role, updated_at) VALUES ('ada', 'member', 't')"
+            "INSERT INTO users (principal_id, role, updated_at) VALUES ('ada', 'admin', 't')"
         )
         conn.execute(
             "INSERT INTO agent_projects (agent_id, project_id, added_by, added_at) VALUES ('some-bot', 'pr_1', 'ada', 't')"
@@ -245,3 +248,31 @@ def test_the_list_goes_on_where_it_stopped(on: Database) -> None:
         page, cursor = threads.list_threads(on, PERSON, limit=2, cursor=cursor)
         seen += [str(row["id"]) for row in page]
     assert len(seen) == 5 and set(seen) == made
+
+
+@pytest.mark.parametrize("wrote", [False, True])
+def test_an_outside_agent_can_always_be_stopped(on: Database, wrote: bool) -> None:
+    """Off, always. Gone: when it only read, with its marks. What it wrote is history, as a comment
+    is: then the removal says so and does nothing by halves."""
+    thread = start(on, BOT if wrote else PERSON)
+    threads.mark_read(on, thread, BOT, read_to=1)
+    keys, key = AgentKeys(on), "chl_" + secrets.token_urlsafe(32)
+    keys.register_digest("some-bot", key_digest(key), human_session=True)
+    keys.update_agent("some-bot", disabled=True, herdr_session=None)
+    held = keys.lookup(key)
+    assert held is not None and held.disabled  # every request asks this first
+    keys.revoke("some-bot", actor_id="ada")
+    assert keys.lookup(key) is None
+    agents.set_membership(
+        on, None, "some-bot", "web", member=False, actor_id="ada", owner_user_id="ada"
+    )
+    rows = "SELECT agent_id AS a, lead_id AS b FROM external_agent_wakes UNION ALL SELECT reader_id, read_to FROM thread_reads"
+    before = [tuple(row) for row in on.query(rows)]
+    if not wrote:
+        agents.remove_agent(on, None, actor=ADMIN, name="some-bot")
+        assert not on.query("SELECT 1 FROM principals WHERE id = 'some-bot'")
+        assert not on.query("SELECT 1 FROM thread_reads")
+        return
+    with pytest.raises(ApiError, match="switch it off instead; nothing was removed"):
+        agents.remove_agent(on, None, actor=ADMIN, name="some-bot")
+    assert [tuple(row) for row in on.query(rows)] == before and len(before) == 2

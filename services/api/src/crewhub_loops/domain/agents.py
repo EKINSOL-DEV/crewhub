@@ -1502,6 +1502,10 @@ def _delete_agent_rows(
     )
     if tx.execute("DELETE FROM dm_threads WHERE agent_id = ?", (name,)).rowcount:
         removed.append("dm thread")
+    # CL-969: how far it has read in Threads goes along. What it wrote there is history: with that
+    # the principal cannot go, as with a comment.
+    with authorize(tx, IDENTITY, (Entry("thread_reads", DELETE, None, key=name),)):
+        tx.execute("DELETE FROM thread_reads WHERE reader_id = ?", (name,))
     # CL-554: the agent's OWN start requests (`agent_id`; the first-key registration is two
     # columns of that row) are not history, they are the wizard click that made the lead. A
     # request that only names the agent as `requested_by` is another principal's and stays.
