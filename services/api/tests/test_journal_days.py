@@ -1036,6 +1036,51 @@ def test_a_clock_set_back_after_a_clean_stop_hides_no_hard_stop_after_a_new_clic
     assert runs.seen().lost == "clock"
 
 
+@pytest.mark.parametrize("kept", [True, False])
+def test_the_day_of_the_last_look_is_marked_when_it_runs_again(runs: Restarts, kept: bool) -> None:
+    """25 hours back just before midnight: now is the day before, and the clock would have had the
+    day after. The day in between then runs a second time, from midnight to midnight. Without a
+    stretch until that midnight only the last look can tell."""
+    runs.clock.on(hours=11, minutes=50)  # midnight
+    if kept:
+        runs.watch.look()
+    else:
+        runs.start()  # after a hard stop
+    runs.clock.on(hours=23, minutes=59, seconds=30)
+    runs.watch.look()
+    runs.counted = 1  # on that day, and thrown away at the jump
+    runs.clock.at -= timedelta(hours=25)
+    runs.clock.on(seconds=40)
+    runs.watch.look()
+    for _ in range(2):
+        runs.clock.on(hours=24)
+        runs.watch.look()
+    twice = (DAY + timedelta(days=1)).isoformat()
+    assert jd.why_not(runs.db, [twice]) == {twice: "clock"}
+
+
+def test_a_click_between_a_jump_ahead_and_one_back_is_no_proof(runs: Restarts) -> None:
+    """Both within one look: now, and the time it would have been, lie before the click."""
+    click = runs.clock.at + timedelta(minutes=30)
+    said: list[datetime | None] = [None]
+    runs.start(lambda: said[0])
+    said[0] = click
+    runs.counted = 1  # after the click, and thrown away at the jump
+    runs.clock.at -= timedelta(minutes=2)
+    runs.clock.on(seconds=40)
+    runs.watch.look()
+    runs.clock.on(hours=1)
+    runs.watch.look()
+    assert jd.since_log(runs.db, click).lost == "clock"
+
+
+def test_a_start_in_the_second_of_the_click_is_no_proof(runs: Restarts) -> None:
+    runs.counted = 1  # after the click, and gone with the hard stop
+    runs.clock.at = CLICK
+    runs.start(runs.click)
+    assert runs.seen().lost == "clock"
+
+
 def test_a_clock_set_back_over_midnight_hides_no_hard_stop(runs: Restarts) -> None:
     """The stretch until midnight is kept, so it lies over the start that comes "before" it."""
     runs.clock.at = datetime(2026, 12, 28, 0, 0, 10, tzinfo=UTC)
