@@ -1,8 +1,9 @@
-"""CL-847: the PROPOSED standard roles, in one file.
+"""CL-847: the standard roles, in one file.
 
 CL-845 decision 6: the standard roles go to every project at once. This file is where they are
-written down, so the owner can read them, argue with them and change them in ONE place before any
-switch. EVERYTHING HERE IS PROPOSED: the report and the docs say so. Nothing enforces a role.
+written down, so the owner can read them, argue with them and change them in ONE place. They decide
+only while the owner's switch is on (`domain/project_access.py`); a project may have changed what a
+role contains (`domain/role_contents.py`).
 
 A role is a set of catalogue actions (`permission_catalogue.py`). The presets follow CL-845 §3.2;
 the exact sets are a proposal. A role never widens a credential: what a role gives is always cut to
@@ -152,7 +153,9 @@ LEAD_AGENT = _role(
 # A role of its own, so it can be narrowed later without touching the others.
 KEPT_AGENT_WORK = _role(
     "kept_agent_work",
-    "What a member agent or a router may do today next to Contributor, kept as it is",
+    "What a member agent or a router may do today next to Contributor, kept as it is. An agent "
+    "publishes a release only when it is the lead that was asked for that release, and only while "
+    "a person's request to publish it is open",
     "ticket.move_plan",
     "ticket.reorder",
     "ticket.reopen",
@@ -264,8 +267,10 @@ def roles_for(kind: str, *, member: bool, admin_right: bool = False) -> tuple[Ro
 
 def as_json() -> dict[str, object]:
     return {
-        "proposed": True,
-        "note": "Proposed roles. Nothing enforces them; change them in auth/permission_roles.py.",
+        "proposed": False,
+        "note": "The standard roles. They refuse nothing while the project roles are off or on "
+        "Log. While the project roles are on, they decide who may write. A project can have "
+        "changed what a role contains there: this list does not show that.",
         "roles": [{"id": r.id, "summary": r.summary, "actions": sorted(r.actions)} for r in ROLES],
         "explicitOnly": [r.id for r in EXPLICIT_ONLY_ROLES],
         "mapping": {

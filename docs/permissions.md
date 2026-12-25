@@ -293,8 +293,10 @@ Then whoever runs the server has to repair the database first.
 A human admin decides this per project, in their own browser session. It hangs on being an admin of
 the installation, never on a role in the project, so nobody can shut themselves out.
 
-Marking a ticket as ready to put live is locked: the roles that have it keep it, and no other role
-can get it.
+The right to press the button Ready to put live is locked: the roles that have it keep it, and no
+other role can get it. The label `awaiting-deploy`, which the button sets, does not ask that right,
+also not while the roles are on. Whoever may change the labels of a ticket can set it or take it off,
+and whoever may make a ticket can give it the label from the start.
 
 - `GET /api/projects/{slug}/access/contents` shows what every role contains here, what every status
   change needs, what is locked, and what is stored but unknown to this version. Its
@@ -562,7 +564,7 @@ and a restricted person, who is kept out of the projects (see below).
 - `planner`: Contributor's work, and schedules, returns work to Backlog, reorders, organises milestones. Holds: `attachment.delete`, `card.answer`, `comment.create`, `comment.delete`, `comment.edit_own`, `milestone.admin`, `milestone.members`, `plugin.hello.say_hello`, `project.report_comment_edit`, `project.reports`, `project.reports_change`, `project.reports_export`, `ticket.assign`, `ticket.checklist`, `ticket.create`, `ticket.create_override_rules`, `ticket.edit_text`, `ticket.link`, `ticket.milestone`, `ticket.move_plan`, `ticket.move_work`, `ticket.park`, `ticket.progress`, `ticket.quick_ask`, `ticket.release_held`, `ticket.reorder`, `ticket.set_fields`, `ticket.set_wait`, `ticket.subtask`, `ticket.unpark`, `ticket.withdraw_wait`.
 - `reviewer`: Closes, rejects, reopens and archives; marks ready to put live; drafts and publishes releases. Holds: `deploy.manage`, `milestone.delete`, `milestone.handoff`, `release.app_note`, `release.delete`, `release.draft`, `release.edit`, `release.publish`, `release.tag`, `ticket.archive`, `ticket.close`, `ticket.create_done`, `ticket.mark_ready`, `ticket.reject`, `ticket.reopen`, `ticket.unarchive`.
 - `lead_agent`: A designated lead agent: asks cards, proposes automations, keeps the lead-only actions. Holds: `automation.propose`, `card.ask`, `card.withdraw`, `project.links`, `release.app_note`, `release.edit`, `release.publish`, `release.tag`, `ticket.mark_ready`, `ticket.reopen`, `ticket.unarchive`.
-- `kept_agent_work`: What a member agent or a router may do today next to Contributor, kept as it is. Holds: `automation.propose`, `card.ask`, `card.withdraw`, `release.edit`, `release.publish`, `ticket.move_plan`, `ticket.reopen`, `ticket.reorder`.
+- `kept_agent_work`: What a member agent or a router may do today next to Contributor, kept as it is. An agent publishes a release only when it is the lead that was asked for that release, and only while a person's request to publish it is open. Holds: `automation.propose`, `card.ask`, `card.withdraw`, `release.edit`, `release.publish`, `ticket.move_plan`, `ticket.reopen`, `ticket.reorder`.
 - `project_admin`: Project configuration, repositories, labels, features, rules, automations, milestones, membership and lead, and erasing the text or a file of a request. Nobody gets all of it, because what a kind of account may never do stays closed. An agent gets the configuration, the repositories, the labels and the milestones. A person gets the milestones, reading requests, erasing the text or a file of a request, and choosing what a requester sees after acceptance; for them the labels, the members, the lead and the other settings stay with admins. Holds: `intake.erase`, `milestone.admin`, `project.admin_fields`, `project.automations`, `project.configure`, `project.feature_switch`, `project.features`, `project.image`, `project.labels`, `project.lead`, `project.members_add`, `project.members_remove`, `project.repo_admin`, `project.reports_bulk`, `project.repos`, `project.rules`, `ticket.override_rules`.
 
 **Explicit-only roles** (CL-853): no mapping gives them, a human admin included; only an explicit grant in a project does.

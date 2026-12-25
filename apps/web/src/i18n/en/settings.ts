@@ -221,7 +221,7 @@ const settings: Record<string, string> = {
   "accessRole.about.planner": "Does what a contributor does, and plans the work.",
   "accessRole.about.reviewer": "Closes, rejects and archives tickets, and publishes releases.",
   "accessRole.about.lead_agent": "For the agent that leads the project, beside Contributor and Planner: among other things it asks people questions, proposes automations and marks tickets as ready for the next deploy.",
-  "accessRole.about.kept_agent_work": "For an agent that works in this project, beside Contributor: among other things it plans tickets, asks people questions and proposes automations.",
+  "accessRole.about.kept_agent_work": "For an agent that works in this project, beside Contributor: among other things it plans tickets, asks people questions and proposes automations. It publishes a release only when it is the lead that was asked for that release, and only while a person's request to publish it is open.",
   "accessRole.about.project_admin": "For a person: makes milestones, reads requests, erases their text and files, and chooses what requesters see after acceptance. The other settings and the labels of the project stay with admins.",
   "accessRole.about.intake": "Sends requests and follows their own.",
   "accessRole.about.triager": "Decides on the requests that come in.",
