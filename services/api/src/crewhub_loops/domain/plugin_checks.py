@@ -119,7 +119,7 @@ class Watch:
                 self._faults.clear()
 
     def answered(self, took: float) -> None:
-        """In time. A slow one costs everybody who saves something that much, so it is counted."""
+        """In time. A slow one costs everybody that much, so it is counted."""
         if took >= SLOW_S:
             with self._lock:
                 self._slow.append(self._clock())

@@ -50,6 +50,8 @@ LIMIT_S = 0.5  # of one write, for all required checks together, and again for a
 # adds one. Switch on only plugins you trust, because their code runs inside the server. A plugin
 # from outside never stands here while checks run inside the server. An id is no proof that a folder
 # is ours: whoever adds one of ours adds that proof too.
+# Nothing comes on this list before its check runs in a process of its own and does not hold
+# the database lock while it thinks.
 # Intake is not here: it is part of the server and has its own road (`plugin_intake_host`).
 OPEN_FOR: frozenset[str] = frozenset()
 MOST_SHOWN = 40  # signs of a title in a sentence

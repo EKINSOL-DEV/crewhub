@@ -10,7 +10,7 @@ import pytest
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.routers import feature_catalogue
 from crewhub_loops.api.state import AppState
-from crewhub_loops.domain import plugin_receipts, plugin_vetoes, role_asks
+from crewhub_loops.domain import plugin_receipts, plugin_reviews, plugin_vetoes, role_asks
 from crewhub_loops.domain.plugin_permissions import AccessRequest, Change
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.plugins.loader import Installed, PluginRegistry
@@ -294,6 +294,10 @@ def test_a_check_that_is_not_there_and_not_required_is_not_asked(app: AppState) 
     check.how = lambda _: True
     make(app)
     assert check.asked == 1 and told(app) == []  # the required one is still asked
+    assert [r.state for r in plugin_reviews.list_reviews(app, ADMIN, "alpha")] == ["unavailable"]
+    _switch(app, "plugins", False, 1)
+    with pytest.raises(ApiError, match="is missing a check"):
+        _switch(app, "plugins", True, 2)
 
 
 @pytest.mark.parametrize("why", ["never allowed", "another owner"])
