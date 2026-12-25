@@ -164,12 +164,23 @@ def _may_write(tx: Tx, principal: Principal, project_id: str) -> str | None:
     hears of it, or None: an answer of the lead itself wakes nobody, so no two agents can keep each
     other going. A sender that may not wake the lead is refused whole."""
     project = require_active_project(tx, project_id)
-    role_asks.ask(tx, principal.id, ACTION, project_id)
+    role_asks.ask(tx, principal.id, "comment.create", project_id)
     lead = str(project["lead_id"])
     if lead == principal.id:
         return None
     external_limits.may_wake(tx, principal.id, lead)
     return lead
+
+
+def _new_thread(tx: Tx, author_id: str, project_id: str, title: str) -> str:
+    thread_id, now = new_id(PREFIXES["thread"]), now_iso()
+    with authorize(tx, (ACTION,), one_row("threads", INSERT, thread_id)):
+        tx.execute(
+            "INSERT INTO threads (id, project_id, title, author_id, created_at, last_message_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (thread_id, project_id, title, author_id, now, now),
+        )
+    return thread_id
 
 
 def _message(tx: Tx, principal: Principal, thread: sqlite3.Row, message: Said) -> None:
@@ -220,13 +231,7 @@ def open_thread(
         if before is not None:
             return before
         _may_write(tx, principal, project_id)
-        thread_id, now = new_id(PREFIXES["thread"]), now_iso()
-        with authorize(tx, (ACTION,), one_row("threads", INSERT, thread_id)):
-            tx.execute(
-                "INSERT INTO threads (id, project_id, title, author_id, created_at,"
-                " last_message_at) VALUES (?, ?, ?, ?, ?, ?)",
-                (thread_id, project_id, name, principal.id, now, now),
-            )
+        thread_id = _new_thread(tx, principal.id, project_id, name)
         _message(tx, principal, get_thread(tx, principal, thread_id), message)
         return thread_id
 
@@ -250,18 +255,22 @@ def mark_read(db: Database, thread_id: str, principal: Principal, *, read_to: in
             "SELECT 1 FROM thread_messages WHERE thread_id = ? AND number = ?", (thread_id, read_to)
         ):
             raise ApiError("not_found", "Message not found")
-        mark = (
-            *one_row("thread_reads", INSERT, thread_id, key=principal.id),
-            *one_row("thread_reads", UPDATE, thread_id, "read_to", "read_at", key=principal.id),
+        _mark(tx, thread_id, principal.id, read_to)
+
+
+def _mark(tx: Tx, thread_id: str, reader_id: str, read_to: int) -> None:
+    mark = (
+        *one_row("thread_reads", INSERT, thread_id, key=reader_id),
+        *one_row("thread_reads", UPDATE, thread_id, "read_to", "read_at", key=reader_id),
+    )
+    with authorize(tx, (), mark, own_state=True):
+        tx.execute(
+            "INSERT INTO thread_reads (thread_id, reader_id, read_to, read_at)"
+            " VALUES (?, ?, ?, ?) ON CONFLICT (thread_id, reader_id) DO UPDATE"
+            " SET read_to = excluded.read_to, read_at = excluded.read_at"
+            " WHERE excluded.read_to > read_to",
+            (thread_id, reader_id, read_to, now_iso()),
         )
-        with authorize(tx, (), mark, own_state=True):
-            tx.execute(
-                "INSERT INTO thread_reads (thread_id, reader_id, read_to, read_at)"
-                " VALUES (?, ?, ?, ?) ON CONFLICT (thread_id, reader_id) DO UPDATE"
-                " SET read_to = excluded.read_to, read_at = excluded.read_at"
-                " WHERE excluded.read_to > read_to",
-                (thread_id, principal.id, read_to, now_iso()),
-            )
 
 
 # -- reading --------------------------------------------------------------------------------------
