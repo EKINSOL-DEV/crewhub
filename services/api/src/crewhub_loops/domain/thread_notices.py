@@ -40,8 +40,9 @@ def _line(slug: str) -> str:
 
 
 def wake_lead(tx: Tx, project: sqlite3.Row) -> None:
-    """No second line while one is still on its way: the command reads all that waits. It never
-    stops the message: that is saved, and its sender sees that nobody was told yet."""
+    """No second line while one still has to be typed: the command reads all that waits. Once its
+    typing has begun the lead may have read already, so a message from then on gets its own. It
+    never stops the message: that is saved, and its sender sees that nobody was told yet."""
     from crewhub_loops.domain import dm  # noqa: PLC0415 - as in `intake_notices.wake_lead`
 
     text, lead = _line(str(project["slug"])), str(project["lead_id"])
@@ -52,6 +53,7 @@ def wake_lead(tx: Tx, project: sqlite3.Row) -> None:
             coming = tx.query_one(
                 "SELECT 1 FROM deliveries d JOIN dm_messages m ON m.id = d.dm_message_id"
                 " WHERE d.recipient_id = ? AND d.state IN ('pending', 'claimed')"
+                " AND d.attempt_started_at IS NULL"
                 " AND m.author_id = 'system' AND m.body_text = ?",
                 (lead, text),
             )

@@ -427,6 +427,23 @@ def test_the_lead_is_told_once_until_it_heard_and_an_answer_tells_nobody(on: Dat
     assert len(lines(on)) == 2
 
 
+def test_a_message_that_comes_while_the_line_is_typed_gets_its_own_line(on: Database) -> None:
+    """The lead had read everything when it came: that line cannot tell of it."""
+    thread = start(on)
+    claimed = deliveries.claim(on, None, public_url="http://x", actor_id="system")
+    assert claimed is not None
+    answer(on, thread, BOT, "And the phone?", "b")
+    assert lines(on) == [("web-lead", "claimed", None)]  # not typed yet: it tells of both
+    sent = str(claimed["delivery"]["id"]), str(claimed["attempt_id"])
+    deliveries.started(on, None, *sent)
+    threads.mark_read(on, thread, LEAD, read_from=1, read_to=2)
+    answer(on, thread, BOT, "And the door?", "c")
+    answer(on, thread, BOT, "And the light?", "d")
+    deliveries.forwarded(on, None, *sent, "system")
+    assert lines(on) == [("web-lead", "forwarded", None), ("web-lead", "pending", None)]
+    assert deliveries.claim(on, None, public_url="http://x", actor_id="system") is not None
+
+
 OFF = "UPDATE project_plugins SET enabled = 0"
 
 
