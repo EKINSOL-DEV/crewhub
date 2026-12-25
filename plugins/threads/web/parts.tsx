@@ -50,9 +50,9 @@ export function useMessage() {
       if (sent.current.text !== text) sent.current = { text, id: crypto.randomUUID() };
       return { spoken, longer, clientId: sent.current.id };
     },
-    /** `gone` was saved: only that leaves the fields. What was typed behind it meanwhile stays, and a text that was changed stays whole. */
+    /** `gone` was saved: only that leaves the fields. What was typed behind it meanwhile, after a space or on a new line, stays; any other text may be another one and stays whole. */
     clear: (gone: { spoken: string; longer: string }) => {
-      const rest = (was: string) => (now: string) => (was !== "" && now.startsWith(was) ? now.slice(was.length).trimStart() : now);
+      const rest = (was: string) => (now: string) => (now === was ? "" : was !== "" && now.startsWith(was) && /^\s/.test(now.slice(was.length)) ? now.slice(was.length).trimStart() : now);
       setSpoken(rest(gone.spoken));
       setLonger(rest(gone.longer));
       setMore((now) => now && !more); // opened meanwhile: it stays open

@@ -61,13 +61,20 @@ it("empties the fields of what was sent only: what was typed meanwhile stays", a
   expect([field, screen.getByRole("textbox", { name: "Details" })].map((x) => (x as HTMLTextAreaElement).value)).toEqual(["First and a second thought", "He comes at 08:00. Or at 09:00."]);
   sent = sending();
   await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(2));
-  type("Message", "First and a second thought. And a third");
+  type("Message", "First and a second thought And a third");
   type("Details", "Something else"); // not what was sent with more behind it: it stays whole
   await act(async () => sent.ok());
-  await vi.waitFor(() => expect(field).toHaveValue(". And a third"));
+  await vi.waitFor(() => expect(field).toHaveValue("And a third"));
   expect(screen.getByRole("textbox", { name: "Details" })).toHaveValue("Something else");
+  type("Message", "Yes");
   sent = sending();
   await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(3));
+  type("Message", "Yesterday was better"); // another text that happens to begin alike
+  await act(async () => sent.ok());
+  await vi.waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled());
+  expect(field).toHaveValue("Yesterday was better");
+  sent = sending();
+  await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(4));
   await act(async () => sent.ok());
   await vi.waitFor(() => expect(field).toHaveValue(""));
   expect(screen.queryByRole("textbox", { name: "Details" })).toBeNull();
