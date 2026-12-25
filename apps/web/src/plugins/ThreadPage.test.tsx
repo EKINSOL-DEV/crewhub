@@ -1,6 +1,6 @@
 /* CL-969: one thread. What somebody typed is never lost, and the line under the own message says what the server says. */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
 import { Messages } from "@plugins/threads/web/Thread";
@@ -48,4 +48,24 @@ it.each([
 ])("says under the own message how far it came: %o", async (more, line) => {
   show(more);
   expect((await screen.findByTestId("thread-way")).textContent).toBe(line);
+});
+
+it("marks nothing as read while older new messages are not on the page", async () => {
+  const some = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => ({ number: from + i, author: lead, outside: false, spoken: `Number ${from + i}`, longer: "", createdAt: "2026-12-25T10:00:00Z" }));
+  let last = 100;
+  get.mockImplementation((path: string) => {
+    const after = Number(/after=(\d+)/.exec(path)?.[1] ?? last - 50), limit = Number(/limit=(\d+)/.exec(path)?.[1]);
+    return Promise.resolve(path.startsWith("/api/threads/") ? { ...answer({ messages: last, readTo: 10, unread: last - 10, lastAuthor: lead }), messages: some(after + 1, Math.min(last, after + limit)) } : { agents: [] });
+  });
+  post.mockResolvedValue(undefined);
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={qc}><MemoryRouter><BuiltinContext.Provider value="threads"><Messages id="th_1" slug="acme" archived={false} /></BuiltinContext.Provider></MemoryRouter></QueryClientProvider>);
+  await screen.findByText("Number 100");
+  last = 101; // a new one comes in
+  await act(() => qc.invalidateQueries());
+  await screen.findByText("Number 101");
+  expect(post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Show earlier messages" }));
+  await screen.findByText("Number 11");
+  await waitFor(() => expect(post).toHaveBeenCalledWith("/api/threads/th_1/read", { readFrom: 2, readTo: 101 }));
 });

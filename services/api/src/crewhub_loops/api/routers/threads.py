@@ -148,5 +148,7 @@ def write(
 def mark_read(
     thread_id: str, body: ReadThreadRequest, principal: PrincipalDep, state: StateDep
 ) -> Response:
-    service.mark_read(state.db, thread_id, principal, read_to=body.read_to)
+    service.mark_read(
+        state.db, thread_id, principal, read_from=body.read_from, read_to=body.read_to
+    )
     return Response(status_code=204)

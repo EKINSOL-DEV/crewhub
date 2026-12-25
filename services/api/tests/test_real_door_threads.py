@@ -58,7 +58,7 @@ def test_a_person_the_lead_and_the_outside_agent_of_the_project_talk(real_door: 
     assert (thread["lead"]["id"], thread["leadTold"], thread["leadReadTo"]) == (LEAD, False, 0)
     [listed] = lead.get("/api/threads", params={"unread": True}).json()["threads"]
     assert (listed["title"], listed["unread"], listed["messages"]) == (NAME, 1, 1)
-    assert lead.post(f"{at}/read", json={"readTo": 1}).status_code == 204
+    assert lead.post(f"{at}/read", json={"readFrom": 1, "readTo": 1}).status_code == 204
     assert lead.get("/api/threads", params={"unread": True}).json()["threads"] == []
     said = {**_message("b", "Yes"), "longer": "It went out."}
     assert lead.post(f"{at}/messages", json=said).status_code == 201
@@ -70,7 +70,7 @@ def test_a_person_the_lead_and_the_outside_agent_of_the_project_talk(real_door: 
     [newest] = bot.get(at, params={"limit": 1}).json()["messages"]
     assert (newest["number"], newest["spoken"]) == (3, "Good")
     for number in (3, 1):  # the lead reads on; a late one never takes it back
-        assert lead.post(f"{at}/read", json={"readTo": number}).status_code == 204
+        assert lead.post(f"{at}/read", json={"readFrom": 1, "readTo": number}).status_code == 204
         assert owner.get(at).json()["thread"]["leadReadTo"] == 3
     listed = owner.get("/api/threads", params={"project": HERE}).json()
     [row] = listed["threads"]
@@ -118,7 +118,7 @@ def test_for_everybody_else_it_is_as_if_there_were_no_thread(real_door: Any, bou
                 client.get(at),
                 client.post(f"/api/projects/{project}/threads", json=first, headers=mine),
                 client.post(f"{at}/messages", json=_message("b"), headers=mine),
-                client.post(f"{at}/read", json={"readTo": 1}, headers=mine),
+                client.post(f"{at}/read", json={"readFrom": 1, "readTo": 1}, headers=mine),
             )
         ]
 

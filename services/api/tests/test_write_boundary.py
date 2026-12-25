@@ -592,7 +592,7 @@ def test_an_admin_sees_who_was_refused_in_threads_and_no_word_of_the_thread(
     for road, body in (
         (here, {"title": words[2], "spoken": words[3], "clientId": "b"}),
         (f"{at}/messages", {"spoken": words[3], "clientId": "c"}),
-        (f"{at}/read", {"readTo": 1}),
+        (f"{at}/read", {"readFrom": 1, "readTo": 1}),
     ):
         assert client.post(road, json=body).json()["error"]["code"] == "not_found"
     assert [(r["actor_id"], r["target_id"], r["road"]) for r in rows(client)] == [

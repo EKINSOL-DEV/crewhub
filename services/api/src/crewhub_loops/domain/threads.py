@@ -263,15 +263,28 @@ def write(
             thread_notices.wake_lead(tx, wakes)
 
 
-def mark_read(db: Database, thread_id: str, principal: Principal, *, read_to: int) -> None:
-    """This reader has read the thread up to and with this message. Never back, and never further
-    than what is there."""
+def mark_read(
+    db: Database, thread_id: str, principal: Principal, *, read_from: int, read_to: int
+) -> None:
+    """This reader was shown the messages from this number up to and with that one. Never back,
+    never further than what is there, and never past a message of somebody else it was not shown."""
     with write_tx(db) as tx:
         get_thread(tx, principal, thread_id)
         if not tx.query_one(
             "SELECT 1 FROM thread_messages WHERE thread_id = ? AND number = ?", (thread_id, read_to)
         ):
             raise ApiError("not_found", "Message not found")
+        skipped = tx.query_one(
+            "SELECT 1 FROM thread_messages WHERE thread_id = :thread AND number < :start"
+            " AND author_id != :reader AND number > COALESCE((SELECT read_to FROM thread_reads"
+            " WHERE thread_id = :thread AND reader_id = :reader), 0) LIMIT 1",
+            {"thread": thread_id, "start": read_from, "reader": principal.id},
+        )
+        if skipped is not None:
+            raise ApiError(
+                "conflict",
+                f"Not marked as read. There are unread messages before {read_from}.",
+            )
         _mark(tx, thread_id, principal.id, read_to)
 
 

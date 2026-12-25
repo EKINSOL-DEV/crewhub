@@ -1611,7 +1611,8 @@ def cmd_thread_list(api: Api, args: argparse.Namespace) -> int:
 
 
 def cmd_thread_read(api: Api, args: argparse.Namespace) -> int:
-    """What you have not read yet, or the last ones when there is nothing new. What is printed counts as read AFTER it was printed."""
+    """What you have not read yet, or the last ones when there is nothing new. What is printed counts as read AFTER it was printed,
+    and only when nothing before it was skipped (`--after` past the own read point)."""
     at = f"/api/threads/{quote_ref(args.thread)}"
     after = args.after
     if after is None:
@@ -1628,9 +1629,11 @@ def cmd_thread_read(api: Api, args: argparse.Namespace) -> int:
         lines += [OUTSIDE_AGENT, *(f"| {line}" for line in text.splitlines())] if m.get("outside") else [text]  # each line marked: nothing in the text can end it
     if data.get("more"):
         lines += ["", f"there are more: crewhub thread read {shown(thread['id'])} --after {messages[-1]['number']}"]
+    if messages and after > thread["readTo"]:
+        lines += ["", f"Messages {int(thread['readTo']) + 1} to {after} were not shown, so nothing is marked as read. Read them with: crewhub thread read {shown(thread['id'])}"]
     emit(args, data, "\n".join(lines))
-    if messages and messages[-1]["number"] > thread["readTo"]:
-        api.request("POST", at + "/read", {"readTo": messages[-1]["number"]})
+    if messages and after <= thread["readTo"] < messages[-1]["number"]:
+        api.request("POST", at + "/read", {"readFrom": messages[0]["number"], "readTo": messages[-1]["number"]})
     return EXIT_OK
 
 

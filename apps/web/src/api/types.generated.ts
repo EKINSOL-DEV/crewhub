@@ -5026,7 +5026,9 @@ export interface OpenThreadRequest {
   title: string
 }
 
+/** Which messages were shown: from this number up to and with that one. */
 export interface ReadThreadRequest {
+  readFrom: number
   readTo: number
 }
 

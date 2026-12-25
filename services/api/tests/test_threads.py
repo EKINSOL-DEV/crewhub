@@ -157,15 +157,28 @@ def unread(db: Database, who: Principal) -> list[int]:
 def test_a_question_and_its_answer_and_who_has_read_what(on: Database) -> None:
     thread = start(on)
     assert (unread(on, LEAD), unread(on, BOT)) == ([1], [])  # nobody has its own message to read
-    threads.mark_read(on, thread, LEAD, read_to=1)
+    threads.mark_read(on, thread, LEAD, read_from=1, read_to=1)
     answer(on, thread, LEAD, "Yes, since noon", "a")
     assert (unread(on, LEAD), unread(on, BOT), unread(on, PERSON)) == ([], [1], [2])
-    threads.mark_read(on, thread, BOT, read_to=2)
-    threads.mark_read(on, thread, BOT, read_to=1)  # a late one never takes it back
+    threads.mark_read(on, thread, BOT, read_from=1, read_to=2)
+    threads.mark_read(on, thread, BOT, read_from=1, read_to=1)  # a late one never takes it back
     assert unread(on, BOT) == []
     said, more = threads.messages(on, thread, after=1)
     assert [(m["author_id"], m["spoken"]) for m in said] == [("web-lead", "Yes, since noon")]
     assert not more
+
+
+def test_nobody_has_read_what_was_skipped(on: Database) -> None:
+    """Own messages do not count: only what somebody else wrote can be missed."""
+    thread = start(on)
+    for who, client_id in ((LEAD, "b"), (LEAD, "c"), (BOT, "d"), (LEAD, "e")):
+        answer(on, thread, who, "Yes", client_id)
+    with pytest.raises(ApiError, match="Not marked as read. There are unread messages before 3"):
+        threads.mark_read(on, thread, BOT, read_from=3, read_to=5)
+    assert unread(on, BOT) == [3]
+    threads.mark_read(on, thread, BOT, read_from=2, read_to=3)
+    threads.mark_read(on, thread, BOT, read_from=5, read_to=5)  # number 4 is its own
+    assert unread(on, BOT) == []
 
 
 def test_what_is_sent_twice_is_saved_once(on: Database) -> None:
@@ -246,7 +259,7 @@ def test_who_is_not_of_the_project_never_hears_that_a_thread_is_there(
     for ask in (
         lambda: threads.get_thread(on, who, thread),
         lambda: threads.list_threads(on, who, slug="web"),
-        lambda: threads.mark_read(on, thread, who, read_to=1),
+        lambda: threads.mark_read(on, thread, who, read_from=1, read_to=1),
         lambda: answer(on, thread, who, "Hello", "z"),
         lambda: start(on, who, sent="z"),
     ):
@@ -318,7 +331,7 @@ def test_an_outside_agent_can_always_be_stopped(on: Database, wrote: bool) -> No
     """Off, always. Gone: when it only read, with its marks. What it wrote is history, as a comment
     is: then the removal says so and does nothing by halves."""
     thread = start(on, BOT if wrote else PERSON)
-    threads.mark_read(on, thread, BOT, read_to=1)
+    threads.mark_read(on, thread, BOT, read_from=1, read_to=1)
     keys, key = AgentKeys(on), "chl_" + secrets.token_urlsafe(32)
     keys.register_digest("some-bot", key_digest(key), human_session=True)
     keys.update_agent("some-bot", disabled=True, herdr_session=None)

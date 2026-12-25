@@ -65,4 +65,7 @@ class OpenThreadRequest(WriteThreadRequest):
 
 
 class ReadThreadRequest(Request):
+    """Which messages were shown: from this number up to and with that one."""
+
+    read_from: Annotated[int, Field(ge=1, le=2**53)]
     read_to: Annotated[int, Field(ge=1, le=2**53)]

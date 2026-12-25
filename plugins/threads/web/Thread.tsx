@@ -66,7 +66,7 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
   const { mutate: mark } = useMarkRead(id);
   const thread = query.data?.pages[0]?.thread;
   const all = query.data ? [...query.data.pages].reverse().flatMap((p) => p.messages) : [];
-  const last = all.at(-1)?.number ?? 0;
+  const last = all.at(-1)?.number ?? 0, first = all[0]?.number ?? 0;
   const way = useWay(thread);
   const [before, setBefore] = useState<number | null>(null); // where this reader was when the page opened: the line "New" stays there
   if (before === null && thread) setBefore(thread.readTo);
@@ -84,14 +84,15 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
   }, [last, own]);
   useEffect(() => {
     const seen = () => {
-      if (document.hidden || last <= Math.max(readTo, marked.current)) return;
+      const read = Math.max(readTo, marked.current);
+      if (document.hidden || last <= read || first > read + 1) return; // older new ones are not here yet: "Show earlier messages" brings them
       marked.current = last;
-      mark({ readTo: last }, { onError: () => { marked.current = 0; } });
+      mark({ readFrom: first, readTo: last }, { onError: () => { marked.current = 0; } });
     };
     seen();
     document.addEventListener("visibilitychange", seen);
     return () => document.removeEventListener("visibilitychange", seen);
-  }, [last, readTo, mark]);
+  }, [first, last, readTo, mark]);
   const list = `/p/${slug}/threads`;
   if (isMissing(query.error)) return <Notice title={t("missing.title")} text={t("missing.text")} way={{ label: t("back"), to: list }} alert={false} testId="thread-missing" />;
   return (

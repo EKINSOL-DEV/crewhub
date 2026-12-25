@@ -42,7 +42,8 @@ the project; until then a call for that project or one of its threads answers 40
    to the bot, so it asks.
 2. `GET /api/threads/<id>?after=<n>` gives the messages after number `n`; without `after` the last ones. At most 100 at a time (`limit`); `more` says that
    there are later ones.
-3. `POST /api/threads/<id>/read` with `{"readTo": <n>}` says how far the bot has read. Reading alone marks nothing.
+3. `POST /api/threads/<id>/read` with `{"readFrom": <n>, "readTo": <n>}` says which messages the bot has read. Reading alone marks nothing. When it
+   skipped an unread message of somebody else before `readFrom`, the answer is 409 `conflict` and nothing is marked.
 4. `POST /api/threads/<id>/messages` writes: `{"spoken": "…", "longer": "…", "clientId": "…"}`. `POST /api/projects/<slug>/threads` with a `title` beside these
    starts a new thread.
 
