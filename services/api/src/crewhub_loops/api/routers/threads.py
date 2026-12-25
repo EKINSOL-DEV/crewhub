@@ -125,11 +125,18 @@ def list_threads(
     state: StateDep,
     project: str | None = None,
     unread: bool = False,
+    closed: bool | None = None,
     limit: Annotated[int, Query(ge=1, le=service.LIST_MAX)] = 20,
     cursor: str | None = None,
 ) -> ThreadsResponse:
     rows, following = service.list_threads(
-        state.db, principal, slug=project, unread=unread, limit=limit, cursor=cursor
+        state.db,
+        principal,
+        slug=project,
+        unread=unread,
+        closed=closed,
+        limit=limit,
+        cursor=cursor,
     )
     outside = project is not None and service.outside_reads(
         state.db, str(get_project(state.db, project)["id"])

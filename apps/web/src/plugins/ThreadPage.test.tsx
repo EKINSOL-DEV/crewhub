@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, expect, it, vi } from "vitest";
+import ThreadsPage from "@plugins/threads/web/List";
 import NewThreadPage from "@plugins/threads/web/New";
 import { Messages } from "@plugins/threads/web/Thread";
 
@@ -13,17 +14,18 @@ vi.mock("@plugins/threads/web/parts", async (real) => ({ ...(await real<object>(
 vi.mock("../api/session", async (real) => ({ ...(await real<object>()), useAuthed: () => true }));
 
 import { ApiError } from "../api/client";
+import { ToastProvider } from "../components/Toast";
 import { BuiltinContext } from "./builtinPage";
 
 const jo = { id: "pp_jo", kind: "person", displayName: "Jo" }, lead = { id: "press-lead", kind: "agent", displayName: "Press lead" };
 const answer = (more: object) => ({
-  thread: { id: "th_1", title: "Paper", author: jo, createdAt: "2026-12-25T10:00:00Z", lastMessageAt: "2026-12-25T10:00:00Z", messages: 1, lastAuthor: jo, lastSpoken: "Is it there?", unread: 0, readTo: 1, outside: false, lead, leadTold: false, leadReadTo: 0, ...more },
+  thread: { id: "th_1", title: "Paper", author: jo, createdAt: "2026-12-25T10:00:00Z", lastMessageAt: "2026-12-25T10:00:00Z", messages: 1, lastAuthor: jo, lastSpoken: "Is it there?", unread: 0, readTo: 1, outside: false, lead, leadTold: false, leadReadTo: 0, titleErased: null, lastErased: false, closed: null, canClose: false, canErase: false, found: null, ...more },
   messages: [{ number: 1, author: jo, outside: false, spoken: "Is it there?", longer: "", createdAt: "2026-12-25T10:00:00Z" }], more: false,
 });
 const show = (more: object = {}) => {
   get.mockImplementation((path: string) => Promise.resolve(path.startsWith("/api/threads/") ? answer(more) : { agents: [] }));
   return render(
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><BuiltinContext.Provider value="threads"><Messages id="th_1" slug="acme" archived={false} /></BuiltinContext.Provider></MemoryRouter></QueryClientProvider>,
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><ToastProvider><MemoryRouter><BuiltinContext.Provider value="threads"><Messages id="th_1" slug="acme" archived={false} /></BuiltinContext.Provider></MemoryRouter></ToastProvider></QueryClientProvider>,
   );
 };
 beforeEach(() => { post.mockReset(); Element.prototype.scrollIntoView = vi.fn(); });
@@ -103,7 +105,7 @@ it("opens at the first new message and counts as read only what has been on the 
   const opened: (string | null)[] = [];
   Element.prototype.scrollIntoView = function (this: Element) { opened.push(this.getAttribute("data-number")); up = 1000; };
   post.mockResolvedValue(undefined);
-  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><BuiltinContext.Provider value="threads"><Messages id="th_1" slug="acme" archived={false} /></BuiltinContext.Provider></MemoryRouter></QueryClientProvider>);
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><ToastProvider><MemoryRouter><BuiltinContext.Provider value="threads"><Messages id="th_1" slug="acme" archived={false} /></BuiltinContext.Provider></MemoryRouter></ToastProvider></QueryClientProvider>);
   await screen.findByText("Number 100");
   vi.useFakeTimers();
   await act(async () => { fireEvent.scroll(document); await vi.advanceTimersByTimeAsync(400); });
@@ -130,7 +132,7 @@ it("an answer after a row of my own messages counts as read, and with nothing ne
     });
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) { const top = (Number(this.getAttribute("data-number") ?? 1000) - 95) * 100; return { top, bottom: top + 100 } as DOMRect; });
     post.mockReset().mockResolvedValue(undefined);
-    const page = render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter><BuiltinContext.Provider value="threads"><Messages id="th_1" slug="acme" archived={false} /></BuiltinContext.Provider></MemoryRouter></QueryClientProvider>);
+    const page = render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><ToastProvider><MemoryRouter><BuiltinContext.Provider value="threads"><Messages id="th_1" slug="acme" archived={false} /></BuiltinContext.Provider></MemoryRouter></ToastProvider></QueryClientProvider>);
     await screen.findByText(unread ? "Number 2" : "Number 100");
     vi.useFakeTimers();
     await act(async () => { fireEvent.scroll(document); await vi.advanceTimersByTimeAsync(400); });
@@ -144,7 +146,7 @@ it("an answer after a row of my own messages counts as read, and with nothing ne
 
 it("takes no more words while a new thread is being saved, and gives the fields back when it was not", async () => {
   get.mockResolvedValue({ threads: [], nextCursor: null, outside: false });
-  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><MemoryRouter initialEntries={["/p/acme/threads/new"]}><BuiltinContext.Provider value="threads"><Routes><Route path="/p/:slug/threads/new" element={<NewThreadPage />} /></Routes></BuiltinContext.Provider></MemoryRouter></QueryClientProvider>);
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><ToastProvider><MemoryRouter initialEntries={["/p/acme/threads/new"]}><BuiltinContext.Provider value="threads"><Routes><Route path="/p/:slug/threads/new" element={<NewThreadPage />} /></Routes></BuiltinContext.Provider></MemoryRouter></ToastProvider></QueryClientProvider>);
   fireEvent.click(await screen.findByRole("button", { name: "Add details" }));
   const fields = ["Title", "Message", "Details"].map((name) => screen.getByRole("textbox", { name }));
   for (const field of fields) fireEvent.change(field, { target: { value: "Paper" } });
@@ -155,4 +157,82 @@ it("takes no more words while a new thread is being saved, and gives the fields 
   await act(async () => no());
   await vi.waitFor(() => { for (const field of fields) expect(field).not.toHaveAttribute("readonly"); });
   for (const field of fields) expect(field).toHaveValue("Paper");
+});
+
+const wrap = (page: React.ReactNode, at = "/p/acme/threads") => render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><ToastProvider><MemoryRouter initialEntries={[at]}><BuiltinContext.Provider value="threads"><Routes><Route path="/p/:slug/threads" element={page} /></Routes></BuiltinContext.Provider></MemoryRouter></ToastProvider></QueryClientProvider>);
+
+it("closes with the last message that is here, and in a closed thread the typed text stays and cannot be sent", async () => {
+  let closed: object | null = null;
+  get.mockImplementation((path: string) => Promise.resolve(path.startsWith("/api/threads/") ? answer({ canClose: true, closed }) : { agents: [] }));
+  post.mockImplementation((path: string) => { closed = path.endsWith("/close") ? { by: jo, at: "2026-12-25T11:00:00Z" } : null; return Promise.resolve({}); });
+  wrap(<Messages id="th_1" slug="acme" archived={false} />);
+  fireEvent.change(await screen.findByRole("textbox", { name: "Message" }), { target: { value: "Half a thought" } });
+  fireEvent.click(screen.getByRole("button", { name: "Close thread" }));
+  expect(await screen.findByText(/^Jo closed this thread, /)).toBeInTheDocument();
+  expect(post).toHaveBeenCalledWith("/api/threads/th_1/close", { seen: 1 });
+  expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue("Half a thought");
+  expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+  fireEvent.change(screen.getByRole("textbox", { name: "Message" }), { target: { value: "" } });
+  expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Open again" }));
+  expect(await screen.findByRole("textbox", { name: "Message" })).toBeInTheDocument();
+});
+
+it("asks before it erases, and the erased text is gone from the page", async () => {
+  let erased: object | null = null;
+  get.mockImplementation((path: string) => {
+    const it = answer({ canErase: true });
+    return Promise.resolve(path.startsWith("/api/threads/") ? { ...it, messages: [{ ...it.messages[0], erased, spoken: erased ? "" : "Is it there?" }] } : { agents: [] });
+  });
+  post.mockImplementation(() => { erased = { by: "Jo", at: "2026-12-25T11:00:00Z" }; return Promise.resolve(undefined); });
+  wrap(<Messages id="th_1" slug="acme" archived={false} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Erase its text… · Jo" }));
+  expect(screen.getByText("Erase the text of this message for good? The details go too. This cannot be undone.")).toBeInTheDocument();
+  expect(post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Erase for good" }));
+  expect(await screen.findByText(/^The text of this message was erased by Jo, /)).toBeInTheDocument();
+  expect(post.mock.calls.map(([path]) => path)).toEqual(["/api/threads/th_1/messages/1/erase"]);
+  expect(screen.queryByText("Is it there?")).toBeNull();
+});
+
+it("keeps no text of a thread in memory for who left the page", async () => {
+  get.mockImplementation((path: string) => Promise.resolve(path.startsWith("/api/threads/") ? answer({}) : { agents: [] }));
+  const client = new QueryClient();
+  const page = render(<QueryClientProvider client={client}><ToastProvider><MemoryRouter><BuiltinContext.Provider value="threads"><Messages id="th_1" slug="acme" archived={false} /></BuiltinContext.Provider></MemoryRouter></ToastProvider></QueryClientProvider>);
+  await screen.findByText("Is it there?");
+  page.unmount();
+  await vi.waitFor(() => expect(JSON.stringify(client.getQueryCache().getAll().map((q) => q.state.data ?? null))).not.toContain("Is it there?"));
+});
+
+it("marks everything as read only when somebody presses the button", async () => {
+  get.mockImplementation((path: string) => { const it = answer({ unread: 1, readTo: 0 }); return Promise.resolve(path.startsWith("/api/threads/") ? { ...it, messages: [{ ...it.messages[0], author: lead }] } : { agents: [] }); });
+  wrap(<Messages id="th_1" slug="acme" archived={false} />);
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ top: 9000, bottom: 9100 } as DOMRect); // nothing on the screen
+  post.mockResolvedValue(undefined);
+  fireEvent.click(await screen.findByRole("button", { name: "Mark all as read" }));
+  await vi.waitFor(() => expect(post.mock.calls).toEqual([["/api/threads/th_1/read", { readFrom: 1, readTo: 1 }]]));
+});
+
+it("searches when the typing stops, and one at a time", async () => {
+  const thread = answer({}).thread;
+  get.mockResolvedValue({ threads: [thread], nextCursor: null, outside: false });
+  const ends: ((v: object) => void)[] = [];
+  post.mockImplementation(() => new Promise((ok) => { ends.push(ok); }));
+  wrap(<ThreadsPage />);
+  const field = await screen.findByRole("searchbox", { name: "Search threads" });
+  const type = (value: string) => fireEvent.change(field, { target: { value } });
+  vi.useFakeTimers();
+  try {
+    type("pa");
+    type("pap");
+    await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+    type("paper");
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(post.mock.calls).toEqual([["/api/threads/search", { words: "pap", project: "acme" }]]); // the first still runs
+    await act(async () => { ends[0]?.({ threads: [], more: false, complete: true }); await vi.advanceTimersByTimeAsync(50); });
+    expect(screen.queryByText("No threads found.")).toBeNull(); // that answer was about other words
+    expect(post.mock.calls.slice(1)).toEqual([["/api/threads/search", { words: "paper", project: "acme" }]]);
+    await act(async () => { ends[1]?.({ threads: [{ ...thread, found: { number: 1, spoken: "The paper came.", outside: false } }], more: false, complete: true }); await vi.advanceTimersByTimeAsync(50); });
+    expect(screen.getByText("The paper came.")).toBeInTheDocument();
+  } finally { vi.useRealTimers(); }
 });

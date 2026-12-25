@@ -5026,6 +5026,23 @@ export interface ThreadsResponse {
   outside: boolean
 }
 
+/** The domain checks the words and says what is wrong (`domain/thread_search`). */
+export interface SearchThreadsRequest {
+  words: string
+  /** every project of whoever asks */
+  project?: string | null
+  unread?: boolean
+  limit?: number
+}
+
+/** No next page: one more word finds it sooner. */
+export interface SearchThreadsResponse {
+  threads: ThreadOut[]
+  more: boolean
+  /** False: there was too much text to read all of it */
+  complete: boolean
+}
+
 export interface ThreadResponse {
   thread: ThreadOut
 }
@@ -5042,6 +5059,11 @@ export interface WriteThreadRequest {
   spoken: string
   longer?: string
   clientId: string
+}
+
+/** The last message that whoever closes it has seen: nothing is closed over a newer one. */
+export interface CloseThreadRequest {
+  seen: number
 }
 
 export interface OpenThreadRequest {

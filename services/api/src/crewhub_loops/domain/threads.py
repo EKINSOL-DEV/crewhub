@@ -458,11 +458,15 @@ def list_threads(
     *,
     slug: str | None = None,
     unread: bool = False,
+    closed: bool | None = None,
     limit: int = 20,
     cursor: str | None = None,
 ) -> tuple[list[sqlite3.Row], str | None]:
-    """The threads of this reader (`of_reader`), the last active first."""
+    """The threads of this reader (`of_reader`), the last active first; `closed`: only
+    the closed ones, or only the open ones."""
     where, params = of_reader(reader, principal, slug=slug, unread=unread)
+    if closed is not None:
+        where += f" AND t.closed_at IS {'NOT ' if closed else ''}NULL"
     limit = min(max(limit, 1), LIST_MAX)
     params["more"] = limit + 1
     after = decode_cursor(cursor, 2)

@@ -43,7 +43,7 @@ export function invalidationsFor(e: Envelope): QueryKey[] {
   if (e.type.startsWith("dm.") || typeof e.payload.dmThreadId === "string") return [dmKeys.messagesAll, dmKeys.threads];
   /* A host report whose content changed (CL-43 O3a): the Tools page, the wizard's environment step and the project folder checks (O7) refetch (and the facts of the
      steps); an unchanged one emits nothing, the page polls. An onboarding write changes the steps (CL-43 O5). */
-  if (e.type === "thread.written") return [threadKeys.all]; // CL-969: it says which thread and which number, never a word of it
+  if (e.type === "thread.written" || e.type === "thread.changed") return [threadKeys.all]; // CL-969: it says which thread and which number, never a word of it
   if (e.type === "host.reported") return [keys.tools, ["onboarding"], projectExtraKeys.foldersAll];
   if (e.type === "onboarding.updated") return [["onboarding"]];
   /* A terminal login asked the owner for something, or it was decided (CL-298): the approval cards refetch at once (the 5 s poll stays as the fallback). */

@@ -336,6 +336,17 @@ def test_only_a_person_or_the_lead_closes_a_thread(on: Database) -> None:
         conn.execute("UPDATE projects SET lead_id = 'some-bot'")
 
 
+def test_the_open_and_the_closed_threads_are_asked_apart(on: Database) -> None:
+    one, two = start(on), start(on, sent="b")
+    shut(on, one, PERSON)
+
+    def ids(closed: bool | None) -> set[str]:
+        rows, _ = threads.list_threads(on, PERSON, slug="web", closed=closed)
+        return {row["id"] for row in rows}
+
+    assert (ids(True), ids(False), ids(None)) == ({one}, {two}, {one, two})
+
+
 def test_the_button_to_close_and_the_server_say_the_same(on: Database) -> None:
     """Every reader, with the roles off and on, and in the archive: who sees the button can close, and who does not is refused."""
     thread = start(on)

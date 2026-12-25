@@ -44,6 +44,11 @@ export const CORE_ROADS = {
     ["POST", "/api/projects/:slug/threads"],
     ["POST", "/api/threads/:id/messages"],
     ["POST", "/api/threads/:id/read"],
+    ["POST", "/api/threads/search"],
+    ["POST", "/api/threads/:id/close"],
+    ["POST", "/api/threads/:id/reopen"],
+    ["POST", "/api/threads/:id/messages/:number/erase"],
+    ["POST", "/api/threads/:id/title/erase"],
   ],
 } as const satisfies Record<string, Road>;
 
