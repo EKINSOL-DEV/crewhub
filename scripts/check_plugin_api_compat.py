@@ -17,7 +17,10 @@ the base and fails closed.
 NOT COMPARED (exit 3, never 0): without PLUGIN_API_BASE this check cannot know the trusted release when the base cannot be read, or when
 an earlier commit of this branch promoted a release that develop does not hold yet. The current files are still held against that
 earlier release, and a break is refused. Any other released/ that is not the base's stays refused, and so does everything once
-PLUGIN_API_BASE is set: the check before a merge always sets it.
+PLUGIN_API_BASE is set (the check before a merge always sets it), with ONE exception. A RELEASE BRANCH COMES BACK (`brought_back`): the
+commit that is checked merges a branch into exactly PLUGIN_API_BASE, and at the tip of that branch released/ was exactly its own
+current files. That list may then be older than the current files: it must keep the promise to the base's release, and the current files
+the promise to that list. In every other place it stays refused.
 Once the base holds a release, the head may not go back to the marker, and the head's released/ may only be that release unchanged
 or exactly the head's current files (a promotion in this branch); the current files are compared with the BASE's release.
 A release replaces the baseline with `gen_plugin_docs.py --promote`, which checks the exact candidate bytes
@@ -611,6 +614,7 @@ def check(
     *,
     release: bool = False,
     promoted: Callable[[Mapping[str, Any]], str | None] = promoted_before,
+    back: Callable[[Mapping[str, Any]], bool] | None = None,
 ) -> tuple[int, list[str]]:
     """(exit code, lines). Every line is a fixed sentence, a hash, a count or a validated version.
 
@@ -645,7 +649,14 @@ def check(
         now_v = version(now["hook-api.json"]["version"], "hook-api.json")
         if trusted is not None and head is None:
             return 1, [*said, "plugin API compatibility: refused: released/ went back to the bootstrap marker after a release", END]
-        if head is not None and head != trusted and head != now:
+        if named and not ci and not release and head is not None and head != trusted and head != now and (back or brought_back)(head):
+            # the list must keep every promise of the last release, and the current files every promise of the list
+            breaks = [] if trusted is None else compare(trusted, head)[0]
+            breaks += compare(head, now)[0]
+            if breaks:
+                return 1, [*said, *breaks, END]
+            said.append("plugin API compatibility: the merged branch brings the release list it made")
+        elif head is not None and head != trusted and head != now:
             made = None if named or ci or release else _made_before(promoted, head)
             if made is not None:
                 breaks, _note = compare(head, now)
@@ -958,10 +969,28 @@ def self_test() -> list[str]:
         pass
     setting = os.environ.pop("PLUGIN_API_BASE", None)  # the check before a merge sets it: the self-test says itself when it is there
     try:
-        return failures + _self_test_files() + _self_test_env() + _self_test_promoted()
+        return failures + _self_test_files() + _self_test_env() + _self_test_promoted() + _self_test_brought_back()
     finally:
         if setting is not None:
             os.environ["PLUGIN_API_BASE"] = setting
+
+
+def brought_back(head: Mapping[str, Any], git: Callable[..., bytes] | None = None) -> bool:
+    """This commit merges a branch that made the release list, into exactly the commit that PLUGIN_API_BASE names. At the tip of that branch
+    released/ was exactly its own current files, and it is what this commit holds. So a release branch comes back into a develop that went on."""
+    here, git = "docs/plugin-api", git or _git
+    try:
+        _commit, *parents = git("rev-list", "--parents", "--max-count=1", "HEAD").decode().split()
+        base = git("rev-parse", "--verify", "--quiet", f"{os.environ['PLUGIN_API_BASE']}^{{commit}}").decode().strip()
+        if len(parents) != 2 or parents[0] != base:
+            return False
+        for name in FILES:
+            listed = git("cat-file", "blob", f"{parents[1]}:{here}/released/{name}")
+            if listed != git("cat-file", "blob", f"{parents[1]}:{here}/{name}") or strict_loads(listed, "a promoted file") != head[name]:
+                return False
+    except BaseUnreadable:  # a file the branch does not hold, or history that is not here: no proof, so it stays refused
+        return False
+    return True
 
 
 def _made_before(promoted: Callable[[Mapping[str, Any]], str | None], head: Mapping[str, Any]) -> str | None:
@@ -969,6 +998,59 @@ def _made_before(promoted: Callable[[Mapping[str, Any]], str | None], head: Mapp
         return promoted(head)
     except BaseUnreadable:  # a file the commit does not hold, or history that is not here: no proof, so it stays refused
         return None
+
+
+def _self_test_brought_back() -> list[str]:
+    """A base that went on, and a branch from before that which made the release list; git answers from memory. Their merge passes. The same
+    list is refused in a commit that is not that merge, when the branch's own files were not that list, and when a promise breaks."""
+    failures = []
+    first, listed, later, less, without = fixture(), fixture(), fixture(), fixture(), fixture()
+    for files, minor, more in ((listed, 98, ["two"]), (later, 99, ["two", "three"]), (less, 97, []), (without, 99, [])):
+        files["hook-api.json"]["version"] = f"2.{minor}.0"
+        files["hook-api.json"]["commands"] += [f"zzcommand.{name}" for name in more]
+    less["hook-api.json"]["commands"].clear()
+    base, branch, other = "a" * 40, "b" * 40, "c" * 40
+    setting = os.environ.get("PLUGIN_API_BASE")
+    with tempfile.TemporaryDirectory() as tmp:
+        top = Path(tmp)
+        try:
+            for name, parents, own, released, now, ci, want in (
+                ("the release list comes back", [base, branch], listed, listed, later, False, 0),
+                ("the same, not a merge", [base], listed, listed, later, False, 1),
+                ("the same, merged into another commit", [other, branch], listed, listed, later, False, 1),
+                ("the same, the branch as the first parent", [branch, base], listed, listed, later, False, 1),
+                ("the same, with a third parent", [base, branch, other], listed, listed, later, False, 1),
+                ("the same, in CI", [base, branch], listed, listed, later, True, 1),
+                ("a list that was not the branch's own files", [base, branch], later, listed, later, False, 1),
+                ("a list that breaks the last release", [base, branch], less, less, later, False, 1),
+                ("a base that breaks the list", [base, branch], listed, listed, without, False, 1),
+                ("another list than the branch made", [base, branch], less, listed, later, False, 1),
+            ):
+
+                def git(*args: str, parents: list[str] = parents, own: dict[str, Any] = own, released: dict[str, Any] = released) -> bytes:
+                    if args[0] == "rev-list":
+                        return " ".join(["d" * 40, *parents]).encode()
+                    if args[0] == "rev-parse":
+                        return base.encode()
+                    commit, _, path = args[-1].partition(":")
+                    if commit != branch:
+                        raise BaseUnreadable("no such file")
+                    held = own if own is less or "/released/" not in path else released
+                    return json.dumps(held[path.rsplit("/", 1)[1]]).encode()
+
+                cur = top / sha(name)
+                _write(cur, now)
+                _write(cur / "released", released)
+                os.environ["PLUGIN_API_BASE"] = base
+                entries = {key: json.dumps(value).encode() for key, value in first.items()}
+                got = check(cur, top, lambda entries=entries: entries, ci, back=lambda head, git=git: brought_back(head, git))[0]
+                if got != want:
+                    failures.append(f"self-test: {name}: exit {got}, expected {want}")
+        finally:
+            os.environ.pop("PLUGIN_API_BASE", None)
+            if setting is not None:
+                os.environ["PLUGIN_API_BASE"] = setting
+    return failures
 
 
 def _self_test_promoted() -> list[str]:
