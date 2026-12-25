@@ -104,6 +104,7 @@ def test_a_lead_searches_and_closes_only_what_it_has_read(
             "complete": False,
         },
         {"threads": [], "more": False, "complete": True},
+        {"threads": [], "more": False, "complete": False},
         {"thread": thread},  # to close: one is unread
         {"thread": {**thread, "unread": 0}},
         {"thread": thread},
@@ -142,6 +143,9 @@ def test_a_lead_searches_and_closes_only_what_it_has_read(
         ("POST", "/api/threads/search", {"words": "road work", "project": None, "limit": 20})
     ]
     assert run("search", "nothing") == "No threads found.\n"
+    assert run("search", "nothing", "--project", "acme") == (
+        "No threads found.\nNot everything was searched: there is too much text.\n"
+    )
     with pytest.raises(cli.CliError, match="^Not closed. There are messages you have not read."):
         run("close", "th_1")
     assert run("close", "th_1") == "th_1: closed\n"

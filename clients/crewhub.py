@@ -1656,7 +1656,7 @@ def cmd_thread_search(api: Api, args: argparse.Namespace) -> int:
     if data.get("more"):
         lines.append("There are more. Add a word.")
     if not data.get("complete", True):
-        lines.append("Not everything was searched: there is too much text. Choose a project or look in the list.")
+        lines.append("Not everything was searched: there is too much text." + ("" if args.project else " Choose a project or look in the list."))
     emit(args, data, "\n".join(lines))
     return EXIT_OK
 
