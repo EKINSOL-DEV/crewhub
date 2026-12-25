@@ -186,7 +186,9 @@ export default function PermissionPreview() {
       if (controller.signal.aborted) return;
       if (isSessionLost(error)) sessionLost();
       const incomplete = error instanceof InconsistentPreviewError || (error instanceof ApiError && error.code === "stale");
-      setFailure(incomplete ? "permissionPreview.stale" : "permissionPreview.failed");
+      /* The one refusal that says itself what to do: a project that no agent leads. */
+      const led = error instanceof ApiError && (error.detail as { reason?: unknown } | null)?.reason === "lead_is_no_agent";
+      setFailure(led ? error.message : t(incomplete ? "permissionPreview.stale" : "permissionPreview.failed"));
     } finally {
       if (active.current === controller) {
         setPending(false);
@@ -212,7 +214,7 @@ export default function PermissionPreview() {
             {result && <Button variant="ghost" onClick={clear}>{t("permissionPreview.dismiss")}</Button>}
           </>}
         </div>
-        {failure && <p role="alert">{t(failure)}</p>}
+        {failure && <p role="alert">{failure}</p>}
         {filled && <p role="status">{t("firstFilling.done")} {t("firstFilling.copy", { name: filled.copyName })}</p>}
         {changed && result && <p role="alert">{t("firstFilling.changedSince")}</p>}
         {result?.state === "unseeded" && !result.retainAgentWork && <FirstFilling key={`filling:${result.version}`} report={result} reason={reason} onReason={setReason}

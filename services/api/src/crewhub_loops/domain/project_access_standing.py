@@ -197,6 +197,24 @@ def _roster(reader: Reader, projects: list[sqlite3.Row], *, strict: bool = True)
     return _Roster(subjects, retired, members, rights, owners)
 
 
+class LeadIsNoAgentError(ValueError):
+    """The roles of a project follow its lead, and only an agent can hold the role of the lead."""
+
+    def __init__(self, slugs: tuple[str, ...]) -> None:
+        self.slugs = slugs
+        super().__init__("No agent leads " + ", ".join(slugs))
+
+    def refusal(self) -> ApiError:
+        return ApiError(
+            "conflict",
+            "The project roles cannot be compared, because no agent leads: "
+            + ", ".join(self.slugs)
+            + ". Choose an agent as the lead in the settings of the project, and compare again."
+            " An archived project has to be restored for that first.",
+            {"reason": "lead_is_no_agent", "projects": list(self.slugs)},
+        )
+
+
 def new_project_grants(reader: Reader, project_id: str) -> tuple[model.Grant, ...]:
     """Map only the new project, using the same current facts as the full preview."""
     projects = reader.query("SELECT id, lead_id, archived_at IS NOT NULL AS archived FROM projects")
@@ -239,6 +257,8 @@ def _projects(
         " WHERE ? IS NULL OR p.id = ? GROUP BY p.id ORDER BY p.id",
         (only, only),
     )
+    if led_by_no_agent := tuple(sorted(str(p["slug"]) for p in projects if not p["agent"])):
+        raise LeadIsNoAgentError(led_by_no_agent)
     roster = _roster(reader, projects)
     # Same visibility and per-project order as project_access.live_roles, in one read.
     # Agent removal leaves the live rows of a removed agent: nobody holds them any more.
@@ -275,8 +295,6 @@ def _projects(
             or (revision is not None and project["initial_kind"] not in ("seed", "new_project"))
         ):
             raise ValueError("Missing or inconsistent project access revisions")
-        if not project["agent"]:
-            raise ValueError("Missing or inconsistent project lead")
         lead = project["lead_id"]
         retired = lead if lead in roster.retired else None
         details[pid] = (str(project["slug"]), revision, retired)

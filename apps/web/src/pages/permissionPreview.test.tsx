@@ -51,3 +51,13 @@ it("reads the comparison again after a change, says so and keeps the reason", as
   expect(fill.mock.calls.map(([body]) => body.version)).toEqual(["a", "b"]);
   expect(screen.queryByTestId("first-filling")).toBeNull();
 });
+
+it("says which project no agent leads, and not to check the access", async () => {
+  const sentence = "The project roles cannot be compared, because no agent leads: design.";
+  read.mockRejectedValueOnce(new ApiError(409, "conflict", sentence, { reason: "lead_is_no_agent", projects: ["design"] })).mockRejectedValueOnce(new ApiError(409, "conflict", "This access comparison is unavailable"));
+  render(<PermissionPreview />);
+  fireEvent.click(screen.getByRole("button", { name: "Preview changes" }));
+  expect(await screen.findByText(sentence)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Run a fresh preview" }));
+  expect(await screen.findByText("The comparison is unavailable. Check your access and try again.")).toBeInTheDocument();
+});

@@ -59,6 +59,8 @@ def _confirmed_mapping(
         # The identity freeze is one of them: an empty installation has no event to enforce it.
         filling_obstacles.refuse(filling_obstacles.of_installation(tx, caller.id))
         report = snapshot.report(retain_agent_work=False)
+    except project_access_standing.LeadIsNoAgentError as led:
+        raise led.refusal() from None
     except (ValueError, sqlite3.Error):
         log.exception("The comparison before the first filling could not be made")
         raise ApiError("conflict", "This access comparison is unavailable") from None
