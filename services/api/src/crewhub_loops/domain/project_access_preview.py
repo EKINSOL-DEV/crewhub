@@ -271,6 +271,7 @@ def _edges(
             not human and (e.to_status == "done" or e.stored == transitions.REJECTED),
         )
         for e in transitions.EDGE_TABLE
+        if e.id not in BESIDE  # that one stands below, with the rule of the move beside it
     )
 
     def beside(key: str, actions: tuple[str, ...]) -> Comparison:
