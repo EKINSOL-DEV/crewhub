@@ -26,7 +26,7 @@ MOST_FAULTS = 3
 WITHIN_S = 3600.0
 AGAIN_S = 60.0  # a required check that stands still is tried again this often
 SLOW_S = 0.1  # an answer in time that took this long is counted, and is no fault
-OFTEN_SLOW = 10  # within `WITHIN_S`: then the admins are told
+OFTEN_SLOW = 10  # of one plugin within `WITHIN_S`: then the admins are told
 _MOST_COUNTED = 1000
 checking: ContextVar[bool] = ContextVar("a plugin checks a write", default=False)
 
@@ -39,17 +39,23 @@ def deadline() -> float:
 
 
 class Watch:
-    """The one place of one plugin of somebody else (`plugin_vetoes`), and its faults. Its required
-    checks and the others are counted apart, so that neither decides what happens to the other."""
+    """The place, the time and the faults of one plugin of somebody else (`plugin_vetoes`), for one
+    kind of its checks: the required ones or the others. A plugin has two, and they share nothing,
+    so neither kind decides what happens to the other."""
 
-    def __init__(self, plugin: str, title: str, *, clock: Callable[[], float] = monotonic) -> None:
-        self.plugin, self.title = plugin, title
+    def __init__(
+        self,
+        plugin: str,
+        title: str,
+        *,
+        required: bool = False,
+        clock: Callable[[], float] = monotonic,
+    ) -> None:
+        self.plugin, self.title, self.required = plugin, title, required
         self.slots = BoundedSemaphore(1)
-        self.still = False  # its other checks failed too often and are not asked any more
-        self.stopped = False  # its required checks did: they refuse, and are tried now and then
-        self.required = False  # what was asked last, for whoever counts the fault
+        # it failed too often. Required: it refuses and is tried now and then; else it is not asked
+        self.still = False
         self._faults: deque[float] = deque()
-        self._required_faults: deque[float] = deque()
         self._tried = 0.0
         self._slow: deque[float] = deque(maxlen=_MOST_COUNTED)
         self._lock = Lock()
@@ -80,40 +86,37 @@ class Watch:
         return False
 
     def fault(self) -> None:
-        """Of the check that was asked last."""
-        faults = self._required_faults if self.required else self._faults
         with self._lock:
-            now = self._clock()
-            faults.append(now)
-            while now - faults[0] >= WITHIN_S:
-                faults.popleft()
-            many = len(faults) >= MOST_FAULTS
-            if self.required:
-                self.stopped, self._tried = self.stopped or many, now
-            else:
-                self.still = self.still or many
-        if self.required and self.stopped:
-            log.error("plugin %s: its required check stands still and refuses", self.plugin)
-        elif self.still and not self.required:
-            log.error("plugin %s: its check stands still, writes go on without it", self.plugin)
-        else:
+            now = self._tried = self._clock()
+            self._faults.append(now)
+            while now - self._faults[0] >= WITHIN_S:
+                self._faults.popleft()
+            self.still = self.still or len(self._faults) >= MOST_FAULTS
+        if not self.still:
             log.warning("plugin %s: its check gave no usable answer", self.plugin)
+        elif self.required:
+            log.error("plugin %s: its required checks stand still and refuse", self.plugin)
+        else:
+            log.error("plugin %s: its check stands still, writes go on without it", self.plugin)
 
-    def may_try(self) -> bool:
-        """Ask a required check: always while it works, else one write a minute."""
+    def may_ask(self) -> bool:
+        """Always while it works. What stands still is not asked, but for one write a minute when it
+        is required."""
         with self._lock:
+            if not self.still:
+                return True
             now = self._clock()
-            if self.stopped and now - self._tried < AGAIN_S:
+            if not self.required or now - self._tried < AGAIN_S:
                 return False
             self._tried = now
             return True
 
     def works(self) -> None:
-        """A required check that stood still gave an answer: it is asked as before."""
+        """It gave an answer, so it is asked as before."""
         with self._lock:
-            if self.stopped:
-                self.stopped = False
-                self._required_faults.clear()
+            if self.still:
+                self.still = False
+                self._faults.clear()
 
     def answered(self, took: float) -> None:
         """In time. A slow one costs everybody who saves something that much, so it is counted."""
@@ -122,19 +125,18 @@ class Watch:
                 self._slow.append(self._clock())
 
     def slow(self) -> int:
-        """How often it answered slowly within the hour, once that is often; else 0."""
+        """How often it answered slowly within the hour."""
         with self._lock:
             now = self._clock()
             while self._slow and now - self._slow[0] >= WITHIN_S:
                 self._slow.popleft()
-            return len(self._slow) if len(self._slow) >= OFTEN_SLOW else 0
+            return len(self._slow)
 
     def again(self) -> None:
         """An admin switched the plugin on: it is asked again, and the count starts at zero."""
         with self._lock:
-            self.still = self.stopped = False
+            self.still = False
             self._faults.clear()
-            self._required_faults.clear()
             self._slow.clear()
 
 

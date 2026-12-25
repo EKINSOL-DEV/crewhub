@@ -200,6 +200,7 @@ def set_enabled(
             lead_triage.follow(tx, project_id, actor_id=actor_id, trigger="intake", action=SWITCH)
     if enabled:  # saved: a check that stood still is asked again (`plugin_vetoes`)
         item = plugin_permissions._installed(app, plugin_id)
-        if item.watch is not None:
-            item.watch.again()
+        for watch in (item.watch, item.required_watch):
+            if watch is not None:
+                watch.again()
     return enabled, new_revision

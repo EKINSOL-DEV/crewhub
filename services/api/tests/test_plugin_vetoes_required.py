@@ -6,9 +6,11 @@ from typing import Any
 
 import pytest
 
+from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
-from crewhub_loops.domain import plugin_receipts, plugin_vetoes
+from crewhub_loops.domain import plugin_receipts, plugin_vetoes, role_asks
 from crewhub_loops.domain.plugin_permissions import AccessRequest, Change
+from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.plugins.loader import Installed, PluginRegistry
 from test_plugin_permissions import ADMIN, MEMBER, OWNER, _switch
 from test_plugin_permissions import app as app
@@ -42,8 +44,8 @@ class Broken:
 
 def clock(item: Installed) -> list[float]:
     now = [0.0]
-    assert item.watch is not None
-    item.watch._clock = lambda: now[0]
+    assert item.watch is not None and item.required_watch is not None
+    item.watch._clock = item.required_watch._clock = lambda: now[0]
     return now
 
 
@@ -174,3 +176,55 @@ def test_two_checks_of_one_change_stand_still_apart(app: AppState) -> None:
     now[0], must.how = 60.0, lambda _: True
     make(app)  # tried again: only the required one
     assert beside.asked == 3
+
+
+def faults(item: Installed) -> tuple[int, int]:
+    """Of the required checks, and of the others."""
+    assert item.watch is not None and item.required_watch is not None
+    return len(item.required_watch._faults), len(item.watch._faults)
+
+
+ORDINARY: dict[str, Any] = {"who": "ada", "action": "ticket.assign"}
+
+
+@pytest.mark.parametrize("hangs", ["ticket.assign", "ticket.create"])
+def test_a_check_that_hangs_takes_nothing_from_the_other_kind(
+    app: AppState, quick: None, hang: Any, hangs: str
+) -> None:
+    item = put_in(app, lambda c: hang(c) if c.action == hangs else True, must=MUST)
+    now = clock(item)
+    broken, healthy = (ORDINARY, {}) if hangs == "ticket.assign" else ({}, ORDINARY)
+    for _ in range(3):
+        assert refused(app, **broken) == FAULT
+        make(app, **healthy)  # at once, while the other one still hangs
+    now[0] = 61.0
+    make(app, **healthy)
+    _switch(app, "plugins", False, 1)
+    _switch(app, "plugins", True, 2)
+    refused(app, **broken)
+    make(app, **healthy)
+    assert faults(item) == ((0, 1) if hangs == "ticket.assign" else (1, 0))
+
+
+@pytest.mark.parametrize("asks", ["ticket.create", "ticket.assign"])
+def test_the_time_of_one_kind_costs_the_other_none_in_the_same_write(
+    app: AppState, quick: None, asks: str
+) -> None:
+    """The other kind used up its whole time and took the longest."""
+    late = [False]
+    item = put_in(app, lambda _: time.sleep(0.02 if late[0] else 0) is None, must=MUST)
+    assert item.watch is not None and item.required_watch is not None
+    other = item.watch if asks == "ticket.create" else item.required_watch
+    for late[0] in (False, True):
+        with write_tx(app.db, app.bus) as tx:
+            tx.checks_ran[other] = 9.0
+            if asks == "ticket.create":
+                tx.checks_waited = plugin_vetoes.LIMIT_S
+            else:
+                tx.required_checks_waited = plugin_vetoes.LIMIT_S
+            if not late[0]:
+                role_asks.ask(tx, "ada", asks, "pr_1")
+                continue
+            with pytest.raises(ApiError, match="gave no usable answer"):
+                role_asks.ask(tx, "ada", asks, "pr_1")
+    assert faults(item) == ((1, 0) if asks == "ticket.create" else (0, 1))

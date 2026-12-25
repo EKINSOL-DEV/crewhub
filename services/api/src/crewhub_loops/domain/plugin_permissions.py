@@ -431,16 +431,22 @@ def _policy(
 
 
 def _check(
-    item: "Installed", policy: PluginPolicy, name: str, change: Change, until: float
+    item: "Installed",
+    policy: PluginPolicy,
+    name: str,
+    change: Change,
+    until: float,
+    watch: plugin_checks.Watch | None = None,
 ) -> bool:
     check = policy.checks[change.plugin_id, name]
     if policy.plugin.access is None:
         # The in-memory host policy has no SDK registration.
         return plugin_checks.bounded(lambda: check(change), until)
-    dispatch = item.guard_dispatch
+    watch = watch or item.watch
+    dispatch = watch.run if watch is not None else item.guard_dispatch
     if not item.may_veto or dispatch is None:
         return False
-    slots = item.watch.slots if item.watch is not None else None
+    slots = watch.slots if watch is not None else None
     return plugin_checks.bounded(lambda: dispatch(check, change), until, slots)
 
 
@@ -626,12 +632,18 @@ def run_guards(item: "Installed", policy: PluginPolicy, rule: Permission, change
 
 
 def guards_say(
-    item: "Installed", policy: PluginPolicy, rule: Permission, change: Change, until: float
+    item: "Installed",
+    policy: PluginPolicy,
+    rule: Permission,
+    change: Change,
+    until: float,
+    watch: plugin_checks.Watch | None = None,
 ) -> Said | None:
-    """What the checks of this rule say, one after the other; None: every one said yes."""
+    """What the checks of this rule say, one after the other; None: every one said yes. `watch`:
+    whose place and time it is, for a plugin that has two."""
     for name in sorted(rule.guards):
         try:
-            accepted = _check(item, policy, name, change, until)
+            accepted = _check(item, policy, name, change, until, watch)
         except TimeoutError:
             return "late"
         except (Exception, asyncio.CancelledError) as exc:

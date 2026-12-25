@@ -12,9 +12,12 @@ A fault (too late, a crash, no yes or no) refuses that one write. After `MOST_FA
 its manifest and the owner allowed: writes go on without a check, unless it is `required`. That one
 keeps refusing, also when the plugin is gone or did not start, until an admin switches the plugin
 off; it is tried again once a minute (`AGAIN_S`) and comes back by itself. The others are asked
-again when an admin switches the plugin off and on, or after a start. All checks together get
-`LIMIT_S` of one write. Each plugin has a place of its own (`plugin_checks.Watch`), so one that
-hangs takes no place of another, nor of Intake.
+again when an admin switches the plugin off and on, or after a start.
+
+The required checks and the others share nothing: each kind of each plugin has a place and a count
+of its own (`plugin_checks.Watch`), so one that hangs takes no place of another, nor of Intake. All
+required checks together get `LIMIT_S` of one write and all others together get it too, so a write
+waits for checks at most twice that. An ordinary check that is broken can thus never stop the work.
 
 What this cannot do: a plugin inside one long call of C code holds the whole process. That is why a
 plugin from outside decides nothing here until its check runs in a process of its own."""
@@ -42,7 +45,7 @@ if TYPE_CHECKING:
     from crewhub_loops.plugins.loader import Installed, PluginRegistry
 
 log = logging.getLogger(__name__)
-LIMIT_S = 0.5  # of one write, for all checks together
+LIMIT_S = 0.5  # of one write, for all required checks together, and again for all others
 # The plugins that crewhub allows to have such a check: no setting, approval or yes of the owner
 # adds one. Switch on only plugins you trust, because their code runs inside the server. A plugin
 # from outside never stands here while checks run inside the server. An id is no proof that a folder
@@ -130,12 +133,13 @@ class Vetoes:
     def _ask(
         self, tx: Tx, item: Installed, project_id: str, action: str, status: Status | None
     ) -> None:
-        watch, policy, plugin = item.watch, item.permission_policy, item.manifest.id
+        ordinary, required = item.watch, item.required_watch
+        policy, plugin = item.permission_policy, item.manifest.id
         asked = (plugin, project_id, action, status)
-        if watch is None or policy is None or asked in tx.checked:
+        if ordinary is None or required is None or policy is None or asked in tx.checked:
             return
         wants = next((p for p in policy.permissions if (p.action, p.status) == asked[2:]), None)
-        if wants is None or not (wants.required or (wants.guards and not watch.still)):
+        if wants is None or not (wants.required or (wants.guards and not ordinary.still)):
             return
         request = self._approved(tx, project_id, plugin)
         rule = request.permission(action, status) if request is not None else None
@@ -144,9 +148,9 @@ class Vetoes:
         change = plugin_permissions.Change(
             plugin, request.plugin.channel, project_id, action, status
         )
-        for required, names in ((True, rule.required), (False, rule.guards - rule.required)):
-            if names and (required or not watch.still):
-                part = replace(rule, guards=names, required=names if required else frozenset())
+        for watch, names in ((required, rule.required), (ordinary, rule.guards - rule.required)):
+            if names:
+                part = replace(rule, guards=names, required=names & rule.required)
                 self._judge(tx, item, watch, policy, part, change)
         tx.checked.add(asked)
 
@@ -159,14 +163,15 @@ class Vetoes:
         rule: plugin_permissions.Permission,
         change: plugin_permissions.Change,
     ) -> None:
-        """Only a yes comes back. The required checks and the others of one rule come here apart."""
-        required = bool(rule.required)
-        stood_still = required and watch.stopped
-        if required and not watch.may_try():
-            raise _stands_still(watch)
-        watch.required = required
+        """Only a yes comes back, or nothing when it stands still and is not required. The required
+        checks and the others of one rule come here apart, each with its own watch."""
+        stood_still = watch.still
+        if not watch.may_ask():
+            if watch.required:
+                raise _stands_still(watch)
+            return
         said, whose = self._answer(tx, item, watch, policy, rule, change)
-        if required and said in (None, "refused"):
+        if said in (None, "refused"):
             watch.works()
         if said is None:
             return
@@ -216,9 +221,14 @@ class Vetoes:
             return "fault", watch
         watch.ran()  # from here on: an earlier write is not this one's
         began = monotonic()
-        until = began + max(0.0, LIMIT_S - tx.checks_waited)
-        said = plugin_permissions.guards_say(item, policy, rule, change, until)
-        tx.checks_waited += monotonic() - began
+        waited = tx.required_checks_waited if watch.required else tx.checks_waited
+        until = began + max(0.0, LIMIT_S - waited)
+        said = plugin_permissions.guards_say(item, policy, rule, change, until, watch)
+        waited += monotonic() - began
+        if watch.required:
+            tx.required_checks_waited = waited
+        else:
+            tx.checks_waited = waited
         ran = watch.ran()
         tx.checks_ran[watch] = tx.checks_ran.get(watch, 0.0) + ran
         if said in ("fault", "invalid"):
@@ -227,8 +237,10 @@ class Vetoes:
         if said != "late":
             watch.answered(ran)
             return said, watch
-        # together too late: the fault and the name go to whoever took the longest, if any ran
-        slowest = max(tx.checks_ran, key=lambda one: tx.checks_ran[one])
+        # together too late: the fault and the name go to whoever took the longest of the checks
+        # that share this time, if any ran
+        sharing = [one for one in tx.checks_ran if one.required == watch.required]
+        slowest = max(sharing, key=lambda one: tx.checks_ran[one])
         if tx.checks_ran[slowest] <= 0:
             return said, watch
         slowest.fault()
@@ -288,14 +300,15 @@ def in_trouble(
     found: dict[str, tuple[str, str, Trouble, int]] = {}
     stopped: dict[str, str] = {}
     for item in registry.list():
-        if item.watch is None:
+        if item.watch is None or item.required_watch is None:
             continue
-        plugin, title, slow = item.manifest.id, shown(item.manifest.title), item.watch.slow()
-        if item.watch.stopped:
+        plugin, title = item.manifest.id, shown(item.manifest.title)
+        slow = item.watch.slow() + item.required_watch.slow()
+        if item.required_watch.still:
             stopped[plugin] = title
         if item.watch.still:
             found[plugin] = (plugin, title, "failed", 0)
-        elif slow:
+        elif slow >= plugin_checks.OFTEN_SLOW:
             found[plugin] = (plugin, title, "slow", slow)
     titles = {p.id: p.title for p in registry.left_out}
     for row in reader.query(_ALLOWED_ONCE, (intake_guard.ID,)):
