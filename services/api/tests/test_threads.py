@@ -326,6 +326,36 @@ def test_threads_that_is_off_says_so_and_keeps_everything(on: Database) -> None:
     assert [heard(on, viewer) for viewer in everybody] == [1] * 4
 
 
+def test_in_an_archived_project_a_thread_can_be_read_and_not_written_in(on: Database) -> None:
+    thread = start(on)
+    with on.write() as conn:
+        conn.execute("UPDATE projects SET archived_at = 't'")
+    kept = number(on, KEPT)
+    for ask in (lambda: start(on, sent="b"), lambda: answer(on, thread, LEAD, "Yes", "b")):
+        with pytest.raises(ApiError) as refused:
+            ask()
+        assert refused.value.code == "project_archived"
+    assert number(on, KEPT) == kept
+    assert threads.get_thread(on, PERSON, thread)["title"] == "The roll-out"
+
+
+@pytest.mark.parametrize("field", ["title", "spoken", "longer"])
+def test_a_text_that_looks_like_a_key_is_not_saved(on: Database, field: str) -> None:
+    texts = {"title": "A name", "spoken": "Is it done?", "longer": ""}
+    texts[field] = f"It is chl_{secrets.token_urlsafe(32)}"  # made here
+    kept = number(on, KEPT)
+    with pytest.raises(ApiError, match=f"The {field} looks like a key"):
+        threads.open_thread(
+            on,
+            None,
+            "web",
+            BOT,
+            title=texts["title"],
+            message=threads.said(texts["spoken"], texts["longer"], "a"),
+        )
+    assert number(on, KEPT) == kept
+
+
 def test_the_texts_have_their_maximum_and_stay_on_their_line() -> None:
     longest = threads.said("x" * 300, "y" * 200_000, "a")
     assert (len(longest.spoken), len(longest.longer)) == (300, 200_000)
