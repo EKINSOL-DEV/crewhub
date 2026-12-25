@@ -79,6 +79,9 @@ COVERED: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"^/api/projects/\{slug\}/links(/.*)?$"), "project_slug"),
     # CL-857: the lead fetches a brief and leaves advice in the project named in the path
     (re.compile(r"^/api/intake/\{project_id\}/lead(/.*)?$"), "project_id"),
+    # CL-969: a thread is there only for who is of its project: no reason in the refusal (`READS`)
+    (re.compile(r"^/api/projects/\{slug\}/threads$"), "threads_slug"),
+    (re.compile(r"^/api/threads/\{thread_id\}/(messages|read)$"), "thread"),
 )
 
 _COMMENT_ROADS = re.compile(r"^/api/(tickets/\{ref\}/comments|comments/\{comment_id\})$")
@@ -560,7 +563,12 @@ def _target(request: Request, reader: Any, how: str) -> tuple[str, str, sqlite3.
         project_id = str(get_milestone(reader, str(params["ref"]))["project_id"])
     elif how == "release":
         project_id = str(get_release(reader, str(params["release_id"]))["project_id"])
-    elif how == "project_slug":
+    elif how == "thread":
+        found = reader.query_one(
+            "SELECT project_id FROM threads WHERE id = ?", (params["thread_id"],)
+        )
+        project_id = None if found is None else str(found["project_id"])
+    elif how in ("project_slug", "threads_slug"):
         found = reader.query_one("SELECT id FROM projects WHERE slug = ?", (params["slug"],))
         project_id = None if found is None else str(found["id"])
     elif how == "project_id":
@@ -590,6 +598,8 @@ _MISSING = {
     "project_slug": "Project not found",
     "project_id": "Project not found",
     "body_project": "Project not found",
+    "threads_slug": "Project not found",
+    "thread": "Thread not found",
 }
 
 

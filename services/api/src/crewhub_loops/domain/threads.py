@@ -296,6 +296,32 @@ _UNREAD = (
 )
 
 
+_COLUMNS = (
+    f"t.*, p.slug AS project_slug, p.lead_id, {_UNREAD} AS unread,"  # noqa: S608
+    " (SELECT max(m.number) FROM thread_messages m WHERE m.thread_id = t.id) AS messages,"
+    " COALESCE((SELECT r.read_to FROM thread_reads r WHERE r.thread_id = t.id"
+    " AND r.reader_id = p.lead_id), 0) AS lead_read_to"
+)
+
+
+def shown(reader: Reader, principal: Principal, thread_id: str) -> sqlite3.Row:
+    """One thread as `list_threads` gives it."""
+    get_thread(reader, principal, thread_id)
+    row = reader.query_one(
+        f"SELECT {_COLUMNS} FROM threads t JOIN projects p ON p.id = t.project_id"  # noqa: S608
+        " WHERE t.id = :id",
+        {"reader": principal.id, "id": thread_id},
+    )
+    assert row is not None
+    return row
+
+
+def lead_told(reader: Reader, row: sqlite3.Row) -> bool:
+    """Was a line about it typed for the lead after the last message? `row`: of `list_threads`."""
+    told = thread_notices.last_told(reader, str(row["project_id"]), str(row["lead_id"]))
+    return told is not None and told >= str(row["last_message_at"])
+
+
 def list_threads(
     reader: Reader,
     principal: Principal,
@@ -330,7 +356,7 @@ def list_threads(
     if unread:
         where += f" AND {_UNREAD} > 0"
     rows = reader.query(
-        f"SELECT t.*, p.slug AS project_slug, p.lead_id, {_UNREAD} AS unread"  # noqa: S608
+        f"SELECT {_COLUMNS}"  # noqa: S608
         " FROM threads t JOIN projects p ON p.id = t.project_id"
         f" WHERE {where} ORDER BY t.last_message_at DESC, t.id DESC LIMIT :more",
         params,

@@ -70,6 +70,8 @@ def _can_read(
     from crewhub_loops.domain.projects import get_project
     from crewhub_loops.domain.releases import get_active_release
 
+    if how not in READS:  # Threads (CL-969): who is no member is never told the reason
+        return False
     template = READS[how]
     params = {
         "ref": str(ticket["id"]) if ticket is not None else str(request.path_params.get("ref", "")),

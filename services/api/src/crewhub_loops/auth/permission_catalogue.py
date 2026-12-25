@@ -1171,6 +1171,8 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", f"{_REP}/archive"): ("project.reports_bulk",),
     ("POST", f"{_REP}/archive/{{batch}}/undo"): ("project.reports_bulk",),
     ("POST", f"{_P}/links"): ("project.links",),
+    ("POST", f"{_P}/threads"): ("comment.create",),  # who may comment may write in the threads
+    ("POST", "/api/threads/{thread_id}/messages"): ("comment.create",),
     ("PATCH", f"{_P}/links/{{link_id}}"): ("project.links",),
     ("DELETE", f"{_P}/links/{{link_id}}"): ("project.links",),
     # project configuration
@@ -1405,6 +1407,7 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("POST", "/api/onboarding/restart"): "own_state",
     ("PUT", "/api/onboarding/steps/{step}"): "own_state",
     ("POST", "/api/tickets/{ref}/read"): "own_state",
+    ("POST", "/api/threads/{thread_id}/read"): "own_state",
     ("DELETE", "/api/tutorial"): "own_state",
     ("POST", "/api/tutorial"): "own_state",
     ("POST", "/api/tutorial/seen"): "own_state",
