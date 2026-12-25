@@ -53,15 +53,17 @@ function direction(before: PermissionChange["current"], after: PermissionChange[
   return delta > 0 ? "gain" : delta < 0 ? "loss" : "same";
 }
 
-function checkedItem(item: PermissionPreviewItem, compare: boolean): PermissionPreviewItem {
+function checkedItem(item: PermissionPreviewItem, compare: boolean, unseeded: boolean): PermissionPreviewItem {
   check(item !== null && typeof item === "object");
   const { project, archived, principalId, enabled, roles } = item;
   check(typeof project === "string" && project.length > 0 && typeof archived === "boolean");
   check(principalId === null ? enabled === null : typeof principalId === "string" && principalId.length > 0 && typeof enabled === "boolean");
   check(Array.isArray(roles) && roles.every((role) => typeof role === "string" && role.length > 0) && (principalId !== null || roles.length === 0));
+  // Before the first filling an account that is off is compared as if it were on: what it would miss when it comes back shows now.
+  const compared = enabled === true || (enabled === false && unseeded);
   const seen = new Set<string>();
   function changes(rows: PermissionChange[]): PermissionChange[] {
-    check(Array.isArray(rows) && (enabled === true || rows.length === 0));
+    check(Array.isArray(rows) && (compared || rows.length === 0));
     return rows.map((row) => {
       check(row !== null && typeof row === "object");
       const { id, kind, name, summary, more, rule, current, proposed, delta, conditional, retained, remainingDelta } = row;
@@ -140,7 +142,7 @@ export async function readPermissionPreview(
     check(page.items.length <= limit && (page.items.length > 0 || total === 0));
     check(end <= total && nextOffset === (end === total ? null : end));
     for (const value of page.items) {
-      const item = checkedItem(value, retainAgentWork);
+      const item = checkedItem(value, retainAgentWork, state === "unseeded");
       const { project, archived, principalId, enabled } = item;
       const group = projects.get(project) ?? { archived, principals: new Set<string | null>() };
       check(group.archived === archived && !group.principals.has(principalId));

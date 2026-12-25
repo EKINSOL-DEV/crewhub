@@ -115,6 +115,32 @@ describe("owner permission comparison", () => {
     expect(report.items[0].changes).toEqual([alternative]);
   });
 
+  const plain = { retained: null, remainingDelta: null };
+  const off = { ...item, project: "beta", archived: true, principalId: "paused", enabled: false, changes: [], plannedChanges: [], newChanges: [{ ...loss, id: "intake.submit", ...plain }] };
+  const before = { ...first, retainAgentWork: false, items: [{ ...item, changes: [{ ...loss, ...plain }], plannedChanges: [] }] };
+
+  it("reads to the end when an account that is off has changes before the first filling", async () => {
+    pages(before, { ...before, nextOffset: null, items: [off] });
+    const report = await readPermissionPreview(false, new AbortController().signal);
+    expect(report.items).toEqual([...before.items, off]);
+    expect(report.fresh.actions.losses).toBe(1);
+  });
+
+  it("refuses changes of an account that is off once the roles are filled in", async () => {
+    const after = { ...before, state: "seeded", basis: "stored", fillingObstacles: [filled] };
+    const still = { ...off, newChanges: [] };
+    pages(after, { ...after, nextOffset: null, items: [still] }, after, { ...after, nextOffset: null, items: [off] });
+    expect((await readPermissionPreview(false, new AbortController().signal)).items).toEqual([...before.items, still]);
+    await expect(readPermissionPreview(false, new AbortController().signal)).rejects.toBeInstanceOf(InconsistentPreviewError);
+  });
+
+  it("refuses changes without an account", async () => {
+    const nobody = { ...off, principalId: null, enabled: null, roles: [] };
+    pages(before, { ...before, nextOffset: null, items: [{ ...nobody, newChanges: [] }] }, before, { ...before, nextOffset: null, items: [nobody] });
+    expect((await readPermissionPreview(false, new AbortController().signal)).items).toHaveLength(2);
+    await expect(readPermissionPreview(false, new AbortController().signal)).rejects.toBeInstanceOf(InconsistentPreviewError);
+  });
+
   it("keeps a placeholder for a project with no subjects and allows an empty installation", async () => {
     const placeholder = { ...item, principalId: null, enabled: null, roles: [], changes: [], plannedChanges: [], newChanges: [] };
     pages({ ...first, total: 1, nextOffset: null, items: [placeholder] }, { ...first, total: 0, nextOffset: null, items: [] });
