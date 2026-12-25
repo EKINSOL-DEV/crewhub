@@ -98,7 +98,7 @@ When your project's lead is running and leads other live projects, the owner's c
 | `name_taken` | that name already runs in the session: another name, or stop it |
 | `in_use` | `agent remove` was refused; the detail says why (live key, running lane, leads or belongs to a live project, has history: switch it off instead) |
 | `pane_busy` | the pane holds an agent, or the agent did not leave in 30 s, or (`agent stop`) its input box holds text that was never sent: nothing was typed; the sentence says which |
-| `not_your_team` | not allowed: workers need a lead; lead agents need the crewhub lead's admin key; a new agent needs the owner's line |
+| `not_your_team` | not allowed: workers need a lead; lead agents need the crewhub lead's admin key; a new agent needs the owner's line; with the project roles on, the first key of an agent that leads a project needs the owner's click: give the owner the steps in the sentence |
 | `start_unproven` | no `crewhub me` as itself in 60 s: it stays where it is; look at its pane and decide |
 | `start_unconfirmed` | it answered, then asks a person for a confirmation (or herdr says it is blocked) instead of acting: answer it in its pane (CL-443) |
 

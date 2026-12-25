@@ -4,7 +4,9 @@ click of the owner (CL-236). Once the roles are on, being a lead gives rights.
 So with the roles on this takes the owner's click: for itself, for an agent that it made, gave a
 key or asked crewhub to start, and, until the owner has chosen, for every other agent too. An
 agent that it started by hand in a terminal crewhub does not see, so this stops a mistake and not
-intent. On `log` nothing is refused."""
+intent. On `log` nothing is refused.
+
+The first key of an agent that leads a project takes that click as well (`first_key`)."""
 
 import logging
 
@@ -73,3 +75,22 @@ def choose(tx: Tx, actor_id: str, agent_id: str, project_id: str) -> None:
             {"reason": "owner_click"},
         )
     role_asks.note_lead(tx, actor_id, project_id, found)
+
+
+def first_key(tx: Tx, actor_id: str, agent_id: str) -> None:
+    """The installation lead gives an agent its first key, in the same write. Whoever holds the key
+    of a project's lead works as that lead, so with the roles on this takes the owner's click too.
+    The sentence is the whole road: the owner's terminal login (`lead.key` in `owner_requests`)."""
+    leads = tx.query_one(
+        "SELECT 1 FROM projects WHERE lead_id = ? AND archived_at IS NULL", (agent_id,)
+    )
+    if leads is None or project_access.position_for(tx, actor_id) != "on":
+        return
+    raise ApiError(
+        "forbidden",
+        f"{agent_id} leads a project, so its first key needs the owner's click. The owner opens a"
+        ' terminal of their own and runs eval "$(crewhub login)" with a code from Settings >'
+        f" Terminals, then crewhub agent start {agent_id} --where space with the lead's own --kind,"
+        " --model, --session and --cwd, and approves each card in the web.",
+        {"reason": "owner_click"},
+    )

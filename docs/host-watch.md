@@ -178,6 +178,7 @@ server's plan card, and ONE click on Create (the owner's session and an Origin: 
   registers a key for or answers it (a claim by another one is released so the right one takes it).
 - **A repo project** (`startFrom`): the lead's start is HELD (neither claimed nor expired) until the project's repo is cloned (Clone now); claude shows no trust dialog in an empty folder and CL-528 keeps the skill out of it. The page says "waiting for the clone".
   The one-time door for the lead's first key opens for ten minutes from the claim, not from the click.
+  When those minutes pass without a key the start ends in `no_key`: `docs/cli-user-guide.md`, section 3, says how the lead still gets one.
 
 ### Checking the trust dialog
 

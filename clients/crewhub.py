@@ -7318,6 +7318,8 @@ def admin_request(api: "AdminApi", method: str, path: str, body: Any = None) -> 
             # the API does not know the admin key (never registered, or revoked): a fixed word, never `invalid_api_key` (CL-238 round 2)
             admin_file = Path(getattr(api, "resolved_folder", None) or secrets_dir_answer()) / f"admin-{api.agent}.key"  # CL-491 A2: the folder the request's own key read resolved
             raise Answer("no_key", f"the admin key in {admin_file} is not registered (or was revoked): the operator registers it (docs/cli-user-guide.md, First setup)") from None
+        if exc.status == 403 and isinstance(exc.detail, dict) and exc.detail.get("reason") == "owner_click":
+            raise Answer("not_your_team", str(exc).split(": ", 1)[-1]) from None  # the sentence says the whole road; the hint about --message below does not help there
         if exc.status == 403:
             # the server's own sentence first: the fixed hint alone misled where --message does not exist (agent remove, CL-247)
             raise Answer("not_your_team", f"{exc}. Only the owner or the crewhub lead (its admin key) may do this; a NEW agent also needs the owner's request: pass --message <the owner's chat message id>") from None
@@ -12886,7 +12888,7 @@ class HostApi(Api):
 def first_key_for(api: HostApi, request_id: str, agent: str, secrets_dir: str | None = None) -> str | None:
     """CL-421: a request the owner's WIZARD click made carries `firstKey`: the lead has no key yet and this machine may register its FIRST one, once, within ten minutes. The key is made HERE with the same
     `make_key_file` (0400, in the lead's own secrets folder, never over a file that is there); only its sha256 digest goes to the server, with the host key. Any doubt ends with the file removed and
-    the word `no_key` (the owner then starts the lead again by the Confirm road). None = the key is registered and its file is in place; `lead start` goes on as always."""
+    the word `no_key` (docs/cli-user-guide.md, section 3, says how the lead still gets its key). None = the key is registered and its file is in place; `lead start` goes on as always."""
     folder = secrets_dir or resolved_secrets_dir()  # CL-530: a computer with a lane.toml makes the key where the runner will look for it
     if folder is None:
         return "no_key"  # CL-491 A2: no folder can be resolved: the same answer as a key that cannot be made, so the start request is answered

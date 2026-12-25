@@ -126,6 +126,8 @@ Then there are steps to do before you open Crewhub. Both stand in [putting a bac
 - By hand, on the machine: `crewhub lead start boing --kind codex --model gpt-6.1-sol --session main --cwd ~/Work/boing`.
   The lead's key file `agent-boing.key` must be in the key directory (`lead start` never makes a key): else `no_key`. `no_lane`: start it once with `agent start`.
 - `start_unproven` after a restart within a minute of its last call can be a false alarm: look at its pane.
+- A lead that leads a project and never had a key (for example when the first start of the New project wizard came too late): with the project roles on, its first key needs your click. In a terminal of your own run
+  `eval "$(crewhub login)"` with a code from Settings > Terminals, then `crewhub agent start shop-lead --where space` with the lead's own `--kind`, `--model`, `--session` and `--cwd`, and approve each card in the web (section 3c).
 
 ## 3a. Where a new agent's pane is made: `--where` (CL-286)
 
