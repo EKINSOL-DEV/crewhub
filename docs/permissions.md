@@ -602,6 +602,8 @@ This is a copy at CL-850 (the `lead` kind is split in two); the live list is the
 | `intake.policy_edit` | - | Y | - | - | - | - | - | - | - | - | - | installation | planned | Edit draft guardrails and triage prompts | Edit draft guardrails and triage prompts (CL-853 §2.6: human admins) |
 | `intake.policy_publish` | - | Y | - | - | - | - | - | - | - | - | - | installation | planned | Publish guardrails and triage prompts | Publish guardrails and triage prompts (decision 8: human admins, with version history and owner notifications) |
 
+Writing in a thread of a project (CL-969) is the action `comment.create` too: who may comment in the project may write in its threads.
+
 ## The standard roles
 
 **Roles do not limit who can read a project.** They decide who may write. An ordinary person and an
