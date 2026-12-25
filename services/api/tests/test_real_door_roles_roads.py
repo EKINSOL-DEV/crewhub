@@ -359,3 +359,32 @@ def test_a_previewed_instruction_is_what_the_lead_gets(
     run = ok(real_door.key(LEAD).post(f"{INTAKE}/lead/next"))["run"]
     assert (LEAD, run["safety"], run["prompt"], run["classes"]) == asked[0]
     assert run["prompt"] == text["text"] and run["request"]["title"] == "Totals"
+
+
+def test_an_outside_bot_reads_every_project_and_the_roles_stop_only_its_writing(
+    real_door: Any,
+    owner: Any,
+    person: Any,  # noqa: F811
+    tess: Any,  # noqa: F811
+) -> None:
+    """What the dialog "New external bot" and the guide say. The bot is a member of nothing."""
+    _send(person)
+    _boundary(real_door.db, '"on"')
+    _switch(real_door.db, "true")
+    assert project_access.position(real_door.db) == "on"
+    ticket = str(real_door.db.query_one("SELECT key FROM tickets WHERE archived_at IS NULL")["key"])
+    for name, reader in (("bot-writes", False), ("bot-reads", True)):
+        ok(
+            owner.post(
+                "/api/agents",
+                json={"name": name, "displayName": name, "external": True, "reader": reader},
+            ),
+            201,
+        )
+        bot = real_door.key(name, "lead")
+        assert bot.get(f"/api/tickets/{ticket}").status_code == (404 if reader else 200)
+        assert bot.get(f"{INTAKE}/inbox").status_code in (403, 404)
+        said = bot.post(f"/api/tickets/{ticket}/comments", json={"bodyMarkdown": "hello"})
+        assert said.status_code in (403, 404)
+        assert reader or "You can read this, but you cannot make this change" in said.text
+    assert len(ok(tess.get(f"{INTAKE}/inbox"))["requests"]) == 1  # it is there, for a person

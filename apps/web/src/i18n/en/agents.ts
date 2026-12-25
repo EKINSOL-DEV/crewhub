@@ -83,6 +83,7 @@ export default {
   "agents.external.projects": "Member of these projects",
   "agents.external.projectsHint": "A project made later is not added by itself.",
   "agents.external.membersTruth": "Member projects decide what is sent to the bot and what it is shown as a member of. They are a write boundary only while the agent write boundary is on: the bot then writes only there, and where somebody let it in. Otherwise it can write tickets and comments in any project.",
+  "agents.external.readsAll": "The bot can read the tickets of every project, also of a project it is not a member of. The list of agents it may wake and the project roles limit only what it writes. It cannot read the requests in Intake.",
   "agents.external.wakesNobody": "A new bot wakes no agent. Choose on its page whom it may wake.",
   "agents.external.role": "External bot",
   "agents.limits.title": "What this bot may do",
