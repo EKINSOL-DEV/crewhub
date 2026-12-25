@@ -1,4 +1,4 @@
-# Permission catalogue, proposed roles and owner preview
+# Permission catalogue, standard roles and owner preview
 
 The catalogue lists write actions and the upper bound on access for each kind of caller.
 The comparison below is advisory. While the project roles are off or on Log, the roles refuse nothing:
@@ -18,11 +18,11 @@ the actual guards.
   open-ended family: a core route under `/api/plugins/` (a plugin's secrets) is declared like any other. A core write route that is in none of these **stops the start**, so a new road names its action (or its reason) when it
   is added. A road that only people can reach may map only to actions that every agent kind is refused: the start checks that against the
   write boundary's own classification.
-- **The proposed standard roles** (`auth/permission_roles.py`, ONE file): viewer, contributor, planner, reviewer, lead agent, kept
+- **The standard roles** (`auth/permission_roles.py`, ONE file): viewer, contributor, planner, reviewer, lead agent, kept
   agent work and project admin, and four explicit-only roles that only an explicit grant gives (intake, triager, sensitive reviewer, lead triage).
   They decide only while the project roles are on. A role never widens a credential: what a role gives is cut to the caller
   kind's ceiling.
-- Human admins can read the catalogue, routes and proposed roles with `GET /api/permissions/catalogue`.
+- Human admins can read the catalogue, routes and standard roles with `GET /api/permissions/catalogue`.
 - The installation owner can compare project permissions with `POST /api/permissions/preview`.
 
 ## Owner preview (CL-853)
@@ -141,11 +141,19 @@ The rules:
   the overview says so and what to do.
 - A role that was given by hand can be taken away here, and so can a role that a person has from their
   account (Contributor, Planner, Reviewer). That counts for this project only. It stays away until
-  somebody gives it again. A new project gives the person the standard roles again.
+  somebody gives it again. A new project gives the person the standard roles again. One exception: when
+  the owner gives a first version to a project from an older crewhub, a person who lost a role by hand
+  in any project gets no role there. The preview of that shows it.
 - Planner contains everything that Contributor gives, by the standard. Whoever keeps Planner loses
   nothing when only Contributor is taken away.
 - Taking a role away leaves open work where it is: a ticket that is assigned to the person or waits for
   them stays so, and crewhub tells nobody.
+- Taking the last of Contributor and Planner from a person also shuts out agents from outside the
+  project: they can no longer do what that person asked them to do here. While the write boundary for
+  agents is on, that counts at once, also with the roles off or on Log. Somebody else in the project
+  must ask them again. Giving one of the two back lets them in again. This goes by the name of the
+  role, also when the project changed what it contains. The preview says it in `agentsAsked`:
+  `shut_out`, `let_in`, or `null` when nothing changes for them.
 - A role that an agent has from its place (a member, the lead) ends when that changes. Project admin of
   an agent ends when its project admin right is taken away.
 - Making a ticket is one right. Whoever has it may give the new ticket an assignee, links and a person
@@ -176,10 +184,10 @@ left, the page shows it, there is no button, and crewhub refuses it.
   is called `before-roles-<time>.db` (UTC) and lies in the folder `backup`, beside the database.
   crewhub never removes it. It does not answer while it copies.
 - The roles are not on afterwards. What anybody may do stays the same until the roles are switched on.
-  The comparison looks at the rights of crewhub itself, not at the pages of a plugin. The example plugin
+  From the filling on, every new project, member and lead gets its roles by itself.
+- The comparison looks at the rights of crewhub itself, not at the pages of a plugin. The example plugin
   Hello is such a case: anybody who can log in may change its greeting now. Once the roles are on that
   asks the right to change the project (`project.configure`), and among people only an admin has it.
-  From then on every new project, member and lead gets its roles by itself.
 - It cannot be undone as a whole. An admin can give roles by hand, and take away a role that was given by hand or that a person has from their account.
 
 **Before you do it: afterwards there is no simple way back to an older version.** An older version may
@@ -215,8 +223,10 @@ an admin can give by hand are left out this way.
 
 ### When the roles are on
 
-While the state is not `active`, roles allow and refuse nothing. The answers say so with
-`inForce: false`. When crewhub cannot read whether the roles are on, it says `inForce: null`: not on
+While the state is not `active`, the roles do not decide what an account itself may do. The answers
+say so with `inForce: false`. One thing already counts then, while the write boundary for agents is
+on: only somebody with a working role lets an agent from outside in (see "Giving a role and taking it
+away"). When crewhub cannot read whether the roles are on, it says `inForce: null`: not on
 and not off. Then it refuses what the roles decide, except to an admin in their own browser session;
 a lead can still take somebody out of its own project.
 
@@ -340,11 +350,12 @@ Some rights do more than their name says, because one step does several things a
 of that step is asked. Whoever takes a right out of a role should look here for the other way.
 
 - **Hand over a milestone** (`milestone.handoff`) also assigns its tickets that nobody has, moves them
-  to Planned, releases them when they are held, and starts the milestone. Reviewer has it by the
+  to Planned, releases them when they are held, starts the milestone, and makes whoever gets it its owner when it
+  has none. Reviewer has it by the
   standard. So somebody who has only Reviewer cannot assign a ticket or release a held one directly,
   but can do both by handing over a milestone.
-- **Make a ticket** (`ticket.create`) also gives the new ticket its kind, its priority, an assignee,
-  links and a person it waits on.
+- **Make a ticket** (`ticket.create`) also gives the new ticket its kind, its priority, labels, an
+  assignee, links and a person it waits on.
 - **Choose the tickets of a milestone** (`milestone.members`) also makes a new ticket in that milestone,
   and puts a ticket in it or takes it out, without `ticket.milestone`.
 - **Prepare a release** (`release.draft`) also makes the ticket of that release and archives the tickets
@@ -590,7 +601,7 @@ This is a copy at CL-850 (the `lead` kind is split in two); the live list is the
 | `intake.policy_edit` | - | Y | - | - | - | - | - | - | - | - | - | installation | planned | Edit draft guardrails and triage prompts | Edit draft guardrails and triage prompts (CL-853 §2.6: human admins) |
 | `intake.policy_publish` | - | Y | - | - | - | - | - | - | - | - | - | installation | planned | Publish guardrails and triage prompts | Publish guardrails and triage prompts (decision 8: human admins, with version history and owner notifications) |
 
-## The proposed roles
+## The standard roles
 
 **Roles do not limit who can read a project.** They decide who may write. An ordinary person and an
 ordinary agent can read the tickets of every project, also of a project in which they have no role.
@@ -677,7 +688,7 @@ audit row, a `restriction.updated` event and, while project access is seeded, a 
   Release tests distinguish draft removal from a published release's tombstone and check that its tickets stay archived.
   Image tests upload a real multipart file and verify replacement and removal with an in-memory store and a fake decoder.
   Hello has its own action because its route requires a person. The plugin still needs the `comment.create` command.
-  The same proposed roles hold both actions. The project preview compares permission ceilings, assuming Hello
+  The same standard roles hold both actions. The project preview compares permission ceilings, assuming Hello
   is available. The tests compare the same caller on the same ticket through both routes, check the person-only
   dependency and confirm that turning Hello off leaves ordinary comments available.
   The account form test covers the owner, a second administrator and every other caller kind outside the door checks.

@@ -22,7 +22,7 @@ _Admin = Annotated[Principal, Depends(require_admin)]
 @router.get("/permissions/catalogue")
 def permissions_catalogue(_: _Admin) -> dict[str, object]:
     """Every write action with each caller kind's ceiling, which route performs it, and the
-    PROPOSED standard roles."""
+    standard roles."""
     return {**permission_catalogue.as_json(), "standardRoles": permission_roles.as_json()}
 
 

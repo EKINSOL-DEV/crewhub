@@ -71,9 +71,10 @@ function RoleDialog({ slug, account, change, onClose }: { slug: string; account:
           {preview.isPending ? <p className="muted" role="status">{t("projectRoles.checking")}</p> : null}
           {plan ? (
             <>
-              {!plan.inForce ? <p><Chip tone="warn" className="chip-wrap">{t(plan.inForce === null ? "projectRoles.cannotRead" : "projectRoles.inactive.change")}</Chip></p> : null}
+              {!plan.inForce ? <p><Chip tone="warn" className="chip-wrap">{t(plan.inForce === null ? "projectRoles.cannotRead" : plan.agentsAsked ? "projectRoles.inactive.changeAgents" : "projectRoles.inactive.change", names)}</Chip></p> : null}
               {plan.yourself ? <p><Chip tone="warn" className="chip-wrap">{t("projectRoles.self")}</Chip></p> : null}
               {plan.stays ? <p>{t("projectRoles.stays.agent", names)}</p> : null}
+              {plan.agentsAsked ? <p>{t(`projectRoles.agents.${plan.agentsAsked}`, names)}</p> : null}
               {!give && account.kind === "person" && STANDARD.has(change.role) ? (
                 <>
                   {change.role === "contributor" && account.roles.some((r) => r.role === "planner") ? <p>{t("projectRoles.take.planner", names)}</p> : null}

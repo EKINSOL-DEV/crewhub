@@ -388,3 +388,36 @@ def test_an_outside_bot_reads_every_project_and_the_roles_stop_only_its_writing(
         assert said.status_code in (403, 404)
         assert reader or "You can read this, but you cannot make this change" in said.text
     assert len(ok(tess.get(f"{INTAKE}/inbox"))["requests"]) == 1  # it is there, for a person
+
+
+@pytest.mark.parametrize("position", ["false", '"log"', "true"])
+def test_the_preview_says_when_agents_from_outside_are_shut_out_and_then_they_are(
+    on: Any, owner: Any, position: str
+) -> None:
+    """With the write boundary on, wherever the roles stand. A person asked the agent."""
+    sam = _signed_in(on, "sam", "member")
+    with on.db.write() as conn:  # a new person: the roles that the filling gives everybody
+        conn.execute(
+            "INSERT INTO project_roles SELECT project_id,'sam',value,'standard',1,NULL"
+            ' FROM project_access_revisions, json_each(\'["contributor","planner","reviewer"]\')'
+            " WHERE revision = 1 AND NOT EXISTS (SELECT 1 FROM project_roles r WHERE"
+            " r.project_id = project_access_revisions.project_id AND r.principal_id = 'sam')"
+        )
+    bot = on.key("out-bot", "lead")
+    ticket = ok(sam.post("/api/tickets", json={"project": HERE, "title": "Do"}), 201)["ticket"]
+    asked = {"version": ticket["version"], "assigneeId": "out-bot"}
+    ok(sam.patch(f"/api/tickets/{ticket['key']}", json=asked))
+    _switch(on.db, position)
+
+    def change(how: str, role: str) -> tuple[Any, int]:
+        url = f"/api/projects/{HERE}/access/sam/roles"
+        shown = ok(owner.post(f"{url}/preview", json={"change": how, "role": role}))
+        ok(owner.post(url, json={"change": how, "role": role, "hash": shown["hash"]}))
+        said = bot.post(f"/api/tickets/{ticket['key']}/comments", json={"bodyMarkdown": how + role})
+        return shown["agentsAsked"], said.status_code
+
+    assert change("take", "reviewer") == (None, 201)
+    assert change("take", "contributor") == (None, 201)
+    assert change("take", "planner") == ("shut_out", 404)
+    assert change("give", "contributor") == ("let_in", 201)
+    assert change("give", "planner") == (None, 201)

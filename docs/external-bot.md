@@ -90,7 +90,7 @@ no key either: the card sends the owner to its page.
 
 **A bot that writes can read the tickets of every project**, also of a project it is not a member of. Its projects, the list of agents it
 may wake and the project roles limit only what it writes. So whoever has its key can read all those tickets. It cannot read the requests in
-Intake: only people can. A read-only bot is different: it reads only the projects it is a member of.
+Intake. A read-only bot is different: it reads only the projects it is a member of.
 
 Member projects decide **what is routed to the bot** and what it is shown as a member of. They are a write boundary
 only while the agent write boundary is on: the bot then writes only there, and where somebody let it in. Otherwise an agent key can write

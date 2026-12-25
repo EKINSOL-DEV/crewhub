@@ -1227,6 +1227,8 @@ export interface RoleChangePreviewResponse {
   roles: HeldRole[]
   /** taken away here, the account still has it: it also follows from what it is */
   stays: boolean
+  /** what this person asked agents from outside the project no longer counts, or counts again: at once while the write boundary for agents is on, wherever the roles stand. null: no change */
+  agentsAsked: 'shut_out' | 'let_in' | null
   /** null: unavailable, only when taking away */
   actions: RoleActionChange[] | null
   /** status changes with a rule of their own here */

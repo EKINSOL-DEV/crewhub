@@ -173,3 +173,29 @@ it("takes away what a person has from their account, and says beside it what sta
   expect(await open(/Contributor/)).toHaveTextContent("Bob also has the role Planner. By the standard, Planner contains everything that Contributor gives");
   expect(screen.queryByRole("button", { name: "Change the roles of Ink" })).toBeNull(); /* an agent keeps what follows from its place */
 });
+
+it("says that agents from outside are shut out at once, only when the server says so", async () => {
+  const bob = [{ ...mira, id: "bob", displayName: "Bob", yourself: false, roles: [{ ...mira.roles[0], role: "planner", canBeTaken: true, whyNot: null }], mayBeGiven: [], notGiven: [] }] as ProjectRolesResponse["accounts"];
+  const plan = { displayName: "Bob", yourself: false, inForce: false, stays: false, actions: [], gains: [], loses: [], hash: "h1" };
+  const opened = async (more: object) => {
+    post.mockResolvedValueOnce({ ...plan, agentsAsked: null, ...more });
+    const view = show({ accounts: bob });
+    fireEvent.click(await screen.findByRole("button", { name: "Change the roles of Bob" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Planner/ }));
+    const dialog = await screen.findByTestId("role-dialog");
+    await waitFor(() => expect(dialog).toHaveTextContent("Work that is open stays with Bob"));
+    const text = dialog.textContent;
+    view.unmount();
+    return text;
+  };
+  const out = "Agents from outside this project can no longer do what Bob asked them to do here. While the agent write boundary is on, that counts at once";
+  const off = await opened({ agentsAsked: "shut_out" });
+  expect(off).toContain(out);
+  expect(off).toContain("For Bob this change counts only once they are on.");
+  const on = await opened({ agentsAsked: "shut_out", inForce: true });
+  expect(on).toContain(out);
+  expect(on).not.toContain("do nothing yet");
+  const other = await opened({});
+  expect(other).not.toContain("Agents from outside");
+  expect(other).toContain("This change counts only once they are on.");
+});

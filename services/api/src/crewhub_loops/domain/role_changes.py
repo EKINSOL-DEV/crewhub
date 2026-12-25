@@ -23,7 +23,9 @@ THE LIMITS, all on the server:
 * The open requests for the owner's click about the same agent in the same project end with it.
   Taking away never fails on that; giving does.
 
-While the roles are not in force they allow and refuse nothing. The answer says so (`inForce`).
+While the roles are not in force they allow and refuse that account nothing. The answer says so
+(`inForce`). One thing counts at once: whether the agents that a person asked something may still do
+it, while the write boundary for agents is on (`stood_then`). The preview says it (`agentsAsked`).
 """
 
 from __future__ import annotations
@@ -53,6 +55,7 @@ from crewhub_loops.domain import (
     request_ends,
     restriction,
     role_contents,
+    stood_then,
 )
 from crewhub_loops.domain import project_access_preview as model
 from crewhub_loops.domain.common import Reader
@@ -517,6 +520,7 @@ def preview(
         "roles": _roles(live, now, owners=principal_id == owner_user_id != actor.id),
         # taken away here, the account still has the role, because it also follows from what it is
         "stays": change == "take" and any(g.role == role for g in after),
+        "agentsAsked": _agents_asked(reader, principal_id, project_id, role, held=change == "give"),
         "actions": actions,
         "transitions": transitions,  # only those with a rule of their own here
         "loses": [a["id"] for a in both if _RANK[a["after"]] < _RANK[a["now"]]],
@@ -529,6 +533,19 @@ def preview(
         **body,
         "hash": _hash(reader, body, last, _facts(standing, leads), _contents(reader, project_id)),
     }
+
+
+def _agents_asked(
+    reader: Reader, principal_id: str, project_id: str, role: str, *, held: bool
+) -> str | None:
+    """A fault never stops taking a role away."""
+    try:
+        return stood_then.after_change(reader, principal_id, project_id, role, held=held)
+    except (ValueError, sqlite3.Error):
+        if held:
+            raise
+        log.exception("What %s asked agents in project %s is unreadable", principal_id, project_id)
+        return None
 
 
 def _facts(standing: model.Standing | None, leads: bool) -> list[object] | None:

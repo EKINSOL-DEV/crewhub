@@ -291,6 +291,8 @@ def test_a_person_loses_here_what_follows_from_the_account_and_it_stays_away(db:
     assert _held(db, "sam") == PERSON - {"reviewer"}
     took = access.revisions(db, "pr_1")[-1]
     assert (took.saved_by, took.note) == ("boss", "Took the role reviewer from sam")
+    (line,) = db.query("SELECT actor_id,action FROM audit_entries WHERE target_id='sam'")
+    assert tuple(line) == ("boss", "project-access.take")
     with write_tx(db) as tx:  # a change of the account does not bring it back
         standing_given(tx, "sam", actor_id="ada", action=IDENTITY)
     assert _held(db, "sam") == PERSON - {"reviewer"}
