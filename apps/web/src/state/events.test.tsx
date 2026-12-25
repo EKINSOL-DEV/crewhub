@@ -3,7 +3,7 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { EventsProvider, invalidationsFor, useLiveStatus, useRetryStream } from "./events";
 import { createCoordinator } from "./notifier";
-import { featureKeys, scheduledKeys, rolesSwitchKey, rolesReadyKey } from "../api/keys";
+import { featureKeys, scheduledKeys, threadKeys, rolesSwitchKey, rolesReadyKey } from "../api/keys";
 import type { Envelope } from "../api/types";
 
 /* Tabs of one browser: what one posts, the others hear. */
@@ -259,7 +259,10 @@ it.each([false, true])("a window that gets its connection back does not show aga
   b.close();
 });
 
-it("a Scheduled page that stays open shows and drops that the scheduler is unavailable when the server comes back", async () => {
+it.each([
+  ["a Scheduled page shows and drops that the scheduler is unavailable", scheduledKeys.project("alpha")],
+  ["a thread that was only just open misses nothing, an erased text neither", threadKeys.one("th_1")],
+])("what stays open is read again when the server comes back: %s", async (_, queryKey) => {
   vi.stubGlobal("BroadcastChannel", undefined);
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   vi.spyOn(document, "hidden", "get").mockReturnValue(false);
@@ -268,7 +271,7 @@ it("a Scheduled page that stays open shows and drops that the scheduler is unava
   vi.stubGlobal("fetch", async () => new Response(new ReadableStream({ start(c) { server = c; c.enqueue(beat); } })));
   let unavailable = false;
   const client = new QueryClient();
-  const view = renderHook(() => useQuery({ queryKey: scheduledKeys.project("alpha"), queryFn: () => ({ unavailable }) }).data?.unavailable, {
+  const view = renderHook(() => useQuery({ queryKey, queryFn: () => ({ unavailable }) }).data?.unavailable, {
     wrapper: ({ children }) => <QueryClientProvider client={client}><EventsProvider>{children}</EventsProvider></QueryClientProvider>,
   });
   await act(() => vi.advanceTimersByTimeAsync(1_000));
@@ -280,6 +283,26 @@ it("a Scheduled page that stays open shows and drops that the scheduler is unava
     await act(() => vi.advanceTimersByTimeAsync(5_000));
     expect(view.result.current).toBe(now);
   }
+  view.unmount();
+  client.clear();
+});
+
+it("a page whose connection broke before its first sign of life reads its thread again when there is one", async () => {
+  vi.stubGlobal("BroadcastChannel", undefined);
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  restricted = false;
+  let tries = 0, text = "An odd word";
+  vi.stubGlobal("fetch", async () => { if (++tries === 1) throw new TypeError("no connection"); return new Response(new ReadableStream({ start(c) { c.enqueue(beat); } })); });
+  const client = new QueryClient();
+  const view = renderHook(() => useQuery({ queryKey: threadKeys.one("th_1"), queryFn: () => ({ text }) }).data?.text, {
+    wrapper: ({ children }) => <QueryClientProvider client={client}><EventsProvider>{children}</EventsProvider></QueryClientProvider>,
+  });
+  await act(() => vi.advanceTimersByTimeAsync(500));
+  text = "erased";
+  expect(view.result.current).toBe("An odd word");
+  await act(() => vi.advanceTimersByTimeAsync(5_000));
+  expect([tries, view.result.current]).toEqual([2, "erased"]);
   view.unmount();
   client.clear();
 });

@@ -126,8 +126,8 @@ export function invalidationsFor(e: Envelope): QueryKey[] {
 
 const POLLED: QueryKey[] = [threadKeys.all, featureStateKeys.all, dmKeys.messagesAll, dmKeys.threads, featureKeys.global("bubbles"), dmKeys.summaryAll, boardKeys.all, ticketListKeys.all, activityKeys.all, waitingKeys.all, ticketKeys.all, projectKeys.all, archiveKeys.all, releaseKeys.all, labelKeys.all, repoKeys.all, projectExtraKeys.historyAll, healthKeys.watchdog, milestoneKeys.lists, milestoneKeys.progressAll, milestoneKeys.all, milestoneKeys.handoffsAll, reportKeys.all, reportKeys.oneAll, reportKeys.commentsAll, reportKeys.revisionsAll, onboardingKey, tutorialKey, deployKeys.all, scheduledKeys.all]; // ["tools"] polls itself (useTools)
 /* What only a start of the server changes, without any event: whether the scheduler is there (the notice on the Scheduled page, the reason in the Features table). A restart takes less
-   time than the poll, so every new connection asks for these again. */
-const AFTER_A_NEW_CONNECTION: QueryKey[] = [scheduledKeys.all, featureStateKeys.all];
+   time than the poll, so every new connection asks for these again. Threads too: a page that was only just open can miss what happened while the connection was gone, and an erased text may not stay on it. */
+const AFTER_A_NEW_CONNECTION: QueryKey[] = [scheduledKeys.all, featureStateKeys.all, threadKeys.all];
 /* The watchdog's own poll, live or not: a probe that went quiet flips `monitoring` without any event. */
 export const WATCHDOG_POLL_MS = 60_000;
 
@@ -273,6 +273,7 @@ export function EventsProvider({ children }: { children: ReactNode }) {
         setLive(s);
         coordinator.setLive(s === "live");
         if (s === "limited") catchUp = true;
+        if (s === "polling") connected = true; // broken before its first sign of life: the next one is a new connection too
         if (s === "live") {
           if (catchUp) refresh();
           else if (connected) queue(AFTER_A_NEW_CONNECTION);
