@@ -100,6 +100,7 @@ it.each([
 ])("puts them back on Log after the second click, and says what the write boundary (%s) then does", async (boundary, says) => {
   const now = open("on", [line("boundary", "on")]);
   await screen.findByTestId("roles-on");
+  expect(button("Put them back on Log")).not.toHaveClass("btn-primary"); // a way back, not the next step
   expect(screen.queryByRole("listitem")).toBeNull(); // what holds back only On is not asked for the way back
   get.mockImplementation(async (path) => path.includes("agent_write_boundary") ? { feature: { key: "agent_write_boundary", value: boundary } } : now.said);
   fireEvent.click(button("Put them back on Log"));

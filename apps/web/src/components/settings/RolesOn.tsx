@@ -60,7 +60,7 @@ export function RolesOn() {
           </>
         ) : revision !== null ? (
           <div className="cluster">
-            <Button variant="primary" wrap disabled={turn.isPending} onClick={() => { turn.reset(); setAsking({ step, revision }); }}>{t(`rolesOn.${step}.go`)}</Button>
+            <Button variant={step === "back" ? "default" : "primary"} wrap disabled={turn.isPending} onClick={() => { turn.reset(); setAsking({ step, revision }); }}>{t(`rolesOn.${step}.go`)}</Button>
           </div>
         ) : null}
         {said}

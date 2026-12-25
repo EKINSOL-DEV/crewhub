@@ -396,7 +396,7 @@ export default {
   "agents.features.leadsGoing.onComputer": "It sends wake messages to the leads on this computer, so it is changed on the computer itself, not on a phone.",
   "agents.features.boundary.label": "Agent write boundary",
   "agents.features.boundary.explanation": "An agent writes tickets and comments only in the projects it is a member of or leads, and where somebody let it in. Off checks nothing. Log writes down what On would refuse and refuses nothing. On refuses it. An agent that can read the ticket or project is told why; any other gets the answer of one that does not exist.",
-  "agents.features.boundary.held.roles": "Because the project roles are on, an agent that writes outside its projects is refused now, except where somebody let it in. This setting does not count until they are off again.",
+  "agents.features.boundary.held.roles": "Because the project roles are on, an agent that writes outside its projects is refused now, except where somebody let it in. This setting does not count while they are on.",
   "agents.features.boundary.held.unreadable": "crewhub cannot read whether the project roles are on. Until it can, it refuses every change by an agent that this setting is about, also in the agent's own projects.",
   "agents.features.boundary.confirmHeld": "This only saves the setting and changes nothing now. {why}",
   "agents.features.boundary.setHeld": "Saved: {mode}. It does not count now.",
