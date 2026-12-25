@@ -16,6 +16,10 @@ identity_and_host | agent_keys | update
 identity_and_host | agents | delete
 identity_and_host | agents | insert
 identity_and_host | agents | update
+identity_and_host | external_agent_limits | insert
+identity_and_host | external_agent_limits | update
+identity_and_host | external_agent_wakes | delete
+identity_and_host | external_agent_wakes | insert
 identity_and_host | host_keys | insert
 identity_and_host | host_keys | update
 identity_and_host | hosts | insert

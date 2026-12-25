@@ -37,6 +37,7 @@ _RECORD = (
     "delegations",
     "agent_actions",
     "project_own_role_actions",
+    "external_agent_limits",
 )
 
 
