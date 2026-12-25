@@ -60,7 +60,7 @@ it("opens at the first new message and counts as read only what has been on the 
     if (after < 50) await older;
     return { ...answer({ messages: 100, readTo: 10, unread: 90, lastAuthor: lead }), messages: some(after + 1, after + 50) };
   });
-  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) { return { top: (Number(this.getAttribute("data-number") ?? 1000) - 1) * 100 - up } as DOMRect; });
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) { const top = (Number(this.getAttribute("data-number") ?? 1000) - 1) * 100 - up; return { top, bottom: top + 100 } as DOMRect; });
   const opened: (string | null)[] = [];
   Element.prototype.scrollIntoView = function (this: Element) { opened.push(this.getAttribute("data-number")); up = 1000; };
   post.mockResolvedValue(undefined);
@@ -76,5 +76,8 @@ it("opens at the first new message and counts as read only what has been on the 
   vi.useFakeTimers();
   await act(async () => { fireEvent.scroll(document); await vi.advanceTimersByTimeAsync(400); });
   expect(post.mock.calls).toEqual([["/api/threads/th_1/read", { readFrom: 1, readTo: 18 }]]);
+  up = 9200; // a jump to the end, over 19 to 92
+  await act(async () => { fireEvent.scroll(document); await vi.advanceTimersByTimeAsync(400); });
+  expect(post).toHaveBeenCalledTimes(1);
   vi.useRealTimers();
 });

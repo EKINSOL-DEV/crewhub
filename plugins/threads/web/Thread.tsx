@@ -73,7 +73,7 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
   if (before === null && thread && query.isFetchedAfterMount) setBefore(thread.readTo);
   const firstNew = before === null ? undefined : all.find((x) => x.number > before && x.author.id !== me)?.number;
   const end = useRef<HTMLDivElement>(null), messages = useRef<HTMLOListElement>(null);
-  const marked = useRef(0), came = useRef(0);
+  const seen = useRef(0), marked = useRef(0), came = useRef(0);
   const readTo = thread?.readTo ?? 0;
   const own = all.at(-1)?.author.id === me;
   const missing = first > (before ?? 0) + 1; // new ones from before the first one here
@@ -88,24 +88,28 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
     else if (came.current === 0 || own || near) end.current?.scrollIntoView({ block: "end" });
     came.current = last;
   }, [before, missing, isFetchNextPageError, last, own, firstNew]);
-  /* Read is what has been on the screen, above the field: loaded is not seen. */
+  /* Read is what has been on the screen, above the field, one after the other: loaded is not seen, and a jump leaves what it skipped unread. */
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const seen = () => {
-      const read = Math.max(readTo, marked.current);
-      if (document.hidden || came.current === 0 || first > read + 1) return;
-      const bottom = Math.min(window.innerHeight, end.current?.previousElementSibling?.getBoundingClientRect().top ?? Infinity);
-      const to = [...(messages.current?.querySelectorAll<HTMLElement>("[data-number]") ?? [])].filter((x) => x.getBoundingClientRect().top + 48 <= bottom).at(-1)?.dataset.number;
-      if (to === undefined || Number(to) <= read) return;
-      marked.current = Number(to);
-      mark({ readFrom: first, readTo: Number(to) }, { onError: () => { marked.current = 0; } });
+    const send = () => {
+      if (seen.current <= Math.max(readTo, marked.current)) return;
+      marked.current = seen.current;
+      mark({ readFrom: first, readTo: seen.current }, { onError: () => { marked.current = 0; } });
     };
-    const soon = () => { clearTimeout(timer); timer = setTimeout(seen, 300); };
-    soon();
-    document.addEventListener("scroll", soon, true); // the page itself, or the part of it that scrolls
-    document.addEventListener("visibilitychange", soon);
-    window.addEventListener("resize", soon);
-    return () => { clearTimeout(timer); document.removeEventListener("scroll", soon, true); document.removeEventListener("visibilitychange", soon); window.removeEventListener("resize", soon); };
+    const look = () => {
+      seen.current = Math.max(seen.current, readTo);
+      if (document.hidden || came.current === 0 || first > seen.current + 1) return;
+      const bottom = Math.min(window.innerHeight, end.current?.previousElementSibling?.getBoundingClientRect().top ?? Infinity);
+      const shown = [...(messages.current?.querySelectorAll<HTMLElement>("[data-number]") ?? [])].filter((x) => { const at = x.getBoundingClientRect(); return at.bottom > 0 && at.top + 48 <= bottom; }).map((x) => Number(x.dataset.number));
+      if (shown[0] !== undefined && shown[0] <= seen.current + 1) seen.current = Math.max(seen.current, shown.at(-1) ?? 0);
+      clearTimeout(timer);
+      timer = setTimeout(send, 300);
+    };
+    look();
+    document.addEventListener("scroll", look, true); // the page itself, or the part of it that scrolls
+    document.addEventListener("visibilitychange", look);
+    window.addEventListener("resize", look);
+    return () => { clearTimeout(timer); document.removeEventListener("scroll", look, true); document.removeEventListener("visibilitychange", look); window.removeEventListener("resize", look); };
   }, [before, first, last, readTo, mark]);
   const list = `/p/${slug}/threads`;
   if (isMissing(query.error)) return <Notice title={t("missing.title")} text={t("missing.text")} way={{ label: t("back"), to: list }} alert={false} testId="thread-missing" />;
