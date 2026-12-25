@@ -24,6 +24,7 @@ import sys
 import sysconfig
 import threading
 import time
+import typing
 import urllib.parse
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -34,10 +35,13 @@ import httpx
 import pytest
 from fastapi import BackgroundTasks, FastAPI, Request, Response
 from fastapi.testclient import TestClient
+from pydantic_core import to_jsonable_python
 
 from crewhub_loops.api.main import create_app
 from crewhub_loops.api.routers import tickets
+from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal, current_principal
+from crewhub_loops.auth.service import AuthService
 from crewhub_loops.links.service import get_service as get_links
 from crewhub_loops.settings import Settings
 from owner_id import OWNER_ID
@@ -678,11 +682,30 @@ def refused(response: Any) -> bool:
     return bool(response.status_code in (401, 403))
 
 
+GIVEN: dict[type, str] = {
+    Principal: "principal",
+    AppState: "state",
+    AuthService: "service",
+    BackgroundTasks: "background",
+    Request: "request",
+}
+
+
 @functools.cache
-def _parameters(route: Callable[..., Any]) -> tuple[Any, bool, bool]:
-    """The type of a route's body, and whether it asks for background tasks and for the request."""
-    given = inspect.signature(route, eval_str=True).parameters
-    return given["body"].annotation, "background" in given, "request" in given
+def _parameters(route: Callable[..., Any]) -> dict[str, Any]:
+    """What a route's own function asks for, by name: a word of `GIVEN`, the type of its body, or
+    None for a piece of its path. What has a default keeps it."""
+    assert not inspect.iscoroutinefunction(route), route
+    out: dict[str, Any] = {}
+    for name, given in inspect.signature(route, eval_str=True).parameters.items():
+        kind = typing.get_args(given.annotation)[0:1] or (given.annotation,)
+        if kind[0] in GIVEN:
+            out[name] = GIVEN[kind[0]]
+        elif name == "body":
+            out[name] = given.annotation
+        elif given.default is inspect.Parameter.empty:
+            out[name] = None
+    return out
 
 
 @dataclass
@@ -721,22 +744,33 @@ class World:
             assert made.status_code == 201, made.text
             self.seeded.add(f"label:{name}")
 
-    def made(self, route: Callable[..., Any], *path: Any, json: dict[str, Any]) -> dict[str, Any]:
+    def made(
+        self, route: Callable[..., Any], *path: str, json: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         """Something a question needs first, made by the admin: the route's own function with its own
-        body, without the web layer around it. Only for what is no question itself: a question is
-        always a request (`send`)."""
+        body, without the web layer around it; a refusal of it raises. Only for what is no question
+        itself: a question is always a request (`send`)."""
         assert isinstance(self.client.app, FastAPI)
-        body, background, request = _parameters(route)
-        kw: dict[str, Any] = {"body": body.model_validate(json)}
-        kw |= {"principal": WHO["admin"], "state": self.client.app.state.chl}
-        if background:
-            kw["background"] = BackgroundTasks()
-        if request:  # it judges an agent by it, and this is the admin
-            bare = {"type": "http", "method": "POST", "path": "/", "headers": []}
-            kw["request"] = Request(bare)
-        answer = route(*path, **kw)
-        assert "background" not in kw or not kw["background"].tasks
-        return dict(answer.model_dump(mode="json", by_alias=True))
+        state = self.client.app.state.chl
+        # the request: a route judges an agent by it, and this is the admin
+        bare = {"type": "http", "method": "POST", "path": "/", "headers": []}
+        ready = {
+            "principal": lambda: WHO["admin"],
+            "state": lambda: state,
+            "service": lambda: state.services["auth"],
+            "background": BackgroundTasks,
+            "request": lambda: Request(bare),
+        }
+        pieces, kw = iter(path), {}
+        for name, kind in _parameters(route).items():
+            if kind is None:
+                kw[name] = next(pieces)
+            else:
+                kw[name] = ready[kind]() if isinstance(kind, str) else kind.model_validate(json)
+        assert next(pieces, None) is None and (json is None or "body" in kw), route
+        answer = route(**kw)
+        assert all(not k.tasks for k in kw.values() if isinstance(k, BackgroundTasks))
+        return dict(to_jsonable_python(answer, by_alias=True))
 
     def ticket(self, **extra: Any) -> str:
         made = self.made(tickets.create_ticket, json={"project": PROJECT, "title": "P", **extra})
@@ -766,20 +800,28 @@ class World:
             self.versions[key] = int(got.json()["ticket"]["version"])
         return got
 
-    def planned(self) -> str:
-        key = self.ticket()
-        assert self.move(key, "planned").status_code == 200
+    def moved(self, key: str, status: str) -> str:
+        """The admin's move before the question."""
+        given = {"status": status, "afterId": None, "version": self.version(key)}
+        made = self.made(tickets.move_ticket, key, json=given)
+        self.versions[key] = int(made["ticket"]["version"])
         return key
+
+    def patched(self, key: str, **fields: Any) -> dict[str, Any]:
+        """The admin's change before the question; the ticket as it is after it."""
+        given = {"version": self.version(key), **fields}
+        ticket = self.made(tickets.patch_ticket, key, json=given)["ticket"]
+        self.versions[key] = int(ticket["version"])
+        return dict(ticket)
+
+    def planned(self) -> str:
+        return self.moved(self.ticket(), "planned")
 
     def in_progress(self) -> str:
-        key = self.planned()
-        assert self.move(key, "in_progress").status_code == 200
-        return key
+        return self.moved(self.planned(), "in_progress")
 
     def done(self) -> str:
-        key = self.in_progress()
-        assert self.move(key, "done").status_code == 200
-        return key
+        return self.moved(self.in_progress(), "done")
 
     def patch(self, key: str, who: Principal, **fields: Any) -> Any:
         got = self.send(

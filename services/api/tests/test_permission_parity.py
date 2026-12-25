@@ -41,7 +41,17 @@ from starlette.requests import Request
 from conftest import record_in_memory_for_module_app
 from crewhub_loops.api import security
 from crewhub_loops.api.errors import ApiError
-from crewhub_loops.api.routers import milestones, projects, tickets
+from crewhub_loops.api.routers import (
+    milestone_members,
+    milestones,
+    projects,
+    releases,
+    repos,
+    rights,
+    tickets,
+    users,
+)
+from crewhub_loops.api.routers import plugins as plugin_routes
 from crewhub_loops.api.routers import project_access as project_access_router
 from crewhub_loops.api.security import _depends_on, iter_api_routes
 from crewhub_loops.auth import deps, permission_check
@@ -351,7 +361,7 @@ def _set_fields(w: World, who: Any, state: str | None) -> Any:
 
 def give(w: World, key: str, who: Any) -> None:
     """Make `who` the assignee (the favourable state of every "the assignee" condition)."""
-    assert w.patch(key, WHO["admin"], assigneeId=who.id).status_code == 200
+    w.patched(key, assigneeId=who.id)
 
 
 @probe(
@@ -621,7 +631,7 @@ def _withdraw(w: World, who: Any, state: str | None) -> Any:
         give(w, key, who)  # the assignee withdraws
     # a person withdraws a wait addressed to them
     asked = "member-a" if state == "wait_addressed_to_them" else "member-b"
-    assert w.patch(key, WHO["admin"], waitingOnId=asked).status_code == 200
+    w.patched(key, waitingOnId=asked)
     return w.send(who, "POST", f"/api/tickets/{key}/withdraw")
 
 
@@ -736,72 +746,65 @@ def _global_feature(w: World, who: Any, state: str | None) -> Any:
 
 
 # -- the ten rows the step 2 reviews doubted most (CL-850, the coordinator's condition d) ---------
+def releases_on(w: World, slug: str) -> None:
+    """The releases feature of a new project on, by the domain's own write (its route is async)."""
+    app = w.client.app.state.chl  # type: ignore[attr-defined]
+    features.set_feature(
+        app.db,
+        app.bus,
+        slug,
+        "releases",
+        True,
+        revision=0,
+        actor_id=OWNER_ID,
+        authorization=WHO["admin"],
+        owner_user_id=OWNER_ID,
+    )
+
+
 def release(w: World, *, request: bool = False, own_note: bool = False) -> dict[str, Any]:
     """A draft release on a project of its own (a project holds one draft), led by the project's
     designated lead: the project, its releases feature, a repo and target, one Done ticket, the release."""
     n = next(COUNTER)
     slug, key = f"par{n}", "P" + "".join(chr(65 + int(d)) for d in f"{n:03d}")
-    base = f"/api/projects/{slug}"
-    ok = lambda r, code: (r.status_code == code and r) or pytest.fail(r.text)  # noqa: E731
     w.made(
         projects.create_project,
         json={"slug": slug, "key": key, "name": slug, "leadId": PROJECT_LEAD},
     )
-    ok(
-        w.admin("PUT", f"{base}/features", json={"key": "releases", "value": True, "revision": 0}),
-        200,
+    releases_on(w, slug)
+    made = w.made(
+        repos.create_repo,
+        slug,
+        json={"owner": "acme", "name": slug, "defaultBranch": "main", "releaseScheme": "semver"},
     )
-    repo = ok(
-        w.admin(
-            "POST",
-            f"{base}/repos",
-            json={
-                "owner": "acme",
-                "name": slug,
-                "defaultBranch": "main",
-                "releaseScheme": "semver",
-            },
-        ),
-        201,
-    ).json()["repo"]["id"]
-    revision = w.admin("GET", base).json()["project"]["revision"]
-    ok(
-        w.admin(
-            "PUT",
-            f"{base}/release-target",
-            json={
-                "projectRevision": revision,
-                "repoId": repo,
-                "seen": {"repo": f"acme/{slug}", "branch": "main"},
-            },
-        ),
-        200,
+    w.made(
+        repos.put_release_target,
+        slug,
+        json={
+            "projectRevision": w.made(projects.get_project, slug)["project"]["revision"],
+            "repoId": made["repo"]["id"],
+            "seen": {"repo": f"acme/{slug}", "branch": "main"},
+        },
     )
     if own_note:
-        revision = w.admin("GET", base).json()["project"]["revision"]
-        ok(w.admin("PATCH", base, json={"appNote": "own", "revision": revision}), 200)
-    made = w.made(
+        revision = w.made(projects.get_project, slug)["project"]["revision"]
+        w.made(projects.patch_project, slug, json={"appNote": "own", "revision": revision})
+    # an admin creates it already Done: one step instead of four
+    ticket = w.made(
         tickets.create_ticket, json={"project": slug, "title": "Ship", "status": "done"}
-    )  # an admin creates it already Done: one step instead of four
-    ticket = made["ticket"]
-    created = ok(
-        w.admin(
-            "POST",
-            f"{base}/releases",
-            json={
-                "tickets": [{"id": ticket["id"], "version": ticket["version"]}],
-                "version": "1.0.0",
-            },
-        ),
-        201,
-    ).json()["release"]
+    )["ticket"]
+    created = w.made(
+        releases.create_release,
+        slug,
+        json={
+            "tickets": [{"id": ticket["id"], "version": ticket["version"]}],
+            "version": "1.0.0",
+        },
+    )["release"]
     rid, revision = created["id"], created["revision"]
     if request:
-        asked = ok(
-            w.admin("POST", f"/api/releases/{rid}/publish-request", json={"revision": revision}),
-            200,
-        )
-        revision = asked.json()["release"]["revision"]
+        asked = w.made(releases.request_publish, rid, json={"revision": revision})
+        revision = asked["release"]["revision"]
     return {"id": rid, "slug": slug, "repo": slug, "revision": revision}
 
 
@@ -1315,7 +1318,7 @@ def project_id(w: World, slug: str) -> str:
 @contextlib.contextmanager
 def project_admin_right(w: World, who: Any, slug: str | None) -> Iterator[None]:
     """While open, an agent caller holds a LIVE project_admin right on the project `slug`: granted by the owner
-    through `POST /api/agent-rights` with the project's ID, the answer checked to be that right on that project with
+    through the function of `POST /api/agent-rights` with the project's ID, the answer checked to be that right on that project with
     `revokedAt` null, and revoked after. A person, or an admin-scope key (its standing is a delegation, S3), is
     sent as is: a grant to a person is refused. Once the right exists, its revoke is sent whatever happens next
     (the live check included) and is checked; when something failed before it, that first failure is raised and
@@ -1329,13 +1332,10 @@ def project_admin_right(w: World, who: Any, slug: str | None) -> Iterator[None]:
     target = (
         project_id(w, slug) if slug is not None else None
     )  # global labels require a global grant
-    made = w.admin(
-        "POST",
-        "/api/agent-rights",
+    right = w.made(
+        rights.grant_right,
         json={"agentId": who.id, "right": "project_admin", "projectId": target},
-    )
-    assert made.status_code == 201, made.text
-    right = made.json()["right"]
+    )["right"]
     first: BaseException | None = None
     try:
         assert (right["agentId"], right["projectId"], right["right"], right["revokedAt"]) == (
@@ -1359,12 +1359,10 @@ def project_admin_right(w: World, who: Any, slug: str | None) -> Iterator[None]:
 def revoke(w: World, right_id: str) -> str:
     """Revoke a right; what went wrong, or "" when the answer shows it revoked."""
     try:
-        gone = w.admin("POST", f"/api/agent-rights/{right_id}/revoke")
-    except Exception as failed:  # the request itself raised
+        gone = w.made(rights.revoke_right, right_id)
+    except Exception as failed:  # it was refused, or it broke
         return repr(failed)
-    if gone.status_code != 200 or gone.json()["right"]["revokedAt"] is None:
-        return f"{gone.status_code} {gone.text[:200]}"
-    return ""
+    return "" if gone["right"]["revokedAt"] is not None else str(gone)[:200]
 
 
 @probe(
@@ -1438,11 +1436,9 @@ def _configure(w: World, who: Any, state: str | None) -> Any:
 def _labels(w: World, who: Any, state: str | None) -> Any:
     """A label of the project itself (a global label has its own roads and standing)."""
     n = next(COUNTER)
-    made = w.admin(
-        "POST", f"/api/projects/{PROJECT}/labels", json={"name": f"pl{n}", "color": "coral"}
-    )
-    assert made.status_code == 201, made.text
-    label = made.json()["label"]
+    label = w.made(projects.create_label, PROJECT, json={"name": f"pl{n}", "color": "coral"})[
+        "label"
+    ]
     with project_admin_right(w, who, PROJECT if state == "project_admin" else OTHER):
         got = sent_by(
             w,
@@ -1457,13 +1453,8 @@ def _labels(w: World, who: Any, state: str | None) -> Any:
 
 
 def new_repo(w: World, project: str = PROJECT) -> dict[str, Any]:
-    made = w.admin(
-        "POST",
-        f"/api/projects/{project}/repos",
-        json={"owner": "acme", "name": f"r{next(COUNTER)}"},
-    )
-    assert made.status_code == 201, made.text
-    return dict(made.json()["repo"])
+    given = {"owner": "acme", "name": f"r{next(COUNTER)}"}
+    return dict(w.made(repos.create_repo, project, json=given)["repo"])
 
 
 def change_repo(
@@ -1616,9 +1607,9 @@ def milestone(w: World, owner: str | None = None, project: str = PROJECT) -> dic
 
 
 def held_ticket(w: World, ms: dict[str, Any]) -> dict[str, Any]:
-    made = w.admin("POST", f"/api/milestones/{ms['key']}/tickets/new", json={"title": "H"})
-    assert made.status_code == 201, made.text
-    return dict(made.json()["ticket"])
+    return dict(
+        w.made(milestone_members.create_held_ticket, ms["key"], json={"title": "H"})["ticket"]
+    )
 
 
 def organiser_state(w: World, who: Any, good: bool) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -1633,9 +1624,7 @@ def organiser_state(w: World, who: Any, good: bool) -> tuple[dict[str, Any], dic
         good and who.kind == "agent" and who.agent_role == "lead"
     )  # only a lead agent can own one
     ms = milestone(w, who.id if leads else None, slug)
-    made = w.admin("POST", "/api/tickets", json={"project": slug, "title": "T"})
-    assert made.status_code == 201, made.text
-    return ms, dict(made.json()["ticket"])
+    return ms, dict(w.made(tickets.create_ticket, json={"project": slug, "title": "T"})["ticket"])
 
 
 @probe("milestone.delete")
@@ -1986,6 +1975,11 @@ def a_plugin_with_settings(w: World) -> Iterator[None]:
         del installed["parity-texts"]
 
 
+def _settings_before(w: World) -> dict[str, Any]:
+    """As `_settings_now`, for what a question needs first; what it did is read by a request."""
+    return dict(w.made(plugin_routes.get_settings, "parity-texts")["sections"][0])
+
+
 def _settings_now(w: World) -> dict[str, Any]:
     got = w.admin("GET", SETTINGS)
     assert got.status_code == 200, got.text
@@ -1995,7 +1989,7 @@ def _settings_now(w: World) -> dict[str, Any]:
 @probe("plugin.settings", roads=(("PUT", "/api/plugin-settings/{plugin_id}/{section}/draft"),))
 def _plugin_settings_draft(w: World, who: Any, state: str | None) -> Any:
     with a_plugin_with_settings(w):
-        now = _settings_now(w)
+        now = _settings_before(w)
         seen = {"draftRev": now["draftRev"], "revision": now["revision"]}
         return w.send(who, "PUT", f"{SETTINGS}/texts/draft", json={"values": {"days": 3}, **seen})
 
@@ -2081,10 +2075,8 @@ def member_of(w: World, agent: str, slug: str) -> bool:
 def archive_fixture_project(w: World, project: dict[str, Any]) -> None:
     """Retire one-use project fixtures. The order probe must send every active
     project, and the real order request accepts at most 200."""
-    archived = w.admin(
-        "POST", f"/api/projects/{project['slug']}/archive", json={"revision": project["revision"]}
-    )
-    assert archived.status_code == 200, archived.text
+    given = {"revision": project["revision"]}
+    w.made(projects.archive_project, project["slug"], json=given)
 
 
 @probe("project.members_remove", states=("delegation",))
@@ -3201,7 +3193,7 @@ def _plugin_settings_post(w: World, who: Principal, state: str | None, road: Roa
     with a_plugin_with_settings(w):
 
         def seen() -> dict[str, Any]:
-            now = _settings_now(w)
+            now = _settings_before(w)
             return {"draftRev": now["draftRev"], "revision": now["revision"]}
 
         def draft(days: int) -> None:
@@ -3214,7 +3206,7 @@ def _plugin_settings_post(w: World, who: Principal, state: str | None, road: Roa
                 body = {"reason": "parity", **seen()}
                 assert w.admin("POST", f"{SETTINGS}/texts/publish", json=body).status_code == 200
         draft(6)
-        before = _settings_now(w)
+        before = _settings_before(w)
         more = {"publish": {"reason": "parity"}, "back": {"reason": "parity", "to": 1}}
         url = f"{SETTINGS}/texts/{what}"
         got = w.send(who, "POST", url, json={**more.get(what, {}), **seen()})
@@ -3397,9 +3389,12 @@ def _label_variant(w: World, who: Principal, state: str | None, road: Road) -> A
     body = {"name": name, "color": "coral"}
     url, options = base, {"json": body}
     if method != "POST":
-        made = w.admin("POST", base, json=body)
-        assert made.status_code == 201, made.text
-        target = made.json()["label"]
+        made = (
+            w.made(projects.create_label, PROJECT, json=body)
+            if scope
+            else w.made(projects.create_global_label, json=body)
+        )
+        target = made["label"]
         url = f"{base}/{target['id']}"
         if method == "DELETE":
             url += f"?revision={target['revision']}"
@@ -3721,7 +3716,7 @@ def _change_person_wait(
     key = w.ticket()
     if state == "assignee" and who.kind == "agent":
         give(w, key, who)
-    assert w.patch(key, WHO["admin"], waitingOnId="member-a").status_code == 200
+    w.patched(key, waitingOnId="member-a")
     before = w.version(key)
     waiting = None if clear else "member-b"
     got = w.patch(key, who, waitingOnId=waiting)
@@ -3824,9 +3819,7 @@ def _milestone_member(w: World, who: Principal, state: str | None, road: Road) -
     base = f"/api/milestones/{ms['key']}"
     if road[1].endswith("/detach"):
         key = w.ticket()
-        attached = w.patch(key, WHO["admin"], milestoneId=ms["id"])
-        assert attached.status_code == 200, attached.text
-        target = attached.json()["ticket"]
+        target = w.patched(key, milestoneId=ms["id"])
         got = w.send(
             who,
             "POST",
@@ -3876,9 +3869,7 @@ def _transfer(
     source = milestone(w, owner if good or missing == "target" else None)
     target = milestone(w, owner if good or missing == "source" else None)
     key = w.ticket()
-    attached = w.patch(key, WHO["admin"], milestoneId=source["id"])
-    assert attached.status_code == 200, attached.text
-    ticket = attached.json()["ticket"]
+    ticket = w.patched(key, milestoneId=source["id"])
     if road[0] == "PATCH":
         got = w.patch(key, who, milestoneId=target["id"])
         wrote(got, lambda b: b["ticket"]["milestone"]["id"] == target["id"])
@@ -3910,8 +3901,7 @@ def _clear_milestone(w: World, who: Principal, state: str | None, road: Road) ->
     owner = who.id if state == "milestone_owner" and who.agent_role == "lead" else None
     source = milestone(w, owner)
     key = w.ticket()
-    attached = w.patch(key, WHO["admin"], milestoneId=source["id"])
-    assert attached.status_code == 200, attached.text
+    w.patched(key, milestoneId=source["id"])
     got = w.patch(key, who, milestoneId=None)
     wrote(got, lambda b: b["ticket"]["milestone"] is None)
     saved = read_ticket(w, key)
@@ -3922,18 +3912,15 @@ def _clear_milestone(w: World, who: Principal, state: str | None, road: Road) ->
 
 
 def new_person(w: World, role: str = "member", *, restricted: bool = False) -> dict[str, Any]:
-    made = w.admin(
-        "POST",
-        "/api/users",
+    user = w.made(
+        users.create_user,
         json={
             "id": f"parity-{next(COUNTER)}",
             "displayName": "Original",
             "role": role,
             "restricted": restricted,
         },
-    )
-    assert made.status_code == 201, made.text
-    user = made.json()["user"]
+    )["user"]
     assert user["role"] == role and user["restricted"] is restricted and not user["disabled"]
     return dict(user)
 
