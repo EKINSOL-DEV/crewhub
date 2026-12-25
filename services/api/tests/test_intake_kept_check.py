@@ -1,6 +1,7 @@
 """A class keeps the check it had when it was named: new rules that allow it change nothing for a
 request that is open. Over the real routes; only what the lead says is written directly."""
 
+import functools
 import json
 from dataclasses import dataclass
 from typing import Any
@@ -15,6 +16,7 @@ from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal, require_human
 from crewhub_loops.domain import intake_rules
 from crewhub_loops.domain import intake_store as store
+from crewhub_loops.domain.plugin_intake_host import IntakeHost
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.plugins import intake_package
 from test_intake_service import ADMIN, BOTH, PROJECT, REQUESTER, SECOND, TRIAGER
@@ -91,13 +93,29 @@ class Desk:
         return answer.status_code == 200
 
 
+@functools.cache
+def _web() -> FastAPI:
+    """The routes are the same for every test, so a worker builds them once. They find the host per
+    request, as the routes of the server do."""
+    web = FastAPI()
+    install_error_handlers(web)
+    web.include_router(application_routes(lambda _: web.state.host))
+    return web
+
+
+def web_of(app: AppState, host: IntakeHost) -> FastAPI:
+    """The web of this test, with nothing left of the test before it. `Current` in the server
+    refuses a host of another state. Not for a test of what the routes themselves count."""
+    web = _web()
+    web.dependency_overrides.clear()
+    web.state.chl, web.state.host = app, host
+    return web
+
+
 @pytest.fixture
 def desk(app: AppState) -> Desk:
     host, _ = mount(app, intake_package.validate, ours=intake_package.MANIFEST)
-    web = FastAPI()
-    web.state.chl = app
-    install_error_handlers(web)
-    web.include_router(application_routes(host))
+    web = web_of(app, host)
     desk = Desk(app, web, TestClient(web, raise_server_exceptions=False))
     desk.publish(STRICT)
     return desk
