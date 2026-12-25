@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.api.routers import feature_catalogue
 from crewhub_loops.api.state import AppState
 from crewhub_loops.domain import plugin_receipts, plugin_vetoes, role_asks
 from crewhub_loops.domain.plugin_permissions import AccessRequest, Change
@@ -136,12 +137,18 @@ def away(app: AppState) -> None:
     plugin_vetoes.install(app, app.services["plugins"])
 
 
+def row_in_features(app: AppState) -> str | None:
+    rows = feature_catalogue.get_project_catalogue("alpha", app, ADMIN).entries
+    return next(row.reason for row in rows if row.id == "demo")
+
+
 def test_a_plugin_that_is_gone_keeps_refusing_what_it_must_check(app: AppState) -> None:
     put_in(app, lambda _: True, must=MUST)
     away(app)
     assert refused(app) == AWAY
     make(app, who="ada", action="ticket.assign")  # its other check is not required
     assert told(app) == [('"demo"', "gone_required", 0)] and told(app, MEMBER) == []
+    assert row_in_features(app) == "plugin_gone_required"  # not: "so it does nothing"
     _switch(app, "features", False, 1)
     make(app)
     assert saved(app) == 2 and told(app) == []
@@ -165,7 +172,7 @@ def test_a_plugin_that_is_gone_refuses_nothing_without_every_yes(app: AppState, 
             conn.execute(sql)
     away(app)
     make(app)
-    assert saved(app) == 1
+    assert saved(app) == 1 and row_in_features(app) == "plugin_gone"
 
 
 def test_two_checks_of_one_change_stand_still_apart(app: AppState) -> None:

@@ -30,7 +30,7 @@ from crewhub_loops.contracts.feature_catalogue import (
     FeatureCatalogueResponse,
     PutFeatureStateRequest,
 )
-from crewhub_loops.domain import automation_decider, feature_switch
+from crewhub_loops.domain import automation_decider, feature_switch, plugin_vetoes
 from crewhub_loops.domain import feature_catalogue as catalogue
 from crewhub_loops.domain import plugins as plugin_service
 from crewhub_loops.domain.feature_inventory import AUTOMATIONS_ID, SCHEDULED_TASKS_ID
@@ -44,13 +44,16 @@ def _out(rows: list[CatalogueEntryOut]) -> FeatureCatalogueResponse:
     return FeatureCatalogueResponse(entries=rows)
 
 
-def _view(state: AppState, principal: Principal) -> catalogue.ProjectView:
+def _view(state: AppState, principal: Principal, project_id: str) -> catalogue.ProjectView:
     undecided = set()
     if automation_decider.paused(state.db):
         undecided.add(AUTOMATIONS_ID)
     if getattr(state.services.get("scheduled_decider"), "unavailable", False):
         undecided.add(SCHEDULED_TASKS_ID)
-    return catalogue.ProjectView(principal, state.settings.watchdog_mode, frozenset(undecided))
+    refusing = plugin_vetoes.refusing_while_gone(state, state.db, _registry(state), project_id)
+    return catalogue.ProjectView(
+        principal, state.settings.watchdog_mode, frozenset(undecided), refusing
+    )
 
 
 @router.get("/feature-catalogue")
@@ -63,7 +66,7 @@ def get_project_catalogue(
     slug: str, state: StateDep, principal: Annotated[Principal, Depends(require_human)]
 ) -> FeatureCatalogueResponse:
     project_id = str(get_project(state.db, slug)["id"])
-    view = _view(state, principal)
+    view = _view(state, principal, project_id)
     return _out(
         catalogue.project_catalogue(
             state.db, _registry(state), project_id, view, state.feature_states
@@ -111,7 +114,7 @@ def _switch_and_read(
         raise
     # the triggers mirrored the write in its own transaction; say so now, once, for this project
     state.feature_states.verify(state.db, project_id)
-    view = _view(state, principal)
+    view = _view(state, principal, project_id)
     rows = catalogue.project_catalogue(state.db, registry, project_id, view, state.feature_states)
     entry = next((e for e in rows if e.kind == "switch" and e.id == feature_id), None)
     if entry is None and gone:  # off now, so it is in no list any more

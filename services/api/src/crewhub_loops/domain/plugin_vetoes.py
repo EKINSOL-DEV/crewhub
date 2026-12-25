@@ -372,6 +372,16 @@ def _must_check(
     return found
 
 
+def refusing_while_gone(
+    app: AppState, reader: Reader, registry: PluginRegistry, project_id: str
+) -> frozenset[str]:
+    """The plugins that do not run here and whose required check refuses changes in this project."""
+    away = [plugin for plugin in OPEN_FOR - {intake_guard.ID} if registry.get(plugin) is None]
+    if not away or not project_access.surely_on(reader):
+        return frozenset()
+    return frozenset(p for p in away if _must_check(app, reader, project_id, p))
+
+
 def _allowed(
     app: AppState, reader: Reader, project_id: str, plugin: str, channel: str
 ) -> frozenset[tuple[str, Status | None]] | None:

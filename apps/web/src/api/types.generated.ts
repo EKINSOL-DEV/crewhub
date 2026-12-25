@@ -312,7 +312,7 @@ type BoundaryMode = 'off' | 'log' | 'on'
 
 type CatalogueKind = 'switch' | 'setting' | 'fact'
 
-type CatalogueReason = 'project_archived' | 'installation_paused' | 'dispatch_closed' | 'watchdog_off' | 'watchdog_not_nudging' | 'plugin_gone' | 'plugin_removed' | 'incompatible' | 'package_unavailable' | 'package_slow' | 'dependency_unavailable' | 'dependency_off'
+type CatalogueReason = 'project_archived' | 'installation_paused' | 'dispatch_closed' | 'watchdog_off' | 'watchdog_not_nudging' | 'plugin_gone' | 'plugin_gone_required' | 'plugin_removed' | 'incompatible' | 'package_unavailable' | 'package_slow' | 'dependency_unavailable' | 'dependency_off'
 
 type CatalogueScope = 'installation' | 'project'
 
