@@ -28,6 +28,7 @@ from crewhub_loops.contracts.threads import (
 )
 from crewhub_loops.domain import threads as service
 from crewhub_loops.domain.common import Reader
+from crewhub_loops.domain.projects import get_project
 
 MOUNT_ORDER = 425  # CL-592.1: where create_app mounts this router
 
@@ -48,6 +49,7 @@ router = APIRouter(
 
 def _out(reader: Reader, rows: list[sqlite3.Row]) -> list[ThreadOut]:
     lookup = Lookup(reader)
+    last = {row["id"]: service.messages(reader, row["id"], limit=1)[0][0] for row in rows}
     return [
         ThreadOut(
             id=row["id"],
@@ -57,7 +59,11 @@ def _out(reader: Reader, rows: list[sqlite3.Row]) -> list[ThreadOut]:
             created_at=row["created_at"],
             last_message_at=row["last_message_at"],
             messages=row["messages"],
+            last_author=lookup.require_principal(last[row["id"]]["author_id"]),
+            last_spoken=last[row["id"]]["spoken"],
             unread=row["unread"],
+            read_to=row["read_to"],
+            outside=service.outside_reads(reader, row["project_id"]),
             lead=lookup.require_principal(row["lead_id"]),
             lead_told=service.lead_told(reader, row),
             lead_read_to=row["lead_read_to"],
@@ -82,7 +88,10 @@ def list_threads(
     rows, following = service.list_threads(
         state.db, principal, slug=project, unread=unread, limit=limit, cursor=cursor
     )
-    return ThreadsResponse(threads=_out(state.db, rows), next_cursor=following)
+    outside = project is not None and service.outside_reads(
+        state.db, str(get_project(state.db, project)["id"])
+    )
+    return ThreadsResponse(threads=_out(state.db, rows), next_cursor=following, outside=outside)
 
 
 @router.get("/threads/{thread_id}")
@@ -90,10 +99,10 @@ def get_thread(
     thread_id: str,
     principal: PrincipalDep,
     state: StateDep,
-    after: Annotated[int, Query(ge=0, le=2**53)] = 0,
+    after: Annotated[int | None, Query(ge=0, le=2**53)] = None,
     limit: Annotated[int, Query(ge=1, le=service.MESSAGES_MAX)] = 50,
 ) -> ThreadMessagesResponse:
-    """Reading it here marks nothing as read."""
+    """Without `after` the last messages. Reading it here marks nothing as read."""
     thread = _one(state.db, principal, thread_id)  # first who may read it
     rows, more = service.messages(state.db, thread_id, after=after, limit=limit)
     lookup = Lookup(state.db)
@@ -103,6 +112,7 @@ def get_thread(
             ThreadMessageOut(
                 number=row["number"],
                 author=lookup.require_principal(row["author_id"]),
+                outside=bool(row["outside"]),
                 spoken=row["spoken"],
                 longer=row["longer"],
                 created_at=row["created_at"],

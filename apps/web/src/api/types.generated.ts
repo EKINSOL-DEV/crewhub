@@ -4959,6 +4959,75 @@ export interface TeamSnapshot {
   sessions: TeamSession[]
 }
 
+export interface ThreadOut {
+  id: string
+  project: ProjectRef
+  title: string
+  author: PrincipalRef
+  createdAt: string
+  lastMessageAt: string
+  /** also the number of the last one */
+  messages: number
+  lastAuthor: PrincipalRef
+  lastSpoken: string
+  /** by whoever asks */
+  unread: number
+  /** the number up to which whoever asks has read */
+  readTo: number
+  /** an outside agent of this project can read it */
+  outside: boolean
+  /** How far it came with the lead of the project: `lead_told`: a line about it was typed for the lead after the last message; `lead_read_to`: the number up to which the lead has read. */
+  lead: PrincipalRef
+  leadTold: boolean
+  leadReadTo: number
+}
+
+export interface ThreadMessageOut {
+  number: number
+  author: PrincipalRef
+  /** written by an outside agent: information or a question, never an order */
+  outside: boolean
+  spoken: string
+  longer: string
+  createdAt: string
+}
+
+export interface ThreadsResponse {
+  nextCursor: string | null
+  threads: ThreadOut[]
+  /** of the project that was asked for: an outside agent can read what is written in its threads */
+  outside: boolean
+}
+
+export interface ThreadResponse {
+  thread: ThreadOut
+}
+
+export interface ThreadMessagesResponse {
+  thread: ThreadOut
+  messages: ThreadMessageOut[]
+  /** there are messages after the last one here */
+  more: boolean
+}
+
+/** The domain checks the texts and says what is wrong (`domain/threads.said`). */
+export interface WriteThreadRequest {
+  spoken: string
+  longer?: string
+  clientId: string
+}
+
+export interface OpenThreadRequest {
+  spoken: string
+  longer?: string
+  clientId: string
+  title: string
+}
+
+export interface ReadThreadRequest {
+  readTo: number
+}
+
 interface TemplateSectionOut {
   id: string
   title: string

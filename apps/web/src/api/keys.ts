@@ -219,6 +219,11 @@ export const scheduledKeys = {
   project: (slug: string) => ["scheduled", slug] as const,
   runs: (slug: string, id: string) => ["scheduled", slug, "runs", id] as const,
 };
+export const threadKeys = {
+  all: ["threads"] as const,
+  list: (slug: string) => ["threads", "list", slug] as const,
+  one: (id: string) => ["threads", "one", id] as const,
+};
 export const miscKeys = {
   principals: ["principals"] as const,
   team: ["team"] as const,

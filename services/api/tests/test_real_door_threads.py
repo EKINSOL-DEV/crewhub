@@ -66,6 +66,15 @@ def test_a_person_the_lead_and_the_outside_agent_of_the_project_talk(real_door: 
     got = bot.get(at, params={"after": 1, "limit": 1}).json()
     assert (got["thread"]["unread"], got["thread"]["leadReadTo"], got["more"]) == (2, 1, True)
     [message] = got["messages"]
+    assert [m["outside"] for m in bot.get(at).json()["messages"]] == [True, False, False]
+    [newest] = bot.get(at, params={"limit": 1}).json()["messages"]
+    assert (newest["number"], newest["spoken"]) == (3, "Good")
+    listed = owner.get("/api/threads", params={"project": HERE}).json()
+    [row] = listed["threads"]
+    assert (row["lastAuthor"]["id"], row["lastSpoken"], row["readTo"]) == (OWNER_ID, "Good", 0)
+    assert listed["outside"] is row["outside"] is True  # the page warns who writes here
+    assert owner.delete(f"/api/agents/some-bot/projects/{HERE}", headers=o).status_code == 200
+    assert owner.get(at).json()["thread"]["outside"] is False
     assert (message["number"], message["author"]["id"], message["longer"]) == (
         2,
         LEAD,

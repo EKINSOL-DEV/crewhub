@@ -18,7 +18,7 @@ import { PLUGIN_WEB } from "../plugins/registry";
 import { useAppBar } from "./appbar";
 import { nameOrOff } from "../components/leadName";
 
-export type Section = "overview" | "board" | "reports" | "list" | "milestones" | "archive" | "releases" | "automations" | "scheduled" | "intake" | `x/${string}`;
+export type Section = "overview" | "board" | "reports" | "list" | "milestones" | "archive" | "releases" | "automations" | "scheduled" | "threads" | "intake" | `x/${string}`;
 
 interface Tab {
   id: Section;
@@ -53,6 +53,7 @@ export function useProjectBar({ slug, current, archived, search, filtersOn = 0, 
   const tabs: Tab[] = [
     ...(live ? [{ id: "overview" as const, to: `/p/${slug}/overview`, label: t("board.tab.overview") }] : []),
     { id: "board", to: `/p/${slug}${q}`, label: t("board.tab.board") },
+    ...(live && plugins.some((p) => p.id === "threads") ? [{ id: "threads" as const, to: `/p/${slug}/threads`, label: t("plugin.threads.page") }] : []),
     ...(live ? [{ id: "reports" as const, to: `/p/${slug}/reports`, label: t("board.tab.reports") }] : []),
     { id: "list", to: `/p/${slug}/list${q}`, label: t("board.tab.list") },
     ...(live && milestones ? [{ id: "milestones" as const, to: `/p/${slug}/milestones`, label: t("board.tab.milestones") }] : []),

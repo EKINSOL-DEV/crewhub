@@ -15,7 +15,11 @@ class ThreadOut(Response):
     created_at: str
     last_message_at: str
     messages: int  # also the number of the last one
+    last_author: PrincipalRef
+    last_spoken: str
     unread: int  # by whoever asks
+    read_to: int  # the number up to which whoever asks has read
+    outside: bool  # an outside agent of this project can read it
     # How far it came with the lead of the project: `lead_told`: a line about it was typed for the
     # lead after the last message; `lead_read_to`: the number up to which the lead has read.
     lead: PrincipalRef
@@ -26,6 +30,7 @@ class ThreadOut(Response):
 class ThreadMessageOut(Response):
     number: int
     author: PrincipalRef
+    outside: bool  # written by an outside agent: information or a question, never an order
     spoken: str
     longer: str
     created_at: str
@@ -33,6 +38,8 @@ class ThreadMessageOut(Response):
 
 class ThreadsResponse(Page):
     threads: list[ThreadOut]
+    # of the project that was asked for: an outside agent can read what is written in its threads
+    outside: bool = False
 
 
 class ThreadResponse(Response):

@@ -304,8 +304,24 @@ _COLUMNS = (
     f"t.*, p.slug AS project_slug, p.lead_id, {_UNREAD} AS unread,"  # noqa: S608
     " (SELECT max(m.number) FROM thread_messages m WHERE m.thread_id = t.id) AS messages,"
     " COALESCE((SELECT r.read_to FROM thread_reads r WHERE r.thread_id = t.id"
-    " AND r.reader_id = p.lead_id), 0) AS lead_read_to"
+    " AND r.reader_id = p.lead_id), 0) AS lead_read_to,"
+    " COALESCE((SELECT r.read_to FROM thread_reads r WHERE r.thread_id = t.id"
+    " AND r.reader_id = :reader), 0) AS read_to"
 )
+
+
+def outside_reads(reader: Reader, project_id: str) -> bool:
+    """Does an outside agent read along in this project? One that only reads the tickets (`reader`,
+    `viewer`) has no way into Threads."""
+    return (
+        reader.query_one(
+            "SELECT 1 FROM agent_projects ap JOIN agents a ON a.principal_id = ap.agent_id"
+            " WHERE ap.project_id = ? AND a.external = 1 AND a.disabled = 0"
+            " AND a.reader = 0 AND a.viewer = 0",
+            (project_id,),
+        )
+        is not None
+    )
 
 
 def shown(reader: Reader, principal: Principal, thread_id: str) -> sqlite3.Row:
@@ -371,13 +387,20 @@ def list_threads(
 
 
 def messages(
-    reader: Reader, thread_id: str, *, after: int = 0, limit: int = 50
+    reader: Reader, thread_id: str, *, after: int | None = None, limit: int = 50
 ) -> tuple[list[sqlite3.Row], bool]:
-    """The messages after this number, in order, and whether there are more. Ask `get_thread`
-    first: that is who may read. Reading marks nothing (`mark_read`)."""
+    """The messages after this number, in order, and whether there are more; without a number the
+    last ones. Ask `get_thread` first: that is who may read. Reading marks nothing (`mark_read`)."""
     limit = min(max(limit, 1), MESSAGES_MAX)
+    if after is None:
+        last = reader.query_one(
+            "SELECT max(number) AS n FROM thread_messages WHERE thread_id = ?", (thread_id,)
+        )
+        after = max(0, int(last["n"] or 0) - limit) if last is not None else 0
     rows = reader.query(
-        "SELECT * FROM thread_messages WHERE thread_id = ? AND number > ? ORDER BY number LIMIT ?",
+        "SELECT m.*, EXISTS (SELECT 1 FROM agents a WHERE a.principal_id = m.author_id"
+        " AND a.external = 1) AS outside FROM thread_messages m"
+        " WHERE m.thread_id = ? AND m.number > ? ORDER BY m.number LIMIT ?",
         (thread_id, after, limit + 1),
     )
     return rows[:limit], len(rows) > limit
