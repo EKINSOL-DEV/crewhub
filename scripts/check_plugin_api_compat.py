@@ -30,8 +30,9 @@ must be exactly the current files, never the marker or an older release. That st
 baseline, one at a time, and each removal must be refused (`unguarded`); `--promote` does the same before it writes anything.
 
 THE NUMBER GOES UP WITH EVERY ADDITION (`raised`): the current files are also compared with the BASE's own current files. Something
-added (a name, an argument, a field, a wider limit) needs a higher number than the base has, in the same pull request. Text that
-changed is not an addition and does not ask it here.
+added (a name, an argument, a field, a wider limit) asks the big step in the same pull request, 2.11.0 to 2.12.0. Any other change of
+the API asks at least the small step, 2.11.0 to 2.11.1: the text of a hook, or a name that was never released and goes away. The prose
+of plugin.json and another spelling of the same type ask nothing, as in the comparison with the release.
 
 What the check refuses, comparing the current files (kept current by gen_plugin_docs.py) with the baseline:
 - the hook API version went down (a lower major too), or the API changed without a higher version;
@@ -742,8 +743,8 @@ def raised(
     ci: bool | None = None,
     named: bool | None = None,
 ) -> tuple[int, list[str]]:
-    """Whoever adds something raises the number in the same pull request. `check` compares with the last RELEASE, and its number is
-    often lower already. This compares with what the BASE has now: else an addition gets the number of a release that went out without
+    """Whoever changes the API raises the number in the same pull request. `check` compares with the last RELEASE, and its number is
+    often lower already. This compares with what the BASE has now: else a change gets the number of a release that went out without
     it, and only bringing that release back into develop is refused."""
     ci = os.environ.get("GITHUB_ACTIONS") == "true" if ci is None else ci
     named = "PLUGIN_API_BASE" in os.environ if named is None else named
@@ -753,6 +754,9 @@ def raised(
             return 0, []
         old_v, new_v = (version(files["hook-api.json"]["version"], "hook-api.json") for files in (old, new))
         more = added(old, new)
+        old_api, new_api = ({**_canon(files["hook-api.json"]), "version": ""} for files in (old, new))
+        manifests = (_strip(files["plugin-manifest.schema.json"]) for files in (old, new))
+        changed = not _same(_strip(old_api), _strip(new_api)) or not _same(*manifests)
     except BaseUnreadable as exc:
         if ci:
             return 0, ["plugin API number: NOTE: not compared in CI, where the base is not readable. The local check before the merge compares it."]
@@ -761,10 +765,18 @@ def raised(
         return 1, [f"plugin API number: refused: {exc}"]
     except (KeyError, TypeError, AttributeError, IndexError, ValueError) as exc:
         return 1, [f"plugin API number: refused: a file does not have the expected shape ({type(exc).__name__})"]
-    if not more or new_v > old_v:
+    how = "raise HOOK_API_VERSION in contracts/plugins.py to"
+    if not more and changed and new_v <= old_v:
+        return 1, ["This branch changes the plugin API without adding anything (for example a text, or a name that was never released and goes"
+                   f" away), but its number {_v(new_v)} is not higher than {_v(old_v)}, the number of the branch it goes into:"
+                   f" {how} {old_v[0]}.{old_v[1]}.{old_v[2] + 1} and run scripts/gen_plugin_docs.py."]  # fmt: skip
+    if not more or new_v[:2] > old_v[:2]:
         return 0, []
+    if new_v > old_v:
+        return 1, [f"This branch adds to the plugin API ({', '.join(more)}), and that asks the big step:"
+                   f" {how} {old_v[0]}.{old_v[1] + 1}.0, not {_v(new_v)}, and run scripts/gen_plugin_docs.py."]  # fmt: skip
     return 1, [f"This branch adds to the plugin API ({', '.join(more)}), but its number {_v(new_v)} is not higher than"
-               f" {_v(old_v)}, the number of the branch it goes into: raise HOOK_API_VERSION in contracts/plugins.py to {old_v[0]}.{old_v[1] + 1}.0 and run scripts/gen_plugin_docs.py."]  # fmt: skip
+               f" {_v(old_v)}, the number of the branch it goes into: {how} {old_v[0]}.{old_v[1] + 1}.0 and run scripts/gen_plugin_docs.py."]  # fmt: skip
 
 
 # -- the self-test: a fixture of its own (never the live files, whose deprecations could change what a case means) ----------------
@@ -1249,10 +1261,27 @@ def _self_test_raised() -> list[str]:
         expect(f"{label} added, a lower number", 1, words, base, now)
         api(now)["version"] = "2.2.0"
         expect(f"{label} added, a higher number", 0, "", base, now)
+        api(now)["version"] = "2.1.1"
+        expect(f"{label} added, only the small step", 1, "asks the big step: raise", base, now)
+        api(now)["specs"][1]["doc"] = "zz other words"
+        api(now)["version"] = "2.1.0"
+        expect(f"{label} added and a text changed", 1, words, base, now)
+    changes: list[tuple[str, Callable[[dict[str, Any]], Any]]] = [
+        ("the text of a hook", lambda d: api(d)["specs"][0].update(doc="zz other words")),
+        ("a command gone", lambda d: api(d)["commands"].clear()),
+        ("a field of plugin.json gone", lambda d: man(d)["properties"].pop("zzopt")),
+    ]
+    for label, change in changes:
+        now = base()
+        change(now)
+        expect(f"{label}, the same number", 1, "without adding anything", base, now)
+        expect(f"{label}, the same number: the small step", 1, " to 2.1.1 ", base, now)
+        api(now)["version"] = "2.1.1"
+        expect(f"{label}, the small step", 0, "", base, now)
     now = base()
-    api(now)["specs"][0]["doc"] = man(now)["title"] = "zz other words"
-    api(now)["commands"].clear()
-    expect("nothing added", 0, "", base, now)
+    man(now)["title"] = "zz other words"
+    api(now)["views"]["ZzFact"]["fields"]["zza"]["type"] = "Optional[str]"
+    expect("only prose of plugin.json and another spelling of a type", 0, "", base, now)
     expect("a base without a published plugin API", 0, "", lambda: None, now)
 
     def gone() -> dict[str, Any] | None:
