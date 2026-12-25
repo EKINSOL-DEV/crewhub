@@ -10,7 +10,11 @@
 .phone-threads .threads-said { padding: var(--space-4); }
 .thread-closed { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
 .threads-column .thread-erased { margin: 0; }
-.thread-acts > .btn-ghost:first-child { margin-left: calc(-1 * var(--control-pad-x-sm)); }
+/* The "…" of a message at the end of the line with the name and the time; it makes that line no higher. A finger gets 44 px. */
+.comment-head > .thread-more { margin: calc(-1 * var(--space-2)) 0 calc(-1 * var(--space-2)) auto; }
+.phone-threads .thread-more { --thread-more: calc(var(--control-h-touch) + var(--space-1)); }
+.phone-threads .thread-more > .btn { width: var(--thread-more); height: var(--thread-more); }
+.phone-threads .comment-head > .thread-more { margin-block: calc((1.25rem - var(--thread-more)) / 2); margin-right: calc(-1 * var(--space-2)); }
 /* At the end of the line "New". It takes no height: nothing moves when it goes. */
 .thread-all { display: grid; grid-template-rows: 0; place-items: center end; height: 0; margin-top: calc(-1 * var(--space-4)); }
 .thread-all > .btn { transform: translateY(calc(-1 * var(--space-4) - var(--text-sm) * 0.75)); }

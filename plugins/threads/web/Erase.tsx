@@ -1,9 +1,9 @@
 /* CL-969: an admin erases the text of a message, or the title of a thread, for good. The server says who may (`canErase`); the words that are the same as at a comment are the app's own (`ticket.erase`). */
-import { ApiError, Ask, Button, type Erased, formatDay, useState, useT, useToast } from "@crewhub/plugin-sdk/pages";
+import { ApiError, Ask, Button, type Erased, formatDay, Menu, useState, useT, useToast } from "@crewhub/plugin-sdk/pages";
 import { useErase } from "./api";
 
-/** `number`: of the message; null: the title. */
-export function EraseText({ id, number, author }: Readonly<{ id: string; number: number | null; author?: string }>) {
+/** The "…" menu of a message or of a title, for who may erase it: not a button in the open for something that cannot be undone. `number`: of the message; null: the title. `of`: whose message, or which title. */
+export function EraseMenu({ id, number, of }: Readonly<{ id: string; number: number | null; of: string }>) {
   const { t } = useT();
   const { toast, toastError } = useToast();
   const [open, setOpen] = useState(false);
@@ -17,7 +17,7 @@ export function EraseText({ id, number, author }: Readonly<{ id: string; number:
   };
   return (
     <>
-      <Button size="sm" variant="ghost" aria-label={author ? `${button} · ${author}` : undefined} onClick={() => setOpen(true)}>{button}</Button>
+      <Menu trigger="more" className="thread-more" name={t("nav.projectActions", { name: of })} align={number === null ? "start" : "end"} items={[{ label: button, danger: true, onSelect: () => setOpen(true) }]} />
       {open ? (
         <Ask title={button} lines={[t(number === null ? "erase.title.ask" : "erase.message.ask"), `${t("ticket.erase.stays")} ${t("erase.copies")}`, t("ticket.erase.backup")]} busy={erase.isPending} onClose={() => setOpen(false)}>
           <Button variant="danger" disabled={erase.isPending} onClick={() => erase.mutate(undefined, { onSuccess: () => setOpen(false), onError: failed })}>{t("ticket.erase.go")}</Button>

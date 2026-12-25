@@ -186,13 +186,38 @@ it("asks before it erases, and the erased text is gone from the page", async () 
   });
   post.mockImplementation(() => { erased = { by: "Jo", at: "2026-12-25T11:00:00Z" }; return Promise.resolve(undefined); });
   wrap(<Messages id="th_1" slug="acme" archived={false} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Erase its text… · Jo" }));
+  const more = await screen.findByRole("button", { name: "Actions for Jo" });
+  expect(screen.queryByRole("menuitem")).toBeNull(); // not in the open
+  const ask = () => { fireEvent.click(more); fireEvent.click(screen.getByRole("menuitem", { name: "Erase its text…" })); };
+  ask();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(more).toHaveFocus();
+  ask();
   expect(screen.getByText("Erase the text of this message for good? The details go too. This cannot be undone.")).toBeInTheDocument();
   expect(post).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Erase for good" }));
   expect(await screen.findByText(/^The text of this message was erased by Jo, /)).toBeInTheDocument();
   expect(post.mock.calls.map(([path]) => path)).toEqual(["/api/threads/th_1/messages/1/erase"]);
   expect(screen.queryByText("Is it there?")).toBeNull();
+});
+
+const menus = async (more: object, erased: object | null) => {
+  get.mockImplementation((path: string) => { const it = answer(more); return Promise.resolve(path.startsWith("/api/threads/") ? { ...it, messages: [{ ...it.messages[0], erased }, { ...it.messages[0], number: 2, author: lead }] } : { agents: [] }); });
+  const page = wrap(<Messages id="th_1" slug="acme" archived={false} />);
+  await screen.findByRole("list", { name: "Messages" });
+  const names = screen.queryAllByRole("button", { name: /^Actions for/ }).map((x) => x.getAttribute("aria-label"));
+  page.unmount();
+  return names;
+};
+
+it("shows the menu with erasing only to who may erase", async () => {
+  expect(await menus({ canErase: true }, null)).toEqual(["Actions for Paper", "Actions for Jo", "Actions for Press lead"]);
+  expect(await menus({ canErase: false }, null)).toEqual([]);
+});
+
+it("shows no menu at a message or a title that is erased already", async () => {
+  const erased = { by: "Jo", at: "2026-12-25T11:00:00Z" };
+  expect(await menus({ canErase: true, canClose: true, titleErased: erased, title: "" }, erased)).toEqual(["Actions for Press lead"]);
 });
 
 it("keeps no text of a thread in memory for who left the page", async () => {

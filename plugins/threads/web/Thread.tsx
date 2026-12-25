@@ -3,7 +3,7 @@ import {
   ApiError, Avatar, Button, Card, Field, FieldError, formatDay, Icon, isSendChord, Linkified, LoadError, NO_ACTION, Notice, type ThreadMessageOut, type ThreadOut, Time, useEffect, usePageLayout, useParams, useRef, useSession, useState, useT, useToast,
 } from "@crewhub/plugin-sdk/pages";
 import { isMissing, isOff, useCloseThread, useMarkRead, useThread, useWriteThread } from "./api";
-import { EraseText, ErasedLine } from "./Erase";
+import { EraseMenu, ErasedLine } from "./Erase";
 import { Details, Frame, messageField, OutsideNote, useFailure, useMessage } from "./parts";
 
 function MessageItem({ m, own, under, eraseIn }: Readonly<{ m: ThreadMessageOut; own: boolean; under?: string; eraseIn?: string }>) {
@@ -19,17 +19,13 @@ function MessageItem({ m, own, under, eraseIn }: Readonly<{ m: ThreadMessageOut;
             <span className="actor-name">{displayName}</span>
             {m.outside ? <span className="actor-tag">{t("tag.outside")}</span> : kind === "agent" ? <span className="actor-tag">{t("tag.agent")}</span> : null}
             <Time className="comment-time" iso={m.createdAt} />
+            {eraseIn ? <EraseMenu id={eraseIn} number={m.number} of={displayName} /> : null}
           </header>
           <div className="comment-body">
             {m.erased ? <ErasedLine erased={m.erased} /> : <p className="thread-text"><Linkified text={m.spoken} /></p>}
             {open && m.longer ? <p className="thread-text thread-longer"><Linkified text={m.longer} /></p> : null}
           </div>
-          {m.longer || eraseIn ? (
-            <div className="comment-actions">
-              {m.longer ? <Button variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>{t(open ? "details.hide" : "details.show")}</Button> : null}
-              {eraseIn ? <EraseText id={eraseIn} number={m.number} author={displayName} /> : null}
-            </div>
-          ) : null}
+          {m.longer ? <div className="comment-actions"><Button variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>{t(open ? "details.hide" : "details.show")}</Button></div> : null}
           {under ? <p className="hint thread-way" data-testid="thread-way">{under}</p> : null}
         </div>
       </article>
@@ -181,7 +177,7 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
               <div className="cluster thread-acts">
                 {thread.canClose && !thread.closed ? <Button size="sm" disabled={closing} onClick={() => close(last)} data-testid="thread-close">{t("close")}</Button> : null}
                 {firstNew === 1 ? readAll : null}
-                {thread.canErase && !thread.titleErased ? <EraseText id={id} number={null} /> : null}
+                {thread.canErase && !thread.titleErased ? <EraseMenu id={id} number={null} of={thread.title} /> : null}
               </div>
             ) : null}
           </header>
