@@ -639,7 +639,9 @@ def test_every_governed_table_journals_a_real_insert_update_and_delete() -> None
             "INSERT INTO threads (id,project_id,title,author_id,created_at,last_message_at)"
             " SELECT 'th_x',id,'A thread','nick','t','t' FROM projects WHERE slug='demo'"
         )
-        conn.execute("INSERT INTO thread_messages VALUES ('th_x',1,'nick','a','Hello','','t')")
+        conn.execute(
+            "INSERT INTO thread_messages VALUES ('th_x',1,'nick','a','Hello','','t',NULL,NULL)"
+        )
         conn.execute(
             "INSERT INTO project_access_revisions (project_id,revision,operation_id,plan_kind,"
             "saved_by,saved_at) SELECT id,1,'s','seed','nick','t' FROM projects WHERE slug='demo'"

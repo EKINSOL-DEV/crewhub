@@ -52,6 +52,25 @@ def test_a_message_stands_once_in_a_thread_that_is_there(
         conn.execute(SAY, ("th_1", 2, "web-lead", "a", "Yes"))  # the "a" of another sender
 
 
+def test_an_erased_text_is_gone_and_says_who_and_when(db: Database) -> None:
+    for sql in (
+        "UPDATE thread_messages SET spoken = ''",  # empty, and nobody erased it
+        "UPDATE thread_messages SET erased_at = 't', erased_by = 'web-lead'",  # the text still there
+        "UPDATE thread_messages SET spoken = '', erased_at = 't'",  # by nobody
+        "UPDATE threads SET title = ''",
+        "UPDATE threads SET title_erased_at = 't', title_erased_by = 'web-lead'",
+    ):
+        with pytest.raises(sqlite3.IntegrityError), db.write() as conn:
+            conn.execute(sql)
+    with db.write() as conn:
+        conn.execute(
+            "UPDATE thread_messages SET spoken = '', longer = '', erased_at = 't', erased_by = 'web-lead'"
+        )
+        conn.execute(
+            "UPDATE threads SET title = '', title_erased_at = 't', title_erased_by = 'web-lead'"
+        )
+
+
 def test_nobody_has_read_further_than_what_is_there(db: Database) -> None:
     read = "INSERT INTO thread_reads VALUES ('th_1', 'web-lead', ?, 't')"
     with pytest.raises(sqlite3.IntegrityError), db.write() as conn:
