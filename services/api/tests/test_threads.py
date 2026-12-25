@@ -11,6 +11,7 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.agents import AgentKeys, key_digest
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.write_boundary import judge
+from crewhub_loops.contracts.events import EVENT_TYPES
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import (
     agents,
@@ -277,6 +278,52 @@ def test_who_is_not_of_the_project_never_hears_that_a_thread_is_there(
     assert threads.list_threads(on, who) == ([], None) and number(on, KEPT) == kept
     for viewer, sees in ((who.id, 0), ("web-lead", 1), ("ada", 1)):
         assert heard(on, Viewer(id=viewer)) == sees, viewer
+
+
+def test_every_kind_of_event_of_threads_has_the_same_readers(on: Database) -> None:
+    """One rule for all of them, a kind that comes later too: who hears of one hears of each."""
+    kinds = sorted(kind for kind in EVENT_TYPES if kind.startswith("thread."))
+    assert {"thread.changed", "thread.written"} <= set(kinds)
+    with on.write() as conn:
+        conn.execute("INSERT INTO restriction_events VALUES (1, 'guest', 'set', 'op', 'ada', 't')")
+        conn.executemany(
+            "INSERT INTO events (type, actor_id, project_id, payload, ts) VALUES (?, 'ada', 'pr_1', '{}', 't')",
+            [(kind,) for kind in kinds],
+        )
+
+    readers = ("viewer", "reader", "is_builder_reader")
+    with on.write() as conn:
+        for flag in readers:  # a member of the project, with a key that only reads
+            name = f"{flag.replace('_', '-')}-bot"
+            conn.execute("INSERT INTO principals VALUES (?, 'agent', ?, 't')", (name, name))
+            conn.execute(
+                f"INSERT INTO agents (principal_id, herdr_session, role, external, {flag}) VALUES (?, '', ?, ?, 1)",
+                (name, *(("probe", 0) if flag == "is_builder_reader" else ("lead", 1))),
+            )
+            conn.execute("INSERT INTO agent_projects VALUES (?, 'pr_1', 'ada', 't')", (name,))
+    everybody = (
+        "ada",
+        "guest",
+        "web-lead",
+        "some-bot",
+        "api-lead",
+        *(f"{f.replace('_', '-')}-bot" for f in readers),
+    )
+
+    def hear() -> dict[str, list[str]]:
+        """Per reader the kinds of events of Threads it gets."""
+        found = {}
+        for who in everybody:
+            rule, params = stream_clause(Viewer(id=who))
+            sql = f"SELECT type FROM events e WHERE type LIKE 'thread.%' AND {rule} ORDER BY type"
+            found[who] = [str(row["type"]) for row in on.query(sql, params)]
+        return found
+
+    who_reads = ("ada", "web-lead", "some-bot")
+    assert hear() == {who: kinds if who in who_reads else [] for who in everybody}
+    with on.write() as conn:
+        conn.execute("UPDATE project_plugins SET enabled = 0")
+    assert hear() == {who: [] for who in everybody}
 
 
 @pytest.mark.parametrize("flag", ["viewer", "reader", "is_builder_reader"])

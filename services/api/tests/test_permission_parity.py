@@ -2969,6 +2969,11 @@ ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
             "POST",
             "/api/projects/{slug}/reports/{number}/comments/{comment_id}/erase",
         ): "comment.erase_text:question-and-report-roads",
+        (
+            "POST",
+            "/api/threads/{thread_id}/messages/{number}/erase",
+        ): "comment.erase_text:threads-roads",
+        ("POST", "/api/threads/{thread_id}/title/erase"): "comment.erase_text:threads-roads",
     },
     "automation.propose": {
         (
@@ -3327,6 +3332,28 @@ def _write_in_threads(w: World, who: Principal, state: str | None, road: Road) -
             del body["title"]
         got = w.send(who, "POST", url, json={**body, "clientId": uuid.uuid4().hex})
     wrote(got, lambda b: b["thread"]["lastMessageAt"] != "", 201)
+    return got
+
+
+def _erase_in_threads(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    app = w.client.app.state.chl  # type: ignore[attr-defined]
+    with app.db.write() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO project_plugins VALUES (?, 'threads', 1, 1, 't', ?)",
+            (project_id(w, PROJECT), OWNER_ID),
+        )
+    body = {"title": "T", "spoken": "Hello", "clientId": uuid.uuid4().hex}
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setitem(app.services["plugins"].installed, "threads", object())
+        made = w.admin("POST", f"/api/projects/{PROJECT}/threads", json=body)
+        assert made.status_code == 201, made.text
+        url = f"/api/threads/{made.json()['thread']['id']}"
+        title = road[1].endswith("/title/erase")
+        got = w.send(who, "POST", f"{url}/{'title' if title else 'messages/1'}/erase")
+        now = w.admin("GET", url).json()
+    gone = (now["thread"]["title"], now["messages"][0]["spoken"])
+    left = ("", "Hello") if title else ("T", "")
+    assert gone == (left if got.status_code == 204 else ("T", "Hello"))
     return got
 
 
@@ -4541,6 +4568,7 @@ VARIANT_PROBES: dict[str, VariantProbe] = {
     "project.reports_bulk:undo-road": _undo_reports,
     "project.reports_change:delete-archive-restore-comment-roads": _change_report,
     "comment.erase_text:question-and-report-roads": _erase_text,
+    "comment.erase_text:threads-roads": _erase_in_threads,
     "project.repos:create-road": _create_repo,
     "release.delete:published": _delete_published,
     "release.draft:create-and-withdraw-roads": _create_or_withdraw_release,

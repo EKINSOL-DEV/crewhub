@@ -165,6 +165,14 @@ CASES = [
         of("comment.create:threads-roads", road, "comment.create")
         for road in (("POST", f"{P}/threads"), ("POST", "/api/threads/{thread_id}/messages"))
     ),
+    *(
+        of(
+            "comment.erase_text:threads-roads",
+            ("POST", f"/api/threads/{{thread_id}}/{end}"),
+            "comment.erase_text",
+        )
+        for end in ("messages/{number}/erase", "title/erase")
+    ),
     probed(("PATCH", REPORT), "project.reports_change"),
     of(CHANGE_REPORT, ("DELETE", REPORT), "project.reports_change"),
     of(CHANGE_REPORT, ("POST", f"{REPORT}/archive"), "project.reports_change"),

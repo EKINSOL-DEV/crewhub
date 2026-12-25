@@ -6,7 +6,9 @@ see a thread or its project hears what an unknown id gives.
     GET    /api/threads/{thread_id}           R  one, with its messages after a number
     POST   /api/projects/{slug}/threads       W  open one, with its first message
     POST   /api/threads/{thread_id}/messages  W  write in it
-    POST   /api/threads/{thread_id}/read      W  mark as read up to a number"""
+    POST   /api/threads/{thread_id}/read      W  mark as read up to a number
+    POST   /api/threads/{thread_id}/messages/{number}/erase  W  its text, for good (an admin)
+    POST   /api/threads/{thread_id}/title/erase              W  the title, for good (an admin)"""
 
 import sqlite3
 from typing import Annotated
@@ -15,8 +17,9 @@ from fastapi import APIRouter, Depends, Query, Response
 
 from crewhub_loops.api.serializers import Lookup
 from crewhub_loops.api.state import StateDep
-from crewhub_loops.auth.deps import Principal, PrincipalDep, require_user
+from crewhub_loops.auth.deps import Principal, PrincipalDep, require_human, require_user
 from crewhub_loops.auth.write_boundary import write_boundary
+from crewhub_loops.contracts.comments import Erased
 from crewhub_loops.contracts.threads import (
     OpenThreadRequest,
     ReadThreadRequest,
@@ -30,7 +33,7 @@ from crewhub_loops.contracts.threads import (
     ThreadsResponse,
     WriteThreadRequest,
 )
-from crewhub_loops.domain import thread_search
+from crewhub_loops.domain import comment_erase, thread_erase, thread_search
 from crewhub_loops.domain import threads as service
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.projects import get_project
@@ -60,8 +63,15 @@ def _found(reader: Reader, thread_id: str, number: int | None) -> ThreadFoundOut
     return ThreadFoundOut(number=number, spoken=row["spoken"], outside=bool(row["outside"]))
 
 
+def _erased(lookup: Lookup, by: str | None, at: str | None) -> Erased | None:
+    return Erased(by=lookup.require_principal(by).display_name, at=at) if by and at else None
+
+
 def _out(
-    reader: Reader, rows: list[sqlite3.Row], found: dict[str, int] | None = None
+    reader: Reader,
+    principal: Principal,
+    rows: list[sqlite3.Row],
+    found: dict[str, int] | None = None,
 ) -> list[ThreadOut]:
     lookup = Lookup(reader)
     last = {row["id"]: service.messages(reader, row["id"], limit=1)[0][0] for row in rows}
@@ -70,12 +80,15 @@ def _out(
             id=row["id"],
             project=lookup.project(row["project_id"]),
             title=row["title"],
+            title_erased=_erased(lookup, row["title_erased_by"], row["title_erased_at"]),
             author=lookup.require_principal(row["author_id"]),
             created_at=row["created_at"],
             last_message_at=row["last_message_at"],
             messages=row["messages"],
             last_author=lookup.require_principal(last[row["id"]]["author_id"]),
             last_spoken=last[row["id"]]["spoken"],
+            last_erased=last[row["id"]]["erased_at"] is not None,
+            can_erase=comment_erase.may(principal) and not row["project_archived"],
             unread=row["unread"],
             read_to=row["read_to"],
             outside=service.outside_reads(reader, row["project_id"]),
@@ -90,7 +103,7 @@ def _out(
 
 
 def _one(reader: Reader, principal: Principal, thread_id: str) -> ThreadOut:
-    return _out(reader, [service.shown(reader, principal, thread_id)])[0]
+    return _out(reader, principal, [service.shown(reader, principal, thread_id)])[0]
 
 
 @router.get("/threads")
@@ -108,7 +121,9 @@ def list_threads(
     outside = project is not None and service.outside_reads(
         state.db, str(get_project(state.db, project)["id"])
     )
-    return ThreadsResponse(threads=_out(state.db, rows), next_cursor=following, outside=outside)
+    return ThreadsResponse(
+        threads=_out(state.db, principal, rows), next_cursor=following, outside=outside
+    )
 
 
 @router.post("/threads/search")
@@ -121,7 +136,7 @@ def search(
         state.db, principal, body.words, slug=body.project, unread=body.unread, limit=body.limit
     )
     return SearchThreadsResponse(
-        threads=_out(state.db, found.rows, found.messages),
+        threads=_out(state.db, principal, found.rows, found.messages),
         more=found.more,
         complete=found.complete,
     )
@@ -149,6 +164,7 @@ def get_thread(
                 spoken=row["spoken"],
                 longer=row["longer"],
                 created_at=row["created_at"],
+                erased=_erased(lookup, row["erased_by"], row["erased_at"]),
             )
             for row in rows
         ],
@@ -184,3 +200,16 @@ def mark_read(
         state.db, thread_id, principal, read_from=body.read_from, read_to=body.read_to
     )
     return Response(status_code=204)
+
+
+HumanDep = Annotated[Principal, Depends(require_human)]
+
+
+@router.post("/threads/{thread_id}/messages/{number}/erase", status_code=204)
+def erase_message(thread_id: str, number: int, principal: HumanDep, state: StateDep) -> None:
+    thread_erase.erase_message(state.db, state.bus, thread_id, number, principal)
+
+
+@router.post("/threads/{thread_id}/title/erase", status_code=204)
+def erase_title(thread_id: str, principal: HumanDep, state: StateDep) -> None:
+    thread_erase.erase_title(state.db, state.bus, thread_id, principal)

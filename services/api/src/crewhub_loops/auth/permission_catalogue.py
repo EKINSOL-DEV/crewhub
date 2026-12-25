@@ -1173,6 +1173,8 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", f"{_P}/links"): ("project.links",),
     ("POST", f"{_P}/threads"): ("comment.create",),  # who may comment may write in the threads
     ("POST", "/api/threads/{thread_id}/messages"): ("comment.create",),
+    ("POST", "/api/threads/{thread_id}/messages/{number}/erase"): ("comment.erase_text",),
+    ("POST", "/api/threads/{thread_id}/title/erase"): ("comment.erase_text",),
     ("PATCH", f"{_P}/links/{{link_id}}"): ("project.links",),
     ("DELETE", f"{_P}/links/{{link_id}}"): ("project.links",),
     # project configuration

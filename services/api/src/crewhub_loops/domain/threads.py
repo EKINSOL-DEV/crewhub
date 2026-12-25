@@ -263,6 +263,16 @@ def write(
             thread_notices.wake_lead(tx, wakes)
 
 
+def changed(tx: Tx, actor_id: str, project_id: str, thread_id: str) -> None:
+    """Something else than a new message: the open pages load the thread again. Nobody is told."""
+    tx.emit(
+        "thread.changed",
+        actor_id=actor_id,
+        project_id=project_id,
+        payload={"threadId": thread_id},
+    )
+
+
 def mark_read(
     db: Database, thread_id: str, principal: Principal, *, read_from: int, read_to: int
 ) -> None:
@@ -314,7 +324,8 @@ _UNREAD = (
 
 
 _COLUMNS = (
-    f"t.*, p.slug AS project_slug, p.lead_id, {_UNREAD} AS unread,"  # noqa: S608
+    f"t.*, p.slug AS project_slug, p.lead_id,"  # noqa: S608
+    f" p.archived_at IS NOT NULL AS project_archived, {_UNREAD} AS unread,"  # noqa: S608
     " (SELECT max(m.number) FROM thread_messages m WHERE m.thread_id = t.id) AS messages,"
     " COALESCE((SELECT r.read_to FROM thread_reads r WHERE r.thread_id = t.id"
     " AND r.reader_id = p.lead_id), 0) AS lead_read_to,"

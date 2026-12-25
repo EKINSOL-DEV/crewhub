@@ -128,6 +128,8 @@ def test_for_everybody_else_it_is_as_if_there_were_no_thread(real_door: Any, bou
                 client.post(f"{at}/messages", json=_message("b"), headers=mine),
                 client.post(f"{at}/read", json={"readFrom": 1, "readTo": 1}, headers=mine),
                 client.post(SEARCH, json={"words": "thread", "project": project}, headers=mine),
+                client.post(f"{at}/messages/1/erase", headers=mine),
+                client.post(f"{at}/title/erase", headers=mine),
             )
         ]
 

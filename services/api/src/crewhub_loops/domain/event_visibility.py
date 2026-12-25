@@ -173,9 +173,10 @@ def event_visibility_sql(
     # Threads (CL-969), as `threads.may_read` and its routes: people who are not restricted to
     # Intake; of the agents a member of the project, its lead and an operator, but no key that only
     # reads (a viewer, a reader, the builders' one). And for nobody while Threads is off there: its
-    # events are kept, and are back when it is on again.
+    # events are kept, and are back when it is on again. By the first word of the type, so a new
+    # kind of event of Threads falls under it too.
     thread_event = (
-        "(e.type != 'thread.written' OR (EXISTS (SELECT 1 FROM project_plugins pp"  # noqa: S608
+        "(e.type NOT LIKE 'thread.%' OR (EXISTS (SELECT 1 FROM project_plugins pp"  # noqa: S608
         " WHERE pp.project_id = e.project_id AND pp.plugin_id = 'threads' AND pp.enabled = 1)"
         " AND NOT EXISTS (SELECT 1 FROM agents ra"
         f" WHERE ra.principal_id = {viewer_parameter}"

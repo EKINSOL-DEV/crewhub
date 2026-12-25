@@ -4,6 +4,7 @@ from typing import Annotated
 
 from pydantic import Field
 
+from crewhub_loops.contracts.comments import Erased
 from crewhub_loops.contracts.common import Page, PrincipalRef, ProjectRef, Request, Response
 
 
@@ -18,13 +19,16 @@ class ThreadFoundOut(Response):
 class ThreadOut(Response):
     id: str
     project: ProjectRef
-    title: str
+    title: str  # empty once an admin erased it: then `title_erased` says who and when
+    title_erased: Erased | None
     author: PrincipalRef
     created_at: str
     last_message_at: str
     messages: int  # also the number of the last one
     last_author: PrincipalRef
     last_spoken: str
+    last_erased: bool
+    can_erase: bool  # whoever asks may erase its title and its messages
     unread: int  # by whoever asks
     read_to: int  # the number up to which whoever asks has read
     outside: bool  # an outside agent of this project can read it
@@ -44,6 +48,7 @@ class ThreadMessageOut(Response):
     spoken: str
     longer: str
     created_at: str
+    erased: Erased | None  # by an admin, for good: then both texts are empty
 
 
 class ThreadsResponse(Page):
