@@ -3917,12 +3917,12 @@ interface KeptSecretOut {
   running: boolean
 }
 
-/** CL-854: a plugin whose check needs an admin. `failed` and `gone`: it is not asked now, so changes go through without it. `slow`: it answers, and everybody who saves waits for it. */
+/** CL-854: a plugin whose check needs an admin. `failed` and `gone`: it is not asked now, so changes go through without it. `failed_required` and `gone_required`: the check is required, so the changes it checks are refused now. `slow`: it answers, and everybody who saves waits. */
 interface CheckTroubleOut {
   id: string
   /** one short line between quotes, as in the sentences of the server */
   title: string
-  state: 'failed' | 'gone' | 'slow'
+  state: 'failed' | 'failed_required' | 'gone' | 'gone_required' | 'slow'
   /** `slow`: how often within the hour */
   times: number
 }
@@ -3996,7 +3996,7 @@ export interface PluginReviewOut {
   actions: PluginDecision[]
   /** Intake, with accepted requests: after an approval it is chosen again what requesters see */
   chooseAgain: boolean
-  /** a plugin of somebody else: after three faults its checks stand still and changes go through */
+  /** a plugin of somebody else: after three faults its checks stand still. Changes then go through without them, but for those that are required: these keep refusing */
   checksGiveUp: boolean
 }
 

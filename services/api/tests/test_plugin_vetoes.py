@@ -64,8 +64,18 @@ def opened(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(plugin_vetoes, "OPEN_FOR", frozenset({"demo"}))
 
 
-def manifest(rules: tuple[tuple[str, str | None], ...] = RULES, **more: Any) -> PluginManifest:
-    asks = [{"action": a, "status": s, "guards": ["freeze"], "required": []} for a, s in rules]
+def manifest(
+    rules: tuple[tuple[str, str | None], ...] = RULES,
+    must: tuple[str, ...] = (),
+    beside: bool = False,
+    **more: Any,
+) -> PluginManifest:
+    """`must`: the actions for which its check is required. `beside`: a second one that never is."""
+    guards = ["freeze", *["beside"] * beside]
+    asks = [
+        {"action": a, "status": s, "guards": guards, "required": ["freeze"] * (a in must)}
+        for a, s in rules
+    ]
     return PluginManifest.model_validate(
         {
             "id": "demo",
@@ -78,15 +88,28 @@ def manifest(rules: tuple[tuple[str, str | None], ...] = RULES, **more: Any) -> 
     )
 
 
-def put_in(app: AppState, check: Check, *, allowed: bool = True) -> Installed:
+def put_in(
+    app: AppState,
+    check: Check,
+    *,
+    allowed: bool = True,
+    must: tuple[str, ...] = (),
+    beside: Check | None = None,
+) -> Installed:
     """The loader's own registration and mount; then the two decisions of people."""
     _install(app)
-    asks = manifest()
+    asks = manifest(must=must, beside=beside is not None)
     item = Installed(asks, Path())
     registry = PluginRegistry({"demo": item}, enablement_graph=Graph({"demo": asks}))
     ctx = Sdk2Context(asks, app.db, app.bus, APIRouter(), lambda _: None)
     module = ModuleType("demo")
-    module.__dict__["register"] = lambda c: c.hooks.guard("freeze", check)
+
+    def register(c: Any) -> None:
+        c.hooks.guard("freeze", check)
+        if beside is not None:
+            c.hooks.guard("beside", beside)
+
+    module.__dict__["register"] = register
     hook_load.collect(asks, module, ctx, 0)
     loader._mount_sdk2(FastAPI(), registry, asks, ctx)
     app.services["plugins"] = registry
