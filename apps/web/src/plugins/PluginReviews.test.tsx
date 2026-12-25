@@ -63,10 +63,11 @@ describe("project plugin permissions", () => {
   it("says where the owner says yes what a check that fails does: a required one keeps refusing, another gives up", () => {
     const rule = scope.permissions[0]!;
     const ordinary = { ...rule, action: "ticket.assign", required: [] };
+    const both = { ...rule, guards: ["check_label", "another"] };
     const gives = /fail three times within an hour, counted over all projects together, changes go through without them/;
     const holds = /^The check is required for ticket\.create\. .*crewhub refuses these changes for everybody until a check works again/;
     for (const [checksGiveUp, permissions, up, kept] of [
-      [true, [ordinary], 1, 0], [true, [rule], 0, 1], [true, [rule, ordinary], 1, 1], [true, [{ ...rule, guards: ["check_label", "another"] }], 1, 1],
+      [true, [ordinary], 1, 0], [true, [rule], 0, 1], [true, [rule, ordinary], 1, 1], [true, [both], 1, 1],
       [false, [rule, ordinary], 0, 0],
     ] as const) {
       const page = render(<PluginReview row={{ ...row, requested: { ...scope, permissions: permissions.map((p) => ({ ...p })) }, actions: ["opt_in"], checksGiveUp }} project={project} busy={false} onDecision={vi.fn()} />);
