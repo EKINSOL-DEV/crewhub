@@ -28,9 +28,22 @@ def _all(folder: Path) -> dict[str, bytes]:
     return {str(p.relative_to(folder)): p.read_bytes() for p in names}
 
 
+@pytest.fixture(scope="module")
+def kept() -> list[bytes]:
+    """The two copies, once made. They are bytes: a test writes files of its own from them."""
+    return []
+
+
 @pytest.fixture
-def copies(place: Settings) -> tuple[bytes, bytes]:  # noqa: F811
-    """Two copies of one database, as crewhub makes them. In the second there is more work."""
+def copies(place: Settings, kept: list[bytes]) -> tuple[bytes, bytes]:  # noqa: F811
+    """Two copies of one database, as crewhub makes them. In the second there is more work.
+    The first test that asks makes them in its own folder and leaves that empty."""
+    if not kept:
+        kept.extend(_two_copies(place))
+    return kept[0], kept[1]
+
+
+def _two_copies(place: Settings) -> list[bytes]:  # noqa: F811
     path, out = place.db_path, []
     build_state(place).db.close()
     for n in range(2):
@@ -45,7 +58,7 @@ def copies(place: Settings) -> tuple[bytes, bytes]:  # noqa: F811
         copy.unlink()
     for left in path.parent.iterdir():
         left.unlink()
-    return out[0], out[1]
+    return out
 
 
 def _half_way(copy: bytes) -> bytes:
