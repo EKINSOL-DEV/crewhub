@@ -1290,6 +1290,7 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
 READ_ONLY: dict[tuple[str, str], str] = {
     ("POST", f"{_P}/automations/validate"): "read_only_validate",
     ("POST", f"{_P}/automations/preview"): "read_only_validate",
+    ("POST", "/api/threads/search"): "read_only_validate",  # a POST for the words, not to write
     ("POST", f"{_M}/handoff/preview"): "read_only_preview",
     ("POST", "/api/project-types/import/preview"): "read_only_preview",
     ("POST", "/api/permissions/preview"): "read_only_preview",

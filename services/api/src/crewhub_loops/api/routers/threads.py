@@ -2,6 +2,7 @@
 see a thread or its project hears what an unknown id gives.
 
     GET    /api/threads                       R  of every own project, or of one; last active first
+    POST   /api/threads/search                R  those with these words, the best first
     GET    /api/threads/{thread_id}           R  one, with its messages after a number
     POST   /api/projects/{slug}/threads       W  open one, with its first message
     POST   /api/threads/{thread_id}/messages  W  write in it
@@ -19,6 +20,9 @@ from crewhub_loops.auth.write_boundary import write_boundary
 from crewhub_loops.contracts.threads import (
     OpenThreadRequest,
     ReadThreadRequest,
+    SearchThreadsRequest,
+    SearchThreadsResponse,
+    ThreadFoundOut,
     ThreadMessageOut,
     ThreadMessagesResponse,
     ThreadOut,
@@ -26,11 +30,13 @@ from crewhub_loops.contracts.threads import (
     ThreadsResponse,
     WriteThreadRequest,
 )
+from crewhub_loops.domain import thread_search
 from crewhub_loops.domain import threads as service
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.projects import get_project
 
 MOUNT_ORDER = 425  # CL-592.1: where create_app mounts this router
+BOUNDARY_EXEMPT = {"read_only_validate": [("POST", "/api/threads/search")]}
 
 
 def installed(state: StateDep) -> None:
@@ -47,7 +53,16 @@ router = APIRouter(
 )
 
 
-def _out(reader: Reader, rows: list[sqlite3.Row]) -> list[ThreadOut]:
+def _found(reader: Reader, thread_id: str, number: int | None) -> ThreadFoundOut | None:
+    if number is None:
+        return None
+    [row], _ = service.messages(reader, thread_id, after=number - 1, limit=1)
+    return ThreadFoundOut(number=number, spoken=row["spoken"], outside=bool(row["outside"]))
+
+
+def _out(
+    reader: Reader, rows: list[sqlite3.Row], found: dict[str, int] | None = None
+) -> list[ThreadOut]:
     lookup = Lookup(reader)
     last = {row["id"]: service.messages(reader, row["id"], limit=1)[0][0] for row in rows}
     return [
@@ -68,6 +83,7 @@ def _out(reader: Reader, rows: list[sqlite3.Row]) -> list[ThreadOut]:
             lead=lookup.require_principal(row["lead_id"]),
             lead_told=service.lead_told(reader, row),
             lead_read_to=row["lead_read_to"],
+            found=_found(reader, row["id"], (found or {}).get(row["id"])),
         )
         for row in rows
     ]
@@ -93,6 +109,22 @@ def list_threads(
         state.db, str(get_project(state.db, project)["id"])
     )
     return ThreadsResponse(threads=_out(state.db, rows), next_cursor=following, outside=outside)
+
+
+@router.post("/threads/search")
+def search(
+    body: SearchThreadsRequest, principal: PrincipalDep, state: StateDep
+) -> SearchThreadsResponse:
+    """Changes nothing. A POST, so that the words stand in no address: what stands in front of the
+    server can keep those, and an erased text would live on there."""
+    found = thread_search.search(
+        state.db, principal, body.words, slug=body.project, unread=body.unread, limit=body.limit
+    )
+    return SearchThreadsResponse(
+        threads=_out(state.db, found.rows, found.messages),
+        more=found.more,
+        complete=found.complete,
+    )
 
 
 @router.get("/threads/{thread_id}")

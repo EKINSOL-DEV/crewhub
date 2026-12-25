@@ -7,6 +7,14 @@ from pydantic import Field
 from crewhub_loops.contracts.common import Page, PrincipalRef, ProjectRef, Request, Response
 
 
+class ThreadFoundOut(Response):
+    """The newest message with the words of a search."""
+
+    number: int
+    spoken: str
+    outside: bool
+
+
 class ThreadOut(Response):
     id: str
     project: ProjectRef
@@ -26,6 +34,7 @@ class ThreadOut(Response):
     lead: PrincipalRef
     lead_told: bool
     lead_read_to: int
+    found: ThreadFoundOut | None = None  # of a search; None: the words are in the title
 
 
 class ThreadMessageOut(Response):
@@ -41,6 +50,23 @@ class ThreadsResponse(Page):
     threads: list[ThreadOut]
     # of the project that was asked for: an outside agent can read what is written in its threads
     outside: bool = False
+
+
+class SearchThreadsRequest(Request):
+    """The domain checks the words and says what is wrong (`domain/thread_search`)."""
+
+    words: str
+    project: str | None = None  # every project of whoever asks
+    unread: bool = False
+    limit: Annotated[int, Field(ge=1, le=100)] = 20
+
+
+class SearchThreadsResponse(Response):
+    """No next page: one more word finds it sooner."""
+
+    threads: list[ThreadOut]
+    more: bool
+    complete: bool  # False: there was too much text to read all of it
 
 
 class ThreadResponse(Response):

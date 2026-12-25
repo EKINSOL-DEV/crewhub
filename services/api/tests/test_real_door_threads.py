@@ -1,16 +1,18 @@
-"""Threads (CL-969) through the REAL door: the five routes for who is of the project, and nothing at all for anybody else, in the words that an unknown id
+"""Threads (CL-969) through the REAL door: its routes for who is of the project, and nothing at all for anybody else, in the words that an unknown id
 gives, also with the write boundary on."""
 
 from typing import Any
 
 import pytest
 
+from crewhub_loops.domain import thread_search
 from door_checks import PROJECT_LEAD, error_code, new_ticket
 from owner_id import OWNER_ID
 from test_real_door_restricted import _mark
 
 HERE, LEAD = "crewhub-loops", PROJECT_LEAD
 NAME = "The name of the thread"
+SEARCH = "/api/threads/search"
 
 
 def _message(sent: str, text: str = "Is it done?") -> dict[str, str]:
@@ -125,6 +127,7 @@ def test_for_everybody_else_it_is_as_if_there_were_no_thread(real_door: Any, bou
                 client.post(f"/api/projects/{project}/threads", json=first, headers=mine),
                 client.post(f"{at}/messages", json=_message("b"), headers=mine),
                 client.post(f"{at}/read", json={"readFrom": 1, "readTo": 1}, headers=mine),
+                client.post(SEARCH, json={"words": "thread", "project": project}, headers=mine),
             )
         ]
 
@@ -134,10 +137,80 @@ def test_for_everybody_else_it_is_as_if_there_were_no_thread(real_door: Any, bou
         assert {status for status, _ in real} <= {403, 404}, name
         feed = client.get("/api/events", params={"limit": 200})
         for text in (feed.text, client.get("/api/threads").text):
-            assert "thread.written" not in text, name
+            assert '"thread.' not in text, name
             assert NAME not in text and thread not in text, name
     assert door.db.query_one(events)["n"] == 1
     assert "thread.written" in owner.get("/api/events", params={"limit": 200}).text
+
+
+@pytest.mark.parametrize("boundary", ["off", "on"])
+def test_who_may_read_may_search_and_a_search_writes_nothing(
+    real_door: Any, boundary: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One table for both: the list of threads and a search give every reader the same yes or no, also with Threads off and in an archived project."""
+    monkeypatch.setattr(thread_search, "PER_MINUTE", 100)
+    door, o = real_door, {"origin": real_door.origin}
+    owner = door.session(OWNER_ID, "admin")
+    bot, restricted = _bot(door, owner, o), door.session("rina", "member")
+    _mark(door, "rina")
+    _on(door, boundary)
+    body = {"title": NAME, **_message("a")}
+    assert owner.post(f"/api/projects/{HERE}/threads", json=body, headers=o).status_code == 201
+    who = {"owner": owner, "restricted": restricted, "lead": door.key(LEAD), "bot": bot}
+    who |= {"other lead": door.key("boss"), "person": door.session("mia", "member")}
+    who |= {kind: door.key(kind, kind) for kind in ("reader", "viewer", "builder")}
+    # when a key or a login was used last, and the book of what a key that only reads asked for
+    own = ("agent_keys", "user_sessions", "sessions", "reader_reads", "sqlite_sequence")
+
+    def everything() -> dict[str, list[tuple[Any, ...]]]:
+        tables = door.db.query("SELECT name FROM sqlite_schema WHERE type = 'table'")
+        return {
+            t["name"]: [tuple(row) for row in door.db.query(f'SELECT * FROM "{t["name"]}"')]
+            for t in tables
+            if t["name"] not in own
+        }
+
+    def table() -> dict[str, int]:
+        """Per reader the status, the same for both; what is found is what is listed."""
+        said = {}
+        for name, client in who.items():
+            mine = {} if "authorization" in client.headers else o
+            for project in ({}, {"project": HERE}, {"project": "none"}):
+                listed = client.get("/api/threads", params=project)
+                found = client.post(SEARCH, json={"words": "ofthethread", **project}, headers=mine)
+                assert listed.is_success == found.is_success, (name, project, found.text)
+                if listed.is_success:
+                    ids = [t["id"] for t in listed.json()["threads"]]
+                    assert [t["id"] for t in found.json()["threads"]] == ids, (name, project)
+                if project.get("project") == HERE:
+                    said[name] = found.status_code
+        return said
+
+    for client in who.values():
+        client.get("/api/threads")  # what a first request writes about the caller
+
+    def asked() -> dict[str, int]:
+        before = everything()
+        said = table()
+        assert everything() == before  # no event, no line of a journal, nothing
+        book = [str(tuple(row)) for row in door.db.query("SELECT * FROM reader_reads")]
+        assert book and not any("ofthethread" in line for line in book)
+        return said
+
+    assert {name for name, status in asked().items() if status == 200} == {
+        "owner",
+        "person",
+        "lead",
+    }
+    assert owner.put(f"/api/agents/some-bot/projects/{HERE}", headers=o).status_code == 200
+    assert asked()["bot"] == 200
+    with door.db.write() as conn:
+        conn.execute("UPDATE projects SET archived_at = 't' WHERE slug = ?", (HERE,))
+    assert asked()["person"] == 200  # nobody can write there, and it can still be read
+    with door.db.write() as conn:
+        conn.execute("UPDATE projects SET archived_at = NULL WHERE slug = ?", (HERE,))
+        conn.execute("UPDATE project_plugins SET enabled = 0")
+    assert set(asked().values()) <= {403, 404, 409}
 
 
 def test_it_is_off_until_a_person_turns_it_on_and_without_its_package(

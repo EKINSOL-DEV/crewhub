@@ -4959,6 +4959,13 @@ export interface TeamSnapshot {
   sessions: TeamSession[]
 }
 
+/** The newest message with the words of a search. */
+interface ThreadFoundOut {
+  number: number
+  spoken: string
+  outside: boolean
+}
+
 export interface ThreadOut {
   id: string
   project: ProjectRef
@@ -4982,6 +4989,8 @@ export interface ThreadOut {
   lead: PrincipalRef
   leadTold: boolean
   leadReadTo: number
+  /** of a search; None: the words are in the title */
+  found: ThreadFoundOut | null
 }
 
 export interface ThreadMessageOut {

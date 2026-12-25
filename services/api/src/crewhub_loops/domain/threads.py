@@ -357,17 +357,12 @@ def lead_told(reader: Reader, row: sqlite3.Row) -> bool:
     return told is not None and told >= str(row["last_message_at"])
 
 
-def list_threads(
-    reader: Reader,
-    principal: Principal,
-    *,
-    slug: str | None = None,
-    unread: bool = False,
-    limit: int = 20,
-    cursor: str | None = None,
-) -> tuple[list[sqlite3.Row], str | None]:
-    """The threads of one project, or of every project of this reader where Threads is on; the last
-    active first. `unread`: only those with something this reader has not read."""
+def of_reader(
+    reader: Reader, principal: Principal, *, slug: str | None, unread: bool
+) -> tuple[str, dict[str, Any]]:
+    """The condition on `threads t`, with its values, for the threads of one project or of every
+    project of this reader where Threads is on. `unread`: only those with something this reader has
+    not read."""
     if slug is not None:
         project = get_project(reader, slug)
         _open_to(reader, principal, str(project["id"]), "Project")
@@ -378,18 +373,31 @@ def list_threads(
             for row in reader.query("SELECT id FROM projects WHERE archived_at IS NULL")
             if is_on(reader, str(row["id"])) and may_read(reader, principal, str(row["id"]))
         ]
-    limit = min(max(limit, 1), LIST_MAX)
-    params: dict[str, Any] = {"reader": principal.id, "more": limit + 1}
+    params: dict[str, Any] = {"reader": principal.id}
     params |= {f"p{i}": place for i, place in enumerate(places)}
     where = f"t.project_id IN ({', '.join(f':p{i}' for i in range(len(places)))})"
+    return (f"{where} AND {_UNREAD} > 0" if unread else where), params
+
+
+def list_threads(
+    reader: Reader,
+    principal: Principal,
+    *,
+    slug: str | None = None,
+    unread: bool = False,
+    limit: int = 20,
+    cursor: str | None = None,
+) -> tuple[list[sqlite3.Row], str | None]:
+    """The threads of this reader (`of_reader`), the last active first."""
+    where, params = of_reader(reader, principal, slug=slug, unread=unread)
+    limit = min(max(limit, 1), LIST_MAX)
+    params["more"] = limit + 1
     after = decode_cursor(cursor, 2)
     if after is not None:
         if not all(isinstance(part, str) for part in after):
             raise ApiError("validation_error", "Invalid cursor")
         params |= {"at": after[0], "id": after[1]}
         where += " AND (t.last_message_at, t.id) < (:at, :id)"
-    if unread:
-        where += f" AND {_UNREAD} > 0"
     rows = reader.query(
         f"SELECT {_COLUMNS}"  # noqa: S608
         " FROM threads t JOIN projects p ON p.id = t.project_id"
@@ -399,6 +407,17 @@ def list_threads(
     page = rows[:limit]
     more = len(rows) > limit
     return page, encode_cursor([page[-1]["last_message_at"], page[-1]["id"]]) if more else None
+
+
+def rows_of(reader: Reader, principal: Principal, ids: list[str]) -> list[sqlite3.Row]:
+    """These threads as `list_threads` gives them, in this order. Who may read them was asked."""
+    params: dict[str, Any] = {"reader": principal.id} | {f"t{i}": x for i, x in enumerate(ids)}
+    rows = reader.query(
+        f"SELECT {_COLUMNS} FROM threads t JOIN projects p ON p.id = t.project_id"  # noqa: S608
+        f" WHERE t.id IN ({', '.join(f':t{i}' for i in range(len(ids)))})",
+        params,
+    )
+    return sorted(rows, key=lambda row: ids.index(row["id"]))
 
 
 def messages(
