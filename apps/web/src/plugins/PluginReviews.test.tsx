@@ -60,13 +60,21 @@ describe("project plugin permissions", () => {
     expect(owner).not.toContain("Approve access");
   });
 
-  it("says what the check costs where the owner says yes, and only for a check that gives up", () => {
-    const said = /fails three times within an hour, changes go through without it/;
-    for (const [checksGiveUp, times] of [[true, 1], [false, 0]] as const) {
-      const page = render(<PluginReview row={{ ...row, actions: ["opt_in"], checksGiveUp }} project={project} busy={false} onDecision={vi.fn()} />);
-      expect(page.queryAllByText(said)).toHaveLength(0);
+  it("says where the owner says yes what a check that fails does: a required one keeps refusing, another gives up", () => {
+    const rule = scope.permissions[0]!;
+    const ordinary = { ...rule, action: "ticket.assign", required: [] };
+    const gives = /fails three times within an hour, changes go through without it/;
+    const holds = /^The check is required for ticket\.create\. .*crewhub refuses these changes for everybody until the check works again/;
+    for (const [checksGiveUp, permissions, up, kept] of [
+      [true, [ordinary], 1, 0], [true, [rule], 0, 1], [true, [rule, ordinary], 1, 1], [true, [{ ...rule, guards: ["check_label", "another"] }], 1, 1],
+      [false, [rule, ordinary], 0, 0],
+    ] as const) {
+      const page = render(<PluginReview row={{ ...row, requested: { ...scope, permissions: permissions.map((p) => ({ ...p })) }, actions: ["opt_in"], checksGiveUp }} project={project} busy={false} onDecision={vi.fn()} />);
+      expect(page.queryAllByText(gives)).toHaveLength(0);
+      expect(page.queryAllByText(holds)).toHaveLength(0);
       fireEvent.click(page.getByText("Allow blocking checks"));
-      expect(page.queryAllByText(said)).toHaveLength(times);
+      expect(page.queryAllByText(gives)).toHaveLength(up);
+      expect(page.queryAllByText(holds)).toHaveLength(kept);
       cleanup();
     }
   });

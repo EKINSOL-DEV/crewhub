@@ -45,6 +45,19 @@ function Scope({ scope, heading }: { scope: PluginScopeOut; heading: string }) {
   );
 }
 
+/* What a broken check does, where the owner says yes: a required one keeps refusing, any other gives up. */
+function WhenItFails({ scope }: { scope: PluginScopeOut }) {
+  const { t } = useT();
+  const required = [...new Set(scope.permissions.filter((rule) => rule.required.length > 0).map((rule) => rule.action))];
+  const others = scope.permissions.some((rule) => rule.guards.some((name) => !rule.required.includes(name)));
+  return (
+    <>
+      {required.length > 0 && <p>{t("plugins.review.confirm.holds", { list: required.join(", ") })}</p>}
+      {others && <p>{t(required.length > 0 ? "plugins.review.confirm.gives_up.others" : "plugins.review.confirm.gives_up")}</p>}
+    </>
+  );
+}
+
 export function PluginReview({ row, project, busy, onDecision }: {
   row: PluginReviewOut;
   project: Project;
@@ -67,7 +80,7 @@ export function PluginReview({ row, project, busy, onDecision }: {
       {choice && row.actions.includes(choice) ? (
         <>
           <p role="status">{t(`plugins.review.confirm.${choice}`, { target: title })}</p>
-          {choice === "opt_in" && row.checksGiveUp && <p>{t("plugins.review.confirm.gives_up")}</p>}
+          {choice === "opt_in" && row.checksGiveUp && row.requested && <WhenItFails scope={row.requested} />}
           <div className="cluster">
             <Button disabled={busy} onClick={() => setChoice(null)}>{t("common.cancel")}</Button>
             <Button

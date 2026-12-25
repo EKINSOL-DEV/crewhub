@@ -1,5 +1,5 @@
-/* CL-854: for the admins, on the dashboard and under Settings > Plugins: the plugins that need them. The check of a plugin is not asked now, so changes go through without it, or it is slow and
-   everybody waits for it. A built-in plugin that decides gives no answer now, so new work there is paused: `decides` is what the server knows already, and no plugin is asked for it. */
+/* CL-854: for the admins, on the dashboard and under Settings > Plugins: the plugins that need them. The check of a plugin is not asked now, so changes go through without it, or are refused when it is
+   required; or it is slow and everybody waits for it. A built-in plugin that decides gives no answer now, so new work there is paused: `decides` is what the server knows already, and no plugin is asked for it. */
 import { usePlugins } from "../api/plugins";
 import { Button, Card } from "../components/primitives";
 import { useT } from "../i18n";
