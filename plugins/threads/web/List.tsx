@@ -43,11 +43,11 @@ function Found({ slug, search }: Readonly<{ slug: string; search: ReturnType<typ
       {said ? <p className="phone-empty" role="status">{said}</p> : <LoadError query={query} what={t("search.failed")} />}
       {data ? (
         <>
+          {data.complete ? null : <p className="hint threads-part" role="status">{t("search.part")}</p>}
           <Rows threads={data.threads} slug={slug} found />
           <div className="threads-said" role="status">
             {data.threads.length === 0 ? <p className="empty-title">{t("search.none")}</p> : null}
             {data.more ? <p className="hint">{t("search.more")}</p> : null}
-            {data.complete ? null : <p className="hint">{t("search.part")}</p>}
           </div>
         </>
       ) : null}

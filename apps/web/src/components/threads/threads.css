@@ -5,7 +5,8 @@
 .phone-threads .threads-head { padding: var(--space-3) var(--space-4); }
 .phone-threads .threads-head > .segmented { flex: 1 1 100%; }
 .threads-said { display: grid; justify-items: center; gap: var(--space-2); }
-.threads-said > p { margin: 0; }
+.threads-said > p, .threads-part { margin: 0; }
+.phone-threads .threads-part { padding: 0 var(--space-4) var(--space-3); }
 .phone-threads .threads-said { padding: var(--space-4); }
 .thread-closed { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
 .threads-column .thread-erased { margin: 0; }

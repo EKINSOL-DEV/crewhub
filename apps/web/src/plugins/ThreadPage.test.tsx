@@ -232,7 +232,8 @@ it("searches when the typing stops, and one at a time", async () => {
     await act(async () => { ends[0]?.({ threads: [], more: false, complete: true }); await vi.advanceTimersByTimeAsync(50); });
     expect(screen.queryByText("No threads found.")).toBeNull(); // that answer was about other words
     expect(post.mock.calls.slice(1)).toEqual([["/api/threads/search", { words: "paper", project: "acme" }]]);
-    await act(async () => { ends[1]?.({ threads: [{ ...thread, found: { number: 1, spoken: "The paper came.", outside: false } }], more: false, complete: true }); await vi.advanceTimersByTimeAsync(50); });
-    expect(screen.getByText("The paper came.")).toBeInTheDocument();
+    await act(async () => { ends[1]?.({ threads: [{ ...thread, found: { number: 1, spoken: "The paper came.", outside: false } }], more: false, complete: false }); await vi.advanceTimersByTimeAsync(50); });
+    const said = screen.getByText("Not everything was searched: there is too much text."); // above what was found, where everybody sees it
+    expect(said.compareDocumentPosition(screen.getByText("The paper came."))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   } finally { vi.useRealTimers(); }
 });
