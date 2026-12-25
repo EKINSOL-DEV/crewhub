@@ -69,6 +69,9 @@ def test_a_person_the_lead_and_the_outside_agent_of_the_project_talk(real_door: 
     assert [m["outside"] for m in bot.get(at).json()["messages"]] == [True, False, False]
     [newest] = bot.get(at, params={"limit": 1}).json()["messages"]
     assert (newest["number"], newest["spoken"]) == (3, "Good")
+    for number in (3, 1):  # the lead reads on; a late one never takes it back
+        assert lead.post(f"{at}/read", json={"readTo": number}).status_code == 204
+        assert owner.get(at).json()["thread"]["leadReadTo"] == 3
     listed = owner.get("/api/threads", params={"project": HERE}).json()
     [row] = listed["threads"]
     assert (row["lastAuthor"]["id"], row["lastSpoken"], row["readTo"]) == (OWNER_ID, "Good", 0)
