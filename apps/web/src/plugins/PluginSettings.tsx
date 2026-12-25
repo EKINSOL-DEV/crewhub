@@ -285,7 +285,7 @@ function Section({ pluginId, section }: { pluginId: string; section: PluginSetti
   const [landed, setLanded] = useState(0);
   useEffect(() => { if (landed > 0) heading.current?.focus(); }, [landed]); // the button that was pressed is gone or cannot be used; after the window has closed, for nothing behind it takes the focus
   const id = `plugin-${pluginId}-settings-${section.id}`;
-  const start = (what: () => void) => { setFailed(undefined); what(); };
+  const start = (what: () => void) => { setFailed(undefined); discard.close(); what(); }; // an open question of Discard was about what stood there before
   const land = () => setLanded((n) => n + 1);
   const settle = () => { setEditing(false); setAsking(null); land(); };
   const drop = () => change.mutate({ what: "discard", section: section.id, body: { draftRev: dropping.draftRev, revision: dropping.revision } }, {

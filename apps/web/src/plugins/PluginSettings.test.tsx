@@ -384,6 +384,30 @@ it("Discard throws away only the draft it asked about", async () => {
   expect(section.draft?.values.days).toBe(25);
 });
 
+it("the question of Discard closes when a form or a window opens, and a draft made on this page can be discarded", async () => {
+  await open();
+  press("Change");
+  type("Days", "9");
+  press("Save draft");
+  await screen.findByTestId("plugin-draft-texts");
+  press("Discard draft");
+  press("Change the draft");
+  expect(screen.getByLabelText("Greeting")).toHaveFocus();
+  type("Days", "10");
+  press("Save draft");
+  await waitFor(() => expect(section.draft?.values.days).toBe(10));
+  await screen.findByRole("button", { name: "Discard draft" });
+  expect(screen.queryByText(/^Discard this draft/)).toBeNull();
+  press("Discard draft");
+  press("Publish");
+  expect(screen.queryByText(/^Discard this draft/)).toBeNull();
+  press("Cancel", dialog());
+  press("Discard draft"); press("Confirm");
+  await waitFor(() => expect(section.draft).toBeNull());
+  expect(said.at(-1)).toBe("Draft discarded.");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 it("a fault after the window was closed is still told, and no other window opens before the answer", async () => {
   publish({ days: 2 }, "one", null);
   publish({ days: 3 }, "two", null);
