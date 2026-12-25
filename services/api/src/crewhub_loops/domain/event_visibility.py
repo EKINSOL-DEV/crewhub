@@ -170,7 +170,18 @@ def event_visibility_sql(
         "e.type NOT IN ('agent_action.ambiguous', 'agent_action.expired', 'agent-action.updated')"
         f" OR {admin}"
     )
-    base = f"({known_event}) AND ({action_event}) AND ({chat_participant})"
+    # Threads (CL-969), as `threads.may_read`: people; of the agents a member of the project, its
+    # lead and an operator. For anybody else the thread is not there, so its events are not either.
+    thread_event = (
+        f"(e.type != 'thread.written' OR EXISTS (SELECT 1 FROM users u"  # noqa: S608
+        f" WHERE u.principal_id = {viewer_parameter} AND u.disabled = 0)"
+        f" OR {operator_parameter} = 1"
+        " OR EXISTS (SELECT 1 FROM agent_projects ap WHERE ap.project_id = e.project_id"
+        f" AND ap.agent_id = {viewer_parameter})"
+        " OR EXISTS (SELECT 1 FROM projects tp WHERE tp.id = e.project_id"
+        f" AND tp.lead_id = {viewer_parameter}))"
+    )
+    base = f"({known_event}) AND ({action_event}) AND ({chat_participant}) AND {thread_event}"
     if feed:  # the activity feed: lane events are hidden there by type
         return base
     return (

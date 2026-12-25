@@ -28,16 +28,16 @@ VIEWERS = {
 }
 EXPECTED = {
     "admin": (  # (the feed, the stream)
-        "1-12 16-17 20-28 84-85",
-        "1-82 84-86 88 90",  # 78-81: project access and restriction (CL-853); 82: a plugin left out (CL-915); 83: Intake, for one person (CL-856)
+        "1-12 16-17 20-28 85-86",
+        "1-82 84-87 89 91",  # 78-81: project access and restriction (CL-853); 82: a plugin left out (CL-915); 83: Intake, for one person (CL-856); 84: Threads (CL-969)
     ),
     "lead": (  # (the feed, the stream)
         "1-12 20-28",
-        "1-15 19-53 67-77 90",
+        "1-15 19-53 67-77 84 91",
     ),
     "operator": (  # (the feed, the stream)
-        "1-10 20-28 84-85",
-        "1-10 15 19-54 67-77 84-86 88 90",
+        "1-10 20-28 85-86",
+        "1-10 15 19-54 67-77 84-87 89 91",
     ),
     "viewer_key": (  # (the feed, the stream)
         "1-10 20-28",
@@ -45,7 +45,7 @@ EXPECTED = {
     ),
     "member": (  # (the feed, the stream)
         "1-10 20-28",
-        "1-10 15 19-51 67-77 83 87",
+        "1-10 15 19-51 67-77 83-84 88",
     ),
 }
 
@@ -141,7 +141,7 @@ def _fill(db: Database) -> None:
             kind,
             payload,
             project="pr_X"
-            if kind.startswith(("ticket.", "comment.", "project.", "report."))
+            if kind.startswith(("ticket.", "comment.", "project.", "report.", "thread."))
             else None,
         )
     _row(db, "dm.created", {"threadId": "dt2", "messageId": "dm_2"})  # the second chat
