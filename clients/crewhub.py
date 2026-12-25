@@ -1264,40 +1264,52 @@ def setup_admin(args: argparse.Namespace) -> Any:
 
 def reconcile_request(api: LoginApi, request_id: str) -> str:
     """What became of a request whose execute answer was lost: `consumed` (carried out), `not_executed` (declined or expired: it can never run), or `unknown` (anything else, also no answer)."""
-    try:
-        state = (api.request("GET", f"/api/owner-requests/{url_quote(request_id, safe='')}") or {}).get("request", {}).get("state")
-    except Exception:  # noqa: BLE001 - any failure to look is "unknown"
-        return "unknown"
+    for last in (False, True):
+        try:
+            state = (api.request("GET", f"/api/owner-requests/{url_quote(request_id, safe='')}") or {}).get("request", {}).get("state")
+            break
+        except Exception as exc:  # noqa: BLE001 - any failure to look is "unknown"
+            if last or not isinstance(exc, CliError) or _api_code(exc) != "too_many_attempts":
+                return "unknown"
+            _sleep(OWNER_POLL_S)  # the server allows one read a second, and the wait for the card has just read it
     return "consumed" if state == "consumed" else "not_executed" if state in ("declined", "expired") else "unknown"
 
 
+def _key_file_id(path: Path) -> tuple[int, ...] | None:
+    """Which file is at `path` (inode, time, owner, mode); looked at, never read."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_uid, info.st_mode
+
+
 def _login_ask_with_key(api: LoginApi, operation: str, payload: dict[str, Any], name: str, directory: Path) -> str:
-    """lead.new / lead.key: the key file is made here as always (0400, never replacing a file), ONLY its sha256 digest is sent. The file this run made is removed, by its exact name, only after a
-    DEFINITIVE 'not carried out' (never submitted, declined, expired, refused with an answer). When the outcome is UNCERTAIN (the execute answer was lost, or Ctrl-C) the request is looked at first:
-    carried out = the key stays and the start goes on; anything else unknown = the key file is KEPT (the agent and its key may exist on the server, and a first key cannot be repaired)."""
+    """lead.new / lead.key: the key file is made here as always (0400, never replacing a file), ONLY its sha256 digest is sent. The file goes again only when no card can use it any more (the server
+    refused to make one, or has marked it as declined or expired) and it is still the file this run made. Carried out = it stays and the start goes on. Every other end KEEPS it (also a card that nobody answered: it reads `pending` until the server sweeps): the card may be
+    open, or the key may be on the server; the sentence says what to do, and a file that is there refuses the next run."""
     if not directory.is_dir():
         raise Answer("no_key", f"the key directory {directory} does not exist" + secrets_hint(directory, str(directory)))
     made, digest = make_key_file(directory, name)
+    this = _key_file_id(made)
     progress: dict[str, Any] = {}
     try:
         request_id, _result = run_owner_request_id(api, operation, {**payload, "keyDigest": digest}, progress)
     except BaseException as exc:
-        # EVERY submitted request is looked at before any cleanup: a request that was never submitted, or was declined / expired, or whose execute was REFUSED with an answer (a 4xx other than
-        # request_used) can never have registered the key: only then is the file removed. Carried out (consumed) = the key stays and the start goes on. Anything else is unknown = the key stays.
-        refused = isinstance(exc, CliError) and exc.status is not None and 400 <= exc.status < 500 and _api_code(exc) != "request_used" and bool(progress.get("executing"))
-        outcome = "not_executed" if not progress.get("id") or refused else reconcile_request(api, str(progress["id"]))
+        no_card = not progress.get("id") and isinstance(exc, CliError) and exc.status is not None and 400 <= exc.status < 500
+        outcome = "not_executed" if no_card else reconcile_request(api, str(progress["id"])) if progress.get("id") else "unknown"
         if outcome == "consumed" and not isinstance(exc, KeyboardInterrupt):
             return str(progress["id"])
         if outcome == "not_executed":
-            with contextlib.suppress(OSError):
-                os.unlink(made)
+            if this is not None and _key_file_id(made) == this:
+                with contextlib.suppress(OSError):
+                    os.unlink(made)
             raise
+        kept = f"the key file {made} was KEPT. When the card is no longer open, look in the web (Settings > Agents, {name}, Access keys; not listed = none). No access key there: move that file away and run the same command again. An access key there: just run the same command again"
         if isinstance(exc, KeyboardInterrupt):
+            err_line(f"crewhub: {kept}")
             raise
-        raise CliError(
-            f"could not tell whether the owner's approval was carried out ({exc}): the key file {made.name} was KEPT; look in the web (Settings > Agents), and run the command again once you know",
-            EXIT_ERROR,
-        ) from None
+        raise CliError(f"could not tell whether the owner's approval was carried out ({exc}): {kept}", EXIT_ERROR) from None
     return request_id
 
 
@@ -1310,7 +1322,7 @@ def lead_key_ready_login(api: LoginApi, name: str, args: argparse.Namespace, ses
         if not make:
             raise Answer("no_key", f"{name} has no live key: the installer makes and registers it (this command never does), see docs/cli-user-guide.md")
         if os.path.lexists(path):
-            raise Answer("no_key", f"a key file for {name} is in {directory} but no agent is registered: it is never overwritten; move it away")
+            raise Answer("no_key", f"a key file for {name} is in {directory} but no agent is registered: it is never overwritten; when no card for it is open, move it away")
         fields = {"name": name, "session": session, "kind": kind, "model": args.model, "effort": None if kind == "opencode" else effort, "cwd": cwd, "where": where, **owner_account_fields(kind, account),
                   **({"programDir": args.program_dir} if getattr(args, "program_dir", None) else {})}  # CL-744: a NEW codex lane's folder, in the owner's own request (the server writes it with its audit line)  # the account the start will use (CL-391: a claude lead without a folder names the standard account by number, never null)
         return {}, _login_ask_with_key(api, "lead.new", fields, name, directory), True
@@ -1326,7 +1338,7 @@ def lead_key_ready_login(api: LoginApi, name: str, args: argparse.Namespace, ses
         use = owner_get(api, "key-use", name=name)
         return {"login": use.get("lastUsedAt")}, None, True
     if os.path.lexists(path):
-        raise Answer("no_key", f"a key file for {name} is in {directory} but no key is registered: it is never overwritten; move it away")
+        raise Answer("no_key", f"a key file for {name} is in {directory} but no key is registered: it is never overwritten; when no card for it is open, move it away")
     _login_ask_with_key(api, "lead.key", {"name": name}, name, directory)
     return {}, None, True
 

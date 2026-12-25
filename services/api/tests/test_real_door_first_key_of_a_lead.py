@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import re
 import secrets
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ import pytest
 
 from crewhub_loops.domain import owner_requests
 from crewhub_loops.domain.agent_validation import agent_home
+from crewhub_loops.timeutil import to_iso, utcnow
 from owner_id import OWNER_ID
 from test_real_door_roles_off import _switch
 from test_real_door_roles_roads import on, owner  # noqa: F401  (fixtures)
@@ -334,3 +336,162 @@ def test_a_wizard_lead_whose_ten_minutes_passed_gets_its_key_by_the_owners_click
         "SELECT actor_id FROM audit_entries WHERE action='keys.register' AND target_id='shop-lead'"
     )
     assert audit["actor_id"] == OWNER_ID
+
+
+OTHER = "chl_" + "y" * 43 + "\n"  # a key file that this command did not make
+
+
+WHAT_TO_DO = (
+    "When the card is no longer open, look in the web (Settings > Agents, shop-lead, Access keys;"
+    " not listed = none). No access key there: move that file away and run the same command again."
+    " An access key there: just run the same command again"
+)
+
+
+class Asked:
+    """The owner's terminal at the card for a lead's first key: what becomes of the key file."""
+
+    def __init__(self, on: Any, owner: Any, shell: Terminal, patch: pytest.MonkeyPatch) -> None:  # noqa: F811
+        self.db, self.owner, self.shell, self.patch = on.db, owner, shell, patch
+        self.now, self.what = 0.0, "approve"
+        shell.speaks_as(patch, on.login(owner), login=True)
+        self.request = shell.client.request
+        shell.client.request = self.ask
+        patch.setattr(shell.cli, "_now", lambda: self.now)
+        patch.setattr(shell.cli, "_sleep", self.wait)
+
+    def ask(self, method: str, path: str, body: Any = None, *rest: Any) -> Any:
+        if self.what == "connection lost" and method == "GET" and "/or_" in path:
+            raise self.shell.cli.ApiUnreachable("cannot reach the API")
+        answer = self.request(method, path, body, *rest)
+        if self.what == "approve, answer lost" and path.endswith("/execute"):
+            self.what = "connection lost"  # it was carried out, and nobody hears it
+            raise self.shell.cli.ApiUnreachable("cannot reach the API")
+        return answer
+
+    def click(self, word: str) -> None:
+        for row in self.db.query("SELECT id FROM owner_requests WHERE state='pending'"):
+            answer = self.owner.post(f"/api/owner-requests/{row['id']}/{word}")
+            assert answer.status_code == 200, answer.text
+
+    def wait(self, seconds: float) -> None:
+        """No real wait: the clock goes on, and with it the server's one read a second."""
+        self.now += seconds
+        owner_requests._polls.clear()
+        what = self.what
+        if what in ("approve", "decline", "approve, answer lost"):
+            self.click(what.split(",")[0])
+        elif what == "another file, decline":
+            self.shell.key_file.rename(self.shell.key_file.with_name("moved"))
+            self.other_file()
+            self.click("decline")
+        elif what == "expired":
+            with self.db.write() as conn:
+                conn.execute("UPDATE owner_requests SET state='expired' WHERE state='pending'")
+        elif what == "Ctrl-C":
+            self.what = "open"
+            raise KeyboardInterrupt
+        elif what == "nobody answers":  # eleven minutes on, on the server's clock as well
+            self.now += 660
+            later = utcnow() + timedelta(minutes=11)
+            self.patch.setattr(owner_requests, "utcnow", lambda: later)
+            self.patch.setattr(owner_requests, "now_iso", lambda: to_iso(later))
+
+    def run(self, what: str) -> str:
+        self.what = what
+        try:
+            code = self.shell.cli.cmd_agent_start(None, arguments("shop-lead"))
+        except KeyboardInterrupt:
+            return "stopped"
+        except self.shell.cli.CliError as exc:
+            return str(exc)
+        finally:
+            self.shell.seated.clear()
+        return str(code)
+
+    def other_file(self) -> None:
+        self.shell.key_file.write_text(OTHER)
+        self.shell.key_file.chmod(0o400)
+
+    def files(self) -> list[str]:
+        return sorted(p.name for p in self.shell.key_file.parent.iterdir() if "shop-lead" in p.name)
+
+
+@pytest.fixture(params=["lead.key", "lead.new"])
+def asked(
+    request: pytest.FixtureRequest,
+    on: Any,  # noqa: F811
+    owner: Any,  # noqa: F811
+    terminal: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Asked:
+    if request.param == "lead.key":  # else the agent is not there yet: the card makes it as well
+        on.make_agent("shop-lead")
+        lead_is(on.db, "shop-lead")
+        with on.db.write() as conn:
+            conn.execute("UPDATE agents SET herdr_session='s1' WHERE principal_id='shop-lead'")
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    return Asked(on, owner, terminal("shop-lead"), monkeypatch)
+
+
+@pytest.mark.parametrize("what", ["decline", "expired"])
+def test_a_card_for_a_key_that_ended_leaves_nothing_and_the_next_run_asks_again(
+    asked: Asked, what: str
+) -> None:
+    said = asked.run(what)
+    assert ("declined" if what == "decline" else "expired") in said and "could not tell" not in said
+    assert asked.files() == [] and keys(asked.db, "shop-lead") == []
+    assert asked.run("approve") == "0", asked.shell.said
+    assert asked.files() == ["agent-shop-lead.key"] and len(keys(asked.db, "shop-lead")) == 1
+
+
+@pytest.mark.parametrize("what", ["nobody answers", "connection lost", "Ctrl-C"])
+def test_a_card_that_may_be_open_keeps_its_key_file_and_says_what_to_do(
+    asked: Asked, what: str
+) -> None:
+    said = asked.run(what)
+    told = said if what != "Ctrl-C" else asked.shell.said[-1]
+    assert f"the key file {asked.shell.key_file} was KEPT. {WHAT_TO_DO}" in told
+    made = asked.shell.key_file.read_text()
+    if what != "nobody answers":
+        asked.click("approve")  # the owner answers the card after the command stopped
+    assert keys(asked.db, "shop-lead") == [] and asked.shell.key_file.read_text() == made
+    assert asked.run("approve") != "0" and "move it away" in asked.shell.said[-1]
+    # what the sentence says: no key on the server, so the file goes and the same command asks again
+    asked.shell.key_file.rename(asked.shell.key_file.with_name("moved"))
+    assert asked.run("approve") == "0", asked.shell.said
+    key = asked.shell.key_file.read_text().strip()
+    assert keys(asked.db, "shop-lead") == [hashlib.sha256(key.encode()).hexdigest()]
+
+
+def test_a_second_run_beside_an_open_card_is_refused(asked: Asked) -> None:
+    second: list[str] = []
+
+    def beside(seconds: float) -> None:
+        second.append(asked.run("approve"))
+        asked.patch.setattr(asked.shell.cli, "_sleep", asked.wait)
+        asked.what = "decline"
+        asked.wait(seconds)
+
+    asked.patch.setattr(asked.shell.cli, "_sleep", beside)
+    asked.run("open")
+    assert second != ["0"]
+    assert asked.shell.said[-1].endswith("when no card for it is open, move it away")
+    assert asked.db.query_one("SELECT count(*) AS n FROM owner_requests")["n"] == 1
+    assert asked.files() == [] and keys(asked.db, "shop-lead") == []
+
+
+def test_a_no_removes_only_the_file_this_run_made(asked: Asked) -> None:
+    assert "declined" in asked.run("another file, decline")
+    assert asked.shell.key_file.read_text() == OTHER
+
+
+def test_a_key_that_was_registered_is_never_asked_for_again(asked: Asked) -> None:
+    """The answer to the approval is lost; the key is taken away; the agent is new again."""
+    assert "was KEPT" in asked.run("approve, answer lost")
+    assert len(keys(asked.db, "shop-lead")) == 1
+    assert asked.run("approve") == "0", asked.shell.said  # the server knows the key: it goes on
+    with asked.db.write() as conn:
+        conn.execute("DELETE FROM agent_keys WHERE agent_id='shop-lead'")
+    assert asked.run("approve") != "0" and "never overwritten" in asked.shell.said[-1]
+    assert keys(asked.db, "shop-lead") == []
