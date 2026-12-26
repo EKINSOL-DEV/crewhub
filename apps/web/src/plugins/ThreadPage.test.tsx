@@ -376,3 +376,31 @@ it("takes over the browser's hold of the page only while earlier messages load, 
   await act(async () => fail());
   await vi.waitFor(() => expect(hold()).toBe("auto"));
 });
+
+it("takes no height for the keyboard where nothing stands over the messages: an archived project has no field", async () => {
+  vi.stubGlobal("ResizeObserver", class { told: () => void; constructor(told: () => void) { this.told = told; } observe() { this.told(); } disconnect() { /* nothing to stop */ } });
+  const size = vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ height: 76, top: 0, bottom: 76 } as DOMRect);
+  try {
+    get.mockImplementation((path: string) => Promise.resolve(path.startsWith("/api/threads/") ? answer({}) : { agents: [] }));
+    const height = async (archived: boolean) => {
+      const page = render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><ToastProvider><MemoryRouter><BuiltinContext.Provider value="threads"><Messages id="th_1" slug="acme" archived={archived} /></BuiltinContext.Provider></MemoryRouter></ToastProvider></QueryClientProvider>);
+      const list = await screen.findByRole("list", { name: "Messages" });
+      const said = list.style.getPropertyValue("--thread-field");
+      page.unmount();
+      return said;
+    };
+    expect(await height(false)).toBe("76px");
+    expect(await height(true)).toBe("");
+  } finally { size.mockRestore(); vi.unstubAllGlobals(); }
+});
+
+it("lifts links and buttons for the keyboard in a thread only, not in the comments of a ticket", async () => {
+  const { readFileSync } = await vi.importActual<{ readFileSync: (path: string, how: "utf8") => string }>("node:fs"); // an import of the file is empty in a test
+  const css = readFileSync("src/components/threads/threads.css", "utf8");
+  const rules = [...css.replace(/\/\*[^]*?\*\//g, "").matchAll(/([^{}]+)\{[^{}]*--thread-field[^{}]*\}/g)].map((x) => x[1]!.trim());
+  expect(rules).toHaveLength(1);
+  document.body.innerHTML = '<div class="threads-column"><ol class="thread"><li><a id="in-thread" href="#x">x</a></li></ol></div><ol class="thread"><li class="comment"><a id="in-comment" href="#x">x</a></li></ol>';
+  expect(document.querySelector("#in-thread")!.matches(rules[0]!)).toBe(true);
+  expect(document.querySelector("#in-comment")!.matches(rules[0]!)).toBe(false);
+  document.body.innerHTML = "";
+});

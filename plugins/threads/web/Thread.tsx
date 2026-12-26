@@ -160,7 +160,7 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
   /* The field stands over the messages: how high it is tells the links and buttons in them how far they come up for the keyboard (threads.css), and when it grows (more lines, the details) at the end of the thread, the last message stays above it. */
   const there = thread !== undefined;
   useEffect(() => {
-    const foot = end.current?.previousElementSibling;
+    const foot = archived ? null : end.current?.previousElementSibling; // an archived project has no field: there the messages themselves stand before the end
     if (!there || !foot || typeof ResizeObserver === "undefined") return;
     let high = foot.getBoundingClientRect().height;
     const growing = new ResizeObserver(() => {
@@ -171,7 +171,7 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
     });
     growing.observe(foot);
     return () => growing.disconnect();
-  }, [there]);
+  }, [there, archived]);
   const list = `/p/${slug}/threads`;
   /* In the line "New", or at the top when all of it is new. Up to the last one that is here: one that comes in meanwhile stays unread. */
   const readAll = firstNew !== undefined && (thread?.unread ?? 0) > 0 ? <Button size="sm" onClick={() => mark({ readFrom: 1, readTo: last })} data-testid="thread-read-all">{t("read.all")}</Button> : null;
