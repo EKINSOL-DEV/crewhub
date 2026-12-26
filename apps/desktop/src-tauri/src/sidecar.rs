@@ -902,8 +902,13 @@ impl WithoutFiles {
     pub fn show(&mut self, missing: u64) {
         self.shown = Some(missing);
     }
-    pub fn start_again(&mut self) {
-        self.yes = self.shown;
+    /// What a click on "Start again" is a yes to: the number on the page at that moment, None when that page is not there. A click can wait minutes for its turn, and what the page shows by then
+    /// is not what the person read.
+    pub fn at_the_click(&self) -> Option<u64> {
+        self.shown
+    }
+    pub fn start_again(&mut self, at_the_click: Option<u64>) {
+        self.yes = at_the_click;
     }
     pub fn start(&mut self) -> Option<u64> {
         self.shown = None;
@@ -966,17 +971,34 @@ mod tests {
     #[test]
     fn only_start_again_goes_on_without_the_files_that_the_page_showed() {
         let mut files = WithoutFiles::default();
-        files.start_again();
+        files.start_again(files.at_the_click());
         assert_eq!(files.start(), None); // no page was shown: an ordinary "Start again" is no yes
         files.show(12);
         assert_eq!(files.start(), None); // another road to a start (another port, a new launch) asks again
         files.show(12);
-        files.start_again();
+        files.start_again(files.at_the_click());
         assert_eq!(files.start(), Some(12));
         assert_eq!(files.start(), None); // and only for that start
         assert_eq!(start_copy_args(7, Some(12)).join(" "), "copy-data --if-migrating --parent-pid 7 --without-files 12");
         assert_eq!(start_copy_args(7, None).join(" "), "copy-data --if-migrating --parent-pid 7");
         assert_eq!(files_text(12, 40, Path::new("/data")), "12 of the 40 uploaded files that Crewhub knows are not there. They belong in the folder: /data/uploads");
+    }
+
+    #[test]
+    fn a_click_that_waited_is_no_yes_to_a_page_that_came_later() {
+        let mut files = WithoutFiles::default();
+        assert_eq!(files.start(), None); // the copy runs
+        let click = files.at_the_click(); // "Start again" now: it waits for that copy
+        files.show(40);
+        files.start_again(click);
+        assert_eq!(files.start(), None); // nobody read the page with 40: asked again
+        files.show(40);
+        let (first, second) = (files.at_the_click(), files.at_the_click()); // a double click on 40
+        files.start_again(first);
+        assert_eq!(files.start(), Some(40));
+        files.show(41); // one more is gone meanwhile
+        files.start_again(second);
+        assert_eq!(files.start(), Some(40)); // still the yes to 40, which is none to 41
     }
 
     #[test]

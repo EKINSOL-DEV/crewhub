@@ -1188,6 +1188,8 @@ fn open_in_browser(handle: &AppHandle, url: &tauri::Url, why: &str) {
 /// lock, are never split by a restart (A3-5). It gives up when a newer request replaced it, when the app is exiting, or when the update holds the lock (the update's own abort restarts).
 fn restart_stack(app: &AppHandle) {
     // on its own thread (the menu's is the main one): it waits for another part of the stack like they wait for each other, never for the update
+    // the yes to go on without files is the number that the page shows NOW, at the click: this request can wait minutes for the lock, and the page can have changed by then
+    let at_the_click = app.state::<State>().without.lock().unwrap().at_the_click();
     let mine = {
         let state = app.state::<State>();
         let mut requests = state.restarts.lock().unwrap();
@@ -1211,7 +1213,7 @@ fn restart_stack(app: &AppHandle) {
             let state = app.state::<State>();
             *state.boots.lock().unwrap() += 1; // under the lock: a pending wait for the port that belongs to the running start is history (`stop_children` bumps it too)
         }
-        app.state::<State>().without.lock().unwrap().start_again(); // here, under the lock, and on no other road
+        app.state::<State>().without.lock().unwrap().start_again(at_the_click); // here, under the lock, and on no other road
         stop_child_locked(&app, &token);
         // the lab delays the new bind after the stop (labknobs, feature `lab` only): another process takes the port in that window and must get nothing
         #[cfg(feature = "lab")]
