@@ -1167,6 +1167,9 @@ def _restore(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
     target = fs.readlink(lay.xs / "uploads")
     if target and source.has_uploads:
         raise cmd.Refused(_uploads_elsewhere(lay, f"is a link to {target}", "link", "unlink", "After that you can move that folder to the other disk, under a new name, and make the link again"))
+    mounted = _uploads_elsewhere(lay, "has a disk mounted on it", "disk", "sudo umount", "Do you want them on that disk? Then connect it in another place, move that folder to it, and make the uploads folder a link to it")
+    if source.has_uploads and service_restore.mounted_at(lay.xs / "uploads"):
+        raise cmd.Refused(mounted)
     committed = _last_committed(deps, lay, manifest)
     prev_tag = str(manifest.get("previous") or "").split("+", 1)[0]
     # The pointer names `previous` only after a restore that went back to it and was cut off: this one finishes it.
@@ -1210,7 +1213,7 @@ def _restore(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
                 service_fs.d_flip(fs, lay.xd / "current", f"releases/{began}", lambda _n: None)
                 _man_write(deps, lay, was)
         if isinstance(exc, service_restore.UploadsMounted):
-            raise cmd.Refused(_uploads_elsewhere(lay, "has a disk mounted on it", "disk", "sudo umount", "Do you want them on that disk? Then connect it in another place, move that folder to it, and make the uploads folder a link to it")) from None
+            raise cmd.Refused(mounted) from None
         raise cmd.Refused(f"{exc}: what it replaced (if anything) is in XS/backup/replaced-*; the service stays stopped") from None
     finally:
         deps.release_lock(lock)

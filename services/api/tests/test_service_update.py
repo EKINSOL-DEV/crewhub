@@ -1940,3 +1940,77 @@ def test_going_back_to_the_version_before_that_cannot_move_something_changes_not
     world.fs.rename = real  # type: ignore[method-assign]
     assert restore(world, XS / "backup" / archive, now=lambda: 1_700_000_100.0) == 0
     assert world.pointer() == "v1" and world.database()["rows"] == ["old"]
+
+
+def test_a_disk_mounted_at_the_uploads_folder_is_refused_before_anything_is_copied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every try would leave a whole copy on the first disk otherwise."""
+    world, table = World(), tmp_path / "mountinfo"
+    archive = XS / "backup" / world.snapshot(None, "v1", "a" * 40, IID)[0]
+    world.fs.sync_all()
+    line = "36 35 98:0 / {} rw,noatime shared:1 - ext4 /dev/sdb1 rw\n"
+    table.write_text(line.format("/") + line.format(XS / "uploads"))
+    monkeypatch.setattr(service_update.service_restore, "MOUNTS", table)
+    before, folders = untouched(world), world.fs.listdir(XS / "backup")
+    for _ in range(2):
+        assert restore(world, archive, typed=lambda _q: pytest.fail("asked")) == 6
+        assert f"\n    sudo umount {XS / 'uploads'}\n" in capsys.readouterr().err
+    assert untouched(world) == before and world.fs.listdir(XS / "backup") == folders
+    table.write_text(line.format("/"))
+    assert restore(world, archive) == 0
+
+
+def test_the_list_of_mounts_is_read_as_it_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mounted, table = service_update.service_restore.mounted_at, tmp_path / "mountinfo"
+    place = tmp_path / "my data" / "uploads"
+    place.mkdir(parents=True)
+    monkeypatch.setattr(service_update.service_restore, "MOUNTS", table)
+    assert not mounted(place)  # no such list, as on a Mac: then the move is tried
+    escaped = str(place).replace(" ", "\\040")
+    table.write_text(f"36 35 98:0 / {escaped} rw - ext4 /dev/sdb1 rw\n")
+    assert mounted(place) and not mounted(place.parent)
+    (tmp_path / "home").symlink_to(tmp_path / "my data")
+    assert mounted(tmp_path / "home" / "uploads")  # the list has the real place
+    table.write_text(f"36 35 98:0 / {escaped}/inside rw - ext4 /dev/sdb1 rw\n\nhalf a line\n")
+    assert not mounted(place)
+
+
+@pytest.mark.parametrize("code", [errno.EBUSY, errno.EACCES])
+@pytest.mark.parametrize("older", [False, True])
+def test_a_restore_that_is_refused_at_the_move_clears_only_what_it_made_itself(
+    older: bool, code: int
+) -> None:
+    """Without a list of mounts (a Mac) the copy is made before the refusal. What a run that was cut
+    off left there earlier is not of this run: that is kept."""
+    world = World()
+    archive = XS / "backup" / world.snapshot(None, "v1", "a" * 40, IID)[0]
+    if older:
+        world.fs.put(XS / "state/crewhub.db.restoring", "of an earlier run")
+        world.fs.put(XS / "uploads.restoring/kept.txt", "of an earlier run")
+    world.fs.sync_all()
+    before = set(world.fs.listdir(XS / "backup"))
+    real = world.fs.rename
+
+    def rename(src: Path, dst: Path, **kw: bool) -> None:
+        if src == XS / "uploads":
+            raise OSError(code, "no")
+        real(src, dst, **kw)
+
+    world.fs.rename = rename  # type: ignore[method-assign]
+    for turn in range(3):
+        assert restore(world, archive, now=lambda n=turn: 1_700_000_100.0 + n) == 6
+    names = world.fs.listdir(XS) + world.fs.listdir(XS / "state")
+    assert not [n for n in names if n.endswith(".restoring")]
+    new = sorted(set(world.fs.listdir(XS / "backup")) - before)
+    assert len(new) == (1 if older else 0)
+    for folder in new:
+        assert sorted(world.fs.listdir(XS / "backup" / folder)) == [
+            "RESTORED-FROM",
+            "stale-crewhub.db.restoring",
+            "stale-uploads.restoring",
+        ]
+    world.fs.rename = real  # type: ignore[method-assign]
+    assert restore(world, archive, now=lambda: 1_700_000_200.0) == 0

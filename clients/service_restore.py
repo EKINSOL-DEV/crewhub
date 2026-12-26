@@ -1,6 +1,6 @@
 """CL-536 slice 5: put a backup back (`crewhub service restore <file>`, and the update's recovery). Standard library only.
 
-NOTHING IS DELETED. What a restore replaces (the database, its -journal, -wal and -shm, the uploads folder) is MOVED to `XS/backup/replaced-<UTC>/` (0700, kept, never
+NOTHING OF YOURS IS DELETED (only a copy this run made itself, when it could not be put in place). What a restore replaces (the database, its -journal, -wal and -shm, the uploads folder) is MOVED to `XS/backup/replaced-<UTC>/` (0700, kept, never
 removed by this program). Every file operation goes through `fs` (the `service_fs` interface: directory descriptors, no link followed anywhere on a path, the
 source's too; moves only by `rename`, never over an existing name) and every database question through `db`; every change is made DURABLE with the helpers of
 `service_fs` (the file and its parent folder; a new folder and its parent) before the next step depends on it.
@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import os
 import re
 import tarfile
 import time
@@ -38,11 +39,15 @@ import service_backup
 import service_fs
 
 DB, UPLOADS, META = "crewhub.db", "uploads.tar", "BACKUP.json"
+MOUNTS = Path("/proc/self/mountinfo")
 RESTORE_STEPS = ("restore-aside-made", "restore-new-written", "restore-db-moved", "restore-db-placed", "restore-uploads-moved", "restore-uploads-placed")
 
 
 class RestoreRefused(RuntimeError):
     """The restore cannot go on; the message is one sentence. Nothing was moved when this is raised before `apply`."""
+
+
+MOUNTED = "a disk is mounted at the uploads folder, and a restore cannot move that: nothing was replaced"
 
 
 class UploadsMounted(RestoreRefused):
@@ -299,8 +304,18 @@ def _compared(fs, db, secrets: Path, replaced_db: Path, restored_db: Path, names
     return lines
 
 
+def mounted_at(place: Path) -> bool:
+    """Whether a disk is mounted exactly there, by the list of Linux. The device number does not tell: a btrfs subvolume has one of its own and can be moved. No list (a Mac): the move is
+    tried, and `_mounted` judges it."""
+    try:
+        points = {re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split()[4]) for line in MOUNTS.read_text(encoding="latin-1").splitlines() if line.count(" ") > 4}
+        return os.fsencode(os.path.realpath(place.parent) + "/" + place.name).decode("latin-1") in points
+    except OSError:
+        return False
+
+
 def _mounted(fs, xs: Path, error: Exception) -> bool:  # noqa: ANN001
-    """Whether the uploads folder could not be moved because a disk is mounted there. Not judged beforehand by its device number: a btrfs subvolume has one of its own and can be moved."""
+    """Whether the uploads folder could not be moved because a disk is mounted there."""
     code = getattr(error, "errno", None)
     if code != errno.EXDEV:
         return code == errno.EBUSY
@@ -314,6 +329,8 @@ def apply(fs, db, xs: Path, src: Source, *, now: float | None = None, checkpoint
     backup, state, uploads = xs / "backup", xs / "state", xs / "uploads"
     if src.has_uploads and (target := fs.readlink(uploads)):  # a link is never moved
         raise RestoreRefused(f"the uploads folder is a link to {target}, and a restore cannot move that: nothing was replaced")
+    if src.has_uploads and mounted_at(uploads):  # before the copy: each try would leave a whole one on this disk
+        raise UploadsMounted(MOUNTED)
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now))
     aside, n = backup / f"replaced-{stamp}", 0
     while fs.exists(aside):
@@ -371,12 +388,29 @@ def apply(fs, db, xs: Path, src: Source, *, now: float | None = None, checkpoint
         for old, new in reversed(moved):
             if fs.exists(new) and not fs.exists(old):
                 service_fs.d_move(fs, new, old)
+        _clear(fs, (new_db, new_tar, new_up), aside)
         if moved and moved[-1][0] == uploads and _mounted(fs, xs, exc):
-            raise UploadsMounted("a disk is mounted at the uploads folder, and a restore cannot move that: nothing was replaced") from None
+            raise UploadsMounted(MOUNTED) from None
         raise RestoreRefused("a file or folder could not be moved, so everything stands where it stood: nothing was replaced") from None
     if src.has_uploads:
         service_fs.d_move(fs, new_tar, aside / "uploads-source.tar")  # the staged copy is kept with the rest, never deleted
     return aside
+
+
+def _clear(fs, made: tuple[Path, ...], aside: Path) -> None:  # noqa: ANN001
+    """Every original is back: the copies THIS run made go away, or each try would leave a whole one. What an earlier run left was moved into `aside`, and then that folder stays."""
+    try:
+        for path in made:
+            if fs.is_dir(path):
+                fs.rmtree(path)
+            elif fs.exists(path):
+                service_fs.d_unlink(fs, path)
+        if fs.listdir(aside) == ["RESTORED-FROM"]:
+            service_fs.d_unlink(fs, aside / "RESTORED-FROM")
+            fs.rmdir(aside)
+            fs.fsync_dir(aside.parent)
+    except (OSError, service_fs.UnsafePath):
+        pass  # the refusal is what the person has to read; the next run moves a leftover aside
 
 
 def _replace(fs, src: Source, state: Path, uploads: Path, aside: Path, new: tuple[Path, Path], move: Callable[[Path, Path], None], checkpoint: Callable[[str], None]) -> None:  # noqa: ANN001
