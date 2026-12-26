@@ -405,6 +405,19 @@ it("lifts links and buttons for the keyboard in a thread only, not in the commen
   document.body.innerHTML = "";
 });
 
+it("keeps what the keyboard reaches under the bars at the top, in a thread only, and leaves a click of the mouse alone", async () => {
+  const { readFileSync } = await vi.importActual<{ readFileSync: (path: string, how: "utf8") => string }>("node:fs");
+  const css = readFileSync("src/components/threads/threads.css", "utf8");
+  const rules = [...css.replace(/\/\*[^]*?\*\//g, "").matchAll(/([^{}]+)\{\s*scroll-margin-top:[^{}]*\}/g)].map((x) => x[1]!.trim()).filter((x) => x.includes(":is(a, button)"));
+  expect(rules).toHaveLength(1);
+  expect(rules[0]).toMatch(/:focus-visible$/); // without it a click on a menu high in the window moves the page
+  const where = rules[0]!.replace(/:focus-visible$/, "");
+  document.body.innerHTML = '<div class="threads-column"><ol class="thread"><li><a id="in-thread" href="#x">x</a></li></ol></div><ol class="thread"><li class="comment"><a id="in-comment" href="#x">x</a></li></ol>';
+  expect(document.querySelector("#in-thread")!.matches(where)).toBe(true);
+  expect(document.querySelector("#in-comment")!.matches(where)).toBe(false);
+  document.body.innerHTML = "";
+});
+
 it.each([false, true])("marks what was on the screen as read, in an archived project too (archived: %s)", async (archived) => {
   const ann = { id: "pp_ann", kind: "person", displayName: "Ann" };
   const one = answer({ unread: 1, readTo: 0, author: ann, lastAuthor: ann });
