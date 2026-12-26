@@ -2,8 +2,8 @@
 every plugin (`test_plugin_vetoes_closed.py`); here the made-up plugin stands on the list."""
 
 import threading
-import time
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future
 from functools import partial
 from pathlib import Path
 from types import ModuleType
@@ -147,6 +147,49 @@ def told(app: AppState, who: Any = ADMIN) -> list[tuple[str, str, int]]:
     return [(s.title, s.state, s.times) for s in list_plugins(app, who).check_trouble or []]
 
 
+class Ticks:
+    """The clock of the checks. Only a test moves it, so a slow machine changes nothing."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.settled = threading.Event()
+
+    def __call__(self) -> float:
+        return self.now
+
+    def spend(self, seconds: float) -> bool:
+        """What a check that takes this long does."""
+        self.now += seconds
+        return True
+
+
+class Answer(Future[bool]):
+    """Waits until the check answered, or said that it hangs: then the whole wait goes by."""
+
+    def __init__(self, ticks: Ticks) -> None:
+        super().__init__()
+        self.ticks, self.settled = ticks, threading.Event()
+        ticks.settled = self.settled
+        self.add_done_callback(lambda _: self.settled.set())
+
+    def result(self, timeout: float | None = None) -> bool:
+        assert timeout is not None
+        self.settled.wait(10)  # real time, only for a check that is stuck and did not say so
+        if self.done():
+            return super().result(0)
+        self.ticks.now += timeout
+        raise TimeoutError
+
+
+@pytest.fixture(autouse=True)
+def ticks(monkeypatch: pytest.MonkeyPatch) -> Ticks:
+    own = Ticks()
+    monkeypatch.setattr(plugin_vetoes, "monotonic", own)
+    monkeypatch.setattr(plugin_checks, "monotonic", own)
+    monkeypatch.setattr(plugin_checks, "Future", lambda: Answer(own))
+    return own
+
+
 @pytest.fixture
 def quick(monkeypatch: pytest.MonkeyPatch) -> None:
     assert plugin_vetoes.LIMIT_S == 0.5  # what the guide says
@@ -154,9 +197,14 @@ def quick(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def hang() -> Iterator[Check]:
+def hang(ticks: Ticks) -> Iterator[Check]:
     end = threading.Event()
-    yield lambda _: end.wait(5)
+
+    def check(_: Change) -> bool:
+        ticks.settled.set()
+        return end.wait()
+
+    yield check
     end.set()
 
 
@@ -207,13 +255,12 @@ def write_inside(app: AppState) -> Check:
 
 @pytest.mark.parametrize("how", ["crash", "no yes or no", "writes"])
 def test_after_three_faults_changes_go_through_and_an_admin_sees_it(
-    app: AppState, how: str
+    app: AppState, ticks: Ticks, how: str
 ) -> None:
     check = {"crash": crash, "no yes or no": lambda _: "yes", "writes": write_inside(app)}[how]
     put_in(app, check)
-    began = time.monotonic()
     assert [refused(app) for _ in range(3)] == [FAULT] * 3
-    assert time.monotonic() - began < 0.4  # none of them waited for the end of its time
+    assert ticks.now == 0  # none of them waited for the end of its time
     make(app)
     assert saved(app) == 1
     assert told(app) == [('"Demo"', "failed", 0)] and told(app, MEMBER) == []
@@ -237,7 +284,7 @@ def test_faults_of_more_than_an_hour_ago_do_not_count(app: AppState) -> None:
 
 
 @pytest.mark.parametrize("kept", [False, True])
-def test_a_check_that_reads_is_told_so_at_once(app: AppState, kept: bool) -> None:
+def test_a_check_that_reads_is_told_so_at_once(app: AppState, ticks: Ticks, kept: bool) -> None:
     """The write that asks holds the one connection: a read here would wait for its own write."""
     said: list[str] = []
     ways: list[Any] = []
@@ -251,37 +298,34 @@ def test_a_check_that_reads_is_told_so_at_once(app: AppState, kept: bool) -> Non
 
     item: Any = put_in(app, check)
     ways.append(item.context.read)  # taken before, used inside
-    began = time.monotonic()
     make(app)
-    assert time.monotonic() - began < plugin_vetoes.LIMIT_S / 2
+    assert ticks.now == 0
     assert said == ["plugin demo: a check may not use the database: it decides on `change` alone"]
     assert ways[0].query("SELECT 1")  # outside a check it reads as before
 
 
 def test_a_check_that_hangs_costs_one_write_the_limit_and_can_be_switched_off(
-    app: AppState, quick: None, hang: Check
+    app: AppState, quick: None, ticks: Ticks, hang: Check
 ) -> None:
     """The coordinator's demand: never more than the limit for another write, and off meanwhile."""
     put_in(app, hang)
-    began = time.monotonic()
     assert refused(app) == FAULT
-    first = time.monotonic() - began
+    assert ticks.now == plugin_vetoes.LIMIT_S
     make(app, action="ticket.edit_text")
     _switch(app, "features", False, 1)  # while it still hangs
     assert state_of(app.db, "pr_1", "demo") == (False, 2)
     make(app)
     assert saved(app) == 2
     _switch(app, "plugins", True, 2)
-    began = time.monotonic()
     assert [refused(app) for _ in range(3)] == [FAULT] * 3  # nobody waits for the old question
     make(app)
-    assert first < 0.05 and time.monotonic() - began < 0.05
+    assert ticks.now == plugin_vetoes.LIMIT_S
 
 
 def test_checks_together_get_one_limit_and_the_slowest_has_the_fault(
-    app: AppState, quick: None
+    app: AppState, quick: None, ticks: Ticks
 ) -> None:
-    slow = put_in(app, lambda _: time.sleep(0.008) is None)
+    slow = put_in(app, lambda _: ticks.spend(0.008))
     other = Watch("other", "Other")
     with write_tx(app.db, app.bus) as tx:
         tx.checks_waited, tx.checks_ran[other] = 0.009, 0.009
