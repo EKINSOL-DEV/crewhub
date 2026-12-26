@@ -2027,6 +2027,8 @@ def cmd_status(deps: Deps, _args: argparse.Namespace) -> int:
         out.append(f"other backups: {service_backup.others_line(last)}")  # said, never red: somebody can have begun anew
     if last is not None and service_backup.without_sums_line(last, lay.xs / "backup"):
         out.append(f"backups without a checksum file: {service_backup.without_sums_line(last, lay.xs / 'backup')}")
+    if last is not None and service_backup.gone_line(last):
+        out.append(f"uploaded files that are gone: {service_backup.gone_line(last)}")
     if last is not None and last.get("ok") is True and last.get("later"):
         out.append(f"backup dates: {last['later']} daily backup(s) have a later date than the last one made, {last.get('name')}: did the clock of this computer go back?")
     if manifest.get("uploads_backup"):
@@ -2100,6 +2102,12 @@ def cmd_backup(deps: Deps, args: argparse.Namespace) -> int:
     if service_update.running(deps, lay):  # CL-951: the nightly job waits for it; a person gets the answer at once
         raise Refused("an update or restore of crewhub is running: wait until it is done, then make the backup. Nothing was changed")
     once = args.uploads_backup == "once"  # CL-946: this backup only; the daily choice stays as it is
+    asked = service_backup.many_gone(lay.xs) if once and deps.isatty() else None
+    if asked:  # a disk that is not connected looks the same as files that are gone: only a person can tell
+        deps.out(f"{asked.said} If not, connect it first and answer nothing here.")
+        if deps.typed(f"Are these files gone for good? Then type {service_backup.FILES_GONE}: ").rstrip("\r\n") != service_backup.FILES_GONE:
+            raise Refused("no backup was made and nothing was changed")
+        service_backup.accept_gone(lay.xs / "backup", asked.n)
     if args.uploads_backup and not once:
         manifest["uploads_backup"] = args.uploads_backup == "on"
         _write_manifest(lay, manifest)

@@ -85,6 +85,11 @@ If another backup is running at that moment, that command says that it made none
 shows the older date and says that nothing has changed since. During an update or a restore the nightly backup waits, at most one hour; after that it fails and `status` is red.
 A half folder, left by a power cut, does not count as a backup. crewhub does not remove a folder without its checksum file: `status` and the log say how many there are, where, and
 how much room they take. When the clock of the computer went back, the backup just made is still kept, and `status` says it.
+**A copy of the uploaded files is whole, or it is not made.** When a folder cannot be read or is behind a link, or a file is removed during the backup, the copy of the database stays and `status` is red:
+it says which folder it is and what to do. Such a folder is found before anything old is removed. An update makes the same copy first: it then does not start, and crewhub goes on with the version you had. The last copy of the uploads is made again when it cannot be read to its end or has no `.sha256`.
+**Files that are gone.** `status` counts the uploaded files that crewhub knows and that are not there any more, and names the older uploads file that stays because it still holds them (of each file the newest one). Are none of the files there, or are 10 or more
+missing since the last good copy, then the backup is red and an update does not start: the disk is perhaps not connected. Are they gone for good? Then run `crewhub service backup --uploads-backup once` at a terminal and type `FILES ARE GONE`.
+From then on those are counted too, and the backup and the update go on. This removes nothing.
 The file that an update makes (`crewhub-backup-<version>-<time>.tar`) is never removed.
 A backup now refuses to run when the uploads folder holds a file name that a restore could not put back (a path is accepted only when it is relative, no part of it is exactly `..`, and every part is made of the letters a-z and A-Z, the digits 0-9, spaces and `. _ @ + = , ~ -` and nothing else); the message says how many and how to list such names: `crewhub service backup --list-names`, on your own terminal (the names are never written to a log or the status file).
 
