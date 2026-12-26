@@ -107,6 +107,25 @@ A copy knows nothing of what happened after it was made: keys, accounts and role
 Then there are steps to do before you open Crewhub. Both stand in [putting a backup back](install-source.md#putting-a-backup-back); the file
 `state/intake-closed` is in the folder of the first command here.
 
+**Going back to an older app.** Quit Crewhub (**Quit** in its menu) and put the older app over the new one, as with an update. Do not open it
+yet: an older app cannot read data that a newer one has changed. First put back the copy that was made at the update. It is the one in
+`backup` with the time (UTC) at which you updated. Both apps can give their copies the same version number, so go by the time. This shows a second
+number for each copy, `user_version`:
+
+```sh
+cd "$HOME/Library/Application Support/be.ekinsol.crewhub"
+for f in backup/*.tar; do echo "$f $(tar -xOf "$f" BACKUP.json | grep user_version)"; done
+```
+
+A copy from before the update has a lower number than one from after it. Is there no copy from that time, then the update did not change how your data is
+stored, and you can open the older app without one. If that is not so, it will not start and changes nothing. Put the copy back with the last command under "Is your work gone" above, and open the older app
+when it says `Done`.
+
+What you did after the update is then no longer in Crewhub. It is kept in the folder `set-aside-<time>`: do not remove that folder.
+
+Did you open the older app first? It says "This Crewhub is older than your data and did not start, so nothing was changed: install the newest
+Crewhub from its disk image." Nothing is lost. Quit it and put the copy back as above, or put the newer app back to go on with all your work.
+
 ## 2. A new lead for a project
 
 1. Write this line to the crewhub lead in its chat, exactly (plain words; the name and the word `create`):
