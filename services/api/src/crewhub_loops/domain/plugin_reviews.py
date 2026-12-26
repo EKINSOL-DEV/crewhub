@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
+from crewhub_loops.auth import still
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.plugins import (
     Channel,
@@ -227,6 +228,8 @@ def decide(
     channel: Channel,
     body: PluginDecisionRequest,
 ) -> int:
+    if body.decision in {"revoke", "withdraw"}:
+        still.only_takes_away()
     with write_tx(app.db, app.bus) as tx:
         project = _project(tx, actor, slug)
         owner = agent_access.is_owner(tx, actor.id, app.settings.owner_user_id)

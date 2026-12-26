@@ -107,6 +107,7 @@ export type ApiErrorCode =
   | 'invalid_api_key'
   | 'bad_credentials'
   | 'forbidden'
+  | 'access_changed'
   | 'host_not_allowed'
   | 'host_not_local'
   | 'host_disabled'

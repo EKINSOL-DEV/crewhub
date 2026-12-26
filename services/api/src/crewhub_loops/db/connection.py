@@ -13,12 +13,15 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from crewhub_loops import fault_record
 from crewhub_loops.db.migrate import check_opened
 from crewhub_loops.db.reading import ReadTx
 from crewhub_loops.shutdown import DatabaseWorkers
+
+if TYPE_CHECKING:
+    from crewhub_loops.auth.still import Still
 
 _LOCK_SLEEP = 0.1
 logger = logging.getLogger(__name__)
@@ -30,6 +33,10 @@ logger = logging.getLogger(__name__)
 commit_guard: ContextVar[Callable[[sqlite3.Connection], None] | None] = ContextVar(
     "commit_guard", default=None
 )
+
+# Who sent the request that this write belongs to (`auth/still.py`, set by `AuthGuard`): asked once
+# more at the start of the transaction. None: the server's own work.
+still_holds: ContextVar["Still | None"] = ContextVar("still_holds", default=None)
 
 
 # CL-643: the delegated write whose function is running (an object with `begin(conn)` and
@@ -380,6 +387,11 @@ class Database:
                 _retry_locked(lambda: self._shared_conn.execute("BEGIN IMMEDIATE"), 3)
                 no_room = False
                 try:
+                    asker = still_holds.get()
+                    if asker is not None and asker.db is not self:
+                        asker = None  # another database (an export's, in memory) knows nobody
+                    if asker is not None:
+                        asker.begin(self._shared_conn)
                     pending = delegated_in_flight.get()
                     state = None if pending is None else pending.begin(self._shared_conn)
                     yield self._shared_conn
@@ -399,6 +411,8 @@ class Database:
                             fault_record.not_saved(mark)
                             no_room = True
                         raise
+                    if asker is not None:
+                        asker.saved(self._shared_conn)
                 except WriteDropped:
                     if self._shared_conn.in_transaction:
                         with suppress(sqlite3.Error):

@@ -40,6 +40,7 @@ from typing import Any, Literal
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import permission_catalogue as catalogue
+from crewhub_loops.auth import still
 from crewhub_loops.auth.cli_logins import session_alive
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.permission_check import caller_kinds
@@ -615,6 +616,8 @@ def apply(
     as their own right (`preview` asks that one again)."""
     operation_id = new_id("op_")
     giving = change == "give"
+    if not giving:
+        still.only_takes_away()
     with write_tx(db, bus) as tx:
         # not left to the event: taking a role away goes on without it
         tx.assert_not_frozen(actor.id)

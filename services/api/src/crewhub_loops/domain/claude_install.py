@@ -59,6 +59,7 @@ from typing import Any, get_args
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth import still
 from crewhub_loops.contracts.desktop import ClaudeInstallAnswerWord
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import audit, openpgp_verify
@@ -839,6 +840,7 @@ def start(
         # clear it) until the owner chooses `retry`
         if _MEMORY_HOLD[0] or read_state(status_path(settings), False)["answer"] == VENDOR_WORD:
             raise ApiError(VENDOR_WORD, "The vendor's installer may still be running", status=409)
+        still.last_look(db)  # before the file: refused after it, it would say `running` for ever
         started = int(time.time())
         write_state(status_path(settings), "running", started)
         with write_tx(db, bus) as tx:
@@ -869,6 +871,7 @@ def retry(settings: Settings, db: Database, bus: Bus | None, owner: str) -> dict
     try:
         held = read_state(status_path(settings), False)
         if _MEMORY_HOLD[0] or held["answer"] == VENDOR_WORD:
+            still.last_look(db)
             outside()
             with contextlib.suppress(FileNotFoundError):
                 status_path(settings).unlink()

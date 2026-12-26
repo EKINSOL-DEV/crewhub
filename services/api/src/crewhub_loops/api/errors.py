@@ -28,6 +28,7 @@ STATUS_BY_CODE: dict[str, int] = {
     "invalid_api_key": 401,
     "bad_credentials": 401,
     "forbidden": 403,
+    "access_changed": 403,  # still signed in, but may do other things than when it was sent
     "host_not_allowed": 403,
     "host_not_local": 403,  # CL-768: a key of a host that is not this install's computer
     "host_disabled": 403,

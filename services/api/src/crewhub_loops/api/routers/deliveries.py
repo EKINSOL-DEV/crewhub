@@ -17,6 +17,7 @@ from fastapi import Response as HttpResponse
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.serializers import delivery_out
 from crewhub_loops.api.state import AppState, StateDep
+from crewhub_loops.auth import still
 from crewhub_loops.auth.deps import (
     Principal,
     PrincipalDep,
@@ -125,7 +126,8 @@ class NotificationDetails(Response):
 
 def _sweep(state: AppState) -> None:
     cfg = WatchdogConfig.from_settings(state.settings)
-    delivery_service.sweep(state.db, state.bus, watchdog_cfg=cfg)
+    with still.tidying():
+        delivery_service.sweep(state.db, state.bus, watchdog_cfg=cfg)
 
 
 def _reader_or_operator(principal: PrincipalDep) -> Principal:

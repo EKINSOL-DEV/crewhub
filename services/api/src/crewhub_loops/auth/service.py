@@ -37,7 +37,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerifyMismatchError
 
 from crewhub_loops.api.errors import ApiError
-from crewhub_loops.auth import ended_sessions
+from crewhub_loops.auth import ended_sessions, still
 from crewhub_loops.auth.agents import AgentKeys, BearerLimiter
 from crewhub_loops.auth.cli_logins import CliLogins
 from crewhub_loops.auth.device import DeviceCookies
@@ -479,6 +479,7 @@ class AuthService:
         the same (`ended_sessions`) and its row goes when there is room."""
         if not token:
             return True
+        still.goes_on()  # signing out always succeeds
         ended_sessions.remember(token_hash(token))
         try:
             return self.store.remove_ended(token_hash(token))
@@ -719,6 +720,9 @@ class AuthService:
         if row is None:
             raise ApiError("not_found", f"user {user_id} not found")
         actor = acting.actor_id if isinstance(acting, Acting) else "system"
+        less = disabled is not False and role in (None, "member")
+        if less and display_name is None and password is None:
+            still.only_takes_away()
         # a change of an account that is there, so not `setup`, also by the operator's command
         # The roles follow only a change to or from admin, so that is the action, whatever else the
         # same request changes.

@@ -22,6 +22,7 @@ from fastapi import APIRouter, Depends, Request
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import StateDep
+from crewhub_loops.auth import still
 from crewhub_loops.auth.deps import Principal, require_admin, require_human
 from crewhub_loops.contracts.desktop import CommandOut, CommandReplaceIn, JobsResponse
 from crewhub_loops.domain import desktop_command, desktop_jobs, service_command
@@ -77,6 +78,7 @@ async def post_command_replace(
     await anyio.to_thread.run_sync(
         require_owner, state.db, principal.id, state.settings.owner_user_id
     )
+    await state.db.workers.run_sync(still.last_look, state.db)  # it changes a file, no row
     if service:
         return await anyio.to_thread.run_sync(
             service_command.replace_dead_wrapper,
