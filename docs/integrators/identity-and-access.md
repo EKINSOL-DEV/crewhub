@@ -69,6 +69,8 @@ browser page the relay of Option A below still holds the key; the relay's upstre
 - A bad key: 401 `invalid_api_key`. It never falls back to a cookie.
 - A good key **and** a `chl_session` cookie: 400 `ambiguous_auth`. Send one or the other.
 - A disabled agent: 403 `agent_disabled`.
+- The rights of the caller changed while a write was on its way: 403 `access_changed`. Nothing was saved. Send it again, and the new rights decide. When its
+  access ended in the meantime the answer is 401 `unauthenticated`: nothing was saved either, and sending again only helps once it has access again.
 - Bad keys are paced globally, not per address: 20 failures within a minute lock failing requests for 60 seconds
   (429 `too_many_attempts` with `Retry-After`); a valid key is never refused because of others' failures.
 

@@ -153,6 +153,8 @@ Settings > Agents > the bot's page > **What this bot may do**. For a bot that wr
   of the bot. A subtask, a comment on a report and each question of a card count too; a refused write does not. Over it the answer is 429
   `outside_limit` with `Retry-After`: "Not saved. You may write 20 comments, tickets and thread messages an hour. Try again in 12
   minutes."
+- **A bot that was there before an update from v2026.12.16.1** starts the same way: its list is empty and it writes at most 20 an hour, where
+  that version had neither rule. So a write that used to wake an agent is now refused, until the owner chooses the agents here.
 
 Only the owner adds an agent or raises the number. Every admin may take an agent off or lower the number, and what still waited for that agent from
 this bot then ends. Every change is in the audit (`agents.external_limits`). The database holds both rules as well (migration 134), so a rollback to
