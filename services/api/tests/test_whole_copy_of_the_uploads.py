@@ -294,3 +294,18 @@ def test_status_counts_them_names_the_copy_and_is_not_red(tmp_path: Path) -> Non
         now, said = run_status(home, run, manifest)
         line = f"uploaded files that are gone: {line}"
         assert now == code and line in said and [s for s in said if s != line] == before
+
+
+def test_a_second_copy_of_the_same_second_never_costs_the_first(nights: Nights) -> None:
+    assert nights.night()["ok"]
+    archive = nights.backup / nights.archives()[0]
+    side = archive.with_name(archive.name + ".sha256")
+    before = archive.read_bytes(), side.read_text()
+    for name in ("new.txt", "a name with a (bracket).txt"):  # one that is good, one that is refused
+        (nights.uploads / name).write_text("later")
+        with pytest.raises(sb.BackupFailed, match="of this second already exists"):
+            sb.make_uploads(nights.xs)  # the clock stands where it stood
+        assert (archive.read_bytes(), side.read_text()) == before and not hidden(nights)
+    archive.unlink()  # its check file alone holds the place as well
+    with pytest.raises(sb.BackupFailed, match="of this second already exists"):
+        sb.make_uploads(nights.xs)

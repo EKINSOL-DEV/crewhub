@@ -609,6 +609,8 @@ def make_uploads(xs: Path, *, now: float | None = None, free_bytes: int | None =
         raise BackupFailed("there is not twice the uploads' size free on the backup disk: no uploads copy was made")
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
     final = backup / f"uploads-{stamp}.tar"
+    if any(os.path.lexists(p) for p in (final, final.with_name(final.name + ".sha256"))):  # the clock went back: the older one is never written over, nor removed when this one fails
+        raise BackupFailed("an uploads copy of this second already exists: no copy of the uploaded files was made. Run it again: crewhub service backup")
     work = backup / f".uploads-{secrets.token_hex(6)}.tmp"
     try:
         _uploads_tar(xs / "uploads", work)
