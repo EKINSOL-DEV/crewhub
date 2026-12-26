@@ -48,6 +48,8 @@
   "reopen": "Open again",
   "closed.by": "{name} closed this thread, {date}.",
   "read.all": "Mark all as read",
+  "actions.message": "Actions for message {n} of {name}",
+  "actions.title": "Actions for the title {name}",
   "erase.title.button": "Erase this title…",
   "erase.message.ask": "Erase the text of this message for good? The details go too. This cannot be undone.",
   "erase.title.ask": "Erase the title of this thread for good? The messages stay, and the thread gets no new title. This cannot be undone.",

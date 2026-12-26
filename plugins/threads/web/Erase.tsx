@@ -23,7 +23,7 @@ export function EraseMenu({ id, number, of, back }: Readonly<{ id: string; numbe
   };
   return (
     <>
-      <Menu trigger="more" className="thread-more" name={t("nav.projectActions", { name: of })} align={number === null ? "start" : "end"} items={[{ label: button, danger: true, onSelect: () => setOpen(true) }]} />
+      <Menu trigger="more" className="thread-more" name={number === null ? t("actions.title", { name: of }) : t("actions.message", { n: number, name: of })} align={number === null ? "start" : "end"} items={[{ label: button, danger: true, onSelect: () => setOpen(true) }]} />
       {open ? (
         <Ask title={button} lines={[t(number === null ? "erase.title.ask" : "erase.message.ask"), `${t("ticket.erase.stays")} ${t("erase.copies")}`, t("ticket.erase.backup")]} busy={erase.isPending} onClose={() => setOpen(false)}>
           <Button variant="danger" disabled={erase.isPending} onClick={() => { asked.current = true; erase.mutate(undefined, { onSuccess: () => setOpen(false), onError: failed }); }}>{t("ticket.erase.go")}</Button>
