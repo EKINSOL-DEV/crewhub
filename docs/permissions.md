@@ -8,10 +8,14 @@ the actual guards.
 
 ## What it adds
 
-- **The catalogue** (`auth/permission_catalogue.py`): every write action on tickets, comments, projects and settings, named in the CL-845
+- **The catalogue** (`auth/permission_catalogue.py`): every write action on tickets, comments, projects, settings and Intake, named in the CL-845
   vocabulary, with a **ceiling** per caller kind (what today's guards let that kind do). Roads with different guards are different actions.
-  The actions of round 2 (classification, lead delivery, policy publication, correction and the decisions) are `planned` **placeholders**;
-  they move to the Intake plugin's own declaration when plugins declare actions.
+  The actions of Intake have no older guard. Nearly all have the status `by_roles`, and they work only while the project roles are on. A role decides
+  about sending a request, replying, classifying, lead delivery, asking the requester, internal notes, escalating, changing the classes,
+  sensitive review, accepting and declining. Erasing, and choosing what a requester sees, are for a project admin or a human admin.
+  Publishing guardrails and prompts is for a human admin only. Only `intake.read_own`, `intake.answer` and `intake.policy_edit` are still
+  `planned`: no write route performs them. Reading your own requests already asks the first, and previewing a prompt the last. An answer to a
+  question goes through `intake.reply`.
 - **The road table**: each write route is declared by its exact method and template, with the actions it can perform. Read-only POSTs (a
   validator, a preview) and the core routes that are no ticket, comment, project or settings action (`identity_and_host`, `own_state`,
   `system_role`) are also exact method and template pairs, each with its reason. Only the routes the PLUGIN LOADER registers are an
@@ -19,7 +23,8 @@ the actual guards.
   is added. A road that only people can reach may map only to actions that every agent kind is refused: the start checks that against the
   write boundary's own classification.
 - **The standard roles** (`auth/permission_roles.py`, ONE file): viewer, contributor, planner, reviewer, lead agent, kept
-  agent work and project admin, and four explicit-only roles that only an explicit grant gives (intake, triager, sensitive reviewer, lead triage).
+  agent work and project admin, and four explicit-only roles that no account has by itself: intake, triager and sensitive reviewer are given by hand,
+  and the lead gets lead triage while Intake is on.
   They decide only while the project roles are on. A role never widens a credential: what a role gives is cut to the caller
   kind's ceiling.
 - Human admins can read the catalogue, routes and standard roles with `GET /api/permissions/catalogue`.
@@ -435,7 +440,7 @@ a separate delegation.
   a null `principalId` and `enabled`. An installation without projects returns an empty list.
 - `changes` lists affected action and status transition IDs. For example,
   `move:done>review:plain:omitted:same` distinguishes a regular reopen from a rejection.
-  `plannedChanges` lists changes to planned actions separately. These have no route.
+  `plannedChanges` lists changes to planned actions separately. No write route performs those.
   `newChanges` lists changes to new actions separately. Only the project roles decide those,
   from their first day, so there is no earlier rule to compare them with. `newActions` names them
   all, also when nothing else changes.
@@ -620,7 +625,7 @@ and a restricted person, who is kept out of the projects (see below).
 - `kept_agent_work`: What a member agent or a router may do today next to Contributor, kept as it is. An agent publishes a release only when it is the lead that was asked for that release, and only while a person's request to publish it is open. Holds: `automation.propose`, `card.ask`, `card.withdraw`, `release.edit`, `release.publish`, `ticket.move_plan`, `ticket.reopen`, `ticket.reorder`.
 - `project_admin`: Project configuration, repositories, labels, features, rules, automations, milestones, membership and lead, and erasing the text or a file of a request. Nobody gets all of it, because what a kind of account may never do stays closed. An agent gets the configuration, the repositories, the labels and the milestones. A person gets the milestones, reading requests, erasing the text or a file of a request, and choosing what a requester sees after acceptance; for them the labels, the members, the lead and the other settings stay with admins. Holds: `intake.erase`, `milestone.admin`, `project.admin_fields`, `project.automations`, `project.configure`, `project.feature_switch`, `project.features`, `project.image`, `project.labels`, `project.lead`, `project.members_add`, `project.members_remove`, `project.repo_admin`, `project.reports_bulk`, `project.repos`, `project.rules`, `ticket.override_rules`.
 
-**Explicit-only roles** (CL-853): no mapping gives them, a human admin included; only an explicit grant in a project does.
+**Explicit-only roles** (CL-853): no mapping gives them, a human admin included; only a grant in a project does. The first three are given by hand. The lead gets the last one while Intake is on.
 
 - `intake`: A restricted requester: submits Intake requests and follows their own. Holds: `intake.answer`, `intake.read_own`, `intake.reply`, `intake.submit`.
 - `triager`: The Intake decisions: ask the requester, reclassify, admit, decline. Holds: `intake.admit`, `intake.ask`, `intake.decline`, `intake.reclassify`.
