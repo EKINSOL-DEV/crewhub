@@ -49,6 +49,7 @@ const plugins: Record<string, string> = {
   "plugins.none": "No plugin is installed.",
   "plugins.loadFailed": "Unable to load plugin settings for your projects.",
   "plugins.version": "Version {version}",
+  "plugins.forAgents": "Version {version} says this to the agents of a project where it is on:",
   "plugins.contributes.tab.one": "1 project tab",
   "plugins.contributes.tab.other": "{n} project tabs",
   "plugins.contributes.card.one": "1 ticket card",

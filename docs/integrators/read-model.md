@@ -65,6 +65,7 @@ the lead).
 | `GET /api/agents` | none | dict | yes | `{agents: [{id, displayName, role, herdrSession, disabled, lastSeenAt, keys}], lanesAuthority}` (`files` until the agents cutover, then `db`; a new agent can be added only with `db`): every agent principal; `keys` is null unless the caller is a human admin. Each agent also carries `isCrewhubLead`, `isCoordinator`, `isOperator`, `isLauncher`, `isBuilderReader`, `successorId`, `projects`, `lane`, `rights` and `revision`. |
 | `GET /api/principals` | none | dict | yes | `{principals: [{id, kind, displayName}]}`: every **enabled** person and agent; `system` and disabled principals are not listed, so an actor id in an old event may not resolve. The only list of people a non-admin can read. |
 | `GET /api/team` | none | `TeamSnapshot` | yes | The last snapshot the probe uploaded: sessions, lanes, workers, status. See `team-and-projects.md`. |
+| `GET /api/agents/me/can` | none | `AgentCanResponse` | no | What the caller can do in each of its own projects now. Agents only. |
 | `GET /api/agents/me/queue` | none | `QueueResponse` | yes | The caller's own open deliveries and tickets. Agents only. |
 | `GET /api/deliveries` | `state`, `due`, `limit`, `reason`, `newest` | `DeliveriesResponse` | router | Deliveries (messages for lead lanes), oldest first; `newest=1`: newest first. A plain agent key gets 403. |
 | `GET /api/deliveries/{delivery_id}` | none | `DeliveryOut` | router | One delivery. |

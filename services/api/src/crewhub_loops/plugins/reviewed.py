@@ -30,6 +30,7 @@ class ReviewedManifest:
     version: str
     settings: tuple[SettingsSection, ...] = ()
     listens: bool = False
+    for_agents: str | None = None
 
     @classmethod
     def of(cls, manifest: PluginManifest) -> "ReviewedManifest":
@@ -49,4 +50,5 @@ class ReviewedManifest:
             manifest.version,
             tuple(s.model_copy(deep=True) for s in manifest.settings),
             manifest.listens,
+            manifest.for_agents,
         )

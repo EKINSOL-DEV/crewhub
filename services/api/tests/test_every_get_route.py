@@ -95,6 +95,7 @@ PARAM_OF = {
 # routes whose honest answer in this world is not 200 (path -> (status for a human admin, why)); a
 # 5xx is never an answer, and any other status is a failure
 EXPECT: dict[str, tuple[int, str]] = {
+    "/api/agents/me/can": (403, "agents only"),
     "/api/agents/me/queue": (403, "agents only"),
     "/api/deliveries/dm-due": (403, "the router agent only"),
     "/api/deliveries/lane-due": (403, "the router agent only"),

@@ -209,6 +209,24 @@ class PluginStatus(Request):
         return value
 
 
+def _plain_line(value: str) -> str:
+    if not value.isprintable():
+        raise ValueError("a text for agents is one line of plain text")
+    from crewhub_loops.domain.agent_validation import key_like  # the domain imports us
+
+    if key_like(value):
+        raise ValueError("a text for agents holds nothing that looks like a key")
+    return value
+
+
+# CL-970: what a plugin tells the agents of a project where it is on (`GET /api/agents/me/can`)
+ForAgents = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=300),
+    AfterValidator(_plain_line),
+]
+
+
 class PluginManifest(Request):
     """`plugin.json`. Unknown fields are refused: a plugin cannot ask for what the core does not
     know."""
@@ -247,6 +265,7 @@ class PluginManifest(Request):
     settings: list[SettingsSection] = Field(default_factory=list, max_length=8)
     # CL-854: words a person or an agent may lay on a ticket's own status
     statuses: list[PluginStatus] = Field(default_factory=list, max_length=8)
+    for_agents: ForAgents | None = None  # shown to them as the words of this plugin, never ours
 
     @field_validator("settings")
     @classmethod
@@ -355,6 +374,7 @@ class PluginOut(Response):
     asks_to_listen: bool = False  # its switch says first what it hears
     listens: bool = False  # it hears this project now, only with `?project=<slug>`
     statuses: list[PluginStatus] = Field(default_factory=list)  # CL-854: the words it brings
+    for_agents: str | None = None  # CL-970: what agents read about it, in this version
 
 
 class BuiltinOut(Response):

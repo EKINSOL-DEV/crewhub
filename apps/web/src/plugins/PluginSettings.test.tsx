@@ -44,7 +44,7 @@ const draft = (values: PluginSettingSectionOut["values"] | null, by = "u1") => {
 function serve(url: string, init?: RequestInit): Response {
   const method = init?.method ?? "GET";
   if (url === "/api/plugins") {
-    const plugin = { id: "demo", title: "Demo", version: "1.0.0", contributes: { projectTabs: [], ticketCards: [] }, secrets: [], hasSettings, asksToListen: false, listens: false, statuses: [] };
+    const plugin = { id: "demo", title: "Demo", version: "1.0.0", contributes: { projectTabs: [], ticketCards: [] }, secrets: [], hasSettings, asksToListen: false, listens: false, statuses: [], forAgents: "Plans the presses." };
     return answer({ plugins: [plugin], leftOut: [], builtins: [], secretsKey: "ready", hasPluginReviews: false, keptSecrets: [] });
   }
   if (method === "GET") {
@@ -78,6 +78,12 @@ const press = (name: string, at: Pick<typeof screen, "getByRole"> = screen) => f
 const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const changes = () => sent.filter((s) => s.method !== "GET");
 const dialog = () => within(screen.getByRole("dialog"));
+
+it("shows what the plugin says to agents, with the version that says it", async () => {
+  page();
+  const at = await screen.findByTestId("plugin-for-agents-demo");
+  expect(at).toHaveTextContent("Version 1.0.0 says this to the agents of a project where it is on:Plans the presses.");
+});
 
 it("shows the defaults, and a change is only a draft until it is published with a reason", async () => {
   const at = await open();

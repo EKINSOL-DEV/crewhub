@@ -138,6 +138,15 @@ def position(reader: Reader) -> Position:
     return _switch(reader)[1]
 
 
+def readable(reader: Reader) -> bool:
+    """Can the switch be read? For who only asks: nothing is noted in the counts."""
+    try:
+        _read_switch(reader)
+    except SwitchUnreadableError:
+        return False
+    return True
+
+
 def position_or_none(reader: Reader) -> Position | None:
     """`position` for a page and for a record of what stood there: None when it cannot be read."""
     try:

@@ -111,6 +111,7 @@ NOT_PROMISED: dict[str, dict[str, str]] = {
         "settings": "new, and no example or plugin uses it yet",
         "listens": "new, and no example or plugin uses it yet",
         "statuses": "new, and no example or plugin uses it yet",
+        "forAgents": "new, and no example or plugin uses it yet",
         "access": "it works only once project access is active, so no plugin from outside can really use it yet; once promised, even widening it is refused",
     },
 }
