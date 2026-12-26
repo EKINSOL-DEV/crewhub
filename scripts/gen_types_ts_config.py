@@ -332,6 +332,14 @@ MIRRORED: tuple[str, ...] = (
     "PluginReviewOut",
     "PluginReviewsResponse",
     "PluginScopeOut",
+    "PluginSettingBackRequest",
+    "PluginSettingDraftOut",
+    "PluginSettingDraftRequest",
+    "PluginSettingPublishRequest",
+    "PluginSettingRevisionOut",
+    "PluginSettingSectionOut",
+    "PluginSettingSeen",
+    "PluginSettingsResponse",
     "PluginSwitchRequest",
     "PluginsResponse",
     "PolicyOverrideOut",
@@ -802,6 +810,24 @@ OVERRIDE: dict[str, dict[str, tuple[str, str]]] = {
         "operation": (
             "string",
             "the web's hand copy (api/ownerLogin.ts) types it as any string; the contract has a closed list of operations. Left as it is here",
+        ),
+    },
+    "SettingField": {
+        "choices!": (
+            "string[]",
+            "a tuple in the contract, which the generator cannot write; JSON has a list, and the server always sends it",
+        ),
+        "maxLength!": (
+            "number",
+            "the server always sends it; its default is only for a plugin.json that leaves it out",
+        ),
+        "min!": (
+            "number",
+            "the server always sends it; its default is only for a plugin.json that leaves it out",
+        ),
+        "max!": (
+            "number",
+            "the server always sends it; its default is only for a plugin.json that leaves it out",
         ),
     },
     "PluginOut": {  # CL-610.2

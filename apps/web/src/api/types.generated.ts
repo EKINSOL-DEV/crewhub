@@ -3747,6 +3747,20 @@ export interface PermissionPreviewResponse {
   fillingObstacles: FillingObstacle[]
 }
 
+/** One field of a plugin's settings, with the value it has before anybody publishes one. */
+interface SettingField {
+  name: string
+  title: string
+  type: 'text' | 'number' | 'switch' | 'choice'
+  default: boolean | number | string
+  /** of a text */
+  maxLength: number
+  /** of a number */
+  min: number
+  max: number
+  choices: string[]
+}
+
 /** CL-854: a word on top of ONE built-in status (`on`). The ticket itself keeps that status. */
 interface PluginStatus {
   id: string
@@ -3762,6 +3776,69 @@ export interface SecretOut {
   state: SecretState
   updatedAt?: string | null
   updatedBy?: string | null
+}
+
+/** What the page showed: a newer draft or a newer published version refuses the write. */
+export interface PluginSettingSeen {
+  /** 0: there never was a draft */
+  draftRev: number
+  /** 0: nothing was published yet */
+  revision: number
+}
+
+export interface PluginSettingDraftRequest {
+  draftRev: number
+  revision: number
+  /** one left out gets its default */
+  values: Record<string, boolean | number | string>
+}
+
+export interface PluginSettingPublishRequest {
+  draftRev: number
+  revision: number
+  reason: string
+}
+
+export interface PluginSettingBackRequest {
+  draftRev: number
+  revision: number
+  to: number
+  reason: string
+}
+
+export interface PluginSettingDraftOut {
+  values: Record<string, boolean | number | string>
+  /** the published version it was made on */
+  basedOn: number
+  savedBy: string
+  savedAt: string
+}
+
+export interface PluginSettingRevisionOut {
+  revision: number
+  values: Record<string, boolean | number | string>
+  pluginVersion: string
+  backTo: number | null
+  reason: string
+  publishedBy: string
+  publishedAt: string
+}
+
+export interface PluginSettingSectionOut {
+  id: string
+  title: string
+  fields: SettingField[]
+  revision: number
+  /** what counts now */
+  values: Record<string, boolean | number | string>
+  draftRev: number
+  draft: PluginSettingDraftOut | null
+  /** newest first */
+  history: PluginSettingRevisionOut[]
+}
+
+export interface PluginSettingsResponse {
+  sections: PluginSettingSectionOut[]
 }
 
 export interface PluginOut {

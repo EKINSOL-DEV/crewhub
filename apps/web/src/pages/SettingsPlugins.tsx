@@ -11,6 +11,7 @@ import { CheckTrouble } from "../plugins/CheckTrouble";
 import { KeptSecrets } from "../plugins/KeptSecrets";
 import { Listening, useListening } from "../plugins/Listening";
 import { PluginSecrets } from "../plugins/PluginSecrets";
+import { PluginSettings } from "../plugins/PluginSettings";
 import { PluginReviews, projectLabel } from "../plugins/PluginReviews";
 import { usePlugins, useSwitchPlugin } from "../api/plugins";
 import type { LeftOutPlugin, PluginOut } from "../plugins/types";
@@ -143,6 +144,7 @@ export default function SettingsPluginsPage() {
                 ))}
               </ul>
               <PluginSecrets plugin={plugin} admin={isAdmin} keyState={keyState} />
+              {isAdmin && plugin.hasSettings ? <PluginSettings plugin={plugin} /> : null}
             </Card.Body>
           </Card>
         ))
