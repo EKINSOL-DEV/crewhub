@@ -1711,14 +1711,15 @@ def cmd_can(api: Api, args: argparse.Namespace) -> int:
         return EXIT_OK
     folder = make_private_folders(Path.home(), (".local", "state", "crewhub", "can"))
     server = hashlib.sha256(f"{socket_path()} {loopback_port()}".encode()).hexdigest()[:12]  # the same name can be an agent of two servers
-    kept = folder / f"{args.agent}-{server}.json"
+    kept = folder / f"{api.agent}-{server}.json"
     try:
         before = can_items(json.loads(kept.read_text(encoding="utf-8")))
     except (OSError, ValueError, KeyError, TypeError):  # the first time, or not readable: everything is new
         before = {}
-    new, gone = [v for k, v in now.items() if k not in before], [v for k, v in before.items() if k not in now]
-    lines = [line for word, items in (("new ", new), ("gone", gone)) for first, *rest in items for line in (f"{word}  {first}", *rest)]
-    emit(args, {"new": new, "gone": gone}, "\n".join(lines) or "Nothing changed.")
+    new, gone = {k: v for k, v in now.items() if k not in before}, {k: v for k, v in before.items() if k not in now}
+    lines = [line for word, items in (("new ", new), ("gone", gone)) for first, *rest in items.values() for line in (f"{word}  {first}", *rest)]
+    fields = [[dict(zip(("project", "id", "text"), key)) for key in items] for items in (new, gone)]  # `text`: only for the words of a plugin
+    emit(args, {"new": fields[0], "gone": fields[1]}, "\n".join(lines) or "Nothing changed.")
     fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         write_atomic(fd, kept.name, json.dumps(data).encode(), 0o600, kept)

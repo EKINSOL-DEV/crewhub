@@ -9,10 +9,15 @@ from typing import Any
 import pytest
 
 from crewhub_loops.api.routers import agent_can as route
+from crewhub_loops.api.routers.plugins import decide_access
 from crewhub_loops.auth import role_counts, write_boundary
 from crewhub_loops.contracts.plugins import PluginManifest
 from door_checks import PROJECT_LEAD, error_code
 from owner_id import OWNER_ID
+from test_plugin_permissions import ADMIN, _install
+from test_plugin_permissions import app as app
+from test_plugin_receipts import declared, mount
+from test_plugin_reviews import _decision, _row
 from test_real_door_threads import HERE, NAME, _bot, _message, _on
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -152,10 +157,33 @@ def test_what_is_not_there_gives_no_sign(world: Any, monkeypatch: pytest.MonkeyP
     assert bot.get(ASK).json() == {"projects": []}
 
 
+def test_the_route_of_a_card_exists_and_a_write_is_under_the_boundary() -> None:
+    """The boundary lets a route pass that it does not know, so a wrong one would say yes."""
+    routes = (ROOT / "docs" / "route-access.txt").read_text()
+    for card in route.agent_can.CARDS:
+        at = f"\n{card.method}\t{card.route}\t"
+        assert f"{at}guard\t" in routes, card.id
+        assert card.method == "GET" or f"{at}write-boundary\tcovered:" in routes, card.id
+
+
+def test_the_words_of_a_plugin_are_gone_when_its_access_is_taken_back(app: Any) -> None:  # noqa: F811
+    _install(app)
+    mount(app, declared(guard=False).model_copy(update={"for_agents": TEXT}))
+
+    def said() -> list[str]:
+        return [p.text for p in route.agent_can._from_plugins(app, "pr_1")]
+
+    assert said() == []
+    decide_access(app, "alpha", "demo", "stable", _decision(_row(app), "approve"), ADMIN)
+    assert said() == [TEXT]
+    decide_access(app, "alpha", "demo", "stable", _decision(_row(app), "revoke"), ADMIN)
+    assert said() == []
+
+
 def test_the_question_leaves_nothing_behind(
     world: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The database is the same row by row, no attempt goes to a record, and the counts of the roles are the same; also when nobody can read whether
+    """The database is the same row by row, nobody is noted by the boundary, and the counts of the roles are the same; also when nobody can read whether
     the roles are on."""
     door, owner, o, who = world
     _on(door, "on")

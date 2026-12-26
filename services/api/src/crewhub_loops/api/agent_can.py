@@ -3,8 +3,9 @@
 First the door of that route (`scoped_principal`, `write_boundary`), as the same caller with the
 same key; then the first questions of the feature. The real request decides again.
 
-It only asks: nothing is saved, counted or put in a record, and nobody is woken. Off, not allowed,
-not there and a fault all leave a card out, without a word about it in the answer."""
+Nothing is saved or counted, and nobody is woken. When the roles of an agent cannot be read, the
+server remembers that in memory to look again, as with every page. Off, not allowed, not there and
+a fault all leave a card out, without a word about it in the answer."""
 
 import logging
 from collections.abc import Callable
