@@ -210,6 +210,8 @@ the installer did not make, and one with work of yours that the present version 
 and one that something in a version that stays points into.
 Three things it does not look for, and says so before it asks: a file that you only staged once (`git add`) and changed after it,
 the text of a tag that you deleted, and your own hooks and settings inside `.git`. Copy those yourself first.
+It also does not look at files you put yourself into the built web app, its packages or the Python environment. They are removed with
+the version.
 
 The versions share `tools/`: do not empty that folder.
 

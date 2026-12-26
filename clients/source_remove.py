@@ -100,6 +100,8 @@ def yes(path: Path) -> bool:
     if git_folder(path).is_dir():
         print("Not looked for: a file that you only staged once (git add) and changed after it,")
         print("the text of a tag that you deleted, and your own hooks and settings inside .git.")
+    print("It also does not look at files you put yourself into the built web app, its packages or the")
+    print("Python environment. They are removed with the version.")
     try:
         print("Type yes to remove it: ", end="", flush=True)  # `input` writes a question elsewhere
         return input().strip().lower() == "yes"

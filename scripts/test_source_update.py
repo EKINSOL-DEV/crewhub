@@ -372,7 +372,8 @@ class UpdateTests(unittest.TestCase):
         before, question, _ = gone.stdout.partition("Type yes to remove it: ")
         self.assertTrue(question)
         self.assertIn(str(path), before)  # what goes, and right before the question what nobody looked for
-        self.assertTrue(" ".join(before.split()).endswith("the text of a tag that you deleted, and your own hooks and settings inside .git."), before)
+        built = " It also does not look at files you put yourself into the built web app, its packages or the Python environment. They are removed with the version."
+        self.assertTrue(" ".join(before.split()).endswith("the text of a tag that you deleted, and your own hooks and settings inside .git." + built), before)
         self.assertEqual(self.versions(), sorted([two, three]))
         self.assertEqual(self.runs(), "three")
         # A run that was cut off: half of it is gone, and nothing uses it.
@@ -388,6 +389,8 @@ class UpdateTests(unittest.TestCase):
         done = self.remove(two)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertNotIn("You cannot go back", done.stdout)
+        self.assertNotIn("inside .git", done.stdout)  # a later version has no Git folder
+        self.assertIn(built, " ".join(done.stdout.split()))
         self.assertIn(f"What was left of {two} is removed", done.stdout)
         self.assertEqual(self.versions(), sorted([".DS_Store", two, three]))
         done = self.remove(two)
