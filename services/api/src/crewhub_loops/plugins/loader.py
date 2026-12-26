@@ -52,6 +52,7 @@ from crewhub_loops.domain import (
     plugin_status,
     plugin_vetoes,
 )
+from crewhub_loops.domain.common import strip_control
 from crewhub_loops.domain.feature_inventory import AUTOMATIONS_ID, default_of
 from crewhub_loops.domain.plugins import tell_admins_left_out
 from crewhub_loops.domain.projects import get_project
@@ -90,6 +91,10 @@ _PORT_IT = (
 )
 # the same of a plugin crewhub ships: an old copy of it was put back
 _OUR_COPY = ". It comes with crewhub: put back the folder of this version"
+EMPTY_FOLDER = (
+    "plugins: the folder %s is empty, so crewhub starts without it. Put back what belongs in it and"
+    " start crewhub again, or remove the folder"
+)
 log = logging.getLogger(__name__)
 
 
@@ -154,6 +159,8 @@ class PluginRegistry:
     enablement_graph: "Graph | None" = None
     # CL-915: installed here, and not running because they no longer fit this version
     left_out: tuple[fit.LeftOut, ...] = ()
+    # Folders with nothing in them. For telling only: such a plugin is gone, never left out
+    empty_folders: tuple[str, ...] = ()
     # CL-862: the lifecycle features whose package decides here, and those of them whose package is
     # not in the program's own folder
     deciding_lifecycles: frozenset[str] = frozenset()
@@ -356,7 +363,11 @@ class Found(list[tuple[Path, PluginManifest]]):
 
     `foreign`: folders with a name of `fit.NOT_OURS_IS_LEFT_OUT` that are not the genuine package.
     They are left out (`leave_out`) and never run. `strange`: the files that do not belong in one
-    of these that is ours."""
+    of these that is ours.
+
+    `empty`: the names of folders with nothing in them. There is no plugin in such a folder, so
+    for everything else it is as if the folder were not there. One of ours that can hold a rule is
+    never here: that one stops the start (`fit.STARTS_WITHOUT`)."""
 
     genuine: frozenset[str] = frozenset()
     without_migrations: frozenset[str] = frozenset()
@@ -364,9 +375,27 @@ class Found(list[tuple[Path, PluginManifest]]):
     intake_storage: bool = False
     foreign: frozenset[str] = frozenset()
     strange: Mapping[str, tuple[str, ...]] = MappingProxyType({})
+    empty: tuple[str, ...] = ()
 
     def take_out(self, ids: Collection[str]) -> None:
         self[:] = [(f, m) for f, m in self if m.id not in ids]
+
+
+def empty_and_needed(folder: Path) -> str:
+    return (
+        f"plugin {folder.name}: its folder {strip_control(str(folder))} is empty. It came with"
+        " crewhub and can hold rules, so crewhub does not start without it."
+        " Put back this folder from the same version of crewhub and start again"
+    )
+
+
+def _is_empty(folder: Path) -> bool:
+    """Whether this real folder holds nothing at all: a hidden file or an empty folder in it counts
+    as something. One that cannot be read is not called empty."""
+    try:
+        return not folder.is_symlink() and next(folder.iterdir(), None) is None
+    except OSError:
+        return False
 
 
 def discover_plugins(directory: Path, removed: Collection[str] = ()) -> Found:
@@ -386,6 +415,13 @@ def discover_plugins(directory: Path, removed: Collection[str] = ()) -> Found:
         for p in directory.iterdir()
         if p.is_dir() and not p.name.startswith((".", "_")) and p.name not in removed
     ):
+        if _is_empty(folder):
+            if folder.name in fit.OURS - fit.STARTS_WITHOUT.keys():
+                raise PluginError(
+                    empty_and_needed(folder), reason="empty_folder", plugin=folder.name
+                )
+            found.empty += (folder.name,)
+            continue
         if intake_guard.storage_only(folder):
             found.intake_storage = True
             continue
@@ -813,6 +849,7 @@ REASONS = frozenset(
         "refused",
         "migration_refused",
         "duplicate_id",
+        "empty_folder",
         "hooks_invalid",
         "import_failed",
         "bundled_changed",
@@ -896,6 +933,9 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
             removed.keys(),
             _recorded(state.db),
         )
+        registry.empty_folders = found.empty
+        for name in found.empty:
+            log.error(EMPTY_FOLDER, strip_control(str(directory / name)))
         # only a package that decides already is missed when it is gone
         since = lifecycle_setup.handed_over_since(state.db, state.settings)
         registry.deciding_lifecycles = bundled.LIFECYCLES if since else frozenset()
@@ -1025,6 +1065,8 @@ def setup_plugins(app: FastAPI, state: AppState) -> PluginRegistry:
             reason,
             type(exc).__name__,
         )
+        if reason == "empty_folder" and plugin and _is_empty(directory / plugin):
+            log.error("%s", empty_and_needed(directory / plugin))  # our own words, not `exc`'s
         raise
     bundled.report_shipped(directory, found.genuine, removed, prepared.unavailable)
     log.info(

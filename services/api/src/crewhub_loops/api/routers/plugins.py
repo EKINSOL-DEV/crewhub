@@ -225,6 +225,7 @@ def list_plugins(
             decides=_decides(state, registry) if principal.is_admin else None,
             kept_secrets=_kept_secrets(state, registry) if principal.is_admin else None,
             check_trouble=_check_trouble(state, registry) if principal.is_admin else None,
+            empty_folders=(list(registry.empty_folders) or None) if principal.is_admin else None,
         )
     project_id = str(get_project(state.db, project)["id"])
     out = []

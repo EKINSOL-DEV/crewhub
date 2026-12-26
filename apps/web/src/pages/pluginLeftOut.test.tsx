@@ -10,8 +10,9 @@ const leftOut = reasons.map((reason, n): LeftOutPlugin => ({
   id: reason === "prefix_overlap" ? "scheduled-tasks-paused" : `p${n}`, title: `Plugin ${n}`, version: "1.0.0", reason, message: `sentence ${n}`, chain: reason === "requires_left_out" ? ["p9", "p0"] : [], strange: [],
 }));
 const who = { isAdmin: true };
+const empty: { names?: string[] } = {};
 vi.mock("../api/plugins", () => ({
-  usePlugins: () => ({ isPending: false, data: { plugins: [], leftOut, builtins: [], secretsKey: "ready" } }),
+  usePlugins: () => ({ isPending: false, data: { plugins: [], leftOut, builtins: [], secretsKey: "ready", emptyFolders: empty.names } }),
   useSwitchPlugin: () => ({}), useSetSecret: () => ({}), useRemoveSecret: () => ({}), useRemoveKeptSecret: () => ({}), pluginApi: () => ({}),
 }));
 vi.mock("../components/board/queries", () => ({ useProjectsAuthed: () => ({ data: { projects: [{ slug: "demo", name: "Demo" }] } }) }));
@@ -65,4 +66,14 @@ it("a folder of crewhub itself with something strange in it says what to take ou
   expect(card.getByText("Take that out of the folder and start crewhub again.")).toBeInTheDocument();
   expect(card.getByText(/runs again once it fits/)).toBeInTheDocument();
   expect(card.queryByText(/[Rr]ename|old name/)).toBeNull();
+});
+
+it("the empty plugin folders are named with what to do, and there is no card without one", () => {
+  const { rerender } = render(<SettingsPluginsPage />);
+  expect(screen.queryByTestId("plugins-empty-folders")).toBeNull();
+  empty.names = ["notes", "deploy"];
+  rerender(<SettingsPluginsPage />);
+  const card = within(screen.getByTestId("plugins-empty-folders"));
+  expect(card.getByText(/counts as not installed\. Put back what belongs in the folder and start crewhub again, or remove the folder\./)).toBeInTheDocument();
+  expect(card.getAllByRole("listitem").map((li) => li.textContent)).toEqual(["plugins/notes", "plugins/deploy"]);
 });

@@ -84,6 +84,9 @@ def report(
     lines += [
         f"plugin {p.id}: what to do: {_STEP[p.reason]}" for p in left_out if p.reason in _STEP
     ]
+    lines += [
+        f"the plugin folder {name!r} is empty: crewhub starts without it" for name in found.empty
+    ]
     out = {p.id for p in left_out}
     runs = {m.id for _, m in found}
     lines += [

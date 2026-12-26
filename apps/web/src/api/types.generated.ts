@@ -3949,6 +3949,8 @@ export interface PluginsResponse {
   keptSecrets: KeptSecretOut[] | null
   /** only for an admin; left out of the answer for anybody else, and while there is none */
   checkTrouble: CheckTroubleOut[] | null
+  /** The plugin folders with nothing in them at the last start: everywhere else no plugin. Only for an admin; left out of the answer for anybody else, and while there is none */
+  emptyFolders: string[] | null
 }
 
 export interface PluginSwitchRequest {

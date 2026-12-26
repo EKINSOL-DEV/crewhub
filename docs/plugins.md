@@ -63,6 +63,8 @@ Unknown fields are refused. The file is at most 16 KiB. Keys are camelCase.
 
 What stops the start (each is one sentence naming the plugin): an id that is not 2 to 24 of `a-z0-9-`; a folder that is a symlink, or a symlink anywhere inside it; no `plugin.json`, one over 16 KiB, or one that is not valid (the sentence lists the fields); an `id` that is not the folder name; a missing `sdk`, or one that is not a whole number; **two plugins where the table prefix of one is the beginning of the other's** (`demo` and `demo-other`: `p_demo_` begins `p_demo_other_`); no `plugin.py`, or one that fails to import, or has no `register(ctx)`, or whose `register` raises; a `hostTasks` name the core's closed list does not know; and any migration problem (section 4). The loader also rejects a non-empty `secrets`, `hosts` or `installationWide` (`invalid_manifest`), no `requires.hooks` (`hooks_invalid`), a `commands` name outside the closed list, `hostTasks` without `host_task.ask` or the reverse, and a dependency cycle in `requires.features` (`hooks_invalid`).
 
+**A folder with nothing in it is no plugin.** The server starts without it, and it counts as a plugin whose folder is gone. The log and, for an admin, Settings > Plugins name the folder. A hidden file (a `.DS_Store` too) or an empty folder in it is something, and then the rule above holds. The folder `intake` is the exception: it can hold rules, so when it is empty the server does not start, and the log says to put it back from the same version of crewhub.
+
 ### A plugin that no longer fits is left out
 
 An update of crewhub does not stop the server over a plugin of your own that was fine before. The server starts without that plugin when:

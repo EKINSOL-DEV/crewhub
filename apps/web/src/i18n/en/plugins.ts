@@ -59,6 +59,8 @@ const plugins: Record<string, string> = {
   "plugins.off.chip": "Off",
   "plugins.off": "The {plugin} plugin is off for this project. An admin switches it on in Settings > Plugins.",
   "plugins.leftOut.chip": "Not running",
+  "plugins.empty.title": "Empty plugin folders",
+  "plugins.empty.intro": "crewhub started without these folders, because there is nothing in them. A plugin that was there counts as not installed. Put back what belongs in the folder and start crewhub again, or remove the folder.",
   "plugins.leftOut.kept": "Version {version} is installed. Its data, secrets and project switches are kept, and it runs again once it fits.",
   "plugins.leftOut.keptOldName": "Version {version} is installed. Its data stays under the old name.",
   "plugins.leftOut.why.reserved_id": "crewhub now uses the name {id} for a feature of its own.",
