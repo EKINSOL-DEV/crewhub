@@ -164,8 +164,9 @@ def test_a_file_removed_while_the_copy_is_made(
 
 
 def test_a_file_that_is_gone_is_counted_and_the_newest_copy_with_it_stays(
-    nights: Nights, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    nights = Nights(tmp_path, monkeypatch, files=4)  # 25 nights: each copy is read again and again
     keys = [nights.upload(300 + n) for n in range(3)]
     first = nights.night() and nights.archives()[-1]
     keys.append(nights.upload(303))
