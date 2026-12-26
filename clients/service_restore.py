@@ -29,10 +29,11 @@ import errno
 import hashlib
 import os
 import re
+import secrets
 import tarfile
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import service_backup
@@ -63,6 +64,7 @@ class Source:
     has_uploads: bool
     db_sha: str | None = None
     uploads_sha: str | None = None
+    files: set[str] = field(default_factory=set)  # the uploaded files in it, by the name a database gives them
 
 
 def _parse_sums(text: str) -> dict[str, str]:
@@ -111,8 +113,8 @@ def inspect_source(fs, db, path: Path, known_schema: int) -> Source:  # noqa: AN
         sums = _parse_sums(_read(fs, Path(str(path) + ".sha256")).decode("utf-8", "replace"))
         if path.name not in sums or fs.sha256(path) != sums[path.name]:
             raise RestoreRefused("the uploads archive does not match its .sha256")
-        _check_uploads(fs, path, None)
-        return Source("uploads", path, None, False, True, uploads_sha=sums[path.name])
+        files = _check_uploads(fs, path, None)
+        return Source("uploads", path, None, False, True, uploads_sha=sums[path.name], files=files)
     if path.name.startswith("crewhub-backup-") and path.name.endswith(".tar"):
         try:
             with fs.open_read(path) as handle, tarfile.open(fileobj=handle, mode="r:") as tar:
@@ -138,33 +140,82 @@ def inspect_source(fs, db, path: Path, known_schema: int) -> Source:  # noqa: AN
             raise RestoreRefused("the archive cannot be read as a backup of this program") from None
         if schema > known_schema:
             raise RestoreRefused(NEWER_SCHEMA.format(schema=schema, known=known_schema))
-        _check_uploads(fs, path, UPLOADS)  # CL-650: the names inside uploads.tar are judged NOW, before apply moves the database aside
+        files = _check_uploads(fs, path, UPLOADS)  # CL-650: the names inside uploads.tar are judged NOW, before apply moves the database aside
         # CL-696: the NEW refusals come LAST, after every older check has passed, so an archive refused before keeps its sentence; this is inspection only,
         # nothing was staged, moved or written. The archive's shape first (exactly three members, none with a link name), then what its BACKUP.json says.
         if len(listed) != 3 or any(m.linkname for m in listed):
             raise RestoreRefused("the archive does not hold exactly its three plain parts")
         if not service_backup.meta_is_this_format(meta):
             raise RestoreRefused(service_backup.META_NOT_SCHEMA_1)
-        return Source("archive", path, schema, True, True, db_sha=db_sha, uploads_sha=up_sha)
+        return Source("archive", path, schema, True, True, db_sha=db_sha, uploads_sha=up_sha, files=files)
     raise RestoreRefused("this is not a snapshot folder, a crewhub-backup-*.tar archive or an uploads-*.tar archive")
 
 
-def _check_uploads(fs, tar_path: Path, inner: str | None) -> None:  # noqa: ANN001
+def _check_uploads(fs, tar_path: Path, inner: str | None) -> set[str]:  # noqa: ANN001
     try:
         with fs.open_read(tar_path) as handle, tarfile.open(fileobj=handle, mode="r:") as outer:
             if inner is None:
-                _check_members(outer)
-            else:
-                with tarfile.open(fileobj=outer.extractfile(inner), mode="r:") as tar:
-                    _check_members(tar)
+                return _check_members(outer)
+            with tarfile.open(fileobj=outer.extractfile(inner), mode="r:") as tar:
+                return _check_members(tar)
     except (tarfile.TarError, OSError, KeyError, ValueError):  # KeyError/ValueError: no `uploads.tar` member, or one that is not a plain file
         raise RestoreRefused("the uploads archive cannot be read") from None
 
 
-def _check_members(tar: tarfile.TarFile) -> None:
+def _check_members(tar: tarfile.TarFile) -> set[str]:
+    """Judges every name; returns the files by the name a database gives them. One that is set aside (`.aside/<day>/`) counts: crewhub puts it back itself."""
+    files = set()
     for m in tar:
         if not (m.isfile() or m.isdir()) or not service_backup.member_name_ok(m.name):
             raise RestoreRefused("the uploads archive holds a member that is not a plain file or folder with a safe name")
+        if m.isfile():
+            files.add(re.sub(r"^(intake/)?\.aside/[^/]+/", r"\1", Path(m.name).as_posix()))
+    return files
+
+
+UNCOUNTED = "It could not be checked whether uploaded files will be missing after this restore."
+
+
+def files_line(fs, db, xs: Path, src: Source) -> str | None:  # noqa: ANN001
+    """What a person reads before the word is typed when uploaded files will be missing after this restore; None when all are there. It never stops a restore: what goes wrong gives a fixed line."""
+    try:
+        if src.kind == "folder":
+            known = db.known_files(src.path / DB)
+            have = _in_folder(fs, xs / "uploads", known)
+        else:
+            known = db.known_files(xs / "state" / DB) if src.kind == "uploads" else _known_in_archive(fs, db, xs, src)
+            have = len(known & src.files)
+    except Exception:  # noqa: BLE001
+        return UNCOUNTED
+    if have == len(known):
+        return None
+    of = f"{have} of the {len(known)} uploaded file{'' if len(known) == 1 else 's'} that"
+    if src.kind == "folder":
+        return f"This backup holds only the database, no uploaded files. The uploads folder here stays as it is: it has {of} the database in this backup knows."
+    return f"This backup holds {of} {'its database' if src.has_db else 'the database here'} knows."
+
+
+def _in_folder(fs, uploads: Path, known: set[str]) -> int:  # noqa: ANN001
+    """How many of these are in the uploads folder (it may be a link to another disk), or set aside in it."""
+    root = Path(os.path.normpath(uploads.parent / (fs.readlink(uploads) or uploads)))
+    n = 0
+    for part in ("", "intake/"):
+        aside = root / part / ".aside"
+        places = [root / part, *(aside / day for day in (fs.listdir(aside) if fs.is_dir(aside) else []))]
+        keys = [key[len(part) :] for key in known if key.startswith("intake/") == bool(part)]
+        n += sum(any(fs.exists(place / key) for place in places) for key in keys)
+    return n
+
+
+def _known_in_archive(fs, db, xs: Path, src: Source) -> set[str]:  # noqa: ANN001
+    """The database can only be asked as a file: a copy in a folder of its own, which this run makes and removes again."""
+    work = xs / "backup" / f".work-{secrets.token_hex(8)}"
+    fs.mkdir(work, 0o700)
+    try:
+        _stage_db(fs, src, work / DB)
+        return db.known_files(work / DB)
+    finally:
+        fs.rmtree(work)
 
 
 def _stage_db(fs, src: Source, dest: Path) -> str:  # noqa: ANN001

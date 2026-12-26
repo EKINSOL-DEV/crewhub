@@ -411,6 +411,9 @@ class RealDb:
         except sqlite3.Error:
             return False
 
+    def known_files(self, path: Path) -> set[str]:
+        return service_backup.known_files(path)
+
     def known_schema(self, release: Path) -> int:
         import crewhub_launch
 
