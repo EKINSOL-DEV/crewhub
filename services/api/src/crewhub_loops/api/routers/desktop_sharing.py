@@ -32,6 +32,7 @@ from fastapi import APIRouter, Depends, Request
 from crewhub_loops import service_profile
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState, get_state
+from crewhub_loops.auth import still
 from crewhub_loops.auth.deps import Principal, require_human
 from crewhub_loops.contracts.desktop import SharingIn, SharingOut
 from crewhub_loops.domain import desktop_sharing
@@ -85,6 +86,8 @@ async def put_sharing(
         problems = await state.db.workers.run_sync(service_profile.sharing_problems, state.settings)
         if problems:
             raise ApiError("conflict", f"Sharing cannot be switched on: {problems[0]}", status=409)
+    if body.host is None:
+        still.only_takes_away()
     # The stored write and the reconcile that follows it are ONE step (CL-356, the outside review
     # round 1, P2): a request that came in over the sharing listener is cancelled when that listener
     # closes, and a cancel between the two would leave the database and the port disagreeing.

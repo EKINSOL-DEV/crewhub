@@ -34,10 +34,12 @@ from crewhub_loops.api.origin_watch import (
     observe_unknown,
     session_write_without_origin,
 )
+from crewhub_loops.auth import still
 from crewhub_loops.auth.builder import limited_bearer
 from crewhub_loops.auth.cli_logins import looks_like_pairing_credential
 from crewhub_loops.auth.deps import (
     RESTRICTED_REFUSAL,
+    SAFE_METHODS,
     auth_service,
     current_principal,
     pace_reader,
@@ -53,7 +55,8 @@ from crewhub_loops.auth.deps import (
 from crewhub_loops.auth.gate_sync import is_gate_sync_bearer
 from crewhub_loops.auth.hosts import HOST_KEY_PREFIX
 from crewhub_loops.auth.probe import is_probe_bearer
-from crewhub_loops.auth.service import SESSION_COOKIE
+from crewhub_loops.auth.service import SESSION_COOKIE, token_hash
+from crewhub_loops.db.connection import still_holds
 from crewhub_loops.domain import desktop_sharing, reader_log
 from crewhub_loops.ids import CROCKFORD, ID_LEN, PRINCIPAL_ID_RE, PROJECT_SLUG_RE
 from crewhub_loops.settings import Settings, normalise_origin
@@ -663,7 +666,27 @@ class AuthGuard:
             if refusal is not None:
                 await _send_error(send, refusal)
                 return
-        await self.app(scope, receive, send)
+        if request.method in SAFE_METHODS or db is None:
+            await self.app(scope, receive, send)
+            return
+        cookie = request.cookies.get(SESSION_COOKIE)
+
+        def route() -> tuple[str, str] | None:
+            found = matched_route(scope)
+            return None if found is None else (request.method, found[0])
+
+        asker = still.Still(principal, token_hash(cookie) if cookie else None, db, route)
+
+        async def answered(message: Message) -> None:
+            await send(message)
+            if message["type"] == "http.response.body" and not message.get("more_body"):
+                asker.goes_on = True  # what follows the answer is the server's own work
+
+        token = still_holds.set(asker)
+        try:
+            await self.app(scope, receive, answered)
+        finally:
+            still_holds.reset(token)
 
 
 def matched_route(scope: Scope) -> tuple[str, bool, bool] | None:

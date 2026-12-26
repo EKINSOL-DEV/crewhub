@@ -12,6 +12,7 @@ import type ticket from "./en/ticket";
 
 /** The codes whose sentence is the server's own message (in the order the server table lists them). */
 export const USES_SERVER_SENTENCE = [
+  "access_changed", // still signed in: the server says that nothing was saved
   "host_not_allowed",
   "host_not_local", // CL-768: only another computer's host watch meets it; the server's line-5 sentence
   "host_disabled",

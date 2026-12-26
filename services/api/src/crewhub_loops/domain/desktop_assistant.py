@@ -44,6 +44,7 @@ from typing import Any, get_args
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth import still
 from crewhub_loops.contracts.desktop import AssistantAnswerWord
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import agent_validation as rules
@@ -668,6 +669,7 @@ def start(
             env = _environment(settings, current)
         except ServiceProgramError as refused:
             raise ApiError("conflict", str(refused), status=409) from None
+        still.last_look(db)  # before the file: refused after it, it would say `running` for ever
         started = int(time.time())
         write_state(status_path(settings), "running", started, folder=folder_path())
         with write_tx(db, bus) as tx:

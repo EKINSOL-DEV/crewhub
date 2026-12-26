@@ -26,6 +26,7 @@ from crewhub_loops.api.bodies import require_sanitized, sanitize_input
 from crewhub_loops.api.routers.attachments import UploadsDep
 from crewhub_loops.api.serializers import Lookup, attachments_out
 from crewhub_loops.api.state import StateDep
+from crewhub_loops.auth import still
 from crewhub_loops.auth.deps import Principal, PrincipalDep, require_human, require_user
 from crewhub_loops.auth.write_boundary import write_boundary
 from crewhub_loops.contracts.comments import EraseRequest
@@ -300,7 +301,8 @@ def export_reports(
     sweep removes the files of dead exports (never the building one's). A POST because it writes
     its audit row (a GET never writes); audited with the counts only."""
     report_export.require_member(state.db, slug, principal)
-    holder = report_export.acquire(state.db)
+    with still.tidying():
+        holder = report_export.acquire(state.db)
     try:
         report_export.sweep_stale(
             state.db, service.root
@@ -309,6 +311,8 @@ def export_reports(
             state.db, slug, service.root, principal, holder
         )
         try:
+            # the first save of this request: the right is looked at when the file is ready, and a
+            # refusal removes the file
             with write_tx(state.db, state.bus) as tx:
                 project_id = str(get_project(tx, slug)["id"])
                 role_asks.ask(tx, principal.id, "project.reports_export", project_id)
@@ -324,7 +328,8 @@ def export_reports(
             report_export.discard(path)  # every error path after the build removes the file
             raise
     finally:
-        report_export.release(state.db, holder)
+        with still.tidying():
+            report_export.release(state.db, holder)
     return FileResponse(
         path,
         media_type="application/zip",

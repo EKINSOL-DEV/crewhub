@@ -21,6 +21,7 @@ from pydantic import ValidationError
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth import still
 from crewhub_loops.contracts.host_tasks import WORDS
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import audit
@@ -58,7 +59,7 @@ def sweep(tx: Tx) -> None:
 
 def expire(db: Database, bus: Bus | None, *, plugin: str | None = None) -> None:
     """The sweep in its OWN transaction, first: a refusal later in a request must not undo it."""
-    with write_tx(db, bus) as tx:
+    with still.tidying(), write_tx(db, bus) as tx:
         if plugin is not None:
             _require_unscoped(tx, plugin)
         sweep(tx)

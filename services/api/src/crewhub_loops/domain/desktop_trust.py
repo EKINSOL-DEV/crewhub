@@ -53,6 +53,7 @@ from typing import Any, NamedTuple
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth import still
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import audit, lead_starts
 from crewhub_loops.domain import desktop_assistant as assistant
@@ -511,6 +512,7 @@ def open_terminal(
         if len(_clicks) >= PER_MINUTE:
             raise ApiError("too_many_requests", "Too many clicks: wait a minute", status=429)
         _clicks.append(now)
+    still.last_look(db)
     mode: str = "plain"
     made: Made | None = None
     try:

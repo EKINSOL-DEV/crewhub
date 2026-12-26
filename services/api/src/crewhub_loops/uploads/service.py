@@ -18,7 +18,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal
-from crewhub_loops.db.connection import Database
+from crewhub_loops.db.connection import Database, still_holds
 from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.timeutil import now_iso, utcnow
@@ -279,6 +279,7 @@ class UploadService:
                     # The callback can run on the event loop if the worker has already
                     # finished. Transfer the reservation before releasing our own.
                     context = copy_context()
+                    context.run(still_holds.set, None)  # the server's own clean-up
                     try:
                         self.db.workers.start_daemon(
                             "upload-cleanup", lambda: context.run(undo, job.result())

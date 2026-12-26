@@ -5,6 +5,7 @@ from typing import Any, Literal
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth import still
 from crewhub_loops.auth.agents import set_disabled_in_tx, set_session_in_tx
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.store import add_principal, rename_principal
@@ -240,6 +241,8 @@ def patch_agent(
     delegations.payload_hash(changes)
     # Turning an agent off only takes access away: any enabled admin may, without the owner.
     reduce_only = set(changes) == {"disabled"} and changes["disabled"] is True
+    if reduce_only:
+        still.only_takes_away()
     with write_tx(db, bus) as tx:
         _write_guard(tx, actor_id, owner_user_id, authorization, reduce_only=reduce_only)
         row = tx.query_one("SELECT * FROM agents WHERE principal_id = ?", (name,))
@@ -399,6 +402,8 @@ def set_agent_flag(
     to itself or anybody else. The coordinator is unique: setting it clears the previous holder."""
     from crewhub_loops.domain.features import require_owner_ready
 
+    if not value and flag != "protected":  # that one gives something
+        still.only_takes_away()
     with write_tx(db, bus) as tx:
         require_owner_ready(tx, owner_user_id)
         require_owner(tx, principal.id, owner_user_id)
@@ -484,6 +489,12 @@ def set_external_limits(
     from crewhub_loops.domain.common import load_party
     from crewhub_loops.domain.features import require_owner_ready
 
+    with db.reading() as reader:
+        now = reader.query_one("SELECT revision FROM agents WHERE principal_id = ?", (name,))
+        had = external_limits.limits_of(reader, name)
+    same = now is not None and now["revision"] == revision  # else the write is refused anyway
+    if same and per_hour <= had.per_hour and set(wakes) <= set(had.wakes):
+        still.only_takes_away()
     with write_tx(db, bus) as tx:
         require_human_admin(tx, principal.id)
         row = tx.query_one(
