@@ -163,7 +163,10 @@ def test_the_route_of_a_card_exists_and_a_write_is_under_the_boundary() -> None:
     for card in route.agent_can.CARDS:
         at = f"\n{card.method}\t{card.route}\t"
         assert f"{at}guard\t" in routes, card.id
-        assert card.method == "GET" or f"{at}write-boundary\tcovered:" in routes, card.id
+        if card.method != "GET":
+            assert f"{at}write-boundary\tcovered:" in routes, card.id
+            # judged in its own route and not at the door, so the door says nothing about it
+            assert f"{at}write-boundary\tcovered:body_project" not in routes, card.id
 
 
 def test_the_words_of_a_plugin_are_gone_when_its_access_is_taken_back(app: Any) -> None:  # noqa: F811
