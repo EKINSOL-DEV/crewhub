@@ -1,9 +1,10 @@
 """CL-246: what the owner's terminal says when the server refuses a request with `conflict`: the
 server's own sentence, one case per refusal. None shows a key, a folder or a name nobody gave."""
 
+import os
 import re
 from collections.abc import Iterator
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -152,3 +153,30 @@ def test_the_terminal_says_why_the_server_refused(app: FastAPI, cli: Any, case: 
     said = cli.owner_error(cli.CliError(f"{answer.code}: {answer.message}", 1, None, answer.status))
     assert (str(said), said.code) == (says, cli.EXIT_ERROR)
     assert not re.search(r"/home/|chl_|[0-9a-f]{32}", str(said))
+
+
+@pytest.mark.parametrize(
+    ("refusal", "status", "ends"),
+    [
+        ("conflict: The repo is already cloned", 409, "(The repo is already cloned)"),
+        (
+            "not_found: Project not found",
+            404,
+            "(not_found: Project not found): the project still says the repo is not cloned",
+        ),
+    ],
+)
+def test_a_clone_report_that_is_refused_never_contradicts_itself(
+    cli: Any, monkeypatch: pytest.MonkeyPatch, refusal: str, status: int, ends: str
+) -> None:
+    def request(*_: Any) -> None:
+        raise cli.CliError(refusal, 1, None, status)
+
+    told: list[str] = []
+    monkeypatch.setattr(cli, "err_line", told.append)
+    monkeypatch.setattr(cli, "clone_lock", lambda _: os.open(os.devnull, os.O_RDONLY))
+    monkeypatch.setattr(cli, "clone_values", lambda _: ("acme", "site", None))
+    monkeypatch.setattr(cli, "clone_checkout", lambda *_: ("failed", None, None))
+    plan = {"slug": "alpha", "api": SimpleNamespace(request=request), "start": {}, "folder": "/x"}
+    assert cli.lead_checkout_run(plan) == "failed"
+    assert told[-1] == f"crewhub: the server did not take the report {ends}"

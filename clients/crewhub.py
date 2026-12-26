@@ -14003,7 +14003,8 @@ def lead_checkout_run(plan: dict[str, Any]) -> str:
         try:
             api.request("POST", f"/api/projects/{slug}/start/report", clone_report_body(word, branch, head))
         except CliError as exc:
-            err_line(f"crewhub: the server did not take the report ({owner_error(exc)}): the project still says the repo is not cloned")
+            still = "" if _api_code(exc) == "conflict" else ": the project still says the repo is not cloned"  # the one conflict here is that it is cloned already
+            err_line(f"crewhub: the server did not take the report ({owner_error(exc)}){still}")
     finally:
         os.close(lock)
     return word
