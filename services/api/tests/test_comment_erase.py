@@ -283,6 +283,29 @@ def test_only_an_admin_signed_in_on_the_page(page: Page) -> None:
         assert page.holds(word), word
 
 
+def test_the_answers_of_two_rounds_at_the_same_moment(page: Page) -> None:
+    """The comment with the answers must hold the question itself, else nothing is erased."""
+    ticket = page.ticket()
+    for number, words in ((1, ["quincewort?", "sloewort?"]), (3, ["the 1. of round two?"])):
+        page.card(ticket, *words)
+        for at, _ in enumerate(words):
+            page.made(f"/api/tickets/{ticket}/grill/{number + at}/answer", {"text": "medlarwort"})
+    with page.db.write() as conn:
+        moment = "2020-01-01T00:00:00.000Z"
+        conn.execute("UPDATE comments SET created_at = ? WHERE body_text LIKE 'Answers to%'", (moment,))  # fmt: skip
+        conn.execute("UPDATE ticket_grill SET sent_at = ?", (moment,))
+    code, said = page.erase(f"/api/tickets/{ticket}/grill/1")
+    assert code == 409 and said.startswith("Nothing was erased: crewhub cannot find")
+    assert {"ticket_grill.question", "comments.body_text"} <= page.holds("quincewort")
+    assert page.erase(f"/api/tickets/{ticket}/grill/3") == (204, "")
+    assert page.holds("the 1. of round two") == set()
+    with page.db.write() as conn:  # the ordinary case: only the round of the question itself
+        conn.execute("UPDATE comments SET created_at = '2020-01-02T00:00:00.000Z' WHERE body_text = ''")  # fmt: skip
+    for number in (1, 2):  # the second one finds the comment emptied already
+        assert page.erase(f"/api/tickets/{ticket}/grill/{number}") == (204, "")
+    assert not page.holds("quincewort") | page.holds("sloewort")
+
+
 def test_nothing_goes_when_something_is_not_as_it_was_read(page: Page) -> None:
     ticket = page.ticket()
     comment = page.comment(ticket, "quincewort", "medlarwort")

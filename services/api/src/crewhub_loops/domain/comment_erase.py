@@ -11,6 +11,7 @@ its own transaction, and the lists ask it for the button (`canErase`): the page 
 `Database` has `secure_delete` on, so SQLite wipes what is freed; the write-ahead file keeps the old
 pages until `erase_traces` emptied it."""
 
+import json
 import logging
 import sqlite3
 from collections.abc import Collection, Sequence
@@ -228,18 +229,26 @@ def erase_report_comment(
         erase_traces.of(db).later()
 
 
-def _answers_comment(tx: Tx, ticket_id: str, sent_at: str) -> str | None:
+def _answers_comment(tx: Tx, ticket_id: str, sent_at: str, position: int) -> str | None:
     """The comment in which crewhub put the answers together when this one was sent. Which one that
     was is not stored: it is the newest of the ticket at that moment, and it was made in the same
-    save. An older one belongs to another round and is not taken for it."""
+    save. An older one belongs to another round and is not taken for it, and neither is one that
+    does not hold this question: `grill._send` puts its number in front of it, in bold."""
     row = tx.query_one(
-        "SELECT c.id FROM grill_summaries s JOIN comments c ON c.id = s.comment_id"
+        "SELECT c.id, c.body_json FROM grill_summaries s JOIN comments c ON c.id = s.comment_id"
         " WHERE s.ticket_id = ? AND c.ticket_id = s.ticket_id"
         " AND c.created_at <= ? AND c.created_at >= ?"
         " ORDER BY c.created_at DESC, c.rowid DESC LIMIT 1",
         (ticket_id, sent_at, iso_after(-SAME_SAVE_SECONDS, base=parse_iso(sent_at))),
     )
-    return None if row is None else str(row["id"])
+    if row is None:
+        return None
+    if not erased_of(row["body_json"]):  # emptied before, with another question of this round
+        number = {"type": "text", "text": f"{position}. ", "marks": [{"type": "bold"}]}
+        parts = json.loads(row["body_json"])["doc"]["content"]
+        if not any(part.get("content", [])[:1] == [number] for part in parts):
+            return None
+    return str(row["id"])
 
 
 def erase_question(
@@ -281,7 +290,7 @@ def erase_question(
             ids.add(str(row["answer_comment_id"]))
         together = None
         if row["sent_at"] is not None:
-            together = _answers_comment(tx, ticket_id, str(row["sent_at"]))
+            together = _answers_comment(tx, ticket_id, str(row["sent_at"]), position)
             if together is None:
                 log.error("No comment with the answers for question %s of %s", position, ticket_id)
                 raise _refused(NO_ANSWERS)
