@@ -14,10 +14,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "clients"))
 
 import source_back
+import source_runtime
 import source_versions
 from source_errors import Refused
 from source_files import in_use
@@ -38,6 +40,7 @@ class GoBackTests(unittest.TestCase):
         (self.root / "source").symlink_to("versions/new")
         self.database = self.root / "data/state/crewhub.db"
         self.fill(self.database, 2, 1)
+        self.write(self.root / "config.json", '{"owner": "me", "port": 8080}')
 
     def version(self, name, core, steps):
         folder = self.root / "versions" / name
@@ -166,6 +169,21 @@ class GoBackTests(unittest.TestCase):
     def test_a_step_that_was_changed_afterwards_is_a_reason(self):
         self.write(self.old / "plugins/notes/migrations/001_x.sql", FIRST + " -- not the same")
         self.assertIn("other tables", self.refused("old", "--yes"))
+
+    def test_it_asks_what_a_start_asks_when_the_database_is_not_there(self):
+        self.write(self.root / "data/uploads/a file", "of a person")
+        self.database.unlink()
+        for code, words in ((7, "new is still your version"), (1, "cannot tell")):
+            answer = subprocess.CompletedProcess([], code)
+            with patch.object(source_runtime.subprocess, "run", return_value=answer) as asked:
+                self.assertIn(words, self.refused("old", "--yes"))
+                self.assertIn(words, self.refused("old"))
+            self.assertEqual(asked.call_args.args[0][1:], ["-m", "crewhub_loops.has_run", "--say"])
+            state = asked.call_args.kwargs["env"]["CHL_STATE_DIR"]
+            self.assertEqual(state, str(self.root / "data/state"))
+        answer = subprocess.CompletedProcess([], 0)  # nothing was ever here, or it was on purpose
+        with patch.object(source_runtime.subprocess, "run", return_value=answer):
+            self.assertIn("Now it is old", self.go("old", "--yes"))
 
     def test_nothing_happens_while_crewhub_runs_or_when_there_is_no_other_version(self):
         with in_use(self.root):

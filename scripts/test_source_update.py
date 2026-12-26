@@ -4,10 +4,12 @@ stand-ins. Every test looks at what a person has afterwards.
 Run with: python3 -m unittest discover -s scripts -p test_source_update.py
 """
 
+import contextlib
 import json
 import os
 import pty
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -204,7 +206,10 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(listed.returncode, 0, listed.stderr)
         for name in (old, new):
             self.assertIn(f"go-back {name}\n", listed.stdout)
-        (self.root / "data/state/crewhub.db").unlink()  # it is no real one
+        database = self.root / "data/state/crewhub.db"
+        database.unlink()  # it is no real one
+        with contextlib.closing(sqlite3.connect(database)) as db, db:
+            db.execute("CREATE TABLE something (id)")
         looked = subprocess.run([*go, old], env=self.env, capture_output=True, text=True, check=False)
         self.assertIn("Nothing was changed yet", looked.stdout)
         self.assertNotIn("plugins/", looked.stdout)  # `git` is ours, and theirs is there too

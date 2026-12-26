@@ -21,6 +21,7 @@ import sys
 import time
 from pathlib import Path
 
+import source_runtime
 import source_versions
 from source_errors import Refused
 from source_files import alone
@@ -128,6 +129,17 @@ def warning(root: Path, now: str, older: str, damaged: list[str | None]) -> str:
     )
 
 
+def refuse_without_database(root: Path, now: str) -> None:
+    """What a start asks as well: did crewhub run here before, and is its database not there?"""
+    env = source_runtime.environment(root, *source_runtime.read_config(root / "config.json"))
+    if source_runtime.ran_before(root, env, quiet=False):  # it said the whole sentence
+        raise Refused(
+            "Going back is not possible while the database is not there or cannot be seen."
+            f" Nothing was changed: {now} is still your version. Solve that first, then give this"
+            " command again."
+        )
+
+
 def refuse_running(root: Path) -> None:
     """A server from before the lock on the folder holds only the one beside its database."""
     with contextlib.suppress(FileNotFoundError):
@@ -173,6 +185,7 @@ def main(root: Path, argv: list[str]) -> int:
             return 0
         if args.version not in others:
             raise Refused(f"{args.version} is not one of: {', '.join(others)}")
+        refuse_without_database(root, now)
         then, state = folder / args.version, root / "data/state"
         database = state / "crewhub.db"
         try:
