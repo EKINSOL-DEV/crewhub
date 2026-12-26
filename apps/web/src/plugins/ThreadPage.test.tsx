@@ -404,3 +404,15 @@ it("lifts links and buttons for the keyboard in a thread only, not in the commen
   expect(document.querySelector("#in-comment")!.matches(rules[0]!)).toBe(false);
   document.body.innerHTML = "";
 });
+
+it.each([false, true])("marks what was on the screen as read, in an archived project too (archived: %s)", async (archived) => {
+  const ann = { id: "pp_ann", kind: "person", displayName: "Ann" };
+  const one = answer({ unread: 1, readTo: 0, author: ann, lastAuthor: ann });
+  const size = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) { const top = this.matches(".thread-foot") ? 600 : 100; return { top, bottom: top + 100, height: 100 } as DOMRect; });
+  try {
+    get.mockImplementation((path: string) => Promise.resolve(path.startsWith("/api/threads/") ? { ...one, messages: one.messages.map((x) => ({ ...x, author: ann })) } : { agents: [] }));
+    post.mockResolvedValue({});
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><ToastProvider><MemoryRouter><BuiltinContext.Provider value="threads"><Messages id="th_1" slug="acme" archived={archived} /></BuiltinContext.Provider></MemoryRouter></ToastProvider></QueryClientProvider>);
+    await vi.waitFor(() => expect(post).toHaveBeenCalledWith("/api/threads/th_1/read", { readFrom: 1, readTo: 1 }), { timeout: 900 });
+  } finally { size.mockRestore(); }
+});
