@@ -1,7 +1,6 @@
 """CL-854: a required check that is broken keeps refusing; any other goes on after three faults. It is
 closed for every plugin (`test_plugin_vetoes_closed.py`); here the made-up plugin stands on the list."""
 
-import time
 from dataclasses import replace
 from typing import Any
 
@@ -18,10 +17,11 @@ from crewhub_loops.plugins.reviewed import ReviewedManifest
 from crewhub_loops.settings import Settings
 from test_plugin_permissions import ADMIN, MEMBER, OWNER, _switch
 from test_plugin_permissions import app as app
-from test_plugin_vetoes import FAULT, NO, crash, make, manifest, put_in, refused, saved, told
+from test_plugin_vetoes import FAULT, NO, Ticks, crash, make, manifest, put_in, refused, saved, told
 from test_plugin_vetoes import hang as hang
 from test_plugin_vetoes import opened as opened
 from test_plugin_vetoes import quick as quick
+from test_plugin_vetoes import ticks as ticks
 
 MUST = ("ticket.create",)
 STILL = (
@@ -89,15 +89,14 @@ def test_a_broken_check_is_tried_once_a_minute_and_comes_back_by_itself(app: App
 
 
 def test_a_required_check_that_hangs_costs_no_second_write_its_time(
-    app: AppState, quick: None, hang: Any
+    app: AppState, quick: None, ticks: Ticks, hang: Any
 ) -> None:
     now = clock(put_in(app, hang, must=MUST))
     for _ in range(3):
         refused(app)
     now[0] = 60.0
-    began = time.monotonic()
     assert [refused(app) for _ in range(5)] == [STILL] * 5
-    assert time.monotonic() - began < 0.05
+    assert ticks.now == plugin_vetoes.LIMIT_S  # only the first one waited
 
 
 def test_each_kind_counts_its_own_faults(app: AppState) -> None:
@@ -246,11 +245,11 @@ def test_a_check_that_hangs_takes_nothing_from_the_other_kind(
 
 @pytest.mark.parametrize("asks", ["ticket.create", "ticket.assign"])
 def test_the_time_of_one_kind_costs_the_other_none_in_the_same_write(
-    app: AppState, quick: None, asks: str
+    app: AppState, quick: None, ticks: Ticks, asks: str
 ) -> None:
     """The other kind used up its whole time and took the longest."""
     late = [False]
-    item = put_in(app, lambda _: time.sleep(0.02 if late[0] else 0) is None, must=MUST)
+    item = put_in(app, lambda _: ticks.spend(0.02 if late[0] else 0), must=MUST)
     assert item.watch is not None and item.required_watch is not None
     other = item.watch if asks == "ticket.create" else item.required_watch
     for late[0] in (False, True):
