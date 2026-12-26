@@ -8,7 +8,7 @@ from pathlib import Path
 
 CHECK = (Path(__file__).resolve().parents[1] / "scripts/check.sh").read_text(encoding="utf-8")
 CHOOSE = re.search(r"^choose_api_workers\(\) \{\n.*?^}\n", CHECK, re.DOTALL | re.MULTILINE)[0]
-READ = CHECK[CHECK.index("api_threads=$(") : CHECK.index("api_workers_ok=1\n")]
+READ = CHECK[CHECK.index("api_threads=$(") : CHECK.index("# CL-923: pytest's output is also kept")]
 TIME = CHECK[CHECK.index("api_limit=30\n") : CHECK.index("# CL-857: the one test that shows")]
 GB = 1024 * 1024  # in kB, as /proc/meminfo counts
 
@@ -28,16 +28,18 @@ def choose(threads, cores, available):
     return bash(CHOOSE + 'choose_api_workers "$1" "$2" "$3"\necho "$api_workers $api_workers_why"'.replace("$1", str(threads)).replace("$2", str(cores)).replace("$3", str(available)))
 
 
-def read_from(threads, listed, meminfo):
+def read_from(threads, listed, meminfo, getconf=None, sysctl=None, **env):
     """The real reading, with programs that answer for another machine, each only to its own question. None: the program is not there."""
 
     def says(name, asked, text):
         return f"{name}() {{ return 127; }}\n" if text is None else f"{name}() {{ [ \"$*\" = '{asked}' ] && printf '%s' '{text}'; }}\n"
 
-    fakes = says("nproc", "", threads) + says("getconf", "", None) + says("lscpu", "-p=Core,Socket", listed)
+    fakes = says("nproc", "", threads) + says("getconf", "_NPROCESSORS_ONLN", getconf) + says("lscpu", "-p=Core,Socket", listed)
     asked = '[ "$2" = /proc/meminfo ] &&'
     fakes += "awk() { return 2; }\n" if meminfo is None else f"awk() {{ {asked} printf '%s' '{meminfo}' | command awk \"$1\"; }}\n"
-    return bash(fakes + CHOOSE + READ + 'echo "$api_workers $api_workers_why"')
+    if sysctl is not None:
+        fakes += f"sysctl() {{ echo {sysctl}; }}\n"
+    return bash(fakes + CHOOSE + READ + 'echo "$api_workers $api_workers_why"', **env)
 
 
 def time_line(workers, seconds, **env):
@@ -51,10 +53,12 @@ def threads_of(cores):
 
 
 class Workers(unittest.TestCase):
-    def test_eight_only_from_sixteen_real_cores_with_ten_gb(self):
+    def test_ten_or_eight_only_from_sixteen_real_cores_with_the_memory_for_it(self):
         for threads, cores, available, wanted in (
-            (32, 16, 38 * GB, "8 16 real cores, 38.0 GB of memory available"),
-            (16, 16, 10 * GB, "8 16 real cores, 10.0 GB of memory available"),
+            (32, 16, 38 * GB, "10 16 real cores, 38.0 GB of memory available"),
+            (16, 16, 20 * GB, "10 16 real cores, 20.0 GB of memory available"),
+            (32, 16, 20 * GB - 1, "8 16 real cores, 19.9 GB of memory available; 10 workers need 20"),
+            (16, 16, 10 * GB, "8 16 real cores, 10.0 GB of memory available; 10 workers need 20"),
             (32, 16, 10 * GB - 1, "4 9.9 GB of memory available; 8 workers need 10"),
             (16, 8, 60 * GB, "4 8 real cores; 8 workers need 16"),
             (30, 15, 60 * GB, "4 15 real cores; 8 workers need 16"),
@@ -65,7 +69,7 @@ class Workers(unittest.TestCase):
             with self.subTest(threads=threads, cores=cores, available=available):
                 self.assertEqual(choose(threads, cores, available), wanted)
 
-    def test_what_is_not_known_never_gives_eight(self):
+    def test_what_is_not_known_never_gives_eight_or_ten(self):
         for threads, cores, available, wanted in (
             ("", 16, 60 * GB, "3 fewer than 6 threads"),
             (32, "", 60 * GB, "4 the number of real cores could not be read"),
@@ -77,14 +81,25 @@ class Workers(unittest.TestCase):
                 self.assertEqual(choose(threads, cores, available), wanted)
 
     def test_the_machine_is_read_in_real_cores_and_available_memory(self):
-        memory = f"MemTotal: {64 * GB} kB\nMemFree: {GB} kB\nMemAvailable: {20 * GB} kB\n"
-        self.assertEqual(read_from("32\n", threads_of(16), memory), "8 16 real cores, 20.0 GB of memory available")
+        memory = f"MemTotal: {64 * GB} kB\nMemFree: {GB} kB\nMemAvailable: {19 * GB} kB\n"
+        self.assertEqual(read_from("32\n", threads_of(16), memory), "8 16 real cores, 19.0 GB of memory available; 10 workers need 20")
+        self.assertEqual(read_from("32\n", threads_of(16), memory.replace(str(19 * GB), str(30 * GB))), "10 16 real cores, 30.0 GB of memory available")
         self.assertEqual(read_from("16\n", threads_of(8), memory), "4 8 real cores; 8 workers need 16")
         self.assertEqual(read_from("32\n", None, memory), "4 the number of real cores could not be read")
         self.assertEqual(read_from("32\n", threads_of(16), None), "4 the available memory could not be read")
 
-    def test_the_limit_warns_for_four_and_for_eight(self):
-        for workers in (4, 8):
+    def test_a_ci_runner_a_laptop_and_a_mac_get_no_more_than_before(self):
+        self.assertEqual(read_from("4\n", threads_of(2), f"MemAvailable: {14 * GB} kB\n"), "3 fewer than 6 threads")
+        self.assertEqual(read_from("16\n", threads_of(8), f"MemAvailable: {28 * GB} kB\n"), "4 8 real cores; 8 workers need 16")
+        for cores in (8, 16):  # a Mac has no nproc, lscpu or /proc; what its sysctl would answer is not asked
+            self.assertEqual(read_from(None, None, None, getconf=f"{cores}\n", sysctl=cores), "4 the number of real cores could not be read")
+
+    def test_the_setting_goes_above_the_choice(self):
+        memory = f"MemAvailable: {38 * GB} kB\n"
+        self.assertEqual(read_from("32\n", threads_of(16), memory, CHL_API_TEST_WORKERS="5"), "5 CHL_API_TEST_WORKERS is set")
+
+    def test_the_limit_warns_for_four_eight_and_ten(self):
+        for workers in (4, 8, 10):
             self.assertIn("WARNING", time_line(workers, "30.01"))
             self.assertEqual(time_line(workers, "29.99"), "API tests: 11520 passed in 29.99 s (limit 30 s)")
 
