@@ -32,6 +32,7 @@ export { Time } from "../components/Time";
 export { Avatar } from "../components/Avatar";
 export { FeatureOff } from "../components/board/FeatureOff";
 export { Linkified } from "../components/ticket/Rich";
+export { TicketKeyChips, useTicketsFirst } from "../components/ticket/TicketKeyLink";
 export { Ask } from "../components/ticket/Removal";
 export { useDebounced } from "../components/ticket/TicketPicker";
 export { FieldError, isSendChord } from "../components/primitives";

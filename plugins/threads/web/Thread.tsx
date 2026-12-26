@@ -1,6 +1,6 @@
 /* /p/:slug/threads/:id (CL-969): one thread. It opens at the first new message; what has been on the screen counts as read; under the newest message stands how far it got with the lead. */
 import {
-  ApiError, Avatar, Button, Card, Field, FieldError, formatDay, Icon, isSendChord, Linkified, LoadError, NO_ACTION, Notice, type ThreadMessageOut, type ThreadOut, Time, useEffect, usePageLayout, useParams, useRef, useSession, useState, useT, useToast,
+  ApiError, Avatar, Button, Card, Field, FieldError, formatDay, Icon, isSendChord, Linkified, LoadError, NO_ACTION, Notice, type ThreadMessageOut, type ThreadOut, TicketKeyChips, Time, useEffect, useLayoutEffect, usePageLayout, useParams, useRef, useSession, useState, useT, useToast,
 } from "@crewhub/plugin-sdk/pages";
 import { isMissing, isOff, useCloseThread, useMarkRead, useThread, useWriteThread } from "./api";
 import { EraseMenu, ErasedLine } from "./Erase";
@@ -25,6 +25,7 @@ function MessageItem({ m, own, under, eraseIn }: Readonly<{ m: ThreadMessageOut;
           <div className="comment-body">
             {m.erased ? <ErasedLine erased={m.erased} /> : <p className="thread-text"><Linkified text={m.spoken} /></p>}
             {open && m.longer ? <p className="thread-text thread-longer"><Linkified text={m.longer} /></p> : null}
+            {m.erased ? null : <TicketKeyChips text={open ? `${m.spoken}\n${m.longer}` : m.spoken} className="thread-tickets" />}
           </div>
           {m.longer ? <div className="comment-actions"><Button variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>{t(open ? "details.hide" : "details.show")}</Button></div> : null}
           {under ? <p className="hint thread-way" data-testid="thread-way">{under}</p> : null}
@@ -104,7 +105,7 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
   if (before === null && thread && query.isFetchedAfterMount) setBefore(thread.unread > 0 ? thread.readTo : last); // nothing new: my own last ones do not count as new either
   const firstNew = before === null ? undefined : all.find((x) => x.number > before && x.author.id !== me)?.number;
   const title = useRef<HTMLHeadingElement>(null), end = useRef<HTMLDivElement>(null), messages = useRef<HTMLOListElement>(null);
-  const seen = useRef(0), marked = useRef(0), came = useRef(0);
+  const seen = useRef(0), marked = useRef(0), came = useRef(0), earlier = useRef<{ number: number; top: number } | null>(null);
   const readTo = thread?.readTo ?? 0;
   const own = all.at(-1)?.author.id === me;
   const missing = first > (before ?? 0) + 1; // new ones from before the first one here
@@ -119,6 +120,11 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
     else if (came.current === 0 || own || near) end.current?.scrollIntoView({ block: "end" });
     came.current = last;
   }, [before, missing, isFetchNextPageError, last, own, firstNew]);
+  /* Earlier messages come above this reader: the one that was the first stays where it was. */
+  const top = () => (messages.current?.querySelector(`[data-number="${earlier.current?.number}"]`)?.getBoundingClientRect().top ?? 0) + window.scrollY;
+  useLayoutEffect(() => {
+    if (earlier.current && first < earlier.current.number) { window.scrollBy(0, top() - earlier.current.top); earlier.current = null; }
+  });
   /* Read is what has been on the screen, above the field, one after the other: loaded is not seen, and a jump leaves what it skipped unread. */
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -182,7 +188,7 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
               </div>
             ) : null}
           </header>
-          {query.hasNextPage ? <Button size="sm" className="threads-more" disabled={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>{t("earlier")}</Button> : null}
+          {query.hasNextPage ? <Button size="sm" className="threads-more" disabled={query.isFetchingNextPage} onClick={() => { earlier.current = { number: first, top: 0 }; earlier.current.top = top(); void query.fetchNextPage(); }}>{t("earlier")}</Button> : null}
           <ol ref={messages} className="thread" aria-label={t("messages")}>
             {all.flatMap((x) => [
               ...(x.number === firstNew && firstNew > 1 ? [<li key="new" className="system-line" data-marker="" role="separator">{t("marker")}</li>] : []),

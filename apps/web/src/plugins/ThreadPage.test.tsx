@@ -275,3 +275,75 @@ it("searches when the typing stops, and one at a time", async () => {
     expect(said.compareDocumentPosition(screen.getByText("The paper came."))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   } finally { vi.useRealTimers(); }
 });
+
+it("shows the tickets a message names; a key without an answer stays the typed text", async () => {
+  const asked: string[] = [];
+  const says = (spoken: string, more: object = {}) => ({ number: 1, author: jo, outside: false, spoken, longer: "", createdAt: "2026-12-25T10:00:00Z", ...more });
+  const messages = [says("AP-214 waits, AP-214 again, see https://x.example/AP-7. AP-999 and AP-998 too.", { longer: "And AP-3." }), says("", { number: 2, erased: { by: jo, at: "2026-12-25T10:00:00Z" } })];
+  get.mockImplementation((path: string) => {
+    if (path.startsWith("/api/threads/")) return Promise.resolve({ ...answer({ messages: 2 }), messages });
+    if (path.startsWith("/api/tickets/lookup")) {
+      asked.push(...decodeURIComponent(path.split("keys=")[1]).split(","));
+      const known = [["AP-214", "Remove the old upload page", "review"], ["AP-3", "Print it", "done"]];
+      return Promise.resolve({ tickets: known.filter(([key]) => asked.includes(key)).map(([key, title, status]) => ({ key, title, status, resolution: null, priority: "normal", archived: false })) });
+    }
+    return Promise.resolve(path.startsWith("/api/projects") ? { projects: [{ key: "AP", slug: "acme" }] } : { agents: [] });
+  });
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><ToastProvider><MemoryRouter><BuiltinContext.Provider value="threads"><Messages id="th_1" slug="acme" archived={false} /></BuiltinContext.Provider></MemoryRouter></ToastProvider></QueryClientProvider>);
+  const chip = await screen.findByTestId("ticket-key-chip"); // one, though the message names it twice
+  expect(chip).toHaveAccessibleName("AP-214, Remove the old upload page, Review");
+  expect(chip).toHaveAttribute("href", "/t/AP-214");
+  const text = document.querySelector(".thread-text")!;
+  await vi.waitFor(() => expect(text.querySelectorAll("a[data-link=ticket]")).toHaveLength(2));
+  expect(text.textContent).toContain("AP-999 and AP-998 too.");
+  expect(asked).not.toContain("AP-7"); // part of an address
+  fireEvent.click(screen.getByRole("button", { name: "Details" }));
+  await vi.waitFor(() => expect(screen.getAllByTestId("ticket-key-chip").map((x) => x.getAttribute("href"))).toEqual(["/t/AP-214", "/t/AP-3"]));
+});
+
+/* A thread of 80 messages that each name AP-1; the lookup answers when `answers` does. */
+const long = (answers: Promise<unknown>) => {
+  const messages = Array.from({ length: 80 }, (_, i) => ({ number: i + 1, author: lead, outside: false, spoken: `Number ${i + 1} for AP-1`, longer: "", createdAt: "2026-12-25T10:00:00Z" }));
+  get.mockImplementation(async (path: string) => {
+    if (path.startsWith("/api/threads/")) return { ...answer({ messages: 80, readTo: 80, lastAuthor: lead }), messages: path.includes("after=0") ? messages.slice(0, 30) : messages.slice(30) };
+    if (path.startsWith("/api/tickets/lookup")) { await answers; return { tickets: [{ key: "AP-1", title: "Print it", status: "done", resolution: null, priority: "normal", archived: false }] }; }
+    return path.startsWith("/api/projects") ? { projects: [{ key: "AP", slug: "acme" }] } : { agents: [] };
+  });
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><ToastProvider><MemoryRouter><BuiltinContext.Provider value="threads"><Messages id="th_1" slug="acme" archived={false} /></BuiltinContext.Provider></MemoryRouter></ToastProvider></QueryClientProvider>);
+};
+
+it("draws a message with its tickets at once, so that they push nothing away later", async () => {
+  let release = () => {}, first = -1; // how many cards there were when the messages came
+  const seen = new MutationObserver(() => { if (first < 0 && document.querySelector("[data-number]")) first = document.querySelectorAll("[data-testid=ticket-key-chip]").length; });
+  seen.observe(document.body, { childList: true, subtree: true });
+  long(new Promise<void>((r) => { release = r; }));
+  await vi.waitFor(() => expect(get.mock.calls.some(([path]) => String(path).startsWith("/api/tickets/lookup"))).toBe(true));
+  expect(screen.queryByText(/Number 80/)).toBeNull();
+  release();
+  await screen.findByText(/Number 80/);
+  seen.disconnect();
+  expect(first).toBe(50);
+});
+
+it("shows the messages without their tickets when the lookup fails", async () => {
+  const failed = Promise.reject(new ApiError(0, "network", "no answer"));
+  failed.catch(() => undefined);
+  long(failed);
+  expect(await screen.findByText(/Number 80/)).toBeInTheDocument();
+  expect(screen.queryByTestId("ticket-key-chip")).toBeNull();
+});
+
+it("leaves the reader at the same message when earlier ones come above it", async () => {
+  let up = 0;
+  vi.spyOn(window, "scrollY", "get").mockImplementation(() => up);
+  vi.spyOn(window, "scrollBy").mockImplementation(((_x: number, y: number) => { up += y; }) as typeof window.scrollBy);
+  const top = (x: Element) => [...document.querySelectorAll("[data-number]")].indexOf(x) * 100 - up;
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) { return { top: top(this), bottom: top(this) + 100 } as DOMRect; });
+  post.mockResolvedValue(undefined);
+  long(Promise.resolve());
+  await screen.findByText(/Number 80/);
+  up = 40;
+  fireEvent.click(screen.getByRole("button", { name: "Show earlier messages" }));
+  await screen.findByText(/Number 1 for/);
+  expect(top(document.querySelector("[data-number='31']")!)).toBe(-40);
+});

@@ -1,7 +1,7 @@
 /* The threads router's api module (CL-969): its paths, its keys and what its writes refresh. Keys: ["threads", "list", slug] and ["threads", "one", id]; the live event of a message refreshes them all. */
 import {
   ApiError, retryOnce, threadKeys, type CloseThreadRequest, type OpenThreadRequest, type ReadThreadRequest, type SearchThreadsRequest, type SearchThreadsResponse, type ThreadMessagesResponse, type ThreadResponse, type ThreadsResponse,
-  type WriteThreadRequest, useAuthed, useCore, useDebounced, useEffect, useInfiniteQuery, useMutation, useQuery, useQueryClient, useState,
+  type WriteThreadRequest, useAuthed, useCore, useDebounced, useEffect, useInfiniteQuery, useMutation, useQuery, useQueryClient, useState, useTicketsFirst,
 } from "@crewhub/plugin-sdk/pages";
 
 const enc = encodeURIComponent;
@@ -47,10 +47,14 @@ export function useSearch(slug: string, text: string) {
 
 /** The last messages, and before them what "Show earlier messages" asks: the numbers have no gaps, so a page is the 50 before the first one that is here. */
 export function useThread(id: string) {
-  const core = useCore();
+  const core = useCore(), ticketsFirst = useTicketsFirst();
   return useInfiniteQuery({
     queryKey: threadKeys.one(id),
-    queryFn: ({ pageParam }) => core.get<ThreadMessagesResponse>(`/api/threads/${enc(id)}?${pageParam ? `after=${pageParam.after}&` : ""}limit=${pageParam ? pageParam.limit : AT_ONCE}`),
+    queryFn: async ({ pageParam }) => {
+      const page = await core.get<ThreadMessagesResponse>(`/api/threads/${enc(id)}?${pageParam ? `after=${pageParam.after}&` : ""}limit=${pageParam ? pageParam.limit : AT_ONCE}`);
+      await ticketsFirst(page.messages.flatMap((m) => [m.spoken, m.longer])); // else their cards push the page away under who reads
+      return page;
+    },
     initialPageParam: null as { after: number; limit: number } | null,
     getNextPageParam: (page) => {
       const first = page.messages[0]?.number ?? 1;
