@@ -47,6 +47,8 @@ it("shows who gets which role in which project", () => {
   expect(design[0]).toBe("miraContributor, PlannerNothing");
   expect(design[1]).toContain("Lead agent");
   expect(screen.getByRole("table", { name: "old · Archived project" })).toBeInTheDocument();
+  expect(screen.getAllByRole("columnheader", { name: "What changes in the rights it has now" })).toHaveLength(2);
+  expect(screen.getByText("Rights that are new with the roles are not counted here. They are in the comparison below.")).toBeInTheDocument();
 });
 
 it("fills them in with the reason and the comparison that was read, and says what cannot be undone", () => {

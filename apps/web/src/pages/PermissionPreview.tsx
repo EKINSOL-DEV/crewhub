@@ -91,6 +91,9 @@ function Comparison({ report }: { report: PermissionReport }) {
   const { existing, planned, fresh, newActions, items, retainAgentWork } = report;
   const [selected, select] = useState(() => Math.max(0, items.findIndex(row => row.changes.length || row.plannedChanges.length || row.newChanges.length)));
   const item = items[selected];
+  /* Before the first roles an account that is off, and a project that is archived, are compared as if they were not: the server counts what they would miss when they come back. */
+  const away = report.state !== "unseeded" || !item ? null : item.enabled === false ? (item.archived ? "offArchived" : "off") : item.archived ? "inArchived" : null;
+  const changes = item ? item.changes.length + item.newChanges.length + item.plannedChanges.length : 0;
   const totals = [
     [t("permissionPreview.actions"), existing.actions],
     [t("permissionPreview.moves"), existing.transitions],
@@ -138,10 +141,11 @@ function Comparison({ report }: { report: PermissionReport }) {
             ))}
           </Field>
           {item && <>
+            {away && changes > 0 && <p>{t(`permissionPreview.${away}`)}</p>}
             <Changes title={t("permissionPreview.existing")} rows={item.changes} compare={retainAgentWork} />
             <Changes title={t("permissionPreview.new")} rows={item.newChanges} compare={retainAgentWork} />
             <Changes title={t("permissionPreview.planned")} rows={item.plannedChanges} compare={retainAgentWork} />
-            {!item.changes.length && !item.newChanges.length && !item.plannedChanges.length && <p>{t(item.enabled ? "permissionPreview.unchanged" : "permissionPreview.inactive")}</p>}
+            {changes === 0 && <p>{t(item.principalId === null ? "permissionPreview.inactive" : "permissionPreview.unchanged")}</p>}
           </>}
         </>
       )}
@@ -161,6 +165,13 @@ export default function PermissionPreview() {
   const [filled, setFilled] = useState<FirstFillingResponse | null>(null);
   const [changed, setChanged] = useState(false);
   useEffect(() => () => active.current?.abort(), []);
+  /* It stands at the top, far above the button that was pressed. */
+  const said = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (!filled) return;
+    said.current?.focus({ preventScroll: true });
+    said.current?.scrollIntoView?.({ block: "center" });
+  }, [filled]);
 
   function clear() {
     active.current?.abort();
@@ -215,7 +226,7 @@ export default function PermissionPreview() {
           </>}
         </div>
         {failure && <p role="alert">{failure}</p>}
-        {filled && <p role="status">{t("firstFilling.done")} {t("firstFilling.copy", { name: filled.copyName })}</p>}
+        {filled && <p role="status" ref={said} tabIndex={-1}>{t("firstFilling.done")} {t("firstFilling.copy", { name: filled.copyName })}</p>}
         {changed && result && <p role="alert">{t("firstFilling.changedSince")}</p>}
         {result?.state === "unseeded" && !result.retainAgentWork && <FirstFilling key={`filling:${result.version}`} report={result} reason={reason} onReason={setReason}
           onDone={(done) => { setFilled(done); void run(false); }} onChanged={() => void run(false, true)} />}
