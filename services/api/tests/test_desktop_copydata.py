@@ -910,7 +910,7 @@ def test_copies_that_were_there_before_are_told_apart_by_what_is_in_them(tmp_pat
     aside.mkdir(parents=True)
     (data / "uploads" / "f1").rename(aside / "f1")  # crewhub puts it back itself: it is there
     new = run(data, clock, keep=2)[0].name
-    assert tars(data) == sorted([old[1], new, *bare[1:]])
+    assert tars(data) == sorted([*old, new, *bare[1:]])  # old[0]: the last with all of them
 
 
 @pytest.fixture
@@ -958,6 +958,65 @@ def test_files_that_came_back_and_go_once_more_are_asked_again(forty, seen_at: s
     (data / "uploads").rename(away)
     (data / "uploads").mkdir(mode=0o700)
     assert start(9) == (9, "copy-data: files gone: 40 of 40")
+
+
+def lose(data: Path, *numbers: int) -> None:
+    for n in numbers:
+        (data / "uploads" / f"f{n:02}").unlink()
+
+
+def test_the_last_copy_with_most_of_the_files_stays_after_a_second_yes(tmp_path) -> None:
+    data, clock = make_data(tmp_path), Clock()
+    know_files(data, *(f"f{n:02}" for n in range(100)))
+    whole = run(data, clock, keep=2)[0].name
+    lose(data, *range(12))
+    most = [run(data, clock, keep=2, without=12)[0].name for _ in range(2)]
+    lose(data, *range(12, 100))
+    empty = [run(data, clock, keep=2, without=100)[0].name for _ in range(4)]
+    assert tars(data) == sorted([whole, most[1], *empty[2:]])
+
+
+def test_the_whole_copy_stays_when_nine_of_ten_files_are_gone(tmp_path) -> None:
+    data, clock = make_data(tmp_path), Clock()
+    know_files(data, *(f"f{n:02}" for n in range(10)))
+    whole = [run(data, clock, keep=2)[0].name for _ in range(2)]
+    lose(data, *range(9))
+    after = [run(data, clock, keep=2)[0].name for _ in range(4)]
+    assert tars(data) == sorted([whole[1], *after[2:]])
+
+
+def test_a_copy_whose_missing_files_cannot_be_counted_takes_no_place_and_loses_none(
+    tmp_path, monkeypatch
+) -> None:
+    data, clock = make_data(tmp_path), Clock()
+    know_files(data, *(f"f{n:02}" for n in range(10)))
+    whole = run(data, clock, keep=2)[0].name
+    real, told = copydata.files_in_copy, {"unknown": False}
+    lose(data, 0)
+    one_gone = run(data, clock, keep=2)[0].name
+    # the two older ones can be counted, every later one cannot
+    monkeypatch.setattr(
+        copydata, "files_in_copy", lambda: (None, False) if told["unknown"] else real()
+    )
+    told["unknown"] = True
+    unknown = run(data, clock, keep=9)[0].name
+    first = copydata._schema_of_mine
+
+    def by_name(fd, name, work, install):  # noqa: ANN001, ANN202
+        told["unknown"] = name > one_gone
+        return first(fd, name, work, install)
+
+    monkeypatch.setattr(copydata, "_schema_of_mine", by_name)
+    last = run(data, clock, keep=2)[0].name
+    assert tars(data) == sorted([whole, unknown, last])  # not one_gone: the newest two, as before
+
+
+@pytest.mark.parametrize("files", [0, 12])
+def test_with_all_files_there_no_copy_more_stays(tmp_path, files: int) -> None:
+    data, clock = make_data(tmp_path), Clock()
+    know_files(data, *(f"f{n:02}" for n in range(files)))
+    made = [run(data, clock, keep=2)[0].name for _ in range(4)]
+    assert tars(data) == made[2:]
 
 
 def test_a_lost_database_beside_uploaded_files_is_said_as_such(tmp_path, capsys) -> None:
