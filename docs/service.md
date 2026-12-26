@@ -279,7 +279,7 @@ not come up, `crewhub service status` is red and the choices are to fix forward 
 
 A backup knows nothing of what happened after it was made. Keys, accounts and roles that you ended since then work again after a restore: end them again before you let anybody back in. Only the database you have now knows which ones, so keep it, even when it looks broken. If crewhub still starts, first write down which ones you ended: Settings shows ended keys and switched-off accounts. For roles and agents, write down who and what there is now. After the restore, whatever is there but not on your list was ended or removed later: end it again. A key or an account made after the backup is gone, so make it again.
 
-After the restore, the database you had is in `~/.local/state/crewhub-loops/backup/replaced-<time>/`: keep all the files in that folder. Did you restore more than once just now? Then the oldest of the folders you made just now has it.
+After the restore, the database you had is in `~/.local/state/crewhub-loops/backup/replaced-<time>/`: keep all the files in that folder. Did you restore more than once just now? Then the oldest of the folders you made just now has it. Is there a `crewhub.db-wal` in a newer folder and not in the oldest? Then lay it beside the `crewhub.db` of the oldest.
 
 `crewhub service restore <file>` accepts the daily snapshot folder (`state-<date>-<time>-daily`, or one of the production machine's manual snapshots), the pre-update archive
 (`crewhub-backup-<version>-<time>.tar`, database and uploads) or an uploads archive. **Stop the service first** (`crewhub service stop`): restore refuses while the service runs or
