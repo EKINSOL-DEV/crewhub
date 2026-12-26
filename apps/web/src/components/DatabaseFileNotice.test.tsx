@@ -19,12 +19,12 @@ it("says it, where the copy is and what to do, to an admin only", () => {
   };
   expect(screen.queryByRole("alert")).toBeNull();
   expect(now({})).toHaveTextContent("The database file of crewhub is goneDo not restart crewhub yet.");
-  expect(now({})).toHaveTextContent("crewhub is making a copy of everything now.");
+  expect(now({})).toHaveTextContent("crewhub is making a copy of the database now.");
   expect(now({ failed: "full" })).toHaveTextContent("could not save a copy, because the disk is full.");
   const copy = { folder: "/data/crewhub-rescued-1", copiedAt: new Date(Date.now() - 5 * 60_000).toISOString() };
   expect(now({ ...copy, kind: "replaced" })).toHaveTextContent("Another file stands in the place of the crewhub database");
-  expect(now(copy)).toHaveTextContent("A copy of everything was saved 5m ago, in the folder /data/crewhub-rescued-1.");
-  expect(now({ ...copy, copiedAt: new Date().toISOString() })).toHaveTextContent("A copy of everything was saved just now, in the folder");
+  expect(now(copy)).toHaveTextContent("A copy of the database was saved 5m ago, in the folder /data/crewhub-rescued-1.");
+  expect(now({ ...copy, copiedAt: new Date().toISOString() })).toHaveTextContent("A copy of the database was saved just now, in the folder");
   expect(now(copy)).toHaveTextContent("wait for the next copy, stop crewhub, put that copy back, and start it.");
   expect(now({ ...copy, failed: "full" })).toHaveTextContent("A newer copy could not be made.");
   expect(now({ ...copy, damaged: true })).not.toHaveTextContent("What to do");
