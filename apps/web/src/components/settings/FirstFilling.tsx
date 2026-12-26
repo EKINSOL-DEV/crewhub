@@ -56,6 +56,7 @@ function WhoGetsWhat({ items }: { items: PermissionPreviewItem[] }) {
           </div>
         );
       })}
+      <p className="hint">{t("firstFilling.newOnes")}</p>
     </section>
   );
 }

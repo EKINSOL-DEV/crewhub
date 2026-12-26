@@ -888,7 +888,8 @@ ACTIONS: tuple[Action, ...] = (
         more=True,
         status="planned",
         intake_person="O",
-        note="CL-853 §2.6: the requester's own requests only",
+        note="their OWN requests only; a member and an admin only with the `intake` role in that"
+        " project, and only in a web session",
     ),
     _a(
         "intake.reply",
@@ -898,7 +899,8 @@ ACTIONS: tuple[Action, ...] = (
         name="Reply on your own request",
         status="by_roles",
         intake_person="O",
-        note="CL-853 §2.6: the requester's own requests only",
+        note="their OWN requests only; a member and an admin only with the `intake` role in that"
+        " project, and only in a web session",
     ),
     _a(
         "intake.answer",
@@ -961,11 +963,11 @@ ACTIONS: tuple[Action, ...] = (
     _a(
         "intake.erase",
         "intake",
-        "Remove a file or erase the text of a request",
+        "Remove a file or erase the text of a request, for good",
         "CC-------",
         name="Erase the text or a file of a request for good",
         status="by_roles",
-        note="CL-856: the admins of the project, never an agent",
+        note="a project admin or a human admin, in their own web session; never an agent",
     ),
     _a(
         "intake.escalate",

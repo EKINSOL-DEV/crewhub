@@ -571,7 +571,11 @@ def _lane_set_prepare(tx: Tx, wanted: LaneSetPayload) -> tuple[str, dict[str, An
             )
     _need_on(tx, wanted.name)
     if wanted.session != agent["herdr_session"]:
-        raise ApiError("conflict", "the session is not this agent's herdr session", status=409)
+        raise ApiError(
+            "conflict",
+            "this agent belongs to another herdr session: give that one with --session",
+            status=409,
+        )
     account = _resolve_account(tx, wanted.kind, wanted.account_dir, wanted.account_id)
     _need_db_authority(tx)
     lane = _lane(tx, wanted.name)

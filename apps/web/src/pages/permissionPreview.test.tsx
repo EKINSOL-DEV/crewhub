@@ -47,7 +47,7 @@ it("reads the comparison again after a change, says so and keeps the reason", as
   fireEvent.click(screen.getByRole("button", { name: "Fill in the roles…" }));
   expect(screen.getByLabelText("Reason")).toHaveValue("we start");
   fireEvent.click(screen.getByRole("button", { name: "Fill in the roles", hidden: true }));
-  expect(await screen.findByText(/All projects have their first roles\. The copy of just before is called before-roles-1\.db/)).toBeInTheDocument();
+  expect(await screen.findByText(/All projects have their first roles\. The copy of just before is called before-roles-1\.db/)).toHaveFocus(); // it stands far above the button
   expect(fill.mock.calls.map(([body]) => body.version)).toEqual(["a", "b"]);
   expect(screen.queryByTestId("first-filling")).toBeNull();
 });
@@ -60,4 +60,25 @@ it("says which project no agent leads, and not to check the access", async () =>
   expect(await screen.findByText(sentence)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Run a fresh preview" }));
   expect(await screen.findByText("The comparison is unavailable. Check your access and try again.")).toBeInTheDocument();
+});
+
+it("says that an account that is off, or an archived project, was compared as if it were back", async () => {
+  const none = { gains: 0, losses: 0, conditional: 0, retained: 0, remainingLosses: 0 };
+  const group = { actions: none, transitions: none };
+  const right: PermissionChange = { id: "ticket.close", kind: "action", name: "Close a ticket", summary: "", more: false, rule: null, current: "allow", proposed: "deny", delta: "loss", conditional: false, retained: null, remainingDelta: null };
+  const item = (principalId: string | null, enabled: boolean | null, archived: boolean, changes = [right]) => ({ project: "design", archived, principalId, enabled, roles: [], changes, plannedChanges: [], newChanges: [] });
+  const shown = { basis: "mapping", state: "unseeded", version: "v", agentWriteBoundary: "on", agentWriteBoundaryRevision: 1, retainAgentWork: false, withoutFirstVersion: [], fillingObstacles: [{ kind: "record", unreadable: true, projects: [] }], newActions: [], existing: group, planned: group, fresh: group,
+    items: [item("mira", true, false), item("jo", false, false), item("bea", true, true), item("al", false, true), item("sam", false, false, []), item(null, null, false, [])] };
+  read.mockResolvedValue(shown);
+  render(<PermissionPreview />);
+  fireEvent.click(screen.getByRole("button", { name: "Preview changes" }));
+  const chooser = await screen.findByLabelText("Project and account");
+  const says = [null, "This account is off. This shows what it may do when it is switched on again.",
+    "This project is archived. This shows what the account may do there when the project is restored.",
+    "This account is off and this project is archived. This shows what the account may do there when both are back.",
+    "No changes for this account in this project.", "There is no enabled account to compare for this entry."];
+  says.forEach((words, index) => {
+    fireEvent.change(chooser, { target: { value: String(index) } });
+    expect(says.filter((one) => one && screen.queryByText(one))).toEqual(words ? [words] : []);
+  });
 });

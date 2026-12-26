@@ -8,10 +8,14 @@ the actual guards.
 
 ## What it adds
 
-- **The catalogue** (`auth/permission_catalogue.py`): every write action on tickets, comments, projects and settings, named in the CL-845
+- **The catalogue** (`auth/permission_catalogue.py`): every write action on tickets, comments, projects, settings and Intake, named in the CL-845
   vocabulary, with a **ceiling** per caller kind (what today's guards let that kind do). Roads with different guards are different actions.
-  The actions of round 2 (classification, lead delivery, policy publication, correction and the decisions) are `planned` **placeholders**;
-  they move to the Intake plugin's own declaration when plugins declare actions.
+  The actions of Intake have no older guard. Nearly all have the status `by_roles`, and they work only while the project roles are on. A role decides
+  about sending a request, replying, classifying, lead delivery, asking the requester, internal notes, escalating, changing the classes,
+  sensitive review, accepting and declining. Erasing, and choosing what a requester sees, are for a project admin or a human admin.
+  Publishing guardrails and prompts is for a human admin only. Only `intake.read_own`, `intake.answer` and `intake.policy_edit` are still
+  `planned`: no write route performs them. Reading your own requests already asks the first, and previewing a prompt the last. An answer to a
+  question goes through `intake.reply`.
 - **The road table**: each write route is declared by its exact method and template, with the actions it can perform. Read-only POSTs (a
   validator, a preview) and the core routes that are no ticket, comment, project or settings action (`identity_and_host`, `own_state`,
   `system_role`) are also exact method and template pairs, each with its reason. Only the routes the PLUGIN LOADER registers are an
@@ -19,7 +23,8 @@ the actual guards.
   is added. A road that only people can reach may map only to actions that every agent kind is refused: the start checks that against the
   write boundary's own classification.
 - **The standard roles** (`auth/permission_roles.py`, ONE file): viewer, contributor, planner, reviewer, lead agent, kept
-  agent work and project admin, and four explicit-only roles that only an explicit grant gives (intake, triager, sensitive reviewer, lead triage).
+  agent work and project admin, and four explicit-only roles that no account has by itself: intake, triager and sensitive reviewer are given by hand,
+  and the lead gets lead triage while Intake is on.
   They decide only while the project roles are on. A role never widens a credential: what a role gives is cut to the caller
   kind's ceiling.
 - Human admins can read the catalogue, routes and standard roles with `GET /api/permissions/catalogue`.
@@ -435,7 +440,7 @@ a separate delegation.
   a null `principalId` and `enabled`. An installation without projects returns an empty list.
 - `changes` lists affected action and status transition IDs. For example,
   `move:done>review:plain:omitted:same` distinguishes a regular reopen from a rejection.
-  `plannedChanges` lists changes to planned actions separately. These have no route.
+  `plannedChanges` lists changes to planned actions separately. No write route performs those.
   `newChanges` lists changes to new actions separately. Only the project roles decide those,
   from their first day, so there is no earlier rule to compare them with. `newActions` names them
   all, also when nothing else changes.
@@ -538,7 +543,7 @@ This is a copy at CL-850 (the `lead` kind is split in two); the live list is the
 | `card.answer` | Y | Y | - | - | - | - | - | - | - | - | - | project | existing | Answer a round of questions | Answer or send a Grill card (any enabled person, whoever the question addressed) |
 | `project.configure` | - | Y | C | C | C | C | - | - | C | - | - | project | existing | Change the name, the description, the colour and the icon | Edit name, description, colour and icon (a human admin or an agent with a project_admin right; the admin key: a delegation (domain/projects.py:451-458)) |
 | `project.admin_fields` | - | Y | - | - | - | - | - | - | C | - | - | project | existing | Change the key, the folders and the type of the project | Change a project's key, folders, session, type or app-note setting on edit (a human admin, or a delegation; a project_admin right does not reach these (domain/projects.py:459-465). The release target is its own route (project.repo_admin), not a field of this PATCH) |
-| `project.repos` | - | Y | C | C | C | C | - | - | C | - | - | project | existing | Add and change repositories | Add and edit a project's repositories (a human admin or an agent with a project_admin right; the admin key or another delegated admin credential needs a delegation) |
+| `project.repos` | - | Y | C | C | C | C | - | - | C | - | - | project | existing | Add and change repositories | Add and edit a project's repositories (a human admin or an agent with a project_admin right; the admin key or another delegated admin credential needs a delegation. The branch of the release repository: a human admin, or a delegation) |
 | `project.repo_admin` | - | Y | - | - | - | - | - | - | C | - | - | project | existing | Retire a repository, and choose which one releases | Retire or restore a repository, set the release target (a human admin, or the admin key with a delegation (`require_human(admin=True)`, domain/repo_admin.py:341,389,437); an agent's project_admin right does not reach these) |
 | `project.image` | - | C | - | - | - | - | - | - | - | - | - | project | existing | Change the picture of the project | Set or remove the project image (the owner only) |
 | `project.lead` | - | Y | - | - | - | - | - | - | C | - | - | project | existing | Choose the lead of the project | Designate or replace a project's lead (a human admin; the crewhub lead's admin key for the lead only (rides POST /api/projects and PATCH /api/projects/{slug})) |
@@ -584,23 +589,23 @@ This is a copy at CL-850 (the `lead` kind is split in two); the live list is the
 | `settings.instance_brand` | - | C | - | - | - | - | - | - | - | - | - | installation | existing | Name the installation (subtitle and colour) | Name the installation (subtitle and colour) (the owner's own session) |
 | `project.manage_access` | - | Y | - | - | - | - | - | - | - | - | - | installation | existing | Manage project access: role assignments, role contents and status rules | Manage project access: role assignments, role contents and status rules (CL-853 §2.2: a human admin's own authority, from a session; an admin key is refused) |
 | `project.first_roles` | - | C | - | - | - | - | - | - | - | - | - | installation | existing | Give projects their first roles | Give projects the first version of their roles: all of them once, or one that an older version made (the owner's own session) |
-| `intake.submit` | Y | Y | - | - | - | - | - | - | - | - | Y | project | planned | Send a request | Submit an Intake request (decision 5: agents cannot submit at first; held by the Intake role only (CL-853)) |
+| `intake.submit` | Y | Y | - | - | - | - | - | - | - | - | Y | project | by_roles | Send a request | Submit an Intake request (decision 5: agents cannot submit at first; held by the Intake role only (CL-853)) |
 | `intake.read_own` | O | O | - | - | - | - | - | - | - | - | O | project | planned | Read your own requests | Read one's own Intake requests and their public conversation (their OWN requests only; a member and an admin only with the `intake` role in that project, and only in a web session) |
 | `intake.reply` | O | O | - | - | - | - | - | - | - | - | O | project | by_roles | Reply on your own request | Reply in one's own Intake request's public conversation (their OWN requests only; a member and an admin only with the `intake` role in that project, and only in a web session) |
 | `intake.answer` | - | - | - | - | - | - | - | - | - | - | O | project | planned | Answer a question about your own request | Answer a clarification question on one's own Intake request (CL-853 §2.6: a question addressed to the requester) |
-| `intake.classify` | - | - | - | - | C | - | - | - | - | - | - | project | planned | Name the classes of a request | Record or change a request's classification (CL-853 §2.6: the current designated lead, a named request, a restricted triage run) |
-| `intake.lead_delivery` | - | - | - | - | C | - | - | - | - | - | - | project | planned | Get new requests to look at | Deliver a request to the designated lead for triage (CL-853 §2.6: to the current designated lead, bound to the request and a restricted run) |
-| `intake.ask` | C | C | - | - | C | - | - | - | - | - | - | project | planned | Ask the requester a question, as the lead | Ask the requester a bounded clarification question (decision 2; CL-853 §2.6: the lead within its request and run; a person, addressed to the requester and bounded) |
+| `intake.classify` | - | - | - | - | C | - | - | - | - | - | - | project | by_roles | Name the classes of a request | Record or change a request's classification (CL-853 §2.6: the current designated lead, a named request, a restricted triage run) |
+| `intake.lead_delivery` | - | - | - | - | C | - | - | - | - | - | - | project | by_roles | Get new requests to look at | Deliver a request to the designated lead for triage (CL-853 §2.6: to the current designated lead, bound to the request and a restricted run) |
+| `intake.ask` | C | C | - | - | C | - | - | - | - | - | - | project | by_roles | Ask the requester a question, as the lead | Ask the requester a bounded clarification question (decision 2; CL-853 §2.6: the lead within its request and run; a person, addressed to the requester and bounded) |
 | `intake.note` | C | C | - | - | - | - | - | - | - | - | - | project | by_roles | Ask the requester a question and keep notes | Ask the requester, keep an internal note or show a follow-up, as a triager (CL-856: people only; a lead asks with intake.ask, within its run) |
 | `intake.requester_view` | C | C | - | - | - | - | - | - | - | - | - | project | by_roles | Choose what a requester sees after acceptance | Choose what a requester sees of an accepted request (CL-856: the admins of the project, never an agent) |
 | `intake.erase` | C | C | - | - | - | - | - | - | - | - | - | project | by_roles | Erase the text or a file of a request for good | Remove a file or erase the text of a request, for good (a project admin or a human admin, in their own web session; never an agent) |
-| `intake.escalate` | - | - | - | - | C | - | - | - | - | - | - | project | planned | Ask a person to look at a request | Escalate a request to a human (decision 2; CL-853 §2.6: the current designated lead, within its request and run) |
-| `intake.reclassify` | C | C | - | - | - | - | - | - | - | - | - | project | planned | Change the classes of a request | Change a request's class between non-sensitive classes (CL-853 §2.6 (was intake.correct): removing a refused or needs_human class also needs intake.sensitive_review by a different human) |
-| `intake.sensitive_review` | C | C | - | - | - | - | - | - | - | - | - | project | planned | Decide on a request of a sensitive kind | Review a needs_human class, or confirm removing a sensitive class (CL-853 §2.6: named people only) |
-| `intake.admit` | C | C | - | - | - | - | - | - | - | - | - | project | planned | Accept a request | Admit a request to Backlog or Planned (decisions 2 and 3; CL-853 §2.6: a current assessment, a passing class policy, sensitive review where required, destination Backlog or Planned) |
-| `intake.decline` | C | C | - | - | - | - | - | - | - | - | - | project | planned | Decline a request | Decline a request with a requester-safe reason (decision 2; CL-853 §2.6: records the policy, the assessment and a requester-safe reason) |
+| `intake.escalate` | - | - | - | - | C | - | - | - | - | - | - | project | by_roles | Ask a person to look at a request | Escalate a request to a human (decision 2; CL-853 §2.6: the current designated lead, within its request and run) |
+| `intake.reclassify` | C | C | - | - | - | - | - | - | - | - | - | project | by_roles | Change the classes of a request | Change a request's class between non-sensitive classes (CL-853 §2.6 (was intake.correct): removing a refused or needs_human class also needs intake.sensitive_review by a different human) |
+| `intake.sensitive_review` | C | C | - | - | - | - | - | - | - | - | - | project | by_roles | Decide on a request of a sensitive kind | Review a needs_human class, or confirm removing a sensitive class (CL-853 §2.6: named people only) |
+| `intake.admit` | C | C | - | - | - | - | - | - | - | - | - | project | by_roles | Accept a request | Admit a request to Backlog or Planned (decisions 2 and 3; CL-853 §2.6: a current assessment, a passing class policy, sensitive review where required, destination Backlog or Planned) |
+| `intake.decline` | C | C | - | - | - | - | - | - | - | - | - | project | by_roles | Decline a request | Decline a request with a requester-safe reason (decision 2; CL-853 §2.6: records the policy, the assessment and a requester-safe reason) |
 | `intake.policy_edit` | - | Y | - | - | - | - | - | - | - | - | - | installation | planned | Edit draft guardrails and triage prompts | Edit draft guardrails and triage prompts (CL-853 §2.6: human admins) |
-| `intake.policy_publish` | - | Y | - | - | - | - | - | - | - | - | - | installation | planned | Publish guardrails and triage prompts | Publish guardrails and triage prompts (decision 8: human admins, with version history and owner notifications) |
+| `intake.policy_publish` | - | Y | - | - | - | - | - | - | - | - | - | installation | by_roles | Publish guardrails and triage prompts | Publish guardrails and triage prompts (decision 8: human admins, with version history and owner notifications) |
 
 Writing in a thread of a project (CL-969) is the action `comment.create` too: who may comment in the project may write in its threads.
 So is closing a thread and opening it again. Of the agents, only the lead of the project can close a thread or open it again. Erasing a message or a title there is `comment.erase_text`.
@@ -620,7 +625,7 @@ and a restricted person, who is kept out of the projects (see below).
 - `kept_agent_work`: What a member agent or a router may do today next to Contributor, kept as it is. An agent publishes a release only when it is the lead that was asked for that release, and only while a person's request to publish it is open. Holds: `automation.propose`, `card.ask`, `card.withdraw`, `release.edit`, `release.publish`, `ticket.move_plan`, `ticket.reopen`, `ticket.reorder`.
 - `project_admin`: Project configuration, repositories, labels, features, rules, automations, milestones, membership and lead, and erasing the text or a file of a request. Nobody gets all of it, because what a kind of account may never do stays closed. An agent gets the configuration, the repositories, the labels and the milestones. A person gets the milestones, reading requests, erasing the text or a file of a request, and choosing what a requester sees after acceptance; for them the labels, the members, the lead and the other settings stay with admins. Holds: `intake.erase`, `milestone.admin`, `project.admin_fields`, `project.automations`, `project.configure`, `project.feature_switch`, `project.features`, `project.image`, `project.labels`, `project.lead`, `project.members_add`, `project.members_remove`, `project.repo_admin`, `project.reports_bulk`, `project.repos`, `project.rules`, `ticket.override_rules`.
 
-**Explicit-only roles** (CL-853): no mapping gives them, a human admin included; only an explicit grant in a project does.
+**Explicit-only roles** (CL-853): no mapping gives them, a human admin included; only a grant in a project does. The first three are given by hand. The lead gets the last one while Intake is on.
 
 - `intake`: A restricted requester: submits Intake requests and follows their own. Holds: `intake.answer`, `intake.read_own`, `intake.reply`, `intake.submit`.
 - `triager`: The Intake decisions: ask the requester, reclassify, admit, decline. Holds: `intake.admit`, `intake.ask`, `intake.decline`, `intake.reclassify`.

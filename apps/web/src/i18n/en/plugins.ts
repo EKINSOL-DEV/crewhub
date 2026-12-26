@@ -76,7 +76,7 @@ const plugins: Record<string, string> = {
   "plugins.leftOut.why.requires_left_out": "It needs the plugin {needs}, which is not running either.",
   "plugins.leftOut.help.requires_left_out": "Solve {root} first.",
   "plugins.check.title": "A plugin needs you",
-  "plugins.check.failed": "The check of the plugin {name} stands still. Changes go through without it. Switch the plugin off, or off and on to try again.",
+  "plugins.check.failed": "The check of the plugin {name} stands still. It is not required, so changes go through without it. To try it again, switch the plugin off and on. If the installed version does not have all its checks, install another version first: until then the plugin cannot be switched on again.",
   "plugins.check.failed_required": "The check of the plugin {name} does not work now, and it is required, so the changes it checks are refused. crewhub tries it again with the next change, at most once a minute. To go on without it, switch the plugin off in the project's Features.",
   "plugins.check.slow": "The check of the plugin {name} is slow: {n} times within an hour it took a tenth of a second or more. Everybody waits for that, also somebody who only opens a page.",
   "plugins.check.gone": "The plugin {name} is not installed or did not start, so its check stands still. Changes go through without it. Install it again, or switch it off in the project's Features.",

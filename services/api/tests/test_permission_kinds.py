@@ -1,7 +1,6 @@
 """CL-853 S0: every caller kind is either a role kind or a no-role kind; a kind in neither is denied.
 In memory: the catalogue's own lookup, swapped for one planted kind."""
 
-import re
 from pathlib import Path
 
 import pytest
@@ -33,8 +32,17 @@ def test_a_catalogue_kind_outside_both_sets_is_denied_and_the_partition_names_it
     assert permission_check.decide_by_roles(project_action, (NEW,), every_role).outcome == "allow"
 
 
-def test_every_action_has_a_row_in_the_guide() -> None:
+def _row(action: catalogue.Action) -> str:
+    letters = " | ".join(catalogue.ceiling(action.id, kind) for kind in catalogue.KINDS)
+    what = f"{action.summary} ({action.note})" if action.note else action.summary
+    return (
+        f"| `{action.id}` | {letters} | {action.scope} | {action.status} | {action.name} | {what} |"
+    )
+
+
+def test_the_table_in_the_guide_is_the_catalogue() -> None:
     guide = (Path(__file__).resolve().parents[3] / "docs/permissions.md").read_text()
     table = guide.split("\n## The catalogue\n")[1].split("\n## ")[0]
-    rows = re.findall(r"^\| `([a-z_.]+)` \|.*\| ([^|]+) \| [^|]+ \|$", table, re.MULTILINE)
-    assert sorted(rows) == sorted((a.id, a.name) for a in catalogue.ACTIONS)
+    rows = [line for line in table.splitlines() if line.startswith("| `")]
+    assert sorted(set(rows) ^ {_row(a) for a in catalogue.ACTIONS}) == []
+    assert len(rows) == len(catalogue.ACTIONS)

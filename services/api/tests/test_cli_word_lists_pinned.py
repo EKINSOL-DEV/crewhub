@@ -62,7 +62,7 @@ OWNER = {
     "request_stale": ("something changed while you waited (the project, the agent or its lane): nothing was written; run the command again", 1),
     "not_your_team": ("a login can only do this for a plain lead (not the crewhub lead, the postman, a router or a protected name)", 1),
     "exists": ("an agent with that name already exists: choose another name", 1),
-    "conflict": ("the agent already has a key, or its state does not allow this: nothing was changed", 1),
+    "conflict": (None, 1),
     "authority_files": ("the lanes of this install belong to its files, not to the database: the owner changes them in the files", 1),
     "too_many_attempts": ("too many tries on this request: wait a few seconds, then run the command again", 1),
 }  # fmt: skip
