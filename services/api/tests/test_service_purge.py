@@ -586,3 +586,42 @@ def test_a_touch_or_rewrite_between_the_hash_and_the_delete_leaves_the_file_name
             and path not in asked
         )
     assert str(XS / "adopt.log") in w.fs.removed and str(XS / "state/crewhub.db") in w.fs.removed
+
+
+@pytest.mark.parametrize("folder", ["before-anew-20261220T101112Z", "crewhub-rescued-20261220-1"])
+def test_an_older_copy_of_the_database_that_stays_is_said(folder: str) -> None:
+    """crewhub does not start beside it, so the person never hears "removed" or "empty database"."""
+    w = World()
+    older = XS / "state" / folder / "crewhub.db"
+    w.put(older, "an older database")
+    plain, asked_at = w.deps, []
+
+    def deps() -> service_cmd.Deps:
+        made = plain()
+        made.ran_before = lambda _lay, release: asked_at.append(release) or "it ran here: PATH."
+        return made
+
+    w.deps = deps  # type: ignore[method-assign]
+    assert delete(w)[0] == 1 and w.left(older) and len(asked_at) == 1
+    text = w.text()
+    assert "crewhub data is only PARTLY removed" in text and "with an empty database" not in text
+    assert (
+        f"An older copy of a database is still in {older.parent}. crewhub does not start beside"
+        " it. Remove that folder yourself, or run crewhub service begin-anew."
+    ) in text
+
+
+def test_after_a_purge_the_answer_of_a_start_is_said_when_there_is_no_such_folder() -> None:
+    w = World()
+    plain = w.deps
+
+    def deps() -> service_cmd.Deps:
+        made = plain()
+        made.ran_before = lambda _lay, _release: "crewhub cannot see whether it is there."
+        return made
+
+    w.deps = deps  # type: ignore[method-assign]
+    assert delete(w)[0] == 1
+    text = w.text()
+    assert "crewhub does not start now: crewhub cannot see whether it is there." in text
+    assert "PARTLY" in text and "with an empty database" not in text

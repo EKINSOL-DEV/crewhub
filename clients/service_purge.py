@@ -490,15 +490,33 @@ def run_delete(cmd, deps, lay, manifest: dict, plan: Plan) -> int:  # noqa: ANN0
             service_remove.drop_mark(fs, lay)
     finally:
         lock.close()  # held to the last delete
-    report(deps, lay, plan, deleted, left, gone, key_plan, keys, stopped_early)
-    return cmd.EXIT_RED if (left or stopped_early or plan.stays or key_plan.stays) else cmd.EXIT_OK
+    waits = deps.ran_before(lay, lay.xd / "current")  # what a start asks: an older copy of a database in the state folder stops it
+    report(deps, lay, plan, deleted, left, gone, key_plan, keys, stopped_early, waits)
+    return cmd.EXIT_RED if (left or stopped_early or plan.stays or key_plan.stays or waits) else cmd.EXIT_OK
 
 
-def report(deps, lay, plan: Plan, deleted: dict, left: list[str], gone: list[Path], key_plan, keys: list, stopped_early: str) -> None:  # noqa: ANN001
+def older_copies(fs, state: Path) -> list[Path]:  # noqa: ANN001
+    """The folders in the state folder that hold a copy of a database: `before-anew-...`, `crewhub-rescued-...`."""
+    found = []
+    try:
+        names = fs.names(state)
+    except (OSError, service_fs.UnsafePath):
+        return []
+    for name in names:
+        try:
+            st = fs.lstat(state / name)
+            if st is not None and st.kind == "dir" and any(".db" in inside for inside in fs.names(state / name)):
+                found.append(state / name)
+        except (OSError, service_fs.UnsafePath):
+            pass
+    return found
+
+
+def report(deps, lay, plan: Plan, deleted: dict, left: list[str], gone: list[Path], key_plan, keys: list, stopped_early: str, waits: str | None) -> None:  # noqa: ANN001
     out, fs = deps.out, deps.fs
     removed = [t for group in deleted.values() for t in group if t.group != "folder"]
     count, size = len(removed), sum(t.want.size for t in removed)
-    partly = bool(left or stopped_early or plan.stays or key_plan.stays)  # anything left and named, a planned file or a key, makes the run partial
+    partly = bool(left or stopped_early or plan.stays or key_plan.stays or waits)  # anything left and named, a planned file or a key, makes the run partial
     out(f"crewhub data is {'only PARTLY removed' if partly else 'removed'}: {files(count)} ({human(size)}) deleted.")
     if stopped_early:
         out(f"STOPPED: {stopped_early}; what came after it was not looked at.")
@@ -534,8 +552,15 @@ def report(deps, lay, plan: Plan, deleted: dict, left: list[str], gone: list[Pat
             out(f"  ... and {len(remaining) - SHOWN} more")
     if deleted.get("service key"):
         out("The keys the service made for this install were removed (their record was in the database): crewhub service start makes new ones.")
+    older = older_copies(fs, lay.xs / "state") if waits else []
+    for folder in older:
+        out(f"An older copy of a database is still in {folder}. crewhub does not start beside it. Remove that folder yourself, or run crewhub service begin-anew.")
+    if waits and not older:
+        out(f"crewhub does not start now: {waits}")
     out(
-        "The service is stopped. crewhub service start runs it again with an empty database: you set up the owner account again, as on a fresh install."
+        "The service is stopped."
+        if waits
+        else "The service is stopped. crewhub service start runs it again with an empty database: you set up the owner account again, as on a fresh install."
         " A reboot before that starts it too, with an empty database."
     )
     out("crewhub service uninstall --purge-data removes the install too.")

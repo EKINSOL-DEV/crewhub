@@ -563,6 +563,8 @@ and its marker, and everything left above). It never prints the content of a fil
 **After it, the service stays stopped.** Start it yourself with `crewhub service start` (it now also starts the team probe's and the backup's timers): it runs with an empty
 database, you set up the owner account again as on a fresh install, and it makes new keys within seconds. The units stay enabled, so **a reboot before that starts it too**, with an
 empty database. `crewhub service uninstall --purge-data` removes the install as well.
+Is an older copy of a database still in the state folder (`before-anew-...` from an earlier `begin-anew`, or `crewhub-rescued-...`)? Then the purge did not list it, so it stays, and crewhub does not start beside it. The report says
+`only PARTLY removed` and names the folder: remove it yourself, or run `crewhub service begin-anew`.
 
 ## How the server ends
 
