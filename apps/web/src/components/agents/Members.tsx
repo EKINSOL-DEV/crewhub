@@ -5,6 +5,7 @@
    CL-491.2 PR-2h: the Protected flag is the owner's too, and shown ONLY to the owner (PUT /api/agents/{name}/protected); a click asks first, as the lane's
    permission mode does (a question with Yes and Cancel); the server checks the owner and the agent's revision again. */
 import { useState } from "react";
+import { accessStays } from "../../api/client";
 import { addAgentToProjectWrite, removeAgentFromProjectWrite, setAgentOperatorWrite, setAgentProtectedWrite } from "../../api/agents";
 import { useAgentChanges, useAgentWrite } from "../../api/agents";
 import { useProjects } from "../../api/projects";
@@ -84,7 +85,7 @@ export function Members({ agent }: { agent: AgentDetailOut }) {
         {last ? (
           <p className="hint" data-testid="agent-last-change">{t(`agents.members.last.${last.action}.${last.outcome}`, { who: whoDid(t, { id: last.actorId, kind: last.actorKind, displayName: last.actorName, now: last.actorNow }), project: last.project ?? "", when: formatAgo(t, last.at) })}</p>
         ) : null}
-        {control.error ? <p role="alert">{t("agents.controls.error")}</p> : null}
+        {control.error ? <p role="alert">{accessStays(control.error) ?? t("agents.controls.error")}</p> : null}
       </Card.Body>
     </Card>
   );

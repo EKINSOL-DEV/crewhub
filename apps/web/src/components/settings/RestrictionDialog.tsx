@@ -3,7 +3,7 @@
    A `stale` answer (something changed since) shows the preview again. Every sentence about the person's access is the server's data
    or a fixed string; ticket titles are plain text. Primitives only: the card-dialog, Card, Button (the template import's pattern). */
 import { useEffect, useId, useState } from "react";
-import { ApiError } from "../../api/client";
+import { accessStays, ApiError } from "../../api/client";
 import type { RestrictionPreviewResponse, UserOut } from "../../api/types";
 import { useConversionPreview, useConvert, useRestrict, useRestrictionPreview } from "../../api/users";
 import { useT } from "../../i18n";
@@ -29,11 +29,11 @@ export function RestrictionDialog({ user, kind, onClose }: { user: UserOut; kind
   const [error, setError] = useState<string | null>(null);
   // Only describe or submit a preview for this person, operation and known account state.
   const matchingPreview = () => response && response.principalId === user.id && response.kind === kind && typeof response.disabled === "boolean" ? response : null;
-  /* The server's code as one of the app's sentences (`error.<code>`), never its English message. */
+  /* The server's code as one of the app's sentences (`error.<code>`), never its English message; only that somebody's access did not end is the server's own sentence. */
   const sentence = (e: unknown) => {
     const key = e instanceof ApiError && e.code !== "network" ? `error.${e.code}` : "";
     const known = key ? t(key) : "";
-    return known && known !== key ? known : t("restriction.err.other");
+    return accessStays(e) ?? (known && known !== key ? known : t("restriction.err.other"));
   };
   const [checking, setChecking] = useState(true);
   const load = () => {

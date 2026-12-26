@@ -32,10 +32,12 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerifyMismatchError
 
+from crewhub_loops import fault_record
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import ended_sessions, still
 from crewhub_loops.auth.agents import AgentKeys, BearerLimiter
@@ -721,8 +723,10 @@ class AuthService:
             raise ApiError("not_found", f"user {user_id} not found")
         actor = acting.actor_id if isinstance(acting, Acting) else "system"
         less = disabled is not False and role in (None, "member")
-        if less and display_name is None and password is None:
+        takes_away = less and display_name is None and password is None
+        if takes_away:
             still.only_takes_away()
+            fault_record.ends_access()
         # a change of an account that is there, so not `setup`, also by the operator's command
         # The roles follow only a change to or from admin, so that is the action, whatever else the
         # same request changes.
@@ -754,6 +758,7 @@ class AuthService:
                     )
 
         def audit_row(tx: Tx, before: UserRow, after: UserRow) -> None:
+            from crewhub_loops.domain import intake_reopened, taking_away
             from crewhub_loops.domain.audit import record
             from crewhub_loops.domain.restriction import standing_given, standing_taken
 
@@ -770,7 +775,8 @@ class AuthService:
                 )
                 if given is not None
             ]
-            record(
+            line = partial(
+                record,
                 tx,
                 actor_id=actor,
                 action="users.update",
@@ -783,6 +789,10 @@ class AuthService:
                     "via": _via(acting),
                 },
             )
+            # Of who approved Intake somewhere this line closes it there: then it is no history only
+            needed = not takes_away or intake_reopened.approved(tx, after.id)
+            what = f"users.update of {after.id}, {', '.join(changed)}"
+            taking_away.aside(tx, line, who=actor, what=what, needed=needed)
 
         try:
             with self.password_operation():

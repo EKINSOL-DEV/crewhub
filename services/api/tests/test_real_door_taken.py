@@ -2,6 +2,7 @@
 
 The full disk is a real one, in milliseconds and without another program: `/dev/full` of Linux, where the kernel refuses every write ("No space left on device")."""
 
+import json
 import logging
 import os
 import sqlite3
@@ -13,14 +14,17 @@ from typing import Any
 import pytest
 
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import taking_away
+from crewhub_loops.domain import agent_admin, external_limits, taking_away
 from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
 from test_real_door_roles_roads import ok
+from test_real_door_roles_roads import on as on
 from test_real_door_roles_roads import owner as owner
-from test_still import AGENT, fingerprint
+from test_still import AGENT, _principal, fingerprint, switch
 from test_still import mate as mate
 
+ANN = "/api/users/web-ann"
 HEADER = "x-crewhub-not-in-history"
 STAYS = "The access has not ended. Stopping crewhub is the sure brake until there is room again."
 
@@ -84,8 +88,8 @@ def said(caplog: Any) -> list[str]:
 
 
 @pytest.fixture(autouse=True)
-def answers(owner: Any) -> None:
-    """A fault is an answer here, as for a browser."""
+def answers(on: Any, owner: Any) -> None:
+    """The roles are on, and a fault is an answer here, as for a browser."""
     owner._transport.raise_server_exceptions = False
 
 
@@ -96,7 +100,85 @@ def key(real_door: Any, owner: Any, mate: Any) -> Brake:
     return lambda: owner.post(url), ended, "keys.revoke of web-mate"
 
 
-BRAKES = ["key"]
+@pytest.fixture
+def agent_off(real_door: Any, owner: Any, mate: Any) -> Brake:
+    ended = lambda: mate.get("/api/auth/me").status_code == 403  # noqa: E731
+    return lambda: switch(real_door, owner, "web-mate", True), ended, "web-mate, disabled"
+
+
+@pytest.fixture
+def account(real_door: Any, owner: Any) -> Brake:
+    person = real_door.session("web-ann")
+    ended = lambda: person.get("/api/auth/me").status_code == 401  # noqa: E731
+    return lambda: owner.patch(ANN, json={"disabled": True}), ended, "web-ann, disabled"
+
+
+@pytest.fixture
+def restricted(real_door: Any, owner: Any) -> Brake:
+    real_door.session("web-ann", "member")
+    url = f"{ANN}/restriction"
+    seen = ok(owner.post(url + "/preview"))["hash"]
+    events = "SELECT 1 FROM restriction_events WHERE principal_id = 'web-ann' AND event = 'set'"
+    ended = lambda: bool(real_door.db.query(events))  # noqa: E731
+    return lambda: owner.post(url, json={"hash": seen}), ended, "of web-ann"
+
+
+def bot(door: Any) -> None:
+    agent_admin.create_agent(
+        door.db,
+        None,
+        actor_id=OWNER_ID,
+        owner_user_id=OWNER_ID,
+        authorization=_principal(),
+        name="web-bot",
+        display_name="Bot",
+        herdr_session="",
+        role="lead",
+        external=True,
+    )
+    with write_tx(door.db) as tx:
+        had = external_limits.limits_of(tx, "web-bot")
+        external_limits.store(tx, "web-bot", had, 10, ["loop-lead"], [])
+
+
+@pytest.fixture
+def limits(real_door: Any, owner: Any) -> Brake:
+    bot(real_door)
+    now = "SELECT revision r FROM agents WHERE principal_id = 'web-bot'"
+
+    def act() -> Any:
+        body = {"perHour": 5, "wakes": [], "revision": real_door.db.query_one(now)["r"]}
+        return owner.put("/api/agents/web-bot/external-limits", json=body)
+
+    def ended() -> bool:
+        with real_door.db.reading() as reader:
+            return external_limits.limits_of(reader, "web-bot").wakes == ()
+
+    return act, ended, "agents.external_limits of web-bot"
+
+
+@pytest.fixture
+def role(real_door: Any, owner: Any, mate: Any) -> Brake:
+    url = "/api/projects/crewhub-loops/access/web-mate/roles"
+
+    def change(what: str) -> Any:
+        body = {"change": what, "role": "planner"}
+        seen = ok(owner.post(url + "/preview", json=body))["hash"]
+        return owner.post(url, json={**body, "hash": seen})
+
+    ok(change("give"))
+    live = "SELECT 1 FROM project_roles WHERE principal_id = 'web-mate' AND role = 'planner' AND to_rev IS NULL"
+    return lambda: change("take"), lambda: not real_door.db.query(live), "planner of crewhub-loops"
+
+
+@pytest.fixture
+def out(real_door: Any, owner: Any, mate: Any) -> Brake:
+    member = "SELECT 1 FROM agent_projects WHERE agent_id = 'web-mate'"
+    gone = lambda: not real_door.db.query(member)  # noqa: E731
+    return lambda: owner.delete(f"{AGENT}/projects/crewhub-loops"), gone, ""
+
+
+BRAKES = ["key", "role", "agent_off", "account", "restricted", "limits"]
 
 
 @pytest.mark.parametrize("name", BRAKES)
@@ -116,7 +198,7 @@ def test_it_is_done_and_says_that_it_is_not_in_the_history(
 
 
 @pytest.mark.skipif(not os.path.exists("/dev/full"), reason="only Linux has /dev/full")
-@pytest.mark.parametrize("name", BRAKES)
+@pytest.mark.parametrize("name", [*BRAKES, "out"])
 def test_without_room_nothing_is_done_and_it_says_so(
     real_door: Any, name: str, request: Any, mate: Any, caplog: Any, tmp_path: Path
 ) -> None:
@@ -143,6 +225,55 @@ def test_with_its_history_it_says_nothing_more(
     answer = act()
     assert answer.is_success and ended() and HEADER not in answer.headers
     assert said(caplog) == []
+
+
+@pytest.mark.parametrize("name", BRAKES)
+def test_an_event_that_refreshes_a_page_is_missed_only_in_the_log(
+    real_door: Any, name: str, request: Any, caplog: Any
+) -> None:
+    act, ended, _ = request.getfixturevalue(name)
+    with broken(real_door, "events"):
+        answer = act()
+    assert answer.is_success, answer.text
+    assert ended() and HEADER not in answer.headers
+    assert (said(caplog) == []) == (name in ("key", "account"))  # those announce nothing
+
+
+@pytest.mark.parametrize("name", ["agent_off", "restricted", "limits"])
+def test_a_frozen_account_is_still_refused(real_door: Any, name: str, request: Any) -> None:
+    act, ended, _ = request.getfixturevalue(name)
+    with real_door.db.write() as conn:
+        conn.execute(
+            "INSERT INTO meta (key, value, updated_at) VALUES ('identity_freeze', ?, ?)",
+            (json.dumps({"ids": [OWNER_ID]}), now_iso()),
+        )
+    assert act().json()["error"]["code"] == "identity_frozen" and not ended()
+
+
+def test_who_approved_intake_is_not_ended_without_the_line_that_closes_it(
+    real_door: Any, account: Brake
+) -> None:
+    """`intake_reopened` reads that line: without it requesters would still read the whole ticket."""
+    act, ended, _ = account
+    with real_door.db.write() as conn:
+        conn.execute(
+            "INSERT INTO plugin_permission_receipts (project_id, receipt_id, plugin_id, channel, revision, decision, actor_id, saved_at, scope)"
+            " SELECT id, 'intake:beta:1', 'intake', 'beta', 1, 'approve', 'web-ann', ?, '{}' FROM projects WHERE slug = 'crewhub-loops'",
+            (now_iso(),),
+        )
+    with broken(real_door, "audit_entries"):
+        assert act().json()["error"]["code"] == "fault_nothing_saved"
+    assert not ended()
+
+
+def test_an_agent_is_not_out_of_a_project_without_the_line_that_ends_its_old_ties(
+    real_door: Any, owner: Any, mate: Any
+) -> None:
+    """`stood_then.removed_since` reads that line: an old assignment would still let it in."""
+    with broken(real_door, "audit_entries"):
+        answer = owner.delete(f"{AGENT}/projects/crewhub-loops")
+    assert answer.json()["error"]["code"] == "fault_nothing_saved"
+    assert real_door.db.query("SELECT 1 FROM agent_projects WHERE agent_id = 'web-mate'")
 
 
 def test_another_fault_does_not_say_that_there_is_no_room(

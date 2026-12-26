@@ -2,7 +2,8 @@
 
 `aside` is the ONE way: in the same save, only a history line or an event that refreshes a page may
 fail apart. What belongs to the change itself (tickets that go back, lines that end) never goes
-through here."""
+through here. Nor does a history line that something reads to decide: `stood_then` (an agent taken
+out of a project) and `intake_reopened`. Look who reads the line before you add one."""
 
 from collections.abc import Callable
 

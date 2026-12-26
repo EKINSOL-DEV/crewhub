@@ -8,7 +8,11 @@ decide, never a time. The first time Intake is on, nobody chose yet and a reques
 What counts: Intake switched off, a decision on its approval, the plugin removed or restored, the
 project archived or restored, the project roles switched, and an account that approved losing or
 getting back its role or its access; and an older copy of the database put back (`intake_mark`).
-A new version of crewhub writes none of these lines."""
+A new version of crewhub writes none of these lines.
+
+So these lines are more than history: without one, requesters would go on reading the whole ticket.
+None of them goes through `taking_away.aside`; for an account `approved` says when it is such a
+line."""
 
 import sqlite3
 from dataclasses import dataclass
@@ -79,6 +83,17 @@ def closed(reader: Reader, project: str) -> Closed:
     lines, events = _since(reader, project, Closed(0, 0))
     return Closed(
         max((r["id"] for r in lines), default=0), max((r["seq"] for r in events), default=0)
+    )
+
+
+def approved(reader: Reader, account_id: str) -> bool:
+    """Whether a change of this account can close Intake somewhere (the last of `_LINES`)."""
+    return bool(
+        reader.query(
+            "SELECT 1 FROM plugin_permission_receipts WHERE actor_id=? AND plugin_id='intake'"
+            " LIMIT 1",
+            (account_id,),
+        )
     )
 
 
