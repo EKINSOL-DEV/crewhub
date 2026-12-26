@@ -3,13 +3,14 @@
    through its own box ("write your own") with its own Save. An answer is a comment held back, saved as it is given and changeable until the agent is told: ONCE, when the last
    question of the round is answered, or when the person sends what they have. On an ordinary ticket the card is called "Questions" and shows only when there are questions;
    on a grill ticket it is "Grill" and always there. CL-813: a question of a WITHDRAWN round has no buttons and no box: it is marked, with who withdrew it and when
-   (a saved answer that was never sent stays readable). */
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+   (a saved answer that was never sent stays readable). What somebody was typing when a question was withdrawn or erased stays, to copy. */
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { GrillQuestionOut, RichBody } from "../../api/types";
 import { useT } from "../../i18n";
 import { useSession } from "../../state/session";
 import RichTextEditor, { type RichDoc, type RichTextEditorHandle } from "../richtext/RichTextEditor";
-import { Button, Card, Chip } from "../primitives";
+import { plainWords } from "../richtext/plain";
+import { Button, Card, Chip, Field } from "../primitives";
 import { ticketKeys } from "../../api/keys";
 import { useGrill, useGrillWrites, type AnswerSeen } from "../../api/tickets";
 import { ApiError, failureKey, typedTextRefusal } from "../../api/client";
@@ -76,8 +77,28 @@ function useFocusBoxWhen(open: boolean, editor: RefObject<RichTextEditorHandle |
   }, [open, editor]);
 }
 
+type Gone = "withdrawn" | "erased";
+const goneOf = (q: GrillQuestionOut): Gone | null => (q.erased ? "erased" : q.withdrawnAt ? "withdrawn" : null);
+
+/** The question went away while the person was typing: their own words, to copy. `text` null: they began from words that were erased with the question, so only the sentence is left. The box they
+    typed in is gone, and the focus with it: it goes to what is left of it, unless the person is somewhere else by now. */
+function Leftover({ position, gone, text }: { position: number; gone: Gone; text: string | null }) {
+  const { t } = useT();
+  const id = `grill-typed-${position}`;
+  useEffect(() => {
+    if (document.activeElement === null || document.activeElement === document.body) document.getElementById(id)?.focus({ preventScroll: true });
+  }, [id]);
+  if (text === null) return <p className="hint" role="alert" id={id} tabIndex={-1}>{t("grill.erasedTyped")}</p>;
+  return (
+    <>
+      <p className="hint" role="alert">{t(gone === "erased" ? "grill.erasedMeanwhile" : "grill.withdrawnMeanwhile")}</p>
+      <Field control="code" id={id} label={t("grill.typed")} copyLabel={t("grill.copyTyped")} value={text} />
+    </>
+  );
+}
+
 /** CL-967: the question and its answer were erased for good: the head stays, with who erased it and when in the place of the words. */
-function ErasedQuestion({ q }: { q: GrillQuestionOut }) {
+function ErasedQuestion({ q, children }: { q: GrillQuestionOut; children: ReactNode }) {
   const { t } = useT();
   return (
     <li className="grill-q" data-state="erased" data-testid={`grill-q-${q.position}`}>
@@ -86,6 +107,7 @@ function ErasedQuestion({ q }: { q: GrillQuestionOut }) {
         <StateChip q={q} />
       </div>
       {q.erased ? <ErasedLine erased={q.erased} card /> : null}
+      {children}
     </li>
   );
 }
@@ -96,7 +118,7 @@ function EraseQuestion({ q, ticketRef }: { q: GrillQuestionOut; ticketRef: strin
 }
 
 /** CL-813: a question of a withdrawn round: the head, the question, who withdrew it and when, and a saved answer that was never sent. No Button, no box. */
-function WithdrawnQuestion({ q, ticketRef }: { q: GrillQuestionOut; ticketRef: string }) {
+function WithdrawnQuestion({ q, ticketRef, children }: { q: GrillQuestionOut; ticketRef: string; children: ReactNode }) {
   const { t, lang } = useT();
   return (
     <li className="grill-q" data-state="withdrawn" data-testid={`grill-q-${q.position}`}>
@@ -109,6 +131,7 @@ function WithdrawnQuestion({ q, ticketRef }: { q: GrillQuestionOut; ticketRef: s
         {t("grill.withdrawnBy", { name: q.withdrawnByName ?? q.withdrawnBy ?? "", when: formatMomentSentence(t, q.withdrawnAt ?? "", { lang }) })} {t(q.answer !== null ? "grill.withdrawnSaved" : "grill.withdrawnOpen")}
       </p>
       {q.answer !== null ? (q.answerBody ? <RichView body={q.answerBody} className="grill-q-answer prose" /> : <p className="grill-q-answer">{q.answer}</p>) : null}
+      {children}
       <EraseQuestion q={q} ticketRef={ticketRef} />
     </li>
   );
@@ -124,6 +147,7 @@ function Question({ q, ticketRef, canAnswer, saving, failed, onSave, onKeep }: {
   const [picked, setPicked] = useState<string[]>(() => filledFrom(q).picked); // the toggled options of THIS question
   const [draft, setDraft] = useState<RichDoc | null>(() => filledFrom(q).draft); // the draft of THIS question
   const [from, setFrom] = useState<AnswerSeen | null>(() => seenOf(q)); // the saved answer that draft began from: not the one of now, once the person filled something in
+  const [borrowed, setBorrowed] = useState(draft !== null); // the draft began from the saved answer or the suggestion: words that an erase takes away
   const [touched, setTouched] = useState(false); // the person filled something in that is not saved
   const [lost, setLost] = useState<"text" | "choice" | null>(null); // the last save was refused: another answer stood there
   const touches = useRef(0);
@@ -135,14 +159,15 @@ function Question({ q, ticketRef, canAnswer, saving, failed, onSave, onKeep }: {
   const showHandled = editable || handled; // an open question, a question answered and not yet sent; a sent "Already handled" stays visible (pressed)
   /* a choice question always has its own box while it can still change; a free-text one only before the first answer or after "Change" */
   const empty = (draft === null || isEmptyDoc(draft)) && (!multiple || picked.length === 0);
-  const kept = canAnswer && touched && !empty; // it stays on the screen, whatever happens to the saved answer
+  const hasOwn = draft !== null && !isEmptyDoc(draft);
+  const gone = goneOf(q);
+  const kept = canAnswer && touched && (gone ? hasOwn : !empty); // it stays on the screen, whatever happens to the saved answer
   const form = (editable && (choices.length > 0 || !answered || changing || touched)) || kept;
   /* A choice question keeps its box folded behind one Button until it is needed (a tap on a choice already answers): it starts open when the person has typed something (a draft) or the answer holds their own words, so
      folding never hides text. A free-text question always shows its box. Several-choice: the Save button stays (the toggled options are only sent by Save). */
-  const hasOwn = draft !== null && !isEmptyDoc(draft);
   const folded = form && choices.length > 0 && !writing && !hasOwn;
   const id = `grill-answer-${q.position}`;
-  const fill = (doc: RichDoc | null) => { setDraft(doc); setEditorKey((n) => n + 1); };
+  const fill = (doc: RichDoc | null) => { setDraft(doc); setBorrowed(doc !== null); setEditorKey((n) => n + 1); };
   const touch = () => { touches.current += 1; setTouched(true); };
   const reset = () => { const now = filledFrom(q); fill(now.draft); setPicked(now.picked); setFrom(seenOf(q)); setTouched(false); };
   if (!touched && !sameSeen(from, seenOf(q))) reset(); // nothing of the person in it: it follows the saved answer
@@ -151,7 +176,7 @@ function Question({ q, ticketRef, canAnswer, saving, failed, onSave, onKeep }: {
   const store = (payload: Payload, kind: "text" | "choice", saved: () => void) => {
     const at = touches.current;
     setLost(null);
-    onSave(payload, from, (now) => { setFrom(now); if (touches.current === at) setTouched(false); saved(); }, (now) => { setFrom(now); setLost(kind); });
+    onSave(payload, from, (now) => { setFrom(now); setBorrowed("body" in payload && payload.body !== undefined); if (touches.current === at) setTouched(false); saved(); }, (now) => { setFrom(now); setLost(kind); });
   };
   const editor = useRef<RichTextEditorHandle>(null);
   useFocusBoxWhen(writing, editor);
@@ -174,6 +199,10 @@ function Question({ q, ticketRef, canAnswer, saving, failed, onSave, onKeep }: {
     const labels = choices.filter((c) => picked.includes(c)); // in the question's order; the server keeps them as a list
     store(labels.length > 0 ? { chosen: labels, ...(own ? { body: own } : {}) } : { body: own as RichBody }, "text", () => setChanging(false));
   };
+  if (gone) {
+    const left = kept && draft ? <Leftover key={gone} position={q.position} gone={gone} text={gone === "erased" && borrowed ? null : plainWords(draft.doc)} /> : null;
+    return gone === "erased" ? <ErasedQuestion q={q}>{left}</ErasedQuestion> : <WithdrawnQuestion q={q} ticketRef={ticketRef}>{left}</WithdrawnQuestion>;
+  }
   return (
     <li className="grill-q" data-state={q.sent ? "sent" : answered ? "answered" : "open"} data-testid={`grill-q-${q.position}`}>
       <div className="cluster grill-q-head">
@@ -206,7 +235,7 @@ function Question({ q, ticketRef, canAnswer, saving, failed, onSave, onKeep }: {
       {form ? (
         <>
           {folded ? null : <div className="grill-editor" role="group" aria-label={boxLabel} data-testid={`grill-editor-${q.position}`} id={id}>
-            <RichTextEditor ref={editor} key={editorKey} profile="ticket" value={draft} onChange={(doc) => { touch(); setDraft(doc); }} attachments={false} placeholder={boxLabel} />
+            <RichTextEditor ref={editor} key={editorKey} profile="ticket" value={draft} onChange={(doc) => { touch(); setDraft(doc); if (isEmptyDoc(doc)) setBorrowed(false); }} attachments={false} placeholder={boxLabel} />
           </div>}
           {failed !== false || sentence ? <p className="hint" role="alert">{failed !== false ? failed : sentence ? t(sentence) : null}</p> : null}
           <div className="grill-q-actions">
@@ -272,7 +301,7 @@ export function GrillCard({ ticketRef, kind }: { ticketRef: string; kind: string
     <section key={round} className="grill-round" aria-label={many ? t("grill.round", { n: round }) : undefined}>
       {many ? <h3 className="grill-round-title">{t("grill.round", { n: round })}</h3> : null}
       <ol className="grill-list">
-        {list.map((item) => item.erased ? <ErasedQuestion key={item.questionCommentId} q={item} /> : item.withdrawnAt ? <WithdrawnQuestion key={item.questionCommentId} q={item} ticketRef={ticketRef} /> : (
+        {list.map((item) => (
           <Question key={item.questionCommentId} q={item} ticketRef={ticketRef} canAnswer={canAnswer} saving={answer.isPending} failed={failedAt?.position === item.position ? failedAt.sentence : false} onSave={onSave(item.position)} onKeep={onKeep} />
         ))}
       </ol>

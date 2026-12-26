@@ -185,3 +185,99 @@ it("a choice says which answer it began from, and a refused one is chosen again"
   await userEvent.click(screen.getByRole("button", { name: "Yes" }));
   expect(began()).toEqual({ answerCommentId: "cm_c", editedAt: "2026-01-03T00:00:00.000Z" });
 });
+
+/* The question goes away while somebody types: what was typed stays, to copy; nothing of an erased question stays. */
+const withdrawn = { withdrawnAt: "2026-12-26T10:00:00.000Z", withdrawnBy: "web-lead", withdrawnByName: "web-lead" };
+const erased = { ...withdrawn, erased: { by: "Sam", at: "2026-12-26T10:05:00.000Z" } };
+const WITHDRAWN = "This question was withdrawn, so what you typed cannot be sent. It is still here: copy it before you leave this page.";
+const ERASED = "This question was erased, so what you typed cannot be sent. It is still here: copy it before you leave this page.";
+const GONE_TOO = "This question and its answer were erased. What you filled in began from those words, so it is gone too.";
+const becomes = (view: ReturnType<typeof show>, ...now: object[]) => { state.questions = now; view.rerender(card()); };
+
+it("keeps what was typed when the question is withdrawn, and then erased: read-only, said aloud, with the focus on it", async () => {
+  state.questions = [question(1), question(2, { round: 2 })];
+  const view = show();
+  await userEvent.type(screen.getByTestId("grill-q-1").querySelector("textarea")!, "My long answer");
+  becomes(view, question(1, withdrawn), question(2, { round: 2 }));
+  let kept = screen.getByRole("textbox", { name: "What you typed" });
+  expect(kept).toHaveValue("My long answer");
+  expect(kept).toHaveAttribute("readonly");
+  expect(kept).toHaveFocus(); // the box that had it is gone
+  expect(screen.getByRole("alert")).toHaveTextContent(WITHDRAWN);
+  expect(within(screen.getByTestId("grill-q-1")).queryByRole("button", { name: "Save answer" })).toBeNull();
+  becomes(view, question(1, { ...erased, question: "SECRET?", options: ["SECRET"], recommended: "SECRET", chosen: ["SECRET"] }), question(2, { round: 2 }));
+  kept = screen.getByRole("textbox", { name: "What you typed" });
+  expect(kept).toHaveValue("My long answer");
+  expect(kept).toHaveFocus();
+  expect(screen.getByRole("alert")).toHaveTextContent(ERASED);
+  expect(view.container.innerHTML).not.toContain("SECRET");
+});
+
+it("does not take the focus from another place, and shows no box when nothing was typed", async () => {
+  state.questions = [question(1), question(2), question(3)];
+  const view = show();
+  await userEvent.type(screen.getByTestId("grill-q-1").querySelector("textarea")!, "Mine");
+  const other = screen.getByTestId("grill-q-2").querySelector("textarea")!;
+  await userEvent.click(other);
+  becomes(view, question(1, withdrawn), question(2), question(3, withdrawn));
+  expect(other).toHaveFocus();
+  expect(screen.getAllByRole("textbox", { name: "What you typed" })).toHaveLength(1);
+  expect(within(screen.getByTestId("grill-q-3")).queryByRole("alert")).toBeNull();
+});
+
+it("a text that began from the erased words goes with them, and the card says so; one typed anew after that stays", async () => {
+  const suggested = [question(1, { recommended: "SECRET plan" }), question(2, { recommended: "SECRET plan" })];
+  state.questions = suggested;
+  const view = show();
+  for (const n of [1, 2]) await userEvent.click(within(screen.getByTestId(`grill-q-${n}`)).getByRole("button", { name: /SECRET plan/ }));
+  await userEvent.type(screen.getByTestId("grill-q-1").querySelector("textarea")!, " and more");
+  const second = screen.getByTestId("grill-q-2").querySelector("textarea")!;
+  await userEvent.clear(second);
+  await userEvent.type(second, "All mine");
+  becomes(view, question(1, withdrawn), question(2, withdrawn));
+  expect(screen.getAllByRole("textbox", { name: "What you typed" })).toHaveLength(2); // the question still stands there
+  becomes(view, question(1, erased), question(2, erased));
+  expect(within(screen.getByTestId("grill-q-1")).getByRole("alert")).toHaveTextContent(GONE_TOO);
+  expect(within(screen.getByTestId("grill-q-1")).queryByRole("textbox")).toBeNull();
+  expect(within(screen.getByTestId("grill-q-2")).getByRole("textbox", { name: "What you typed" })).toHaveValue("All mine");
+  expect(view.container.innerHTML).not.toContain("SECRET");
+});
+
+it("a changed answer that was sent and then erased goes too: it began from the saved words", async () => {
+  const saved = question(1, { answer: "SECRET", answerBody: rich, answerCommentId: "cm_a" });
+  state.questions = [saved];
+  const view = show();
+  await userEvent.click(screen.getByRole("button", { name: "Change" }));
+  await userEvent.type(screen.getByTestId("grill-q-1").querySelector("textarea")!, " more");
+  becomes(view, { ...saved, sent: true });
+  becomes(view, question(1, { sent: true, answerCommentId: "cm_a", erased: erased.erased }));
+  expect(screen.getByRole("alert")).toHaveTextContent(GONE_TOO);
+  expect(screen.queryByRole("textbox")).toBeNull();
+});
+
+it("words typed on while their first part was being saved go with the erased answer", async () => {
+  state.questions = [question(1)];
+  const view = show();
+  const box = screen.getByTestId("grill-q-1").querySelector("textarea")!;
+  await userEvent.type(box, "SECRET");
+  await userEvent.click(screen.getByRole("button", { name: "Save answer" }));
+  await userEvent.type(box, " and more");
+  const saved = question(1, { answer: "SECRET", answerCommentId: "cm_a" });
+  act(() => answer.mock.calls[0][1].onSuccess({ grill: { questions: [saved] } }));
+  becomes(view, { ...saved, sent: true });
+  becomes(view, question(1, { sent: true, answerCommentId: "cm_a", erased: erased.erased }));
+  expect(screen.getByRole("alert")).toHaveTextContent(GONE_TOO);
+  expect(view.container.innerHTML).not.toContain("SECRET");
+});
+
+it("a refused save on a question that was withdrawn meanwhile says that, not to try again", async () => {
+  state.questions = [question(1)];
+  const view = show();
+  await userEvent.type(screen.getByTestId("grill-q-1").querySelector("textarea")!, "Too late");
+  refetch.mockImplementation(async () => { state.questions = [question(1, withdrawn)]; return { isError: false, data: { grill: { questions: state.questions } } }; });
+  await userEvent.click(screen.getByRole("button", { name: "Save answer" }));
+  await act(async () => answer.mock.calls[0][1].onError(new ApiError(409, "conflict" as ApiErrorCode, "This question was withdrawn")));
+  view.rerender(card());
+  expect(screen.getAllByRole("alert").map((a) => a.textContent)).toEqual([WITHDRAWN]);
+  expect(screen.getByRole("textbox", { name: "What you typed" })).toHaveValue("Too late");
+});
