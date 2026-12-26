@@ -708,6 +708,12 @@ case "$plan" in
     # From the new folder: source/ is the old version again, with the old installer.
     again="bash $(printf %q "$build/scripts/install-source.sh") --dir $(printf %q "$install_dir")${coming:+ --update}${commit:+ --commit $commit}"
     if [ "$service" = yes ]; then again="$again --service"; fi
+    # Everything that was asked: without --ref it would install another version, without --no-start start it.
+    if [ "$ref_given" = yes ]; then again="$again --ref $(printf %q "$ref")"; fi
+    if [ "$start" = no ]; then again="$again --no-start"; fi
+    for option in ${leave_out[@]+"${leave_out[@]}"} ${replace[@]+"${replace[@]}"} ${damaged[@]+"${damaged[@]}"}; do
+      again="$again $(printf %q "$option")"
+    done
     plan=build ;;
   *) fail 'the update could not be planned' ;;
 esac

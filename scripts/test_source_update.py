@@ -62,7 +62,9 @@ elif tool == 'npm':
         words = sorted(p.name for p in pathlib.Path('../../plugins').iterdir())
         pathlib.Path('dist/index.html').write_text(pathlib.Path('name').read_text() + ' ' + ' '.join(words))
 """.replace("PYTHON", sys.executable)
-CHECK = """import os, sys
+CHECK = """import os, sys  # knows --before-build
+if 'TEST_SEEN' in os.environ:
+    open(os.environ['TEST_SEEN'], 'w').write('\\n'.join(sys.argv[1:]))
 sys.exit(int(os.environ.get('TEST_CHECK', '0')))
 """
 
@@ -241,6 +243,23 @@ class UpdateTests(unittest.TestCase):
                     done = subprocess.run(["/bin/bash", "-c", f"{again} --no-start"], env=self.env, capture_output=True, text=True, check=False)
                     self.assertIn("cannot be used to go back", self.good(done))  # the unfinished one
                     self.assertEqual(self.runs(), "two")
+
+    def test_the_line_to_try_again_asks_for_the_same(self):
+        """Taken over as it is printed. Without --ref it is another version, without --no-start it starts."""
+        self.at(self.three)
+        self.git(self.upstream, "branch", "-f", "next", self.two)
+        (self.source / "README.md").write_text("mine")
+        given = ["--replace-my-changes", "--migrate-damaged", "--leave-out", "my plugin"]
+        done = self.install("--update", "--ref", "next", *given, TEST_FAIL="npm")
+        self.assertEqual(done.returncode, 1)
+        again = done.stderr.split("To try again:\n")[1].strip()
+        seen = self.root.parent / "seen"
+        ask = ["/bin/bash", "-c", again]
+        done = subprocess.run(ask, env=self.env | {"TEST_SEEN": str(seen)}, capture_output=True, text=True, timeout=30, check=False)
+        self.good(done)  # a start of this made-up version would fail
+        self.assertEqual(self.runs(), "two")
+        for option in ("--leave-out=my plugin", "--migrate-damaged"):
+            self.assertIn(option, seen.read_text().splitlines())
 
     def test_a_change_of_a_person_stops_the_first_update(self):
         for pulled in (True, False):
