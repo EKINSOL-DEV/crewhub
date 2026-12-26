@@ -340,6 +340,6 @@ def install_error_handlers(app: FastAPI) -> None:
         state = request.scope.get("state") or {}
         code, message = fault_record.answer(request.method, state, exc, request.url.path)
         detail = None
-        if fault_record.access_stays(state, exc):
-            message, detail = message + fault_record.ACCESS_STAYS, {"reason": "access_stays"}
+        if stays := fault_record.what_stays(state, exc, code):
+            message, detail = message + stays, {"reason": "access_stays"}
         return JSONResponse(error_body(code, message, detail), status_code=STATUS_BY_CODE[code])

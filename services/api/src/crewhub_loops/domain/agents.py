@@ -308,7 +308,7 @@ def set_membership(
     In an archived project only ending one works (CL-957): it takes access away, and the membership
     would count again as soon as somebody opens the project. Adding one is 409 there."""
     if not member:
-        fault_record.ends_access()
+        fault_record.ends_access(otherwise=fault_record.STILL_IN)
     with write_tx(db, bus) as tx:
         if isinstance(authorization, delegations.PreparedWrite) or tx.query_one(
             "SELECT 1 FROM agents WHERE principal_id = ?", (actor_id,)

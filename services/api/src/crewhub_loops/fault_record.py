@@ -50,6 +50,9 @@ FULL_SIGN_IN: Final = (
 ACCESS_STAYS: Final = (
     " The access has not ended. Stopping crewhub is the sure brake until there is room again."
 )
+STILL_IN: Final = (
+    " The agent is still in the project. If it must stop at once, switch the agent off."
+)
 NOT_IN_HISTORY: Final = b"x-crewhub-not-in-history"  # on the answer: done, without a history line
 SIGN_IN: Final = "/api/auth/login"  # it writes only after the right password
 A_READ: Final = ("internal_error", "Internal server error")
@@ -59,12 +62,13 @@ _nobodys: list[object] = [object()]  # another object at every note without a re
 
 
 class Record:
-    __slots__ = ("_before", "ends_access", "marks", "not_in_history")
+    __slots__ = ("_before", "ends_access", "marks", "not_in_history", "otherwise")
 
     def __init__(self) -> None:
         self.marks: list[object] = []  # one for each change that may be in
         self._before = _nobodys[0]
         self.ends_access = self.not_in_history = False
+        self.otherwise: str | None = None
 
     @property
     def unsure(self) -> bool:
@@ -118,10 +122,11 @@ def not_saved(mark: object) -> None:
         record.marks.remove(mark)
 
 
-def ends_access() -> None:
-    """This request ends somebody's access and does nothing else. Said before its write."""
+def ends_access(otherwise: str | None = None) -> None:
+    """This request ends somebody's access and does nothing else. Said before its write.
+    `otherwise`: what a person can do when it fails on something else than a full disk."""
     if (record := _current.get()) is not None:
-        record.ends_access = True
+        record.ends_access, record.otherwise = True, otherwise
 
 
 def not_in_history() -> None:
@@ -147,17 +152,15 @@ def telling(scope: Any, send: Callable[[Any], Any]) -> Callable[[Any], Any]:
     return tell
 
 
-def access_stays(state: Mapping[str, Any], fault: BaseException) -> bool:
-    """Whether somebody's access should have ended, and the DATABASE said that there is no room."""
+def what_stays(state: Mapping[str, Any], fault: BaseException, code: str) -> str | None:
+    """What to add when somebody's access should have ended and certainly has not: one sentence when
+    the DATABASE said that there is no room, `otherwise` at another fault."""
     record = state.get(KEY)
-    return (
-        isinstance(record, Record)
-        and record.ends_access
-        and record.certain()
-        and not _failed
-        and isinstance(fault, sqlite3.Error)
-        and is_full(fault)
-    )
+    if not isinstance(record, Record) or not record.ends_access:
+        return None
+    if code == FULL_NOTHING_SAVED[0] and isinstance(fault, sqlite3.Error):
+        return ACCESS_STAYS
+    return record.otherwise if code == NOTHING_SAVED[0] else None
 
 
 def carried[T](work: Callable[[], T]) -> Callable[[], T]:

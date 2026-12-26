@@ -53,8 +53,8 @@ it.each([[false, "Switch off", "Switch off Asker?"], [true, "Switch on", "Switch
   expect(screen.getByText(question)).toBeInTheDocument();
 });
 
-it.each([["access_stays", "The server's own sentence: the access has not ended."], [null, "Could not save."]])("a brake that failed: %s", async (reason, words) => {
-  calls.patch.mockRejectedValue(new ApiError(507, "disk_full", "The server's own sentence: the access has not ended.", reason ? { reason } : null));
+it.each([["disk_full", "access_stays", "The server's own sentence: the access has not ended."], ["fault_nothing_saved", "access_stays", "The server's own sentence: the access has not ended."], ["disk_full", null, "Could not save."]] as const)("a brake that failed: %s, %s", async (code, reason, words) => {
+  calls.patch.mockRejectedValue(new ApiError(507, code, "The server's own sentence: the access has not ended.", reason ? { reason } : null));
   open("disable");
   fireEvent.click(screen.getByText("Confirm"));
   expect(await screen.findByRole("alert")).toHaveTextContent(words);

@@ -26,6 +26,7 @@ from test_still import mate as mate
 
 ANN = "/api/users/web-ann"
 HEADER = "x-crewhub-not-in-history"
+STILL_IN = "The agent is still in the project. If it must stop at once, switch the agent off."
 STAYS = "The access has not ended. Stopping crewhub is the sure brake until there is room again."
 
 type Brake = tuple[Callable[[], Any], Callable[[], bool], str]
@@ -212,7 +213,8 @@ def test_without_room_nothing_is_done_and_it_says_so(
         "disk_full",
         {"reason": "access_stays"},
     )
-    assert error["message"].endswith(STAYS) and HEADER not in answer.headers
+    assert error["message"].endswith(STAYS) and STILL_IN not in error["message"]
+    assert HEADER not in answer.headers
     assert not ended()
     assert said(caplog) == [] and secret not in caplog.text
 
@@ -272,7 +274,9 @@ def test_an_agent_is_not_out_of_a_project_without_the_line_that_ends_its_old_tie
     """`stood_then.removed_since` reads that line: an old assignment would still let it in."""
     with broken(real_door, "audit_entries"):
         answer = owner.delete(f"{AGENT}/projects/crewhub-loops")
-    assert answer.json()["error"]["code"] == "fault_nothing_saved"
+    error = answer.json()["error"]
+    assert (error["code"], error["detail"]) == ("fault_nothing_saved", {"reason": "access_stays"})
+    assert error["message"].endswith(f"tell an admin of crewhub. {STILL_IN}")
     assert real_door.db.query("SELECT 1 FROM agent_projects WHERE agent_id = 'web-mate'")
 
 
@@ -292,6 +296,7 @@ def test_what_gives_access_still_needs_its_history(real_door: Any, owner: Any, m
     with broken(real_door, "audit_entries"):
         answer = owner.put(f"{AGENT}/projects/crewhub-loops")
     assert answer.status_code == 500 and HEADER not in answer.headers
+    assert STILL_IN not in answer.json()["error"]["message"]
     assert not real_door.db.query("SELECT 1 FROM agent_projects WHERE agent_id = 'web-mate'")
 
 

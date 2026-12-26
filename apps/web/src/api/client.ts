@@ -38,9 +38,9 @@ export function intakeRefusal(error: unknown): string | null {
 export const signedOutNotSaved = (error: unknown): boolean =>
   error instanceof ApiError && error.code === "unavailable" && (error.detail as { reason?: unknown } | null)?.reason === "signed_out_not_saved";
 
-/** The server's own sentence when somebody's access should have ended and its disk had no room: it has NOT ended. Else `null`. */
+/** The server's own sentence when somebody's access should have ended and nothing was saved: it has NOT ended, and what helps now. Else `null`. */
 export function accessStays(error: unknown): string | null {
-  return error instanceof ApiError && error.code === "disk_full" && (error.detail as { reason?: unknown } | null)?.reason === "access_stays" ? error.message : null;
+  return error instanceof ApiError && (error.code === "disk_full" || error.code === "fault_nothing_saved") && (error.detail as { reason?: unknown } | null)?.reason === "access_stays" ? error.message : null;
 }
 
 /** The server's own sentence for two reasons of a `conflict`, else `null` (every other 409 keeps its toast). `no_claiming_host`
