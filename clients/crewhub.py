@@ -835,7 +835,7 @@ _OWNER_TEXTS = {  # the sentences and exit codes; the WORDS are the mirror's `OW
     "request_stale": ("something changed while you waited (the project, the agent or its lane): nothing was written; run the command again", EXIT_ERROR),
     "not_your_team": ("a login can only do this for a plain lead (not the crewhub lead, the postman, a router or a protected name)", EXIT_ERROR),
     "exists": ("an agent with that name already exists: choose another name", EXIT_ERROR),
-    "conflict": ("the agent already has a key, or its state does not allow this: nothing was changed", EXIT_ERROR),
+    "conflict": (None, EXIT_ERROR),  # refused for many reasons: the server's own sentence says which
     "authority_files": ("the lanes of this install belong to its files, not to the database: the owner changes them in the files", EXIT_ERROR),
     "too_many_attempts": ("too many tries on this request: wait a few seconds, then run the command again", EXIT_ERROR),
 }
@@ -967,8 +967,9 @@ def login_api() -> tuple[LoginApi, dict[str, Any]]:
 
 def owner_error(exc: CliError) -> CliError:
     """One fixed sentence and exit code for the server's codes that have one; any other refusal keeps the server's own sentence."""
-    known = OWNER_SENTENCES.get(_api_code(exc))
-    return CliError(known[0], known[1], exc.detail, exc.status) if known else exc
+    code, _, said = str(exc).partition(": ")
+    known = OWNER_SENTENCES.get(code)
+    return CliError(known[0] or said, known[1], exc.detail, exc.status) if known else exc
 
 
 def login_label() -> str:

@@ -274,7 +274,6 @@ def test_the_pane_that_cannot_be_recorded_and_the_contract_errors_are_one_senten
     for code, status, words in (
         ("not_your_team", 403, "only do this for a plain lead"),
         ("exists", 409, "already exists"),
-        ("conflict", 409, "already has a key"),
         ("authority_files", 409, "belong to its files"),
         ("request_stale", 409, "something changed while you waited"),
         ("too_many_attempts", 429, "too many tries on this request"),
