@@ -225,6 +225,9 @@ says of it "cannot be used to go back", and you may remove it.
 - **Files of CrewHub that you changed, removed or committed:** the first update stops and names them.
   To go on, add `--replace-my-changes`: the new version does not have them, and yours are kept. Later
   updates only say where they are.
+- **Changes that you put aside with `git stash push`** stay with the version you had. After an update, `git stash pop` in
+  `source` does not find them. Go to the folder of that version in `versions/` and give this command there:
+  `git --git-dir=.git-before --work-tree=. stash pop`. Your changes are then in that folder.
 - **A plugin that does not fit the new version:** the update stops and names it. Fix it, or add
   `--leave-out <plugin>`: CrewHub then starts without it and
   [keeps its data](plugins.md#a-plugin-that-no-longer-fits-is-left-out). Give the option at every
