@@ -1829,36 +1829,62 @@ def test_a_failed_update_comes_back_when_the_uploads_folder_cannot_be_moved(a_li
     assert any("uploaded files were not touched" in line for line in said)
 
 
-@pytest.mark.parametrize("a_disk", [False, True])
-def test_a_restore_refuses_first_when_the_uploads_are_elsewhere_and_its_way_works(
-    a_disk: bool, capsys: pytest.CaptureFixture[str]
+def test_a_restore_refuses_a_linked_uploads_folder_first_and_its_way_works(
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     world = World()
     archive = XS / "backup" / world.snapshot(None, "v1", "a" * 40, IID)[0]
     folder = snapshot_folder(world)
-    if a_disk:
-        world.fs._node(XS / "uploads").dev = 99
-    else:
-        uploads_on_another_disk(world)
+    uploads_on_another_disk(world)
     before = untouched(world)
     assert restore(world, archive) == 6 and untouched(world) == before
-    command = "sudo umount" if a_disk else "unlink"
-    assert f"\n    {command} {XS / 'uploads'}\n" in capsys.readouterr().err
+    assert f"\n    unlink {XS / 'uploads'}\n" in capsys.readouterr().err
     assert restore(world, folder) == 0  # a database alone does not touch the files
     assert world.database()["rows"] == ["snap"]
-    if a_disk:  # what the message says
-        world.fs._node(XS / "uploads").dev = world.fs._node(XS).dev
-    else:
-        assert world.fs.readlink(XS / "uploads") == "/other/disk"
-        world.fs.unlink(XS / "uploads")
+    assert world.fs.readlink(XS / "uploads") == "/other/disk"
+    world.fs.unlink(XS / "uploads")  # what the message says
     assert restore(world, archive) == 0 and world.database()["rows"] == ["old"]
     assert world.fs.listdir(XS / "uploads") == ["a.txt"]
+
+
+@pytest.mark.parametrize("code", [0, errno.EBUSY, errno.EXDEV])
+def test_an_uploads_folder_with_a_device_of_its_own_is_moved_when_it_can_be(
+    code: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A btrfs subvolume has another device number and can be moved (0). A disk that is mounted there
+    cannot: only then the message says what such a disk needs."""
+    world = World()
+    archive = XS / "backup" / world.snapshot(None, "v1", "a" * 40, IID)[0]
+    world.fs._node(XS / "uploads").dev = 99
+    world.fs.put(XS / "state/crewhub.db", json.dumps({"v": 3, "rows": ["now"], "audit": []}))
+    world.fs.put(XS / "uploads/later.txt", "newer")
+    world.fs.sync_all()
+    real = world.fs.rename
+
+    def rename(src: Path, dst: Path, **kw: bool) -> None:
+        if code and src == XS / "uploads":
+            raise OSError(code, "mounted")
+        real(src, dst, **kw)
+
+    world.fs.rename = rename  # type: ignore[method-assign]
+    if code:
+        assert restore(world, archive) == 6
+        said = capsys.readouterr().err
+        assert f"\n    sudo umount {XS / 'uploads'}\n" in said and "nothing was changed" in said
+        assert world.database()["rows"] == ["now"]
+        assert world.fs.listdir(XS / "uploads") == ["a.txt", "later.txt"]
+        world.fs.rename = real  # type: ignore[method-assign]
+    assert restore(world, archive, now=lambda: 1_700_000_100.0) == 0
+    assert world.database()["rows"] == ["old"] and world.fs.listdir(XS / "uploads") == ["a.txt"]
+    assert "umount" not in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
     "which", [XS / "uploads", XS / "uploads.restoring", XS / "state/crewhub.db"]
 )
-def test_a_restore_that_cannot_move_something_puts_everything_back(which: Path) -> None:
+def test_a_restore_that_cannot_move_something_puts_everything_back(
+    which: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     """A folder that is not yours, a place in use: whatever it is, never the new database beside
     the old files."""
     world = World()
@@ -1878,6 +1904,7 @@ def test_a_restore_that_cannot_move_something_puts_everything_back(which: Path) 
     world.fs.rename = rename  # type: ignore[method-assign]
     assert restore(world, archive) == 6
     after = untouched(world)
+    assert "umount" not in capsys.readouterr().err
     assert {k: after.get(k) for k in live} == live
     world.fs.rename = real  # type: ignore[method-assign]
     later = 1_700_000_100.0

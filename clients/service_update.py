@@ -1139,6 +1139,13 @@ def cmd_restore(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
         return _restore(cmd, deps, args)
 
 
+def _uploads_elsewhere(lay, what: str, thing: str, command: str, after: str) -> str:  # noqa: ANN001
+    return (
+        f"the uploads folder {what}, and a restore cannot move that: nothing was changed. Take only the {thing} away, your files stay where they are:"
+        f"\n    {command} {shlex.quote(str(lay.xs / 'uploads'))}\nThen restore again: the files come in an ordinary folder there. {after}"
+    )
+
+
 def _restore(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
     lay = cmd.layout(deps)
     manifest = _man(deps, lay)
@@ -1157,13 +1164,9 @@ def _restore(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
         source = service_restore.inspect_source(fs, db, _absolute(deps, args.file), db.known_schema(lay.xd / "releases" / tag))
     except service_restore.RestoreRefused as exc:
         raise cmd.Refused(f"{exc}: nothing was changed") from None
-    where = service_restore.elsewhere(fs, lay.xs)
-    if where and source.has_uploads:
-        place = shlex.quote(str(lay.xs / "uploads"))
-        raise cmd.Refused(
-            f"the uploads folder is {where}, and a restore cannot move that: nothing was changed. Take only the {'link' if where.startswith('a link') else 'disk'} away, your files stay where they are:"
-            f"\n    {'unlink' if where.startswith('a link') else 'sudo umount'} {place}\nThen restore again: the files come in an ordinary folder there. After that you can move that folder to the other disk, under a new name, and put the link or the disk back"
-        )
+    target = fs.readlink(lay.xs / "uploads")
+    if target and source.has_uploads:
+        raise cmd.Refused(_uploads_elsewhere(lay, f"is a link to {target}", "link", "unlink", "After that you can move that folder to the other disk, under a new name, and make the link again"))
     committed = _last_committed(deps, lay, manifest)
     prev_tag = str(manifest.get("previous") or "").split("+", 1)[0]
     # The pointer names `previous` only after a restore that went back to it and was cut off: this one finishes it.
@@ -1206,6 +1209,8 @@ def _restore(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
             with contextlib.suppress(OSError):  # a disk that is full now: the manifest still allows both, and the next restore or update puts it right
                 service_fs.d_flip(fs, lay.xd / "current", f"releases/{began}", lambda _n: None)
                 _man_write(deps, lay, was)
+        if isinstance(exc, service_restore.UploadsMounted):
+            raise cmd.Refused(_uploads_elsewhere(lay, "has a disk mounted on it", "disk", "sudo umount", "Do you want them on that disk? Then connect it in another place, move that folder to it, and make the uploads folder a link to it")) from None
         raise cmd.Refused(f"{exc}: what it replaced (if anything) is in XS/backup/replaced-*; the service stays stopped") from None
     finally:
         deps.release_lock(lock)
