@@ -2025,6 +2025,8 @@ def cmd_status(deps: Deps, _args: argparse.Namespace) -> int:
         out.append(f"old backups: {last['kept']} more than usual are kept: nothing is removed while crewhub is stopped or being updated or restored, and after that two a night")
     if last is not None and service_backup.others_line(last):
         out.append(f"other backups: {service_backup.others_line(last)}")  # said, never red: somebody can have begun anew
+    if last is not None and service_backup.without_sums_line(last, lay.xs / "backup"):
+        out.append(f"backups without a checksum file: {service_backup.without_sums_line(last, lay.xs / 'backup')}")
     if last is not None and last.get("ok") is True and last.get("later"):
         out.append(f"backup dates: {last['later']} daily backup(s) have a later date than the last one made, {last.get('name')}: did the clock of this computer go back?")
     if manifest.get("uploads_backup"):

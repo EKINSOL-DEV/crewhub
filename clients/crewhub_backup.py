@@ -130,7 +130,8 @@ def run(home: str | None = None, *, free_bytes: int | None = None, sleep: Callab
 def _run(xc: Path, xs: Path, releases: Path, late: Exception | None, free_bytes: int | None, uploads_once: bool = False) -> int:
     backup, sock = xs / "backup", xs / "run" / "api.sock"
     at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    before = {"others": (service_backup.read_last(backup) or {}).get("others")}  # a night that fails still says how much room those take: the disk can be full of them
+    last = service_backup.read_last(backup) or {}
+    before = {"others": last.get("others"), "without_sums": last.get("without_sums")}  # a night that fails still says how much room those take: the disk can be full of them
     try:  # the run is marked FAILED first and replaced by its outcome: a run that dies half way (a full disk, a kill) leaves the status red
         service_backup.write_last(backup, {"ok": False, "at": at, "error": "the last run did not finish", **before})
     except OSError:
@@ -153,12 +154,15 @@ def _run(xc: Path, xs: Path, releases: Path, late: Exception | None, free_bytes:
             unless_busy(releases, lambda: service_backup.prune_uploads(backup, len(gone)) if answers(sock) else [])
         later = service_backup.later_daily(backup, new.name)
         others = service_backup.others(backup, name)
+        without = {"without_sums": service_backup.without_sums(backup)}
         kept = len(service_backup.old_daily(backup, name)) + (len(service_backup.old_uploads(backup)) if uploads else 0)
         note = "uploads off" if not uploads else (f"uploads {archive.name}" if archive else f"uploads unchanged since the last copy, {json.loads((backup / service_backup.LAST_UPLOADS).read_text())['name']}")
-        service_backup.write_last(backup, {"ok": True, "at": at, "name": folder.name, "schema": schema, "uploads": uploads, "pruned": len(removed), "unchanged": same is not None, "kept": kept, "later": later, "others": others})
+        service_backup.write_last(backup, {"ok": True, "at": at, "name": folder.name, "schema": schema, "uploads": uploads, "pruned": len(removed), "unchanged": same is not None, "kept": kept, "later": later, "others": others, **without})
         print(f"crewhub-backup: ok ({folder.name}{', the database has not changed since' if same else ''}, schema {schema}, {note}, {len(removed)} old removed)")
         if others:
             print(f"crewhub-backup: {service_backup.others_line({'others': others})}")
+        if without["without_sums"]:
+            print(f"crewhub-backup: {service_backup.without_sums_line(without, backup)}")
         if later:
             print(f"crewhub-backup: {later} backup(s) have a later date than the one just made: did the clock of this computer go back? The new one is kept.")
         return 0

@@ -530,7 +530,7 @@ def make_uploads(xs: Path, *, now: float | None = None, free_bytes: int | None =
 
 
 def _whole(folder: Path) -> bool:
-    """`SHA256SUMS` is written last, so a daily folder without it is what a power cut or a kill left: it never counts as a backup."""
+    """`SHA256SUMS` is written last, so a daily folder without it never counts as a backup. It is never removed either: its database can be whole."""
     try:
         return os.lstat(folder / "SHA256SUMS").st_size > 0
     except OSError:
@@ -621,6 +621,23 @@ def others_line(last: dict) -> str:
     return _of_one(line) if said.get("n") == 1 else line
 
 
+def without_sums(backup: Path) -> dict | None:
+    """The daily folders without a check file, for the log and the status: how many and how much room. Nothing removes them, so they are said."""
+    names = _daily(backup)[1]
+    return {"n": len(names), "bytes": sum(_size(p) for n in names for p in (backup / n).glob("*"))} if names else None
+
+
+def without_sums_line(last: dict, backup: Path) -> str:
+    """One sentence on them, or nothing."""
+    said = last.get("without_sums")
+    if not isinstance(said, dict):
+        return ""
+    one, room = said.get("n") == 1, f"({(said.get('bytes') or 0) / 1e6:.1f} MB)"
+    if one:
+        return f"1 backup folder in {backup} has no checksum file {room}: crewhub does not remove it. Look whether you still need it."
+    return f"{said.get('n')} backup folders in {backup} have no checksum file {room}: crewhub does not remove them. Look whether you still need them."
+
+
 def later_daily(backup: Path, name: str) -> int:
     """How many whole daily folders have a later date than `name`, the one just made: any means that the clock went back."""
     return sum(n > name for n in _daily(backup)[0])
@@ -689,11 +706,11 @@ def _read_json_file(path: Path) -> dict | None:
 
 
 def prune_daily(backup: Path, made: str = "") -> list[str]:
-    """Remove the daily folders beyond the newest 7 of this database and 2 of each other (by the stamp in the name) and the half ones, by exact name, at most two old ones; never `made`, the one of this run (after the clock went back
+    """Remove the daily folders beyond the newest 7 of this database and 2 of each other (by the stamp in the name), by exact name, at most two; one without a check file stays (`without_sums`); never `made`, the one of this run (after the clock went back
     it has the oldest name); a folder that holds anything but the files
     this program makes is left and reported. Returns the names removed."""
     old = [name for name in old_daily(backup, made) if name != made][:A_NIGHT]
-    return [name for name in old + _daily(backup)[1] if name != made and _remove_daily(backup / name)]
+    return [name for name in old if _remove_daily(backup / name)]
 
 
 def _remove_daily(folder: Path) -> bool:

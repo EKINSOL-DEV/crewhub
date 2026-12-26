@@ -83,7 +83,8 @@ then says how many more than usual are kept, and the nightly backups after a sta
 If crewhub is always off at 02:30, old backups are never removed at night. When `status` names more than usual, make a backup by hand while crewhub runs, `crewhub service backup`: each one removes up to two old ones.
 If another backup is running at that moment, that command says that it made none and ends with exit 1. A new copy that is the same as the last one is not kept: `status` then
 shows the older date and says that nothing has changed since. During an update or a restore the nightly backup waits, at most one hour; after that it fails and `status` is red.
-A half folder, left by a power cut, does not count as a backup. When the clock of the computer went back, the backup just made is still kept, and `status` says it.
+A half folder, left by a power cut, does not count as a backup. crewhub does not remove a folder without its checksum file: `status` and the log say how many there are, where, and
+how much room they take. When the clock of the computer went back, the backup just made is still kept, and `status` says it.
 The file that an update makes (`crewhub-backup-<version>-<time>.tar`) is never removed.
 A backup now refuses to run when the uploads folder holds a file name that a restore could not put back (a path is accepted only when it is relative, no part of it is exactly `..`, and every part is made of the letters a-z and A-Z, the digits 0-9, spaces and `. _ @ + = , ~ -` and nothing else); the message says how many and how to list such names: `crewhub service backup --list-names`, on your own terminal (the names are never written to a log or the status file).
 
