@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import crewhub_backup
+import crewhub_launch
 import pytest
 import service_backup as sb
 import service_cmd
@@ -338,3 +339,63 @@ def test_the_room_that_is_asked_for_is_that_of_the_disk_with_the_copies(
     assert "not twice the uploads' size free" in nights.night()["error"]  # 2 x what is behind it
     room.free = 7_200_000
     assert nights.night()["ok"] and set(asked) == {nights.backup}
+
+
+def gone_before_this_computer(nights: Nights) -> None:
+    shutil.rmtree(nights.uploads)
+    nights.uploads.mkdir()
+
+
+def a_month_behind_a_link(nights: Nights) -> None:
+    (nights.uploads / "2026/11").rename(nights.home / "elsewhere")
+    (nights.uploads / "2026/11").symlink_to(nights.home / "elsewhere")
+
+
+def another_disk_with_a_name_it_refuses(nights: Nights) -> None:
+    nights.uploads.rename(nights.home / "disk")
+    nights.uploads.symlink_to(nights.home / "disk")
+    (nights.uploads / "a name with a (bracket).txt").write_text("x")
+
+
+@pytest.mark.parametrize(
+    ("lost", "n"),
+    [
+        (gone_before_this_computer, 30),
+        (ten_files, 10),
+        (a_month_behind_a_link, 10),
+        (another_disk_with_a_name_it_refuses, 30),
+    ],
+)
+def test_a_start_that_migrates_an_older_database_goes_on_without_the_files(
+    nights: Nights, lost: Callable[[Nights], None], n: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A backup of an older version was put back where the files are not. The start only changes the
+    database, so that one is copied whole and the files that miss are said. An update refuses."""
+    nights.sql("PRAGMA user_version = 1")
+    release = nights.home / "release"
+    migrations = release / "services/api/src/crewhub_loops/db/migrations"
+    migrations.mkdir(parents=True)
+    for name in ("001_first.sql", "002_more.sql"):
+        (migrations / name).write_text("SELECT 1;")
+    (release / "RELEASE").write_text("version=v2\ncommit=" + "a" * 40 + "\n")
+    lost(nights)
+    with pytest.raises(sb.BackupFailed):
+        nights.update()
+    capsys.readouterr()
+    proof = crewhub_launch.backup_gate(nights.xs, release, "i" * 20)
+    assert proof is not None and proof.is_file()
+    said = capsys.readouterr().out
+    assert f"Uploaded files that crewhub knows and that are not in it: {n}." in said
+    archive = nights.backup / json.loads(proof.read_text())["archive"]
+    with tarfile.open(archive) as tar:
+        tar.extract("crewhub.db", nights.home / "out", filter="data")
+    assert len(sb.known_files(nights.home / "out/crewhub.db")) == 30
+    assert not hidden(nights)
+    assert not nights.night()["ok"]  # the night still says it
+
+
+def test_a_start_still_refuses_when_the_database_cannot_be_copied(nights: Nights) -> None:
+    nights.live.write_bytes(nights.live.read_bytes()[:5000])
+    with pytest.raises((sb.BackupFailed, sqlite3.Error)):
+        sb.make_archive(nights.xs, version="v2", commit="0" * 40, install_id="i", whole=False)
+    assert not list(nights.backup.glob("crewhub-backup-*")) and not hidden(nights)

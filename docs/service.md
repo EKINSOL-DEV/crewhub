@@ -90,6 +90,7 @@ it says which folder it is and what to do. Such a folder is found before anythin
 **Files that are gone.** `status` counts the uploaded files that crewhub knows and that are not there any more, and names the older uploads file that stays because it still holds them (of each file the newest one). Are none of the files there, or are 10 or more
 missing since the last good copy, then the backup is red and an update does not start: the disk is perhaps not connected. Are they gone for good? Then run `crewhub service backup --uploads-backup once` at a terminal and type `FILES ARE GONE`.
 From then on those are counted too, and the backup and the update go on. This removes nothing.
+A start that has to change an older database, for instance after you put back an old backup on a new computer, does not wait for this: it copies the whole database first, says how many uploaded files are not in that copy, and starts.
 The file that an update makes (`crewhub-backup-<version>-<time>.tar`) is never removed.
 A backup now refuses to run when the uploads folder holds a file name that a restore could not put back (a path is accepted only when it is relative, no part of it is exactly `..`, and every part is made of the letters a-z and A-Z, the digits 0-9, spaces and `. _ @ + = , ~ -` and nothing else); the message says how many and how to list such names: `crewhub service backup --list-names`, on your own terminal (the names are never written to a log or the status file).
 

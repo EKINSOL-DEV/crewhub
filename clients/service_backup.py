@@ -281,8 +281,9 @@ def _uploads_tar(uploads: Path, out: Path) -> int:
     return skipped
 
 
-def make_archive(xs: Path, *, version: str, commit: str, install_id: str, now: float | None = None) -> tuple[Path, int]:
-    """The verified archive of `XS/state/crewhub.db` and `XS/uploads`; returns (its path, the schema it holds)."""
+def make_archive(xs: Path, *, version: str, commit: str, install_id: str, now: float | None = None, whole: bool = True) -> tuple[Path, int]:
+    """The verified archive of `XS/state/crewhub.db` and `XS/uploads`; returns (its path, the schema it holds). `whole=False` is for a start that only changes the database:
+    uploaded files that would be missing do not stop it, they are counted and said. The database is always whole."""
     db = xs / "state" / "crewhub.db"
     have = user_version(db)
     if have is None:
@@ -306,8 +307,21 @@ def make_archive(xs: Path, *, version: str, commit: str, install_id: str, now: f
                 dst.close()
         finally:
             src.close()
-        skipped = _uploads_tar(xs / "uploads", work / UPLOADS)
-        gone = check_whole(copy, xs, in_archive(work / UPLOADS))
+        try:
+            skipped = _uploads_tar(xs / "uploads", work / UPLOADS)
+        except (OSError, BackupFailed):
+            if whole or not (xs / "uploads").is_symlink():
+                raise
+            skipped = 0  # on another disk: no room for all of it here, or a name that is refused
+            with tarfile.open(work / UPLOADS, "w"):
+                pass
+        gone = missing = 0
+        try:
+            gone = check_whole(copy, xs, in_archive(work / UPLOADS))
+        except BackupFailed:
+            if whole:
+                raise
+            missing = len(known_files(copy) - in_archive(work / UPLOADS))
         parts = {}
         for name in (DB, UPLOADS):
             digest, size = _sha(work / name)
@@ -343,7 +357,11 @@ def make_archive(xs: Path, *, version: str, commit: str, install_id: str, now: f
         if skipped:
             print(f"backup: {skipped} entries of the uploads folder are not plain files and were not copied")
         if gone:
-            print(f"backup: {gone_line({'gone': {'n': gone}})}")
+            print(f"backup: {gone_line({'gone': {'n': gone}})}", flush=True)
+        if missing:
+            print(
+                f"backup: {final.name} holds the whole database. Uploaded files that crewhub knows and that are not in it: {missing}."
+                f" Is the disk with {xs / 'uploads'} connected, and can this user read all of it? crewhub starts all the same.", flush=True)  # fmt: skip
         return final, have
     except BaseException:
         for path in made:

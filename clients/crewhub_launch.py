@@ -416,7 +416,7 @@ def backup_gate(xs: Path, release: Path, install_id: str) -> Path | None:
             return None  # no database yet, or nothing pending (a newer database is the server's own refusal)
         version, commit = service_release.read_release_file(release)
         service_backup.drop_old_proofs(xs / "backup")
-        archive, schema = service_backup.make_archive(xs, version=version, commit=commit, install_id=install_id)
+        archive, schema = service_backup.make_archive(xs, version=version, commit=commit, install_id=install_id, whole=False)
         return service_backup.write_proof(archive, schema)
     except service_backup.BackupFailed as exc:
         raise Refused(f"{exc}; no verified backup, no migration, no start") from None
