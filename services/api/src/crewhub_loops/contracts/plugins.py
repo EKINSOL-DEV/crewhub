@@ -455,11 +455,15 @@ class KeptSecretOut(Response):
 
 class CheckTroubleOut(Response):
     """CL-854: a plugin whose check needs an admin. `failed` and `gone`: it is not asked now, so
-    changes go through without it. `slow`: it answers, and everybody who saves waits for it."""
+    changes go through without it. `failed_required`, `gone_required` and
+    `missing_required` (the version that runs does not have it): the check is required, so the
+    changes it checks are refused now. `slow`: it answers, and everybody waits.
+    A plugin has two lines when one kind of its checks refuses and the other lets changes
+    through."""
 
     id: str
     title: str  # one short line between quotes, as in the sentences of the server
-    state: Literal["failed", "gone", "slow"]
+    state: Literal["failed", "failed_required", "gone", "gone_required", "missing_required", "slow"]
     times: int = 0  # `slow`: how often within the hour
 
 
@@ -551,7 +555,8 @@ class PluginReviewOut(Response):
     actions: list[PluginDecision]
     # Intake, with accepted requests: after an approval it is chosen again what requesters see
     choose_again: bool = False
-    # a plugin of somebody else: after three faults its checks stand still and changes go through
+    # a plugin of somebody else: after three faults its checks stand still. Changes then go through
+    # without them, but for those that are required: these keep refusing
     checks_give_up: bool = False
 
 

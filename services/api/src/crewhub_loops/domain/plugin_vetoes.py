@@ -7,11 +7,17 @@ another check is left out at the start. Once it is open for a plugin, five thing
 roles are on, the plugin declares the check, an admin approves that for the project, the owner
 allows it apart, and the plugin is on there. Without one of them it is not asked.
 
-A plugin that fails never stops the work for long. A fault (too late, a crash, no yes or no)
-refuses that one write. After `MOST_FAULTS` within `WITHIN_S` the check stands still: writes go on
-without it, every admin sees that, and it is asked again when an admin switches the plugin off and
-on, or after a start. All checks together get `LIMIT_S` of one write. Each plugin has a place of its
-own (`plugin_checks.Watch`), so one that hangs takes no place of another, nor of Intake.
+A fault (too late, a crash, no yes or no) refuses that one write. After `MOST_FAULTS` within
+`WITHIN_S` the check stands still, and every admin sees that. What then happens, the plugin says in
+its manifest and the owner allowed: writes go on without a check, unless it is `required`. That one
+keeps refusing, also when the plugin is gone or did not start, until an admin switches the plugin
+off; the next write tries it again, at most once a minute (`AGAIN_S`). The others are asked
+again when an admin switches the plugin off and on, or after a start.
+
+The required checks and the others share nothing: each kind of each plugin has a place and a count
+of its own (`plugin_checks.Watch`), so one that hangs takes no place of another, nor of Intake. All
+required checks together get `LIMIT_S` of one write and all others together get it too, so a write
+waits for checks at most twice that. An ordinary check that is broken can thus never stop the work.
 
 What this cannot do: a plugin inside one long call of C code holds the whole process. That is why a
 plugin from outside decides nothing here until its check runs in a process of its own."""
@@ -21,8 +27,9 @@ from __future__ import annotations
 import logging
 import unicodedata
 from collections.abc import Iterable, Mapping
+from dataclasses import replace
 from time import monotonic
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
@@ -38,11 +45,13 @@ if TYPE_CHECKING:
     from crewhub_loops.plugins.loader import Installed, PluginRegistry
 
 log = logging.getLogger(__name__)
-LIMIT_S = 0.5  # of one write, for all checks together
+LIMIT_S = 0.5  # of one write, for all required checks together, and again for all others
 # The plugins that crewhub allows to have such a check: no setting, approval or yes of the owner
 # adds one. Switch on only plugins you trust, because their code runs inside the server. A plugin
 # from outside never stands here while checks run inside the server. An id is no proof that a folder
 # is ours: whoever adds one of ours adds that proof too.
+# Nothing comes on this list before its check runs in a process of its own and does not hold
+# the database lock while it thinks.
 # Intake is not here: it is part of the server and has its own road (`plugin_intake_host`).
 OPEN_FOR: frozenset[str] = frozenset()
 MOST_SHOWN = 40  # signs of a title in a sentence
@@ -101,35 +110,83 @@ def may_check(plugin: ReviewedManifest) -> bool:
 class Vetoes:
     """One per database, set by the loader at every start."""
 
-    def __init__(self, app: AppState, items: Iterable[Installed]) -> None:
+    def __init__(
+        self, app: AppState, items: Iterable[Installed], away: Mapping[str, str] | None = None
+    ) -> None:
+        """`away`: the id and title of what may have such a check and does not run here."""
         self._app = app
         self._items = tuple(items)
+        self._away = dict(away or {})
 
     def ask(self, tx: Tx, project_id: str, action: str, status: Status | None) -> None:
         if status not in GUARDABLE.get(action, frozenset()):
             return
         for item in self._items:
             self._ask(tx, item, project_id, action, status)
+        for plugin, title in self._away.items():
+            if (action, status) in _must_check(self._app, tx, project_id, plugin):
+                raise ApiError(
+                    "conflict",
+                    f"The plugin {shown(title)} has to check this change, but it is not installed"
+                    f" or did not start. Nothing was saved. {_SWITCH_IT_OFF}",
+                    {"reason": "plugin_not_here", "plugin": plugin},
+                )
 
     def _ask(
         self, tx: Tx, item: Installed, project_id: str, action: str, status: Status | None
     ) -> None:
-        watch, policy, plugin = item.watch, item.permission_policy, item.manifest.id
+        ordinary, required = item.watch, item.required_watch
+        policy, plugin = item.permission_policy, item.manifest.id
         asked = (plugin, project_id, action, status)
-        if watch is None or policy is None or watch.still or asked in tx.checked:
+        if ordinary is None or required is None or policy is None or asked in tx.checked:
             return
-        if not any(p.guards for p in policy.permissions if (p.action, p.status) == asked[2:]):
+        wants = next((p for p in policy.permissions if (p.action, p.status) == asked[2:]), None)
+        if wants is None or not (wants.required or (wants.guards and not ordinary.still)):
             return
-        request = self._approved(tx, project_id, plugin)
-        rule = request.permission(action, status) if request is not None else None
-        if request is None or rule is None:
+        allowed = _allowed_here(self._app, tx, project_id, plugin)
+        rule = allowed[0].permission(action, status) if allowed is not None else None
+        if allowed is None or rule is None:
             return
+        request, lacking = allowed
+        if rule.required & lacking:
+            raise ApiError(
+                "conflict",
+                f"The plugin {shown(required.title)} has to check this change, but the installed"
+                f" version does not have that check. Nothing was saved. {_SWITCH_IT_OFF}",
+                {"reason": "plugin_check_missing", "plugin": plugin},
+            )
         change = plugin_permissions.Change(
             plugin, request.plugin.channel, project_id, action, status
         )
+        for watch, names in (
+            (required, rule.required),
+            (ordinary, rule.guards - rule.required - lacking),
+        ):
+            if names:
+                part = replace(rule, guards=names, required=names & rule.required)
+                self._judge(tx, item, watch, policy, part, change)
+        tx.checked.add(asked)
+
+    def _judge(
+        self,
+        tx: Tx,
+        item: Installed,
+        watch: plugin_checks.Watch,
+        policy: plugin_permissions.PluginPolicy,
+        rule: plugin_permissions.Permission,
+        change: plugin_permissions.Change,
+    ) -> None:
+        """Only a yes comes back, or nothing when it stands still and is not required. The required
+        checks and the others of one rule come here apart, each with its own watch."""
+        stood_still = watch.still
+        if not watch.may_ask():
+            if watch.required:
+                raise _stands_still(watch)
+            return
         said, whose = self._answer(tx, item, watch, policy, rule, change)
+        if said in (None, "refused"):
+            watch.works()
         if said is None:
-            tx.checked.add(asked)
             return
         name = shown(whose.title)
         if said == "refused":
@@ -138,26 +195,14 @@ class Vetoes:
                 f"The plugin {name} refused this change. Nothing was saved.",
                 {"reason": "plugin_refused", "plugin": whose.plugin},
             )
+        if stood_still and whose is watch:
+            raise _stands_still(watch)
         raise ApiError(
             "conflict",
             f"The plugin {name} has to check this change and gave no usable answer."
             " Nothing was saved. Try again.",
             {"reason": "plugin_no_answer", "plugin": whose.plugin},
         )
-
-    def _approved(
-        self, tx: Tx, project_id: str, plugin: str
-    ) -> plugin_permissions.AccessRequest | None:
-        """What an admin and the owner allowed here and still stand behind, while it is on."""
-        try:
-            _, policy = plugin_permissions._policy(self._app, tx, project_id, plugin)
-            if policy is None:
-                return None
-            request = policy.review(self._app, tx, project_id)
-            plugin_permissions._check_enabled(self._app, tx, request)
-        except ApiError:
-            return None
-        return request
 
     def _answer(
         self,
@@ -175,9 +220,14 @@ class Vetoes:
             return "fault", watch
         watch.ran()  # from here on: an earlier write is not this one's
         began = monotonic()
-        until = began + max(0.0, LIMIT_S - tx.checks_waited)
-        said = plugin_permissions.guards_say(item, policy, rule, change, until)
-        tx.checks_waited += monotonic() - began
+        waited = tx.required_checks_waited if watch.required else tx.checks_waited
+        until = began + max(0.0, LIMIT_S - waited)
+        said = plugin_permissions.guards_say(item, policy, rule, change, until, watch)
+        waited += monotonic() - began
+        if watch.required:
+            tx.required_checks_waited = waited
+        else:
+            tx.checks_waited = waited
         ran = watch.ran()
         tx.checks_ran[watch] = tx.checks_ran.get(watch, 0.0) + ran
         if said in ("fault", "invalid"):
@@ -186,12 +236,51 @@ class Vetoes:
         if said != "late":
             watch.answered(ran)
             return said, watch
-        # together too late: the fault and the name go to whoever took the longest, if any ran
-        slowest = max(tx.checks_ran, key=lambda one: tx.checks_ran[one])
+        # together too late: the fault and the name go to whoever took the longest of the checks
+        # that share this time, if any ran
+        sharing = [one for one in tx.checks_ran if one.required == watch.required]
+        slowest = max(sharing, key=lambda one: tx.checks_ran[one])
         if tx.checks_ran[slowest] <= 0:
             return said, watch
         slowest.fault()
         return said, slowest
+
+
+def _allowed_here(
+    app: AppState, reader: Reader, project_id: str, plugin: str
+) -> tuple[plugin_permissions.AccessRequest, frozenset[str]] | None:
+    """Of a plugin that runs: what an admin and the owner allowed here and still stand behind, while
+    it is on; and the names of the checks in it that the plugin did not register."""
+    try:
+        _, policy = plugin_permissions._policy(app, reader, project_id, plugin)
+        if policy is None:
+            return None
+        names = frozenset(name for rule in policy.permissions for name in rule.guards)
+        lacking = frozenset(n for n in names if not callable(policy.checks.get((plugin, n))))
+        # the yes of people is judged as if every check were there: what lacks is judged apart
+        there = {**policy.checks, **{(plugin, name): _never_asked for name in lacking}}
+        request = replace(policy, checks=there).review(app, reader, project_id)
+        plugin_permissions._check_enabled(app, reader, request)
+    except ApiError:
+        return None
+    return request, lacking
+
+
+def _never_asked(_: plugin_permissions.Change) -> bool:
+    return False
+
+
+_SWITCH_IT_OFF = "An admin can switch it off in the project's Features."
+
+
+def _stands_still(watch: plugin_checks.Watch) -> ApiError:
+    return ApiError(
+        "conflict",
+        f"The plugin {shown(watch.title)} has to check this change, but its check does not work"
+        " now. Nothing was saved. crewhub tries it again with the next change, at most once a"
+        " minute. An admin can switch the plugin off in the project's Features.",
+        {"reason": "plugin_stands_still", "plugin": watch.plugin},
+    )
 
 
 def shown(title: str) -> str:
@@ -204,55 +293,129 @@ def shown(title: str) -> str:
 
 def install(app: AppState, registry: PluginRegistry) -> None:
     items = [item for item in registry.list() if item.watch is not None]
-    plugin_checks.use(app.db, Vetoes(app, items) if items else None)
+    titles = {p.id: p.title for p in registry.left_out}
+    away = {
+        plugin: titles.get(plugin, plugin)
+        for plugin in sorted(OPEN_FOR - {intake_guard.ID})
+        if registry.get(plugin) is None
+    }
+    plugin_checks.use(app.db, Vetoes(app, items, away) if items or away else None)
 
 
-type Trouble = Literal["failed", "gone", "slow"]
+type Trouble = Literal[
+    "failed", "failed_required", "gone", "gone_required", "missing_required", "slow"
+]
+_ALLOWED_ONCE = (
+    "SELECT DISTINCT s.project_id, s.plugin_id, r.channel FROM project_plugins s"
+    " JOIN projects p ON p.id = s.project_id AND p.archived_at IS NULL"
+    " JOIN plugin_permission_receipts r"
+    " ON r.project_id = s.project_id AND r.plugin_id = s.plugin_id"
+    " WHERE s.enabled = 1 AND s.plugin_id != ?"
+)
 
 
 def in_trouble(
     app: AppState, reader: Reader, registry: PluginRegistry
 ) -> list[tuple[str, str, Trouble, int]]:
-    """(id, title, what, how often) of every plugin whose check needs an admin: it failed too often
-    and is not asked; it is allowed somewhere and the plugin is not here or did not start; or it
-    answers, and slowly."""
+    """(id, title, what, how often) of every plugin whose check needs an admin: it failed too often;
+    it is allowed somewhere and the plugin is not here or did not start; or it answers, and slowly.
+    `_required`: somewhere that refuses changes now; `missing`: the version that runs does not have
+    a check that is required. Two lines for a plugin of which one kind of checks refuses changes and
+    the other lets them through."""
     if not project_access.surely_on(reader):
         return []
-    found: dict[str, tuple[str, str, Trouble, int]] = {}
-    for item in registry.list():
-        if item.watch is None:
-            continue
-        plugin, title, slow = item.manifest.id, shown(item.manifest.title), item.watch.slow()
-        if item.watch.still:
-            found[plugin] = (plugin, title, "failed", 0)
-        elif slow:
-            found[plugin] = (plugin, title, "slow", slow)
     titles = {p.id: p.title for p in registry.left_out}
+    refuses: dict[str, Trouble] = {}  # by its required checks
+    others: dict[str, tuple[Trouble, int]] = {}
+    for item in registry.list():
+        if item.watch is None or item.required_watch is None:
+            continue
+        plugin = item.manifest.id
+        titles[plugin] = item.manifest.title
+        slow = item.watch.slow() + item.required_watch.slow()
+        if item.watch.still:
+            others[plugin] = ("failed", 0)
+        elif slow >= plugin_checks.OFTEN_SLOW:
+            others[plugin] = ("slow", slow)
+    for row in reader.query(_ALLOWED_ONCE, (intake_guard.ID,)):
+        project, plugin = str(row["project_id"]), str(row["plugin_id"])
+        runs = registry.get(plugin)
+        if runs is None and plugin in OPEN_FOR:
+            allows = _allowed(app, reader, project, plugin, row["channel"])
+            if allows is not None and allows.must:
+                refuses[plugin] = "gone_required"
+            if allows is not None and allows.others:
+                others[plugin] = ("gone", 0)
+        elif runs is not None and runs.required_watch is not None:
+            allowed = _allowed_here(app, reader, project, plugin)
+            if allowed is None:
+                continue
+            required = {name for rule in allowed[0].permissions for name in rule.required}
+            if required & allowed[1]:
+                refuses[plugin] = "missing_required"
+            elif required and runs.required_watch.still:
+                refuses.setdefault(plugin, "failed_required")
+    found: list[tuple[str, str, Trouble, int]] = []
+    for plugin in sorted({*refuses, *others}):
+        title = shown(titles.get(plugin, plugin))
+        if plugin in refuses:
+            found.append((plugin, title, refuses[plugin], 0))
+        if plugin in others and (plugin not in refuses or others[plugin][0] != "slow"):
+            found.append((plugin, title, *others[plugin]))
+    return found
+
+
+def _must_check(
+    app: AppState, reader: Reader, project_id: str, plugin: str
+) -> frozenset[tuple[str, Status | None]]:
+    """Of a plugin that does not run here: what a required check stands for in this project."""
+    found: frozenset[tuple[str, Status | None]] = frozenset()
     for row in reader.query(
-        "SELECT DISTINCT s.project_id, s.plugin_id, r.channel FROM project_plugins s"
-        " JOIN projects p ON p.id = s.project_id AND p.archived_at IS NULL"
-        " JOIN plugin_permission_receipts r"
-        " ON r.project_id = s.project_id AND r.plugin_id = s.plugin_id"
-        " WHERE s.enabled = 1 AND s.plugin_id != ?",
-        (intake_guard.ID,),
+        f"{_ALLOWED_ONCE} AND s.project_id = ? AND s.plugin_id = ?",
+        (intake_guard.ID, project_id, plugin),
     ):
-        plugin = str(row["plugin_id"])
-        if plugin in OPEN_FOR and plugin not in found and registry.get(plugin) is None:
-            if _allowed(app, reader, str(row["project_id"]), plugin, row["channel"]):
-                found[plugin] = (plugin, shown(titles.get(plugin, plugin)), "gone", 0)
-    return [found[plugin] for plugin in sorted(found)]
+        allows = _allowed(app, reader, project_id, plugin, row["channel"])
+        found |= allows.must if allows is not None else frozenset()
+    return found
 
 
-def _allowed(app: AppState, reader: Reader, project_id: str, plugin: str, channel: str) -> bool:
+def refusing_while_gone(
+    app: AppState, reader: Reader, registry: PluginRegistry, project_id: str
+) -> frozenset[str]:
+    """The plugins that do not run here and whose required check refuses changes in this project."""
+    away = [plugin for plugin in OPEN_FOR - {intake_guard.ID} if registry.get(plugin) is None]
+    if not away or not project_access.surely_on(reader):
+        return frozenset()
+    return frozenset(p for p in away if _must_check(app, reader, project_id, p))
+
+
+class _Allows(NamedTuple):
+    must: frozenset[tuple[str, Status | None]]  # the writes that a required check stands for
+    others: bool  # it has a check that is not required
+
+
+def _allowed(
+    app: AppState, reader: Reader, project_id: str, plugin: str, channel: str
+) -> _Allows | None:
+    """None: not allowed. Else what an admin and the owner both said yes to."""
     from crewhub_loops.domain import agent_access, plugin_receipts
 
     try:
         kept = plugin_receipts.read(reader, project_id, plugin, channel)  # type: ignore[arg-type]
     except ApiError:
-        return False
-    return (
-        kept.approval is not None
-        and kept.consent is not None
-        and agent_access.is_human_admin(reader, kept.approval.actor_id)
-        and agent_access.is_owner(reader, kept.consent.actor_id, app.settings.owner_user_id)
+        return None
+    if (
+        kept.approval is None
+        or kept.consent is None
+        or not agent_access.is_human_admin(reader, kept.approval.actor_id)
+        or not agent_access.is_owner(reader, kept.consent.actor_id, app.settings.owner_user_id)
+    ):
+        return None
+    admin, owner = (
+        said.plugin.access.permissions if said.plugin.access else ()
+        for said in (kept.approval, kept.consent)
     )
+    must = [
+        frozenset((r.action, r.status) for r in rules if r.required) for rules in (admin, owner)
+    ]
+    return _Allows(must[0] & must[1], any(set(r.guards) - set(r.required) for r in owner))

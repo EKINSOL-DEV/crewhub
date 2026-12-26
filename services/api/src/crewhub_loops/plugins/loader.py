@@ -113,8 +113,10 @@ class Installed:
     # No production runner is installed. A future host adapter must bound each
     # invocation and terminate it before returning, without sharing the writer.
     guard_dispatch: plugin_permissions.GuardDispatch | None = field(default=None, repr=False)
-    # CL-854: the place and the faults of a plugin of somebody else that may check a write
+    # CL-854: the place and the faults of a plugin of somebody else that may check a write; its
+    # required checks have their own. Both or neither
     watch: plugin_checks.Watch | None = field(default=None, repr=False)
+    required_watch: plugin_checks.Watch | None = field(default=None, repr=False)
 
     @property
     def reserved_intake(self) -> bool:
@@ -1199,6 +1201,9 @@ def _mount_sdk2(
         )
         if plugin_vetoes.may_check(state.reviewed):  # `OPEN_FOR`: nobody now
             installed.watch = plugin_checks.Watch(manifest.id, manifest.title)
+            installed.required_watch = plugin_checks.Watch(
+                manifest.id, manifest.title, required=True
+            )
             installed.guard_owner = ctx
             installed.guard_dispatch = installed.watch.run
 

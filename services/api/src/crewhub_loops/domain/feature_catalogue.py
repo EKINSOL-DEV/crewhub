@@ -80,6 +80,8 @@ class ProjectView:
     watchdog_mode: str  # `settings.watchdog_mode`: off, observe or nudge
     # the built-ins whose plugin decides and is not there: nothing new runs
     undecided: frozenset[str] = frozenset()
+    # plugins that are gone and whose required check refuses changes (`plugin_vetoes`)
+    refusing: frozenset[str] = frozenset()
 
 
 # ---- who may switch: one predicate per source, the rule of that source's own write -------------
@@ -462,6 +464,7 @@ def project_catalogue(
     }
     stops = _Stops(
         archived=archived,
+        refusing=view.refusing,
         removed=plugin_answers.FEATURES & gone.keys(),
         unavailable_packages=lifecycle.unavailable_features({"plugins": registry})
         | view.undecided
@@ -504,6 +507,7 @@ class _Stops:
     the feature's own code reads it."""
 
     archived: bool
+    refusing: frozenset[str]  # `ProjectView.refusing`
     removed: frozenset[str]  # `builtin_plugins.set_removed`: it sends and writes nothing
     unavailable_packages: frozenset[str]  # `lifecycle.unavailable`: new work is refused
     scheduled_paused: bool  # `features.scheduled_tasks_paused`: the operator's brake or the owner's
@@ -519,7 +523,7 @@ def _own_reason(e: CatalogueEntry, stops: _Stops) -> CatalogueReason | None:
     if e.id in stops.removed:
         return "plugin_removed"
     if e.system == "plugins" and e.meta is None:
-        return "plugin_gone"
+        return "plugin_gone_required" if e.id in stops.refusing else "plugin_gone"
     if e.id == SCHEDULED_TASKS_ID:
         # `scheduled_tasks._skip_reason`: paused, then dispatch closed; with the watchdog off the
         # scheduling threads never start (`watchdog/runner.py`), `observe` still runs them

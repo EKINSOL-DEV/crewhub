@@ -135,6 +135,7 @@ class Tx:
         self.vetoes: plugin_checks.Asks | None = None
         self.checked: set[tuple[str, str, str, str | None]] = set()
         self.checks_waited = 0.0
+        self.required_checks_waited = 0.0  # those have a time of their own
         self.checks_ran: dict[plugin_checks.Watch, float] = {}
         self._savepoints = 0
         # S5: the database's event observer (None: nothing subscribed), set by `write_tx`

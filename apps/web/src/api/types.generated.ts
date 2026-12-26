@@ -312,7 +312,7 @@ type BoundaryMode = 'off' | 'log' | 'on'
 
 type CatalogueKind = 'switch' | 'setting' | 'fact'
 
-type CatalogueReason = 'project_archived' | 'installation_paused' | 'dispatch_closed' | 'watchdog_off' | 'watchdog_not_nudging' | 'plugin_gone' | 'plugin_removed' | 'incompatible' | 'package_unavailable' | 'package_slow' | 'dependency_unavailable' | 'dependency_off'
+type CatalogueReason = 'project_archived' | 'installation_paused' | 'dispatch_closed' | 'watchdog_off' | 'watchdog_not_nudging' | 'plugin_gone' | 'plugin_gone_required' | 'plugin_removed' | 'incompatible' | 'package_unavailable' | 'package_slow' | 'dependency_unavailable' | 'dependency_off'
 
 type CatalogueScope = 'installation' | 'project'
 
@@ -3917,12 +3917,12 @@ interface KeptSecretOut {
   running: boolean
 }
 
-/** CL-854: a plugin whose check needs an admin. `failed` and `gone`: it is not asked now, so changes go through without it. `slow`: it answers, and everybody who saves waits for it. */
+/** CL-854: a plugin whose check needs an admin. `failed` and `gone`: it is not asked now, so changes go through without it. `failed_required`, `gone_required` and `missing_required` (the version that runs does not have it): the check is required, so the changes it checks are refused now. `slow`: it answers, and everybody waits. A plugin has two lines when one kind of its checks refuses and the other lets changes through. */
 interface CheckTroubleOut {
   id: string
   /** one short line between quotes, as in the sentences of the server */
   title: string
-  state: 'failed' | 'gone' | 'slow'
+  state: 'failed' | 'failed_required' | 'gone' | 'gone_required' | 'missing_required' | 'slow'
   /** `slow`: how often within the hour */
   times: number
 }
@@ -3996,7 +3996,7 @@ export interface PluginReviewOut {
   actions: PluginDecision[]
   /** Intake, with accepted requests: after an approval it is chosen again what requesters see */
   chooseAgain: boolean
-  /** a plugin of somebody else: after three faults its checks stand still and changes go through */
+  /** a plugin of somebody else: after three faults its checks stand still. Changes then go through without them, but for those that are required: these keep refusing */
   checksGiveUp: boolean
 }
 

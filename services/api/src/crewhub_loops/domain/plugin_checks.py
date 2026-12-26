@@ -24,8 +24,9 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 MOST_FAULTS = 3
 WITHIN_S = 3600.0
+AGAIN_S = 60.0  # a required check that stands still is tried again this often
 SLOW_S = 0.1  # an answer in time that took this long is counted, and is no fault
-OFTEN_SLOW = 10  # within `WITHIN_S`: then the admins are told
+OFTEN_SLOW = 10  # of one plugin within `WITHIN_S`: then the admins are told
 _MOST_COUNTED = 1000
 checking: ContextVar[bool] = ContextVar("a plugin checks a write", default=False)
 
@@ -38,13 +39,24 @@ def deadline() -> float:
 
 
 class Watch:
-    """The one place of one plugin of somebody else (`plugin_vetoes`), and its faults."""
+    """The place, the time and the faults of one plugin of somebody else (`plugin_vetoes`), for one
+    kind of its checks: the required ones or the others. A plugin has two, and they share nothing,
+    so neither kind decides what happens to the other."""
 
-    def __init__(self, plugin: str, title: str, *, clock: Callable[[], float] = monotonic) -> None:
-        self.plugin, self.title = plugin, title
+    def __init__(
+        self,
+        plugin: str,
+        title: str,
+        *,
+        required: bool = False,
+        clock: Callable[[], float] = monotonic,
+    ) -> None:
+        self.plugin, self.title, self.required = plugin, title, required
         self.slots = BoundedSemaphore(1)
-        self.still = False  # it failed too often and is not asked any more
+        # it failed too often. Required: it refuses and is tried now and then; else it is not asked
+        self.still = False
         self._faults: deque[float] = deque()
+        self._tried = 0.0
         self._slow: deque[float] = deque(maxlen=_MOST_COUNTED)
         self._lock = Lock()
         self._clock = clock
@@ -75,29 +87,50 @@ class Watch:
 
     def fault(self) -> None:
         with self._lock:
-            now = self._clock()
+            now = self._tried = self._clock()
             self._faults.append(now)
             while now - self._faults[0] >= WITHIN_S:
                 self._faults.popleft()
             self.still = self.still or len(self._faults) >= MOST_FAULTS
-        if self.still:
-            log.error("plugin %s: its check stands still, writes go on without it", self.plugin)
-        else:
+        if not self.still:
             log.warning("plugin %s: its check gave no usable answer", self.plugin)
+        elif self.required:
+            log.error("plugin %s: its required checks stand still and refuse", self.plugin)
+        else:
+            log.error("plugin %s: its check stands still, writes go on without it", self.plugin)
+
+    def may_ask(self) -> bool:
+        """Always while it works. What stands still is not asked, but for one write a minute when it
+        is required."""
+        with self._lock:
+            if not self.still:
+                return True
+            now = self._clock()
+            if not self.required or now - self._tried < AGAIN_S:
+                return False
+            self._tried = now
+            return True
+
+    def works(self) -> None:
+        """It gave an answer, so it is asked as before."""
+        with self._lock:
+            if self.still:
+                self.still = False
+                self._faults.clear()
 
     def answered(self, took: float) -> None:
-        """In time. A slow one costs everybody who saves something that much, so it is counted."""
+        """In time. A slow one costs everybody that much, so it is counted."""
         if took >= SLOW_S:
             with self._lock:
                 self._slow.append(self._clock())
 
     def slow(self) -> int:
-        """How often it answered slowly within the hour, once that is often; else 0."""
+        """How often it answered slowly within the hour."""
         with self._lock:
             now = self._clock()
             while self._slow and now - self._slow[0] >= WITHIN_S:
                 self._slow.popleft()
-            return len(self._slow) if len(self._slow) >= OFTEN_SLOW else 0
+            return len(self._slow)
 
     def again(self) -> None:
         """An admin switched the plugin on: it is asked again, and the count starts at zero."""
