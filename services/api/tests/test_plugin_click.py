@@ -14,6 +14,7 @@ import pytest
 
 from crewhub_loops.auth.hosts import HostKeys, host_key_digest
 from owner_id import OWNER_ID
+from starting_point import StartingPoint, same_login
 from test_plugins import make_plugin
 
 PROJECT = "crewhub-loops"
@@ -109,17 +110,26 @@ def door_settings(tmp_path: Path) -> dict[str, Any]:
     return {"plugins_dir": plugins}
 
 
+START = StartingPoint[tuple[Any, Any, str]]()
+
+
 class World:
     def __init__(self, door: Any, box: Any) -> None:
         self.door, self.box = door, box
-        self.owner = door.session(OWNER_ID)
-        self.ada = door.session("ada", "member")
+        owner, ada, self.ref = START.reach(door.db, self.prepare, of=door.app)
+        self.owner, self.ada = door.anonymous(), door.anonymous()
+        same_login(owner, self.owner)
+        same_login(ada, self.ada)
+
+    def prepare(self) -> tuple[Any, Any, str]:
+        self.owner = self.door.session(OWNER_ID)
+        ada = self.door.session("ada", "member")
         self.switch(True)
         made = self.send(
             self.owner, "/api/tickets", {"project": PROJECT, "title": "T", "kind": "task"}
         )
-        self.ref = made.json()["ticket"]["key"]
-        HostKeys(door.db).enroll("mac-a", host_key_digest("k" * 43), local=True)
+        HostKeys(self.door.db).enroll("mac-a", host_key_digest("k" * 43), local=True)
+        return self.owner, ada, made.json()["ticket"]["key"]
 
     def send(self, who: Any, path: str, body: Any = None, method: str = "POST") -> Any:
         return who.request(method, path, json=body, headers={"origin": self.door.origin})

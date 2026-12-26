@@ -19,9 +19,10 @@ from crewhub_loops.domain import intake_store as store
 from crewhub_loops.domain.plugin_intake_host import IntakeHost
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.plugins import intake_package
+from starting_point import StartingPoint
 from test_intake_service import ADMIN, BOTH, PROJECT, REQUESTER, SECOND, TRIAGER
 from test_plugin_intake_host import app as app
-from test_plugin_intake_host import change_roles, mount
+from test_plugin_intake_host import bind, change_roles, switch_on
 
 ROOT = f"/api/intake/{PROJECT}"
 STRICT = {"billing": "needs_human", "copy": "allow"}
@@ -112,12 +113,22 @@ def web_of(app: AppState, host: IntakeHost) -> FastAPI:
     return web
 
 
+# One for all files of a worker: `reach` refuses the `app` of a file that has other rows.
+DESK = StartingPoint[None]()
+
+
 @pytest.fixture
 def desk(app: AppState) -> Desk:
-    host, _ = mount(app, intake_package.validate, ours=intake_package.MANIFEST)
+    host, request = bind(app, intake_package.validate, ours=intake_package.MANIFEST)
     web = web_of(app, host)
     desk = Desk(app, web, TestClient(web, raise_server_exceptions=False))
-    desk.publish(STRICT)
+
+    def prepare() -> None:
+        switch_on(app, request)
+        desk.publish(STRICT)
+
+    DESK.reach(app.db, prepare)
+    desk.published = 1
     return desk
 
 

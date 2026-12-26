@@ -821,7 +821,10 @@ def test_every_reader_of_meta_names_a_key() -> None:
         *(ROOT / "services/api/src").rglob("*.py"),
         *(ROOT / "plugins").rglob("*.py"),
     ]:
-        for node in ast.walk(ast.parse(Path(path).read_text(encoding="utf-8"))):
+        source = Path(path).read_text(encoding="utf-8")
+        if "meta" not in source:  # without the word there is nothing to find: not parsed
+            continue
+        for node in ast.walk(ast.parse(source)):
             if isinstance(node, ast.JoinedStr):
                 text = "".join(
                     str(v.value) if isinstance(v, ast.Constant) else "{}" for v in node.values

@@ -7,6 +7,7 @@ that is put together while running, such as `getattr(a, "un" + "link")`. Whoever
 
 import ast
 import re
+from functools import lru_cache
 
 _BY_MODULE = {
     "asyncio": "create_subprocess_exec create_subprocess_shell open_connection open_unix_connection start_server"
@@ -153,11 +154,17 @@ class _Scan:
             self.visit(child, where)
 
 
+@lru_cache(maxsize=1)
+def _scan(source: bytes) -> _Scan:
+    """`unmarked` and `roads` ask about the same file, one after the other."""
+    return _Scan(ast.parse(source))
+
+
 def unmarked(source: bytes) -> set[str]:
     if not _MAYBE.search(source):
         return set()
     out = set()
-    for where, lines in _Scan(ast.parse(source)).found.items():
+    for where, lines in _scan(source).found.items():
         reaches = min((line for line, mark in lines if not mark), default=None)
         marks = min((line for line, mark in lines if mark), default=None)
         if reaches is not None and (marks is None or marks > reaches):
@@ -167,4 +174,4 @@ def unmarked(source: bytes) -> set[str]:
 
 def roads(source: bytes) -> set[str]:
     """The functions that start work in another thread or task."""
-    return _Scan(ast.parse(source)).roads if _MAYBE_ROAD.search(source) else set()
+    return _scan(source).roads if _MAYBE_ROAD.search(source) else set()

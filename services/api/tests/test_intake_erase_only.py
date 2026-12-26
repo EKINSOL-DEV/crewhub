@@ -20,7 +20,9 @@ from crewhub_loops.domain.plugin_intake_host import IntakeHost
 from crewhub_loops.domain.plugin_permissions import PluginPolicy
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.uploads.service import UploadService
-from test_intake_erase import F1, _propose, by
+from starting_point import StartingPoint
+from test_intake_erase import F1, F2, _propose, by
+from test_intake_files import keep
 from test_intake_kept_check import Desk
 from test_intake_kept_check import desk as desk
 from test_intake_service import ADMIN, OTHER, PROJECT, REQUESTER, SECOND, TRIAGER
@@ -28,12 +30,22 @@ from test_plugin_intake_host import app as app
 from test_plugin_permissions import _switch
 
 LEE = replace(TRIAGER, id="lee")
+PROPOSED = StartingPoint[None]()
 
 
 @pytest.fixture
 def lee(desk: Desk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Desk:
     """A request on which everything was said, with a proposal that waits for its second person."""
     monkeypatch.setattr(desk.app.settings, "uploads_dir", tmp_path)
+    PROPOSED.reach(desk.app.db, lambda: _proposed(desk, tmp_path))
+    for name in (F1, F2):
+        keep(tmp_path, name)  # the files are this test's own, also when the rows are a copy
+    uploads = UploadService(desk.app.db, tmp_path, worker=Mock(), janitor=False)
+    desk.web.dependency_overrides[uploads_service] = lambda: uploads
+    return desk
+
+
+def _proposed(desk: Desk, folder: Path) -> None:
     with desk.app.db.write() as conn:
         conn.execute(
             "INSERT INTO principals (id,kind,display_name,created_at)"
@@ -41,10 +53,7 @@ def lee(desk: Desk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Desk:
         )
         conn.execute("INSERT INTO users (principal_id,role,updated_at) VALUES ('lee','member','t')")
     desk.roles(LEE, "project_admin")
-    _propose(desk.app.db, tmp_path)
-    uploads = UploadService(desk.app.db, tmp_path, worker=Mock(), janitor=False)
-    desk.web.dependency_overrides[uploads_service] = lambda: uploads
-    return desk
+    _propose(desk.app.db, folder)
 
 
 # Each field on its own: a new field of the page is red here until somebody decides about it

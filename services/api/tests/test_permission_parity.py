@@ -2364,6 +2364,20 @@ def requests_of(action_id: str, kind: str) -> list[tuple[Any, str | None]]:
     return favourable + [(bad, None)]
 
 
+# The first filling goes over every project there is, and the rows below leave more than two hundred:
+# this variant (the others are in `test_a_variant_against_its_guard`) is judged before them.
+FIRST_FILLING = "project.first_roles:all-at-once-road"
+FILLING_CELLS = [(FIRST_FILLING, ("POST", "/api/access/first-filling"), kind) for kind in PROBED]
+
+
+@pytest.mark.parametrize(("name", "road", "kind"), FILLING_CELLS, ids=PROBED)
+def test_the_first_filling_against_its_guard(
+    world: World, name: str, road: tuple[str, str], kind: str
+) -> None:
+    assert variant_roads(name) == {road}
+    check_variant(world, name, road, kind, VARIANT_PROBES[name])
+
+
 @pytest.mark.parametrize(("action_id", "kind"), ROW_CELLS, ids=[f"{a}-{k}" for a, k in ROW_CELLS])
 def test_a_row_against_its_guard(world: World, action_id: str, kind: str) -> None:
     assert (
@@ -4652,15 +4666,20 @@ def variant_roads(name: str) -> set[Road]:
 
 
 VariantCase = tuple[str, Road, str]
-VARIANT_CELLS = sorted(
-    (name, road, kind) for name in VARIANT_PROBES for road in variant_roads(name) for kind in PROBED
+LATER_CELLS = sorted(
+    (name, road, kind)
+    for name in VARIANT_PROBES
+    if name != FIRST_FILLING
+    for road in variant_roads(name)
+    for kind in PROBED
 )
+VARIANT_CELLS = sorted([*FILLING_CELLS, *LATER_CELLS])
 
 
 @pytest.mark.parametrize(
     ("name", "road", "kind"),
-    VARIANT_CELLS,
-    ids=[f"{name}-{road[0]}-{road[1]}-{kind}" for name, road, kind in VARIANT_CELLS],
+    LATER_CELLS,
+    ids=[f"{name}-{road[0]}-{road[1]}-{kind}" for name, road, kind in LATER_CELLS],
 )
 def test_a_variant_against_its_guard(world: World, name: str, road: Road, kind: str) -> None:
     check_variant(world, name, road, kind, VARIANT_PROBES[name])

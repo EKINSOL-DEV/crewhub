@@ -11,29 +11,39 @@ from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.domain import audit, intake_reopened, plugin_receipts, project_access
 from crewhub_loops.domain import intake_store as store
 from crewhub_loops.domain.intake_service import Intake
+from crewhub_loops.domain.plugin_intake_host import IntakeHost
 from crewhub_loops.domain.plugin_permissions import AccessRequest
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.plugins import intake_package
+from starting_point import StartingPoint
 from test_intake_service import ADMIN, PROJECT, REQUESTER, TRIAGER
 from test_outside_text import comment
 from test_plugin_intake_host import app as app
-from test_plugin_intake_host import bind, mount
+from test_plugin_intake_host import bind, mount, switch_on
 from test_plugin_permissions import _switch
 
 OURS = intake_package.MANIFEST
 
 
+ON = StartingPoint[None]()
+
+
 @pytest.fixture
 def on(app: AppState) -> AppState:
     """Intake is on for the first time, and one request was accepted."""
-    host, _ = mount(app, intake_package.validate, ours=OURS)
+    host, request = bind(app, intake_package.validate, ours=OURS)
     app.services["host"] = host
+    ON.reach(app.db, lambda: _accepted(app, host, request))
+    return app
+
+
+def _accepted(app: AppState, host: IntakeHost, request: AccessRequest) -> None:
+    switch_on(app, request)
     with write_tx(app.db, app.bus) as tx:
         Intake(tx, REQUESTER, PROJECT, host).submit("r1", "Title", "Text")
         jo = Intake(tx, TRIAGER, PROJECT, host)
         jo.clarify(jo.triage("r1").scope, frozenset({"copy"}), "Small")
         jo.accept(jo.triage("r1").scope, "backlog")
-    return app
 
 
 def _shown(app: AppState) -> bool:

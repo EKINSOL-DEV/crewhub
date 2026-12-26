@@ -2,7 +2,7 @@
 # The check: lint, typecheck, the web build and the repo-wide guards. Exit 1 if any step failed; exit 3 and CHECK NOT COMPLETE if none failed but a step could not run: that is not green.
 #
 # "A fresh start" (the owner, 6/10): every test was removed from the repo and tests come back from zero under new rules.
-# The test steps are the API's in-memory pytest set (services/api/tests, 8, 4 or 3 xdist workers, whole files per worker: CL-635, CL-680, CL-923) and the web's vitest (CL-328); there is no
+# The test steps are the API's in-memory pytest set (services/api/tests, 10, 8, 4 or 3 xdist workers, whole files per worker: CL-635, CL-680, CL-923) and the web's vitest (CL-328); there is no
 # Playwright or smoke step.
 #
 # Usage: scripts/check.sh
@@ -87,9 +87,12 @@ run "plugins: typecheck (mypy strict, untyped decorators allowed)" bash -c "cd $
 # the tests (the owner, 6/10: few, in memory, under 30 s; one per bug he saw on prod): none yet outside services/api/tests. CL-635 (the coordinator): pytest-xdist workers, one
 # test FILE at a time per worker (`--dist loadfile`, so a module's shared fixtures live in one process). The nightly's serial reversed and seeded runs are separate
 # (`pytest -p no:xdist` run directly, not through this script): they catch the order bugs that parallel workers can hide.
-# The worker count (CL-680, CL-923) comes from what the machine has when the tests start: 8 workers from 16 real cores up with 10 GB of memory available, else 4, and 3 below 6 threads (`nproc`).
-# Quiet medians on 16 real cores (32 threads): 48 s with 4 and 28 s with 8, which use up to 7.3 GB. On a 4-vCPU CI runner 4 workers were slower than 3 (79 s against 69 s). Threads are not
+# The worker count (CL-680, CL-923) comes from what the machine has when the tests start: from 16 real cores up 10 workers with 20 GB of memory available and 8 with 10 GB, else 4, and 3 below 6 threads (`nproc`).
+# Quiet medians on 16 real cores (32 threads): 48 s with 4 and 28 s with 8. On a 4-vCPU CI runner 4 workers were slower than 3 (79 s against 69 s). Threads are not
 # cores: 8 cores with 16 threads were never measured, so they keep 4. What cannot be read (macOS has no lscpu and no /proc) also gives 4. One line says how many it became and why.
+# 10 workers (26/12, 12,506 tests, the same 16 cores, means of three in turn): 25.7 s against 30.3 s with 8, and at most 6.9 GiB of memory against 6.1 GiB. Two runs at once: the 10 beside an 8 took 33.1 s,
+# 8 beside 8 took 36.1 s; the 8 beside a 10 took 38.2 s, so the neighbour pays about 2 s (5 s in the busiest turn). Two runs of 10 at once were not measured. Why 20 GB: 10 for the check
+# itself and 10 that stay free for what runs beside it. A memory limit around the check is not read here: give 10 workers a limit of 10 GB, not 8.
 # The only override is CHL_API_TEST_WORKERS: unset by default, a positive integer only (anything else fails the step), and named in the step when used.
 # Never read from PYTEST_WORKERS (ekinsol-gate-slot exports 5 for its heavy pool: 6 slots x 5 workers is too much memory) and never `-n auto`.
 # pytest's reasons for its skips are always shown: the end of this script reads whether the box test was one of them (CL-857).
@@ -121,8 +124,10 @@ choose_api_workers() {
     api_workers_why="the available memory could not be read"
   elif [ "$available" -lt 10485760 ]; then
     api_workers_why="$gb; 8 workers need 10"
+  elif [ "$available" -lt 20971520 ]; then
+    api_workers=8 api_workers_why="$cores real cores, $gb; 10 workers need 20"
   else
-    api_workers=8 api_workers_why="$cores real cores, $gb"
+    api_workers=10 api_workers_why="$cores real cores, $gb"
   fi
 }
 api_threads=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null) || api_threads=
@@ -550,7 +555,7 @@ python3 scripts/check_dockerfile_pins.py || mark "images: a base image is not pi
 
 printf '\ndone in %ss (tests: only the in-memory API set, a fresh start 6/10)\n' "$(( $(date +%s) - t_start ))"
 # CL-923: how long the API tests took, by pytest's own count, beside the project's limit. A warning only: it never makes the check red. The limit is judged with the check's own
-# choice of 4 or 8 workers; with another count, or in CI (a slower machine), the line gives the numbers alone.
+# choice of 4, 8 or 10 workers; with another count, or in CI (a slower machine), the line gives the numbers alone.
 api_limit=30
 api_line=$({ grep -oE '[0-9]+ passed.* in [0-9]+(\.[0-9]+)?s' "$api_out" | tail -n 1; } 2>/dev/null) || api_line=
 api_count=${api_line%% passed*}
@@ -558,8 +563,8 @@ api_time=${api_line##* in }
 api_time=${api_time%%s*}
 if [ -z "$api_line" ]; then
   echo "API tests: the time could not be read"
-elif { [ "$api_workers" != 4 ] && [ "$api_workers" != 8 ]; } || [ -n "${CHL_API_TEST_WORKERS+set}" ] || [ -n "${CI:-}" ]; then
-  echo "API tests: $api_count passed in $api_time s with $api_workers workers (the limit of $api_limit s is for the check's own 4 or 8 workers outside CI)"
+elif { [ "$api_workers" != 4 ] && [ "$api_workers" != 8 ] && [ "$api_workers" != 10 ]; } || [ -n "${CHL_API_TEST_WORKERS+set}" ] || [ -n "${CI:-}" ]; then
+  echo "API tests: $api_count passed in $api_time s with $api_workers workers (the limit of $api_limit s is for the check's own 4, 8 or 10 workers outside CI)"
 elif [ "${api_time%%.*}" -ge "$api_limit" ]; then
   printf '\033[33mWARNING\033[0m: API tests: %s passed in %s s; the limit is under %s s. Other work on this machine also makes them slower. This does not fail the check.\n' "$api_count" "$api_time" "$api_limit"
 else

@@ -12,6 +12,7 @@ from crewhub_loops.domain import intake_erase, intake_service, project_access
 from crewhub_loops.domain import intake_store as store
 from crewhub_loops.domain.plugin_intake_host import IntakeHost
 from crewhub_loops.domain.tx import write_tx
+from starting_point import StartingPoint
 from test_intake_kept_check import LOOSE, Desk
 from test_intake_kept_check import desk as desk
 from test_intake_service import BOTH, PROJECT, REQUESTER, TRIAGER
@@ -26,9 +27,18 @@ COUNTS = (
 )
 
 
+ASKED = StartingPoint[None]()
+
+
 @pytest.fixture
 def asked(desk: Desk) -> Desk:
     """An accepted request about the texts, and a reply that asks for something else."""
+    ASKED.reach(desk.app.db, lambda: _ask(desk))
+    desk.published = 2  # the rules of `desk`, and the looser ones
+    return desk
+
+
+def _ask(desk: Desk) -> None:
     desk.publish(LOOSE)
     desk.submit()
     named = {"scope": desk.item()["scope"], "classes": ["copy"], "reason": "Read"}
@@ -39,7 +49,6 @@ def asked(desk: Desk) -> Desk:
     path = f"/requests/{own['requestId']}/reply"
     desk.ok(REQUESTER, "POST", path, {"revision": own["view"]["revision"], "body": MORE})
     heard(desk)
-    return desk
 
 
 def mine(desk: Desk) -> Any:
