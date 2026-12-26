@@ -37,5 +37,5 @@ def aside(
         if needed or not tx.conn.in_transaction:
             raise (first or [fault])[0]  # noqa: B904
         lost = "Not in the history" if history else "Not announced"
-        tx.warnings.append(f"{lost}: {now_iso()}, {who}, {what} ({type(fault).__name__})")
+        tx.errors.append(f"{lost}: {now_iso()}, {who}, {what} ({type(fault).__name__})")
         tx.not_in_history |= history

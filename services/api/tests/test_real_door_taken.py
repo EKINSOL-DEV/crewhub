@@ -2,6 +2,7 @@
 
 The full disk is a real one, in milliseconds and without another program: `/dev/full` of Linux, where the kernel refuses every write ("No space left on device")."""
 
+import logging
 import os
 import sqlite3
 from collections.abc import Callable, Iterator
@@ -13,7 +14,7 @@ import pytest
 
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import taking_away
-from crewhub_loops.domain.tx import Tx
+from crewhub_loops.domain.tx import Tx, write_tx
 from owner_id import OWNER_ID
 from test_real_door_roles_roads import ok
 from test_real_door_roles_roads import owner as owner
@@ -76,7 +77,10 @@ def opened(fd: str) -> str:
 
 
 def said(caplog: Any) -> list[str]:
-    return [line for r in caplog.records if "Not in the" in (line := caplog.handler.format(r))]
+    """The lines about it, each of them an error."""
+    lines = [r for r in caplog.records if r.getMessage().startswith("Not ")]
+    assert all(r.levelno == logging.ERROR for r in lines)
+    return [caplog.handler.format(r) for r in lines]
 
 
 @pytest.fixture(autouse=True)
@@ -177,3 +181,16 @@ def test_a_line_that_took_the_whole_change_with_it_is_a_fault() -> None:
         taking_away.aside(tx, lambda: line(tx), who="ada", what="a test", needed=False)
     assert not db.query("SELECT 1 FROM changes")
     db.close()
+
+
+def test_the_log_says_an_error_for_a_history_line_and_for_an_event(
+    real_door: Any, caplog: Any
+) -> None:
+    with write_tx(real_door.db) as tx:
+        for history in (True, False):
+            taking_away.aside(
+                tx, lambda: 1 / 0, who="ada", what="a test", needed=False, history=history
+            )
+        assert said(caplog) == []  # not before it is saved
+    first, second = said(caplog)
+    assert "Not in the history: " in first and "Not announced: " in second
