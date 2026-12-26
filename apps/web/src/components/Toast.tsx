@@ -4,8 +4,8 @@
    the tab order, so a keyboard user needs more than 6 s to reach it; it closes by the action or the dismiss button.
    The region sits above the router (AppProviders), so the action is an anchor (`href`) that navigates client-side
    through state/nav's goTo on a plain click; a modified or middle click keeps the browser's own behaviour. */
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
-import { ApiError, nameKeyLikeRefusal, noClaimingHostRefusal } from "../api/client";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { accessStays, ApiError, nameKeyLikeRefusal, noClaimingHostRefusal, setNotInHistoryHandler } from "../api/client";
 import { refusedDone } from "./ticket/subtasks";
 import { goTo } from "../state/nav";
 import { useT } from "../i18n";
@@ -60,6 +60,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     },
     [start],
   );
+  useEffect(() => {
+    setNotInHistoryHandler(() => toast(t("common.notInHistory")));
+    return () => setNotInHistoryHandler(null);
+  }, [t, toast]);
   const toastError = useCallback(
     (err: unknown) => {
       /* A parent cannot be Done while a subtask is open (CL-111): say which ones, and go to them. */
@@ -78,7 +82,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         );
         return;
       }
-      const named = nameKeyLikeRefusal(err) ?? noClaimingHostRefusal(err); // CL-681: a new name that looks like a key; CL-731: a lead start no computer can claim: the server's sentence
+      const named = nameKeyLikeRefusal(err) ?? noClaimingHostRefusal(err) ?? accessStays(err); // CL-681: a new name that looks like a key; CL-731: a lead start no computer can claim: the server's sentence
       if (named) return void toast(t("common.error"), named);
       const code = err instanceof ApiError ? err.code : null;
       const key = code && code !== "network" ? `error.${code}` : null;

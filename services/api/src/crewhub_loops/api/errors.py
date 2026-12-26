@@ -337,7 +337,9 @@ def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
         logger.error("unhandled error", exc_info=exc)
-        code, message = fault_record.answer(
-            request.method, request.scope.get("state") or {}, exc, request.url.path
-        )
-        return JSONResponse(error_body(code, message), status_code=STATUS_BY_CODE[code])
+        state = request.scope.get("state") or {}
+        code, message = fault_record.answer(request.method, state, exc, request.url.path)
+        detail = None
+        if fault_record.access_stays(state, exc):
+            message, detail = message + fault_record.ACCESS_STAYS, {"reason": "access_stays"}
+        return JSONResponse(error_body(code, message, detail), status_code=STATUS_BY_CODE[code])

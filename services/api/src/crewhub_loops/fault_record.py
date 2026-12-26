@@ -46,6 +46,11 @@ FULL_SIGN_IN: Final = (
     "You cannot sign in now: there is no room left on the computer that runs crewhub. Somebody who"
     " can work on that computer must free some space.",
 )
+# Added when the change would have ended somebody's access and the database had no room for it.
+ACCESS_STAYS: Final = (
+    " The access has not ended. Stopping crewhub is the sure brake until there is room again."
+)
+NOT_IN_HISTORY: Final = b"x-crewhub-not-in-history"  # on the answer: done, without a history line
 SIGN_IN: Final = "/api/auth/login"  # it writes only after the right password
 A_READ: Final = ("internal_error", "Internal server error")
 
@@ -54,11 +59,12 @@ _nobodys: list[object] = [object()]  # another object at every note without a re
 
 
 class Record:
-    __slots__ = ("_before", "marks")
+    __slots__ = ("_before", "ends_access", "marks", "not_in_history")
 
     def __init__(self) -> None:
         self.marks: list[object] = []  # one for each change that may be in
         self._before = _nobodys[0]
+        self.ends_access = self.not_in_history = False
 
     @property
     def unsure(self) -> bool:
@@ -110,6 +116,48 @@ def not_saved(mark: object) -> None:
     record = _current.get()
     if record is not None and mark in record.marks:
         record.marks.remove(mark)
+
+
+def ends_access() -> None:
+    """This request ends somebody's access and does nothing else. Said before its write."""
+    if (record := _current.get()) is not None:
+        record.ends_access = True
+
+
+def not_in_history() -> None:
+    """It is saved, but its history line could not be written. Said after the COMMIT."""
+    if (record := _current.get()) is not None:
+        record.not_in_history = True
+
+
+def telling(scope: Any, send: Callable[[Any], Any]) -> Callable[[Any], Any]:
+    """`send`, that also says on a good answer that the change is not in the history."""
+
+    async def tell(message: Any) -> None:
+        record = (scope.get("state") or {}).get(KEY)
+        if (
+            message["type"] == "http.response.start"
+            and message["status"] < 400
+            and isinstance(record, Record)
+            and record.not_in_history
+        ):
+            message = {**message, "headers": [*message.get("headers", ()), (NOT_IN_HISTORY, b"1")]}
+        await send(message)
+
+    return tell
+
+
+def access_stays(state: Mapping[str, Any], fault: BaseException) -> bool:
+    """Whether somebody's access should have ended, and the DATABASE said that there is no room."""
+    record = state.get(KEY)
+    return (
+        isinstance(record, Record)
+        and record.ends_access
+        and record.certain()
+        and not _failed
+        and isinstance(fault, sqlite3.Error)
+        and is_full(fault)
+    )
 
 
 def carried[T](work: Callable[[], T]) -> Callable[[], T]:

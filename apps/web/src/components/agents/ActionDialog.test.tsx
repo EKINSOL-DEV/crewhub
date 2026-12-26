@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 const calls = vi.hoisted(() => ({ get: vi.fn(), patch: vi.fn(), del: vi.fn() }));
 vi.mock("../../api/client", async (orig) => { const real = await orig<typeof import("../../api/client")>(); return { ...real, api: { ...real.api, ...calls } }; });
+import { ApiError } from "../../api/client";
 import type { AgentDetailOut } from "../../api/types";
 import { AgentDialogs, type OpenDialog } from "./ActionDialog";
 
@@ -50,4 +51,11 @@ it.each([[false, "Switch off", "Switch off Asker?"], [true, "Switch on", "Switch
   render(<MemoryRouter><QueryClientProvider client={new QueryClient()}><AgentDialogs dialog={{ kind: "disable" }} agent={{ ...agent, disabled }} onClose={() => {}} /></QueryClientProvider></MemoryRouter>);
   expect(screen.getByRole("heading", { name: title })).toBeInTheDocument();
   expect(screen.getByText(question)).toBeInTheDocument();
+});
+
+it.each([["access_stays", "The server's own sentence: the access has not ended."], [null, "Could not save."]])("a brake that failed: %s", async (reason, words) => {
+  calls.patch.mockRejectedValue(new ApiError(507, "disk_full", "The server's own sentence: the access has not ended.", reason ? { reason } : null));
+  open("disable");
+  fireEvent.click(screen.getByText("Confirm"));
+  expect(await screen.findByRole("alert")).toHaveTextContent(words);
 });

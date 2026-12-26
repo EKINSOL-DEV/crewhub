@@ -231,7 +231,8 @@ step 4.
 
 An admin sees a notice on every page when less than 1 GB is left, or less than twice the size of the database. When
 the disk is full, who is signed in can still look, but nobody can sign in and no change is saved. What was saved before
-stays. **Free some space on the computer itself.** crewhub goes on by itself; a restart is not needed. Did it stop, then
+stays. Taking access away can fail then too, and nothing is changed. Stopping crewhub is the sure brake until there is
+room again. **Free some space on the computer itself.** crewhub goes on by itself; a restart is not needed. Did it stop, then
 start it when there is room: a start on a full disk ends with a sentence that names the folder.
 
 - **Never remove** `crewhub.db`, `crewhub.db-wal`, `crewhub.db-shm` or `crewhub.db-journal` in the folder `state` of your `CHL_STATE_HOME`:

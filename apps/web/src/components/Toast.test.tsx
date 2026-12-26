@@ -11,7 +11,7 @@ vi.mock("../i18n", async () => {
   return { useT: () => ({ t: (k: string) => dict[k] ?? k }) };
 });
 
-import { ApiError } from "../api/client";
+import { api as http, ApiError } from "../api/client";
 import enums from "../i18n/en/enums";
 import { ToastProvider, useToast } from "./Toast";
 
@@ -59,4 +59,17 @@ it("shows the server's sentence for a lead start no computer can claim (CL-731),
   const text = shown(other);
   expect(text).toContain(generic);
   expect(text).not.toContain(other.message);
+});
+
+it("says that a change is done but not in the history, only when the server says so", async () => {
+  const answer = vi.fn();
+  vi.stubGlobal("fetch", answer);
+  render(<ToastProvider><p /></ToastProvider>);
+  answer.mockResolvedValue(new Response(null, { status: 204 }));
+  await act(() => http.post("/api/x"));
+  expect(screen.getByRole("status").textContent).toBe("");
+  answer.mockResolvedValue(new Response(null, { status: 204, headers: { "X-Crewhub-Not-In-History": "1" } }));
+  await act(() => http.post("/api/x"));
+  expect(screen.getByRole("status")).toHaveTextContent("It is done, but crewhub could not write it in the history.");
+  vi.unstubAllGlobals();
 });

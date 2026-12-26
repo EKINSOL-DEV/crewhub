@@ -1,6 +1,7 @@
 import { addAgentToProjectWrite, patchAgentWrite, removeAgentFromProjectWrite } from "../../api/agents";
 import { useId, useState, type ReactNode } from "react";
 import { useAgentWrite } from "../../api/agents";
+import { accessStays } from "../../api/client";
 import { useProjects } from "../../api/projects";
 import type { AgentDetailOut, AgentPatchedResponse } from "../../api/types";
 import { Link } from "react-router-dom";
@@ -21,7 +22,7 @@ export function AgentDialog({ title, onClose, children }: { title: string; onClo
 
 export function ControlError({ error }: { error: unknown }) {
   const { t } = useT();
-  return error ? <p role="alert">{t("agents.controls.error")}</p> : null;
+  return error ? <p role="alert">{accessStays(error) ?? t("agents.controls.error")}</p> : null;
 }
 
 export function AgentProjectsDialog({ agent, onClose }: { agent: AgentDetailOut; onClose: () => void }) {

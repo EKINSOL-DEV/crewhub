@@ -41,7 +41,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.write_catalogue import Approval
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit, delegations, held_roles, project_access
+from crewhub_loops.domain import audit, delegations, held_roles, project_access, taking_away
 from crewhub_loops.domain.agent_access import require_human_admin
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.project_access import is_restricted
@@ -392,27 +392,26 @@ def _revise(
                 " VALUES (?, ?, ?, ?, ?)",
                 (project_id, principal_id, role, given_as, revision),
             )
+
     # Not `delegations.emit`: for a confirmed request that also writes the request's audit row when
     # there is none yet, and the change these roles follow writes its own, with what it changed.
-    try:
-        with tx.savepoint():
-            grant = delegations.attribution(tx, actor_id)
-            tx.emit(
-                "project-access.revised",
-                actor_id=actor_id,
-                project_id=project_id,
-                payload={
-                    "projectId": project_id,
-                    "revision": revision,
-                    "planKind": kind,
-                    "operationId": operation_id,
-                    **({"onBehalfOf": grant.user_id, "delegationId": grant.id} if grant else {}),
-                },
-            )
-    except Exception:
-        if must_tell or not tx.conn.in_transaction:
-            raise
-        log.exception("Revision %s of project %s could not be announced", revision, project_id)
+    def announce() -> None:
+        grant = delegations.attribution(tx, actor_id)
+        tx.emit(
+            "project-access.revised",
+            actor_id=actor_id,
+            project_id=project_id,
+            payload={
+                "projectId": project_id,
+                "revision": revision,
+                "planKind": kind,
+                "operationId": operation_id,
+                **({"onBehalfOf": grant.user_id, "delegationId": grant.id} if grant else {}),
+            },
+        )
+
+    what = f"revision {revision} of project {project_id}"
+    taking_away.aside(tx, announce, who=actor_id, what=what, needed=must_tell, history=False)
     return revision
 
 

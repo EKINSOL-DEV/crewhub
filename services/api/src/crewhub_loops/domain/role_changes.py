@@ -35,8 +35,10 @@ import json
 import logging
 import sqlite3
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any, Literal
 
+from crewhub_loops import fault_record
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import permission_catalogue as catalogue
@@ -57,6 +59,7 @@ from crewhub_loops.domain import (
     restriction,
     role_contents,
     stood_then,
+    taking_away,
 )
 from crewhub_loops.domain import project_access_preview as model
 from crewhub_loops.domain.common import Reader
@@ -618,6 +621,7 @@ def apply(
     giving = change == "give"
     if not giving:
         still.only_takes_away()
+        fault_record.ends_access()
     with write_tx(db, bus) as tx:
         # not left to the event: taking a role away goes on without it
         tx.assert_not_frozen(actor.id)
@@ -680,24 +684,22 @@ def _ends_here(shown: dict[str, Any], role: str) -> list[dict[str, Any]]:
 
 def _audit(tx: Tx, shown: dict[str, Any], actor_id: str, operation_id: str, revision: int) -> None:
     giving = shown["change"] == "give"
-    try:
-        with tx.savepoint():
-            audit.record(
-                tx,
-                actor_id=actor_id,
-                action=GIVE_AUDIT if giving else TAKE_AUDIT,
-                target_id=shown["principalId"],
-                outcome="given" if giving else "taken",
-                evidence={
-                    "projectSlug": shown["slug"],
-                    "role": shown["role"],
-                    "revision": revision,
-                    "operation": operation_id,
-                    "yourself": shown["yourself"],
-                    "state": shown["state"],
-                },
-            )
-    except Exception:
-        if giving or not tx.conn.in_transaction:
-            raise
-        log.exception("Revision %s of project %s has no audit row", revision, shown["projectId"])
+    action = GIVE_AUDIT if giving else TAKE_AUDIT
+    line = partial(
+        audit.record,
+        tx,
+        actor_id=actor_id,
+        action=action,
+        target_id=shown["principalId"],
+        outcome="given" if giving else "taken",
+        evidence={
+            "projectSlug": shown["slug"],
+            "role": shown["role"],
+            "revision": revision,
+            "operation": operation_id,
+            "yourself": shown["yourself"],
+            "state": shown["state"],
+        },
+    )
+    what = f"{action} of {shown['principalId']}, {shown['role']} of {shown['slug']}"
+    taking_away.aside(tx, line, who=actor_id, what=what, needed=giving)
