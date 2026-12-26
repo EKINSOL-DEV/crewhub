@@ -677,6 +677,13 @@ def test_power_cut_at_every_step_of_the_update_and_of_its_recovery(
         assert world.update() == 0
     end_state(world, reference, update_cut.split("+")[0])
     assert world.update() == 0 and world.pointer() == reference  # nothing left to do
+    if (
+        reference == "v2"
+    ):  # and the way back is still there: the snapshot of THIS update brings the old release back
+        archive = next(e["archive"] for e in world.journal() if e.get("archive"))
+        assert restore(world, XS / "backup" / archive) == 0
+        assert world.pointer() == "v1" and world.manifest()["release"] == OLD_RID and world.active
+        assert world.database() == {"v": 3, "rows": ["old"], "audit": []}
 
 
 def test_every_recovery_step_is_reachable_by_the_matrix() -> None:
@@ -970,6 +977,23 @@ def test_a_restore_never_says_it_went_back_when_the_old_release_does_not_answer(
     assert restore(world, archive, out=out.append, health=lambda _port: None) == 1
     assert not any("restored and rolled back" in line for line in out)
     assert any(line.startswith("RED: ") and OLD_RID in line for line in out)
+
+
+@pytest.mark.parametrize("cut", ["not cut", "after the pointer"])
+def test_the_way_back_of_an_update_without_its_committed_line(cut: str) -> None:
+    """A recovered update whose release does not come up has neither `committed` nor `done`; and the restore of it can have been cut off by v2026.12.16.1."""
+    world, archive = updated()
+    lines = [e for e in world.journal() if e["phase"] not in ("committed", "done")]
+    world.fs.unlink(XS / "update/journal")
+    world.fs.write_new(XS / "update/journal", "".join(json.dumps(e) + "\n" for e in lines).encode())
+    if cut == "after the pointer":
+        world.fs.unlink(XD / "current")
+        world.fs.link(XD / "current", "releases/v1")
+    world.fs.sync_all()
+    out: list[str] = []
+    assert restore(world, archive, out=out.append) == 0
+    assert any(f"restored and rolled back to {OLD_RID}" in line for line in out)
+    assert world.pointer() == "v1" and launcher_accepts(world)
 
 
 def empty_mark(cut: str = "in-progress-written", journal: bytes = b"") -> World:

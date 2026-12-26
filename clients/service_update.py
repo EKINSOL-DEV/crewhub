@@ -1080,16 +1080,20 @@ def recover(cmd, deps, lay, manifest: dict, jid: str) -> int:  # noqa: ANN001
 
 
 # ------------------------------------------------------------------------------------------------------------------------------ restore
-def _last_committed(deps, lay) -> tuple[dict, dict] | None:  # noqa: ANN001
-    """(the committed entry, the begin entry) of the most recent update that was committed, if any."""
+def _last_committed(deps, lay, manifest: dict) -> tuple[dict, dict] | None:  # noqa: ANN001
+    """(the committed entry, the begin entry) of the most recent update that was committed, if any. A cut between the pointer and that entry leaves an update that recovery finished
+    without it: then the manifest is the proof (it names the new release only after the pointer moved), and its last entry before that stands in for it."""
     entries = journal_all(deps, lay)
-    for entry in reversed(entries):
-        if entry.get("phase") == "committed":
-            mine = [e for e in entries if e["id"] == entry["id"]]
-            begin = next((e for e in mine if e.get("phase") == "begin"), None)
-            backed = next((e for e in mine if e.get("phase") == "backed-up"), None)
-            if begin is not None:
-                return entry, {**begin, "archive": backed.get("archive") if backed else None}
+    named = [manifest[key] for key in ("release", "next") if manifest.get(key)]
+    for jid in dict.fromkeys(e["id"] for e in reversed(entries)):
+        mine = [e for e in entries if e["id"] == jid]
+        begin = next((e for e in mine if e.get("phase") == "begin"), None)
+        backed = next((e for e in mine if e.get("phase") == "backed-up"), None)
+        entry = next((e for e in mine if e.get("phase") == "committed"), None)
+        if entry is None and begin is not None and backed is not None and begin["new"]["rid"] in named:
+            entry = next(e for e in reversed(mine) if e.get("phase") in ("backed-up", "migrating", "migrated"))
+        if entry is not None and begin is not None:
+            return entry, {**begin, "archive": backed.get("archive") if backed else None}
     return None
 
 
@@ -1125,7 +1129,7 @@ def _restore(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
         source = service_restore.inspect_source(fs, db, _absolute(deps, args.file), db.known_schema(lay.xd / "releases" / tag))
     except service_restore.RestoreRefused as exc:
         raise cmd.Refused(f"{exc}: nothing was changed") from None
-    committed = _last_committed(deps, lay)
+    committed = _last_committed(deps, lay, manifest)
     prev_tag = str(manifest.get("previous") or "").split("+", 1)[0]
     # The pointer names `previous` only after a restore that went back to it and was cut off: this one finishes it.
     rollback = bool(committed and prev_tag and committed[1].get("archive") and source.path.name == committed[1]["archive"] and tag in (committed[1]["new"]["tag"], prev_tag))
