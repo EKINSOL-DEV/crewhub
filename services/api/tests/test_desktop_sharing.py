@@ -4,6 +4,7 @@ name), PUBLIC_URL and the cookie following the name, the proof route answering a
 import asyncio
 import logging
 from collections.abc import Iterator
+from contextvars import copy_context
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -375,6 +376,7 @@ class FakeServer:
         )
 
     async def serve(self, sockets=None) -> None:  # noqa: ANN001
+        self.context = copy_context()  # what every request on this port starts with
         if self.die:
             return
         while self.gate is not None and not self.gate.is_set() and not self.should_exit:
@@ -446,6 +448,24 @@ def test_the_sharing_port_opens_serves_and_closes_at_once() -> None:
         assert sharing.listening and len(servers) == 2
         await sharing.reconcile(lambda: False)
         assert not sharing.listening
+
+    asyncio.run(run())
+
+
+def test_the_sharing_port_belongs_to_no_request() -> None:
+    """It is opened by one request and serves every later one: it carries nothing of the first."""
+    from crewhub_loops.db.connection import still_holds
+
+    async def run() -> None:
+        servers: list[FakeServer] = []
+        sharing, _gate = _port(servers, [])
+        token = still_holds.set(SimpleNamespace())  # type: ignore[arg-type]
+        try:
+            await sharing.reconcile(lambda: True)
+        finally:
+            still_holds.reset(token)
+        await sharing.reconcile(lambda: False)
+        assert len(servers[0].context) == 0
 
     asyncio.run(run())
 

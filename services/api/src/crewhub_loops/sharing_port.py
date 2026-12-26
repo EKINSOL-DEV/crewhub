@@ -24,6 +24,7 @@ import socket
 import time
 import weakref
 from collections.abc import Callable, Iterator
+from contextvars import Context
 
 import uvicorn
 from starlette.types import ASGIApp
@@ -139,7 +140,10 @@ class SharingPort:
         )
         server = self._make_server(config)
         self._server, self._sock = server, sock
-        task = asyncio.get_running_loop().create_task(server.serve(sockets=[sock]))
+        # An empty context: the port serves every later request, so it carries nothing of this one
+        task = asyncio.get_running_loop().create_task(
+            server.serve(sockets=[sock]), context=Context()
+        )
         self._task = task
         _OPEN.add(self)  # from here on `close_all` can reach it, started or not
         deadline = time.monotonic() + START_WAIT_S
