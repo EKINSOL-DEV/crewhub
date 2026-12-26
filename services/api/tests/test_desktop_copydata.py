@@ -985,6 +985,26 @@ def test_the_whole_copy_stays_when_nine_of_ten_files_are_gone(tmp_path) -> None:
     assert tars(data) == sorted([whole[1], *after[2:]])
 
 
+@pytest.mark.parametrize("known, lost_first, early", [(10, 1, 0), (100, 12, 5)])
+def test_an_early_copy_of_few_files_does_not_take_the_place_of_the_one_with_most(
+    tmp_path, known: int, lost_first: int, early: int
+) -> None:
+    """The early one misses fewer, or as good as none, only because there were few files then."""
+    data, clock = make_data(tmp_path), Clock()
+    know_files(data, *(f"f{n:02}" for n in range(early)))
+    lose(data, *range(early))
+    first = run(data, clock, keep=2, without=early)[0].name
+    know_files(data, *(f"f{n:02}" for n in range(early, known)))
+    for n in range(early):
+        (data / "uploads" / f"f{n:02}").write_text("back")
+    lose(data, *range(lost_first))
+    most = [run(data, clock, keep=2, without=lost_first)[0].name for _ in range(3)]
+    lose(data, *range(lost_first, known - 1))
+    bare = [run(data, clock, keep=2, without=known)[0].name for _ in range(4)]
+    assert most[2] in tars(data) and most[1] not in tars(data)
+    assert tars(data) == sorted([first, most[2], *bare[2:]])
+
+
 def test_a_copy_whose_missing_files_cannot_be_counted_takes_no_place_and_loses_none(
     tmp_path, monkeypatch
 ) -> None:

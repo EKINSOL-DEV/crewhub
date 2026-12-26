@@ -14,7 +14,7 @@ What it does, in this order, and what it never does:
   5. keep the newest KEEP (5) VERIFIED copies OF THIS INSTALL, and the newest copy of each schema version (BACKUP.json user_version) outside that count (CL-434): only a verified copy whose
      BACKUP.json install_id is this install's is counted or removed;
      a copy that misses uploaded files its own database knows (all, or GONE_AT_ONCE) is counted apart, so it never takes the place of a whole one; and of each kind the newest copy
-     that misses the fewest of them always stays, on top of the count;
+     that misses the fewest of them always stays, on top of the count, and where any are missing also the newest with the most;
      all that for the database of now: of each other one (a database that was made anew) the newest 2 stay, and the caller says so;
      never the one just made, never a damaged file, a copy of another install, or a file that is not a copy.
 Nothing outside `<data>/backup/` (0700: the copies, the work folder `.work`, `install-id`) is made, changed or removed, and the database and the uploads are only READ.
@@ -336,10 +336,10 @@ def missing_files(database: str, uploads_tar: str) -> tuple[set[str], int]:
     return known - have, len(known)
 
 
-def files_in_copy() -> tuple[int | None, bool]:
-    """Of the copy unpacked in the current folder: how many uploaded files that its own database knows are not in it (None: that cannot be read), and whether those are many."""
+def files_in_copy() -> tuple[tuple[int, int] | None, bool]:
+    """Of the copy unpacked in the current folder: (how many uploaded files that its own database knows are not in it, how many are), None when that cannot be read; and whether many are not."""
     missing, known = missing_files(DB, UPLOADS)
-    return (len(missing) if known >= 0 else None), many_missing(len(missing), known)
+    return ((len(missing), known - len(missing)) if known >= 0 else None), many_missing(len(missing), known)
 
 
 def check_uploads_tar(name: str) -> int:
@@ -406,8 +406,8 @@ def read_copy(handle: Any) -> dict[str, Any]:
     if version != meta.get("user_version"):
         raise Failure("the database in the copy is not the schema BACKUP.json says")
     check_uploads_tar(UPLOADS)
-    missing, lacks = files_in_copy()
-    return {"meta": meta, "schema": version, "born": born(DB), "lacks": lacks, "missing": missing}
+    files, lacks = files_in_copy()
+    return {"meta": meta, "schema": version, "born": born(DB), "lacks": lacks, "files": files}
 
 
 def verify_named(folder_fd: int, name: str, work_fd: int) -> dict[str, Any]:
@@ -994,13 +994,13 @@ def _make_copy(
 
 def _schema_of_mine(
     folder_fd: int, name: str, work_fd: int, install: str
-) -> tuple[bool, Any, str | None, bool, int | None]:
+) -> tuple[bool, Any, str | None, bool, tuple[int, int] | None]:
     """(True, the schema `user_version` its BACKUP.json says, `born`, `files_in_copy`) when the copy verifies AND is this install's; else (False, None, None, False, None)."""
     try:
         copy = verify_named(folder_fd, name, work_fd)
         meta = copy["meta"]
         mine = bool(meta.get("install_id") == install)
-        return mine, meta.get("user_version"), copy["born"], copy["lacks"], copy["missing"]
+        return mine, meta.get("user_version"), copy["born"], copy["lacks"], copy["files"]
     except (Failure, OSError):
         return False, None, None, False, None
 
@@ -1011,22 +1011,22 @@ def _prune(
     """Keep the newest `keep` VERIFIED copies of THIS install, always the one just made, and (CL-434) the NEWEST copy of EACH schema version (`user_version` in its BACKUP.json) outside
     that count: a crash loop after a migration makes one copy per start at the NEW schema (a side file means "copy"), and must never push out the last copy made BEFORE the migration. Only a
     verified copy of this install is ever counted or removed. All that counts for ONE database: beside one that was made anew, the newest two copies of each other one stay (older ones
-    go one by one, only where new copies need the place), and the warning says so; and a copy that lacks its uploaded files is counted with its like only, in all of this. Of each such kind the newest copy that misses the fewest files is spared at the end, when all else is decided, so sparing it costs no other; a copy that does not say which database it is stays too. A failure here is a warning: the new copy is already verified and in place."""
+    go one by one, only where new copies need the place), and the warning says so; and a copy that lacks its uploaded files is counted with its like only, in all of this. Of each such kind the newest copy that misses the fewest files, and where any are missing the newest with the most files, are spared at the end, when all else is decided, so sparing them costs no other; a copy that does not say which database it is stays too. A failure here is a warning: the new copy is already verified and in place."""
     gone: list[str] = []
     good: dict[tuple[str | None, bool], int] = {}
     others: list[tuple[str, str | None]] = []
     extra: list[tuple[str, bool]] = []
     newest_of: set[Any] = set()  # the schemas whose newest copy has been seen (we walk newest first), whole or not
     going: list[tuple[str, bool]] = []
-    fewest: dict[tuple[str | None, bool], tuple[int, str]] = {}  # the newest copy with the fewest missing files
+    counted: dict[tuple[str | None, bool], list[tuple[int, int, str]]] = {}  # of each kind, newest first: how many files are missing, how many are there
     try:
         ours = _schema_of_mine(folder_fd, just_made, work_fd, install)[2]
         for _stamp, _counter, name in reversed(listed(folder_fd)):
-            mine, schema, birth, lacks, missing = _schema_of_mine(folder_fd, name, work_fd, install)
+            mine, schema, birth, lacks, files = _schema_of_mine(folder_fd, name, work_fd, install)
             if name != just_made and not mine:
                 continue
-            if missing is not None and ((birth, lacks) not in fewest or missing < fewest[birth, lacks][0]):
-                fewest[birth, lacks] = (missing, name)
+            if files is not None:
+                counted.setdefault((birth, lacks), []).append((*files, name))
             nth = good[birth, lacks] = good.get((birth, lacks), 0) + 1
             if name != just_made and (birth is None or birth != ours):
                 others.append((name, birth))
@@ -1042,7 +1042,11 @@ def _prune(
             too_many = sum(n for (birth, k), n in good.items() if birth and k == kind) - less - keep
             older_ones = [name for name, lacks in extra[::-1] if lacks == kind]
             going += [(name, kind) for name in older_ones[: max(0, too_many)]]
-        spared = {name for _, name in fewest.values()}
+        spared = set()
+        for alike in counted.values():  # `min` and `max` give the first of equals: the newest
+            spared.add(min(alike, key=lambda copy: copy[0])[2])
+            if any(missing for missing, _, _ in alike):
+                spared.add(max(alike, key=lambda copy: copy[1])[2])
         for name, _ in going:
             if name not in spared:
                 os.unlink(name, dir_fd=folder_fd)
