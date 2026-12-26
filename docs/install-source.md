@@ -42,8 +42,9 @@ from GitHub release assets. Python packages come from `pypi.org` and
 from `services/api/uv.lock`, including the `build` group with Hatchling. The
 second builds the project with `--no-build-isolation` so it uses that locked
 backend. The API installation is non-editable. After changing API code,
-stop the server and rerun the installer to rebuild it. For live editing,
-follow [Build from source](build-from-source.md).
+stop the server and rerun the installer to rebuild it. This rebuild works until
+the first update. After an update, changes you make to CrewHub's own code here
+are not built. To change CrewHub itself, use [Build from source](build-from-source.md).
 
 npm downloads packages from `registry.npmjs.org` using
 `apps/web/package-lock.json`. These checks rely on the tools already on PATH.
