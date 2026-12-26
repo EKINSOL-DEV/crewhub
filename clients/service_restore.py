@@ -294,9 +294,20 @@ def _compared(fs, db, secrets: Path, replaced_db: Path, restored_db: Path, names
     return lines
 
 
+def elsewhere(fs, xs: Path) -> str | None:  # noqa: ANN001
+    """Where the uploaded files are when the uploads folder is no plain folder of this disk: that one cannot be moved, so a restore asks it before it moves anything."""
+    path = xs / "uploads"
+    st, own = fs.lstat(path), fs.lstat(xs)
+    if st is not None and st.kind == "link":
+        return f"a link to {fs.readlink(path)}"
+    return "a disk of its own" if st is not None and own is not None and st.dev != own.dev else None
+
+
 def apply(fs, db, xs: Path, src: Source, *, now: float | None = None, checkpoint: Callable[[str], None] = lambda _n: None) -> Path:  # noqa: ANN001
     """Do the restore (see the module docstring). Returns the `replaced-<UTC>` folder that now holds everything that was replaced."""
     backup, state, uploads = xs / "backup", xs / "state", xs / "uploads"
+    if src.has_uploads and (where := elsewhere(fs, xs)):
+        raise RestoreRefused(f"the uploads folder is {where}, and a restore cannot move that: nothing was replaced")
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now))
     aside, n = backup / f"replaced-{stamp}", 0
     while fs.exists(aside):
@@ -341,19 +352,37 @@ def apply(fs, db, xs: Path, src: Source, *, now: float | None = None, checkpoint
             raise RestoreRefused("the uploads could not be read while they were applied") from None
         for item in made:
             service_fs.d_sync(fs, item)
+    moved: list[tuple[Path, Path]] = []
+
+    def move(old: Path, new: Path) -> None:
+        moved.append((old, new))
+        service_fs.d_move(fs, old, new)
+
+    try:
+        _replace(fs, src, state, uploads, aside, (new_db, new_up), move, checkpoint)
+    except (OSError, service_fs.UnsafePath):  # one that cannot be moved: all of them go back, never the one without the other
+        for old, new in reversed(moved):
+            if fs.exists(new) and not fs.exists(old):
+                service_fs.d_move(fs, new, old)
+        raise RestoreRefused("a file or folder could not be moved, so everything stands where it stood: nothing was replaced") from None
+    if src.has_uploads:
+        service_fs.d_move(fs, new_tar, aside / "uploads-source.tar")  # the staged copy is kept with the rest, never deleted
+    return aside
+
+
+def _replace(fs, src: Source, state: Path, uploads: Path, aside: Path, new: tuple[Path, Path], move: Callable[[Path, Path], None], checkpoint: Callable[[str], None]) -> None:  # noqa: ANN001
+    new_db, new_up = new
     if src.has_db:
         checkpoint("restore-new-written")  # every new part is staged and verified; nothing live has moved yet
         for name in (DB, DB + "-journal", DB + "-wal", DB + "-shm"):  # CL-962: an old -journal damages the one that comes
             if fs.exists(state / name):
-                service_fs.d_move(fs, state / name, aside / name)
+                move(state / name, aside / name)
         checkpoint("restore-db-moved")
-        service_fs.d_move(fs, new_db, state / DB)
+        move(new_db, state / DB)
         checkpoint("restore-db-placed")
     if src.has_uploads:
         if fs.exists(uploads):
-            service_fs.d_move(fs, uploads, aside / "uploads")
+            move(uploads, aside / "uploads")
         checkpoint("restore-uploads-moved")
-        service_fs.d_move(fs, new_up, uploads)
+        move(new_up, uploads)
         checkpoint("restore-uploads-placed")
-        service_fs.d_move(fs, new_tar, aside / "uploads-source.tar")  # the staged copy is kept with the rest, never deleted
-    return aside

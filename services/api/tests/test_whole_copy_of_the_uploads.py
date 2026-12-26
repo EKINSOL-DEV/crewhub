@@ -111,14 +111,29 @@ def hidden(nights: Nights) -> list[str]:
     return [p.name for p in nights.backup.iterdir() if p.name.startswith((".work", ".uploads"))]
 
 
-def test_a_folder_behind_a_link_is_red_too(nights: Nights) -> None:
-    aside = nights.home / "bigger-disk"
-    nights.uploads.rename(aside)
-    nights.uploads.symlink_to(aside)
-    assert "behind a link" in nights.night()["error"]
-    nights.uploads.unlink()
-    aside.rename(nights.uploads)
+def test_the_uploads_folder_itself_may_be_a_link_to_another_disk(nights: Nights) -> None:
+    disk = nights.home / "bigger-disk"
+    nights.uploads.rename(disk)
+    nights.uploads.symlink_to(disk)
+    assert nights.night()["ok"] and nights.night()["ok"] and len(nights.archives()) == 1
+    whole = sb.in_archive(nights.backup / nights.archives()[0])
+    assert len(whole) == 30 and nights.update().is_file()
+    disk.rename(nights.home / "unplugged")
+    assert "Is the disk with" in nights.night()["error"]  # the link points to nothing
+    disk.mkdir()
+    assert "Is the disk with" in nights.night()["error"]  # an empty place for the disk
+    with pytest.raises(sb.ManyGone):
+        nights.update()
+    disk.rmdir()
+    (nights.home / "unplugged").rename(disk)
     assert nights.night()["ok"]
+
+
+def test_a_link_inside_the_uploads_folder_is_red(nights: Nights) -> None:
+    month, aside = nights.uploads / "2026/11", nights.home / "elsewhere"
+    month.rename(aside)
+    month.symlink_to(aside)
+    assert "behind a link" in nights.night()["error"]
 
 
 @pytest.mark.parametrize("intake", [False, True])
@@ -309,3 +324,17 @@ def test_a_second_copy_of_the_same_second_never_costs_the_first(nights: Nights) 
     archive.unlink()  # its check file alone holds the place as well
     with pytest.raises(sb.BackupFailed, match="of this second already exists"):
         sb.make_uploads(nights.xs)
+
+
+def test_the_room_that_is_asked_for_is_that_of_the_disk_with_the_copies(
+    nights: Nights, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    disk, asked = nights.home / "bigger-disk", []
+    nights.uploads.rename(disk)
+    nights.uploads.symlink_to(disk)
+    (disk / "large.bin").write_bytes(b"x" * 3_000_000)
+    room = SimpleNamespace(free=7_000_000)
+    monkeypatch.setattr(sb.shutil, "disk_usage", lambda path: asked.append(path) or room)
+    assert "not twice the uploads' size free" in nights.night()["error"]  # 2 x what is behind it
+    room.free = 7_200_000
+    assert nights.night()["ok"] and set(asked) == {nights.backup}

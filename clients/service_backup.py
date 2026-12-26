@@ -153,7 +153,7 @@ def _private_dir(path: Path) -> None:
 
 def _walk_uploads(uploads: Path):  # noqa: ANN202
     """(path, arcname) of every entry of the uploads folder; arcname is None for an entry that is no plain file or folder (a link, a device): it is not backed up."""
-    if uploads.is_dir() and not uploads.is_symlink():
+    if uploads.is_dir():  # the folder itself may be a link to another disk; a link inside it is not followed
         for here, dirs, files in os.walk(uploads, followlinks=False):
             for name in sorted(dirs) + sorted(files):
                 path = Path(here) / name
@@ -555,7 +555,7 @@ def uploads_listing(uploads: Path) -> tuple[str, int]:
     """(a hash of the names, sizes and mtimes of the plain files and folders, the total bytes); links are skipped."""
     digest, total = hashlib.sha256(), 0
     rows = []
-    if uploads.is_dir() and not uploads.is_symlink():
+    if uploads.is_dir():  # the folder itself may be a link to another disk; a link inside it is not followed
         for here, dirs, files in os.walk(uploads, followlinks=False):
             for name in dirs + files:
                 path = Path(here) / name

@@ -1712,3 +1712,125 @@ def test_recovery_syncs_every_support_file_it_finds_already_in_place() -> None:
     assert world.update() == 0
     world.power_cut()
     assert support_files(world) == expected_support("v2")
+
+
+def uploads_on_another_disk(world: World) -> None:
+    """The person made the uploads folder itself a link: its files are on another disk."""
+    world.fs.unlink(XS / "uploads/a.txt")
+    world.fs.rmdir(XS / "uploads")
+    world.fs.link(XS / "uploads", "/other/disk")
+    world.fs.sync_all()
+
+
+@pytest.mark.parametrize("a_link", [True, False])
+def test_a_failed_update_comes_back_when_the_uploads_folder_cannot_be_moved(a_link: bool) -> None:
+    """The update did not touch the files, so they stay where they are: only the database is put
+    back. Stopping there would leave crewhub down with half a restore."""
+    world, said = World(), []
+    real = world.fs.rename
+
+    def rename(src: Path, dst: Path, **kw: bool) -> None:
+        if src == XS / "uploads":
+            raise OSError(16, "in use")  # a folder that is mounted there
+        real(src, dst, **kw)
+
+    def fails(launcher: Path, rid: str, lock: int, held: int | None) -> int:
+        world.candidate(launcher, rid, lock, held)  # the database is changed
+        if a_link:
+            uploads_on_another_disk(world)
+        else:
+            world.fs.rename = rename  # type: ignore[method-assign]
+        return 1
+
+    assert world.update_new(run_candidate=fails, out=said.append) == 6
+    assert world.pointer() == "v1" and world.active and world.database()["rows"] == ["old"]
+    assert world.fs.readlink(XS / "uploads") == ("/other/disk" if a_link else None)
+    assert a_link or world.fs.listdir(XS / "uploads") == ["a.txt"]
+    assert not world.fs.exists(XS / "update/IN-PROGRESS")
+    assert any("uploaded files were not touched" in line for line in said)
+
+
+@pytest.mark.parametrize("a_disk", [False, True])
+def test_a_restore_refuses_first_when_the_uploads_are_elsewhere_and_its_way_works(
+    a_disk: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world = World()
+    archive = XS / "backup" / world.snapshot(None, "v1", "a" * 40, IID)[0]
+    folder = snapshot_folder(world)
+    if a_disk:
+        world.fs._node(XS / "uploads").dev = 99
+    else:
+        uploads_on_another_disk(world)
+    before = untouched(world)
+    assert restore(world, archive) == 6 and untouched(world) == before
+    command = "sudo umount" if a_disk else "unlink"
+    assert f"\n    {command} {XS / 'uploads'}\n" in capsys.readouterr().err
+    assert restore(world, folder) == 0  # a database alone does not touch the files
+    assert world.database()["rows"] == ["snap"]
+    if a_disk:  # what the message says
+        world.fs._node(XS / "uploads").dev = world.fs._node(XS).dev
+    else:
+        assert world.fs.readlink(XS / "uploads") == "/other/disk"
+        world.fs.unlink(XS / "uploads")
+    assert restore(world, archive) == 0 and world.database()["rows"] == ["old"]
+    assert world.fs.listdir(XS / "uploads") == ["a.txt"]
+
+
+@pytest.mark.parametrize(
+    "which", [XS / "uploads", XS / "uploads.restoring", XS / "state/crewhub.db"]
+)
+def test_a_restore_that_cannot_move_something_puts_everything_back(which: Path) -> None:
+    """A folder that is not yours, a place in use: whatever it is, never the new database beside
+    the old files."""
+    world = World()
+    archive = XS / "backup" / world.snapshot(None, "v1", "a" * 40, IID)[0]
+    world.fs.put(XS / "state/crewhub.db", json.dumps({"v": 3, "rows": ["now"], "audit": []}))
+    world.fs.put(XS / "state/crewhub.db-wal", "last work")
+    world.fs.put(XS / "uploads/later.txt", "newer")
+    world.fs.sync_all()
+    real = world.fs.rename
+
+    def rename(src: Path, dst: Path, **kw: bool) -> None:
+        if src == which:
+            raise PermissionError(13, "not yours")
+        real(src, dst, **kw)
+
+    live = {k: v for k, v in untouched(world).items() if k.startswith(("xs/state", "xs/uploads/"))}
+    world.fs.rename = rename  # type: ignore[method-assign]
+    assert restore(world, archive) == 6
+    after = untouched(world)
+    assert {k: after.get(k) for k in live} == live
+    world.fs.rename = real  # type: ignore[method-assign]
+    later = 1_700_000_100.0
+    assert restore(world, archive, now=lambda: later) == 0 and world.database()["rows"] == ["old"]
+    assert world.fs.listdir(XS / "uploads") == ["a.txt"]
+
+
+@pytest.mark.parametrize("cut", ["", "rollback-fsynced", "restore-db-placed"])
+def test_going_back_to_the_version_before_that_cannot_move_something_changes_nothing(
+    cut: str,
+) -> None:
+    """Also when it finishes one that was cut off: it stands where that one left it."""
+    world = World()
+    assert world.update_new() == 0
+    archive = next(n for n in world.fs.listdir(XS / "backup") if n.startswith("crewhub-backup-"))
+    if cut:
+        world.cut = cut
+        with pytest.raises(PowerCut):
+            restore(world, XS / "backup" / archive)
+        world.power_cut()
+    before = world.pointer(), world.database(), world.manifest()
+    assert before[0] == ("v1" if cut else "v2")
+    real = world.fs.rename
+
+    def rename(src: Path, dst: Path, **kw: bool) -> None:
+        if src == XS / "uploads":
+            raise OSError(16, "in use")
+        real(src, dst, **kw)
+
+    world.fs.rename = rename  # type: ignore[method-assign]
+    assert restore(world, XS / "backup" / archive, now=lambda: 1_700_000_050.0) == 6
+    assert (world.pointer(), world.database(), world.manifest()) == before
+    world.fs.rename = real  # type: ignore[method-assign]
+    assert restore(world, XS / "backup" / archive, now=lambda: 1_700_000_100.0) == 0
+    assert world.pointer() == "v1" and world.database()["rows"] == ["old"]

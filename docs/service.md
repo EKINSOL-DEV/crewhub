@@ -85,7 +85,7 @@ If another backup is running at that moment, that command says that it made none
 shows the older date and says that nothing has changed since. During an update or a restore the nightly backup waits, at most one hour; after that it fails and `status` is red.
 A half folder, left by a power cut, does not count as a backup. crewhub does not remove a folder without its checksum file: `status` and the log say how many there are, where, and
 how much room they take. When the clock of the computer went back, the backup just made is still kept, and `status` says it.
-**A copy of the uploaded files is whole, or it is not made.** When a folder cannot be read or is behind a link, or a file is removed during the backup, the copy of the database stays and `status` is red:
+**A copy of the uploaded files is whole, or it is not made.** The uploads folder itself may be a link to another disk; a link inside it is not followed. When a folder cannot be read or is behind a link, or a file is removed during the backup, the copy of the database stays and `status` is red:
 it says which folder it is and what to do. Such a folder is found before anything old is removed. An update makes the same copy first: it then does not start, and crewhub goes on with the version you had. The last copy of the uploads is made again when it cannot be read to its end or has no `.sha256`.
 **Files that are gone.** `status` counts the uploaded files that crewhub knows and that are not there any more, and names the older uploads file that stays because it still holds them (of each file the newest one). Are none of the files there, or are 10 or more
 missing since the last good copy, then the backup is red and an update does not start: the disk is perhaps not connected. Are they gone for good? Then run `crewhub service backup --uploads-backup once` at a terminal and type `FILES ARE GONE`.
@@ -287,7 +287,7 @@ anyone holds the owner lock; it never stops anything itself. It checks the file 
 refused), asks you to type the word `restore` at a terminal, and then makes the new files beside the old ones (copying the very bytes it verified, uploads too: the archive is copied once into a private file while hashed, and that copy is what is extracted), and **moves** the current
 `crewhub.db`, `-journal`, `-wal`, `-shm` (and the uploads folder, when the backup has uploads) into `backup/replaced-<time>/`, where they stay until you remove them yourself. Nothing is deleted;
 a run that was cut can simply be run again (a leftover `crewhub.db.restoring` or `uploads.restoring` is moved aside, never trusted). The service stays stopped; `crewhub service start`
-starts it. The exception: restoring the snapshot an update just took (after the new release was committed) also switches the pointer back to the previous release, durably, tells how
+starts it. Is the uploads folder itself a link to another disk, or a disk of its own? Then a restore with uploaded files refuses before anything moves, and says what to do; one of only the database goes on. The exception: restoring the snapshot an update just took (after the new release was committed) also switches the pointer back to the previous release, durably, tells how
 many audit rows were written since the commit, and starts that previous release.
 
 The archive of an update has the name of the version you updated **to**, and holds what you had before it.

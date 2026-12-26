@@ -29,6 +29,8 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
+import functools
 import hashlib
 import json
 import os
@@ -583,7 +585,14 @@ def _resume_old(cmd, deps, lay, jid: str, begin: dict, lock, *, restore_from: Pa
     """The OLD release stays (or comes back): restore the snapshot first if the migration had been reached, then clear IN-PROGRESS and start."""
     if restore_from is not None:
         src = service_restore.inspect_source(deps.fs, deps.db, restore_from, deps.db.known_schema(lay.xd / "releases" / begin["old"]["tag"]))
-        aside = service_restore.apply(deps.fs, deps.db, lay.xs, src, now=deps.now(), checkpoint=deps.checkpoint)
+        put_back = functools.partial(service_restore.apply, deps.fs, deps.db, lay.xs, now=deps.now(), checkpoint=deps.checkpoint)
+        try:
+            aside = put_back(src)
+        except service_restore.RestoreRefused as exc:  # nothing was replaced. An update changes only the database, so the files may stay where they are
+            if not src.has_uploads:
+                raise
+            aside = put_back(dataclasses.replace(src, has_uploads=False))
+            deps.out(f"only the database was put back, the uploaded files were not touched ({exc})")
         deps.out(f"the snapshot is back; what it replaced is in {aside}")
     _drop_token(deps, lay)
     manifest = _man(deps, lay)
@@ -1129,6 +1138,13 @@ def _restore(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
         source = service_restore.inspect_source(fs, db, _absolute(deps, args.file), db.known_schema(lay.xd / "releases" / tag))
     except service_restore.RestoreRefused as exc:
         raise cmd.Refused(f"{exc}: nothing was changed") from None
+    where = service_restore.elsewhere(fs, lay.xs)
+    if where and source.has_uploads:
+        place = shlex.quote(str(lay.xs / "uploads"))
+        raise cmd.Refused(
+            f"the uploads folder is {where}, and a restore cannot move that: nothing was changed. Take only the {'link' if where.startswith('a link') else 'disk'} away, your files stay where they are:"
+            f"\n    {'unlink' if where.startswith('a link') else 'sudo umount'} {place}\nThen restore again: the files come in an ordinary folder there. After that you can move that folder to the other disk, under a new name, and put the link or the disk back"
+        )
     committed = _last_committed(deps, lay, manifest)
     prev_tag = str(manifest.get("previous") or "").split("+", 1)[0]
     # The pointer names `previous` only after a restore that went back to it and was cut off: this one finishes it.
@@ -1143,6 +1159,7 @@ def _restore(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
     if deps.typed(f"type {RESTORE_WORD} to go on: ").strip() != RESTORE_WORD:
         raise cmd.Refused("the word typed does not match; nothing was changed")
     lock = deps.take_lock(lay.xs / "state", manifest["install_id"], "updater")  # refused when anyone holds it
+    was, began = dict(manifest), tag
     try:
         if rollback and committed:
             # First a manifest that allows BOTH releases, then the pointer: whatever a cut or a full disk leaves here, the launcher knows it, and so does the next restore.
@@ -1160,6 +1177,9 @@ def _restore(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
         if rollback:
             step(deps, "rollback-settled")
     except service_restore.RestoreRefused as exc:
+        if rollback:  # nothing was put back, so the version goes back too, to where it was when this run began
+            service_fs.d_flip(fs, lay.xd / "current", f"releases/{began}", lambda _n: None)
+            _man_write(deps, lay, was)
         raise cmd.Refused(f"{exc}: what it replaced (if anything) is in XS/backup/replaced-*; the service stays stopped") from None
     finally:
         deps.release_lock(lock)
