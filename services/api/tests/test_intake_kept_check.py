@@ -113,7 +113,8 @@ def web_of(app: AppState, host: IntakeHost) -> FastAPI:
     return web
 
 
-DESK = StartingPoint[None]()  # every file that asks for `desk` takes the same `app`
+# One for all files of a worker: `reach` refuses the `app` of a file that has other rows.
+DESK = StartingPoint[None]()
 
 
 @pytest.fixture

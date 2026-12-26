@@ -2,13 +2,21 @@
 every later test gets a copy of the database it left. What the preparation leaves outside the
 database (a file, a counter, a cookie) is the fixture's own to put back."""
 
+import re
 import sqlite3
 from collections.abc import Callable
 
 from crewhub_loops.db.connection import Database
 
-_FROM = """SELECT (SELECT group_concat(id) FROM (SELECT id FROM principals ORDER BY id)),
- (SELECT count(*) FROM projects), (SELECT count(*) FROM tickets), (SELECT count(*) FROM events)"""
+# what is another one each time and says nothing about what was made: a time, a token, a password
+_OTHER_EACH_TIME = re.compile(r"\d{4}-\d\d-\d\dT[\d:.]+Z|\b[0-9a-f]{64}\b|\$argon2[^']+")
+
+
+def _rows(db: Database) -> dict[str, str]:
+    """Every row of every table (about 2 ms), so a changed row is seen as well as a new one."""
+    names = [str(r["name"]) for r in db.query("SELECT name FROM sqlite_schema WHERE type='table'")]
+    found = {name: [tuple(row) for row in db.query(f'SELECT * FROM "{name}"')] for name in names}  # noqa: S608
+    return {name: _OTHER_EACH_TIME.sub("", repr(rows)) for name, rows in found.items() if rows}
 
 
 class StartingPoint[T]:
@@ -16,14 +24,15 @@ class StartingPoint[T]:
     a test): another one prepares again. A preparation that fails is not kept."""
 
     def __init__(self) -> None:
-        self._kept: tuple[object, tuple[object, ...], sqlite3.Connection, T] | None = None
+        self._kept: tuple[object, dict[str, str], sqlite3.Connection, T] | None = None
 
     def reach(self, db: Database, prepare: Callable[[], T], *, of: object = None) -> T:
         """What `prepare` returned the first time; the database is as it was right after."""
-        [before] = [tuple(row) for row in db.query(_FROM)]
+        before = _rows(db)
         if self._kept is not None and self._kept[0] is of:
             _, was, copy, made = self._kept
-            assert before == was, "something was made before this: the copy would take it away"
+            other = sorted(t for t in {*before, *was} if before.get(t) != was.get(t))
+            assert not other, f"not what the copy was made from, it would take this away: {other}"
             with db.exclusive("a test world: its starting point put in place") as conn:
                 copy.backup(conn)
             return made
