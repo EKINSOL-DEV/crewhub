@@ -44,6 +44,9 @@ class Card:
     ask: Callable[[ReadTx, Principal, str], None]  # raises the refusal of the real request
 
 
+# Five texts say that this list is about Threads only. Another card changes them too:
+# docs/external-bot.md, docs/integrators/cli.md, docs/integrators/read-model.md,
+# skills/crewhub-project-lead/SKILL.md and the help of `crewhub can` in clients/crewhub.py.
 CARDS = (
     Card(
         "threads.read",
