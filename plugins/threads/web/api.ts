@@ -47,12 +47,14 @@ export function useSearch(slug: string, text: string) {
 
 /** The last messages, and before them what "Show earlier messages" asks: the numbers have no gaps, so a page is the 50 before the first one that is here. */
 export function useThread(id: string) {
-  const core = useCore(), ticketsFirst = useTicketsFirst();
+  const core = useCore(), qc = useQueryClient(), ticketsFirst = useTicketsFirst();
   return useInfiniteQuery({
     queryKey: threadKeys.one(id),
     queryFn: async ({ pageParam }) => {
       const page = await core.get<ThreadMessagesResponse>(`/api/threads/${enc(id)}?${pageParam ? `after=${pageParam.after}&` : ""}limit=${pageParam ? pageParam.limit : AT_ONCE}`);
-      await ticketsFirst(page.messages.flatMap((m) => [m.spoken, m.longer])); // else their cards push the page away under who reads
+      /* Else their cards push the page away under who reads. Of messages that are here already only the new one at the end can miss a card: it comes soon, or who sent it thinks that it failed. */
+      const here = qc.getQueryData<{ pageParams: unknown[] }>(threadKeys.one(id))?.pageParams.some((x) => JSON.stringify(x) === JSON.stringify(pageParam));
+      await ticketsFirst(page.messages.flatMap((m) => [m.spoken, m.longer]), here ? 100 : 2000);
       return page;
     },
     initialPageParam: null as { after: number; limit: number } | null,

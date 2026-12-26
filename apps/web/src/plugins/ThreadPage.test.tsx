@@ -347,3 +347,32 @@ it("leaves the reader at the same message when earlier ones come above it", asyn
   await screen.findByText(/Number 1 for/);
   expect(top(document.querySelector("[data-number='31']")!)).toBe(-40);
 });
+
+it("shows a message that was just sent without waiting for a slow lookup of its ticket", async () => {
+  let sent = false;
+  const one = answer({}), more = { number: 2, author: jo, outside: false, spoken: "See AP-5", longer: "", createdAt: "2026-12-25T10:01:00Z" };
+  get.mockImplementation((path: string) => {
+    if (path.startsWith("/api/threads/")) return Promise.resolve(sent ? { ...one, thread: { ...one.thread, messages: 2 }, messages: [...one.messages, more] } : one);
+    if (path.startsWith("/api/tickets/lookup")) return new Promise(() => {}); // it never answers
+    return Promise.resolve(path.startsWith("/api/projects") ? { projects: [{ key: "AP", slug: "acme" }] } : { agents: [] });
+  });
+  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><ToastProvider><MemoryRouter><BuiltinContext.Provider value="threads"><Messages id="th_1" slug="acme" archived={false} /></BuiltinContext.Provider></MemoryRouter></ToastProvider></QueryClientProvider>);
+  fireEvent.change(await screen.findByRole("textbox", { name: "Message" }), { target: { value: "See AP-5" } });
+  post.mockImplementation(() => { sent = true; return Promise.resolve({}); });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  await vi.waitFor(() => expect(document.querySelector("[data-number='2']")).not.toBeNull(), { timeout: 900 });
+});
+
+it("takes over the browser's hold of the page only while earlier messages load, also when that fails", async () => {
+  const hold = () => (document.documentElement.style as unknown as { overflowAnchor?: string }).overflowAnchor || "auto";
+  long(Promise.resolve());
+  await screen.findByText(/Number 80/);
+  await vi.waitFor(() => expect(hold()).toBe("auto"));
+  const usual = get.getMockImplementation()!;
+  let fail = () => {};
+  get.mockImplementation((path: string) => (path.includes("after=0") ? new Promise((_, no) => { fail = () => no(new ApiError(404, "not_found", "gone")); }) : usual(path)));
+  fireEvent.click(screen.getByRole("button", { name: "Show earlier messages" }));
+  await vi.waitFor(() => expect(hold()).toBe("none"));
+  await act(async () => fail());
+  await vi.waitFor(() => expect(hold()).toBe("auto"));
+});

@@ -52,20 +52,18 @@ function TicketKeyChip({ ticketKey }: { ticketKey: string }) {
   return <Chip.Link type="ticket" to={`/t/${ticketKey}`} icon={<Chip.Status value={status} resolution={resolution} iconOnly decorative />} linkKey={ticketKey} title={title} state={state} hint={title} label={`${ticketKey}, ${title}, ${state}`} testId="ticket-key-chip" />;
 }
 
-const WAIT_MS = 2000;
-
-/** To wait for the tickets of some texts before they are shown: each text is then drawn with its chips at once, and nothing moves later. A key that was asked before costs nothing. No answer, or none in two
-    seconds: the texts come without waiting any longer. */
-export function useTicketsFirst(): (texts: string[]) => Promise<void> {
+/** To wait for the tickets of some texts before they are shown: each text is then drawn with its chips at once, and nothing moves later. A key that was asked before costs nothing. No answer, or none in
+    `most` ms: the texts come without waiting any longer. */
+export function useTicketsFirst(): (texts: string[], most: number) => Promise<void> {
   const qc = useQueryClient();
-  return async (texts) => {
+  return async (texts, most) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const asked = async () => {
       const { projects } = await qc.ensureQueryData({ queryKey: queryKeys.projects, queryFn: () => api.get<ProjectsResponse>("/api/projects") });
       const keys = new Set(texts.flatMap((text) => keysOf(text, projects.map((p) => p.key))));
       await Promise.all([...keys].map((key) => qc.ensureQueryData({ queryKey: ticketKeyQuery(key), queryFn: () => loadTicketKey(key), retry: false })));
     };
-    await Promise.race([asked().catch(() => undefined), new Promise((done) => { timer = setTimeout(done, WAIT_MS); })]);
+    await Promise.race([asked().catch(() => undefined), new Promise((done) => { timer = setTimeout(done, most); })]);
     clearTimeout(timer);
   };
 }

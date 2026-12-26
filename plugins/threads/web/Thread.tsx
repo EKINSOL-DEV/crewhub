@@ -125,6 +125,13 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
   useLayoutEffect(() => {
     if (earlier.current && first < earlier.current.number) { window.scrollBy(0, top() - earlier.current.top); earlier.current = null; }
   });
+  /* A browser may hold a message in its place too. Not while they load: together it would be done twice. */
+  useEffect(() => {
+    if (!isFetchingNextPage) return;
+    const { style } = document.documentElement;
+    style.overflowAnchor = "none";
+    return () => { requestAnimationFrame(() => requestAnimationFrame(() => { style.overflowAnchor = ""; })); }; // loaded and drawn, failed, or the page left
+  }, [isFetchingNextPage]);
   /* Read is what has been on the screen, above the field, one after the other: loaded is not seen, and a jump leaves what it skipped unread. */
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
