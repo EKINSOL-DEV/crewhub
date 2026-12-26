@@ -13,6 +13,7 @@ What it does, in this order, and what it never does:
      after the link is inside the block that removes the copy again on any failure;
   5. keep the newest KEEP (5) VERIFIED copies OF THIS INSTALL, and the newest copy of each schema version (BACKUP.json user_version) outside that count (CL-434): only a verified copy whose
      BACKUP.json install_id is this install's is counted or removed;
+     a copy that misses uploaded files its own database knows (all, or GONE_AT_ONCE) is counted apart, so it never takes the place of a whole one;
      all that for the database of now: of each other one (a database that was made anew) the newest 2 stay, and the caller says so;
      never the one just made, never a damaged file, a copy of another install, or a file that is not a copy.
 Nothing outside `<data>/backup/` (0700: the copies, the work folder `.work`, `install-id`) is made, changed or removed, and the database and the uploads are only READ.
@@ -56,6 +57,7 @@ from typing import Any
 
 KEEP = 5
 OTHERS_KEEP = 2  # of each other database
+GONE_AT_ONCE = 10  # so many uploaded files missing at once, or all of them: the number of clients/service_backup.py
 BACKUP_SCHEMA = 1
 DB, UPLOADS, META, OUT = "crewhub.db", "uploads.tar", "BACKUP.json", "out.tar"
 MEMBERS = frozenset({DB, UPLOADS, META})
@@ -284,6 +286,41 @@ def born(name: str) -> str | None:
     return str(row[0]) if row and row[0] else None
 
 
+def known_files(name: str) -> set[str]:
+    """The uploaded files that the database `name` knows, by their name in the uploads folder (as `known_files` in clients/service_backup.py)."""
+    conn = sqlite3.connect(f"file:{name}?mode=ro", uri=True, timeout=10)
+    try:
+        tables = {n for (n,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        files: set[str] = set()
+        if "attachments" in tables:
+            rows = conn.execute("SELECT storage_key FROM attachments WHERE deleted_at IS NULL")
+            files |= {key for (key,) in rows}
+        if "p_intake_files" in tables:
+            rows = conn.execute("SELECT storage_key FROM p_intake_files")
+            files |= {f"intake/{key}" for (key,) in rows}
+        return files
+    finally:
+        conn.close()
+
+
+def many_missing(missing: int, known: int) -> bool:
+    """A few that are gone are counted, no more: that is not a folder that is empty or away."""
+    return missing > 0 and (missing == known or missing >= GONE_AT_ONCE)
+
+
+def lacks_files(database: str, uploads_tar: str) -> bool:
+    """Whether this copy misses the uploaded files that its own database knows. A file that crewhub set aside (`.aside/<day>/`) is there: it puts that back itself."""
+    try:
+        known = known_files(database)
+    except sqlite3.Error:  # an older shape that does not say it: an ordinary copy
+        return False
+    if not known:
+        return False
+    with tarfile.open(uploads_tar, "r:") as tar:
+        have = {re.sub(r"^(intake/)?\.aside/[^/]+/", r"\1", m.name) for m in tar if m.isreg()}
+    return many_missing(len(known - have), len(known))
+
+
 def check_uploads_tar(name: str) -> int:
     """A tar of the uploads: plain files and folders only, no absolute name, no `..`, bounded. Returns the number of entries."""
     count = 0
@@ -348,7 +385,7 @@ def read_copy(handle: Any) -> dict[str, Any]:
     if version != meta.get("user_version"):
         raise Failure("the database in the copy is not the schema BACKUP.json says")
     check_uploads_tar(UPLOADS)
-    return {"meta": meta, "schema": version, "born": born(DB)}
+    return {"meta": meta, "schema": version, "born": born(DB), "lacks": lacks_files(DB, UPLOADS)}
 
 
 def verify_named(folder_fd: int, name: str, work_fd: int) -> dict[str, Any]:
@@ -874,14 +911,15 @@ def _make_copy(
 
 def _schema_of_mine(
     folder_fd: int, name: str, work_fd: int, install: str
-) -> tuple[bool, Any, str | None]:
-    """(True, the schema `user_version` its BACKUP.json says, `born`) when the copy verifies AND is this install's; else (False, None, None)."""
+) -> tuple[bool, Any, str | None, bool]:
+    """(True, the schema `user_version` its BACKUP.json says, `born`, `lacks_files`) when the copy verifies AND is this install's; else (False, None, None, False)."""
     try:
         copy = verify_named(folder_fd, name, work_fd)
         meta = copy["meta"]
-        return bool(meta.get("install_id") == install), meta.get("user_version"), copy["born"]
+        mine = bool(meta.get("install_id") == install)
+        return mine, meta.get("user_version"), copy["born"], copy["lacks"]
     except (Failure, OSError):
-        return False, None, None
+        return False, None, None, False
 
 
 def _prune(
@@ -890,33 +928,37 @@ def _prune(
     """Keep the newest `keep` VERIFIED copies of THIS install, always the one just made, and (CL-434) the NEWEST copy of EACH schema version (`user_version` in its BACKUP.json) outside
     that count: a crash loop after a migration makes one copy per start at the NEW schema (a side file means "copy"), and must never push out the last copy made BEFORE the migration. Only a
     verified copy of this install is ever counted or removed. All that counts for ONE database: beside one that was made anew, the newest two copies of each other one stay (older ones
-    go one by one, only where new copies need the place), and the warning says so; a copy that does not say which database it is stays too. A failure here is a warning: the new copy is already verified and in place."""
+    go one by one, only where new copies need the place), and the warning says so; and a copy that lacks its uploaded files is counted with its like only, in all of this; a copy that does not say which database it is stays too. A failure here is a warning: the new copy is already verified and in place."""
     gone: list[str] = []
-    good: dict[str | None, int] = {}
+    good: dict[tuple[str | None, bool], int] = {}
     others: list[tuple[str, str | None]] = []
-    extra: list[str] = []
-    newest_of: set[Any] = set()  # the schemas whose newest copy has been seen (we walk newest first)
+    extra: list[tuple[str, bool]] = []
+    newest_of: set[Any] = set()  # the schemas whose newest copy has been seen (we walk newest first), whole or not
+    removed = {False: 0, True: 0}
     try:
         ours = _schema_of_mine(folder_fd, just_made, work_fd, install)[2]
         for _stamp, _counter, name in reversed(listed(folder_fd)):
-            mine, schema, birth = _schema_of_mine(folder_fd, name, work_fd, install)
+            mine, schema, birth, lacks = _schema_of_mine(folder_fd, name, work_fd, install)
             if name != just_made and not mine:
                 continue
-            good[birth] = good.get(birth, 0) + 1
+            nth = good[birth, lacks] = good.get((birth, lacks), 0) + 1
             if name != just_made and (birth is None or birth != ours):
                 others.append((name, birth))
-                if birth and ours and good[birth] > OTHERS_KEEP:
-                    extra.append(name)
+                if birth and ours and nth > OTHERS_KEEP:
+                    extra.append((name, lacks))
                 continue
-            newest_for_its_schema = schema not in newest_of
-            newest_of.add(schema)
-            if good[birth] > keep and name != just_made and not newest_for_its_schema:
+            newest_for_its_schema = (schema, lacks) not in newest_of
+            newest_of.add((schema, lacks))
+            if nth > keep and name != just_made and not newest_for_its_schema:
                 os.unlink(name, dir_fd=folder_fd)
                 gone.append(name)
-        too_many = sum(n for birth, n in good.items() if birth) - len(gone) - keep
-        for name in extra[::-1][: max(0, too_many)]:
-            os.unlink(name, dir_fd=folder_fd)
-            gone.append(name)
+                removed[lacks] += 1
+        for kind, less in removed.items():
+            too_many = sum(n for (birth, k), n in good.items() if birth and k == kind) - less - keep
+            older_ones = [name for name, lacks in extra[::-1] if lacks == kind]
+            for name in older_ones[: max(0, too_many)]:
+                os.unlink(name, dir_fd=folder_fd)
+                gone.append(name)
         others = [(name, birth) for name, birth in others if name not in gone]
         room = sum(
             os.stat(name, dir_fd=folder_fd, follow_symlinks=False).st_size for name, _ in others

@@ -864,6 +864,50 @@ def test_the_newest_copy_of_each_schema_is_kept_outside_the_count_of_five(tmp_pa
     assert schemas == {5, 6, 7}
 
 
+def know_files(data: Path, *keys: str) -> None:
+    """The database knows these uploaded files, and they are there."""
+    db = NoSyncSqlite().connect(data / "state" / "crewhub.db")
+    db.execute("CREATE TABLE IF NOT EXISTS attachments (storage_key TEXT, deleted_at TEXT)")
+    db.executemany("INSERT INTO attachments VALUES (?, NULL)", [(key,) for key in keys])
+    db.commit()
+    db.close()
+    for key in keys:
+        (data / "uploads" / key).parent.mkdir(parents=True, exist_ok=True)
+        (data / "uploads" / key).write_text(key)
+
+
+def tars(data: Path) -> list[str]:
+    return [n for n in names(data / "backup") if n.endswith(".tar")]
+
+
+def test_a_copy_without_its_uploaded_files_never_takes_the_place_of_a_whole_one(tmp_path) -> None:
+    data, clock = make_data(tmp_path), Clock()
+    know_files(data, "ab/one", "ab/two")
+    whole = [run(data, clock, keep=2)[0].name for _ in range(2)]
+    (data / "uploads").rename(tmp_path / "away")
+    bare = [run(data, clock, keep=2)[0].name for _ in range(3)]
+    assert tars(data) == sorted(whole + bare[1:])  # each kind has its own newest two
+    (tmp_path / "away").rename(data / "uploads")
+    whole.append(run(data, clock, keep=2)[0].name)
+    assert tars(data) == sorted(whole[1:] + bare[1:])
+
+
+def test_copies_that_were_there_before_are_told_apart_by_what_is_in_them(tmp_path) -> None:
+    data, clock = make_data(tmp_path), Clock()
+    know_files(data, *(f"f{n}" for n in range(12)))
+    old = [run(data, clock, keep=99)[0].name]
+    (data / "uploads" / "f0").unlink()
+    old.append(run(data, clock, keep=99)[0].name)  # one of many is gone: an ordinary copy
+    (data / "uploads").rename(tmp_path / "away")
+    bare = [run(data, clock, keep=99)[0].name for _ in range(3)]
+    (tmp_path / "away").rename(data / "uploads")
+    aside = data / "uploads" / ".aside" / "2026-12-26"
+    aside.mkdir(parents=True)
+    (data / "uploads" / "f1").rename(aside / "f1")  # crewhub puts it back itself: it is there
+    new = run(data, clock, keep=2)[0].name
+    assert tars(data) == sorted([old[1], new, *bare[1:]])
+
+
 def test_the_shells_list_of_work_names_is_copy_datas_own_list() -> None:
     """CL-434 part 4: `updateflow.rs` WORK_NAMES mirrors `copydata.WORK_NAMES` by hand; a drift could leave or remove the wrong files, so the two are compared as text."""
     import re
