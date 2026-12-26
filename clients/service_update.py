@@ -335,6 +335,43 @@ def _in_progress(deps, lay) -> str | None:  # noqa: ANN001
         return None
 
 
+def _only_marked(deps, lay) -> str | None:  # noqa: ANN001
+    """The id of the last update when the disk PROVES that it got no further than an EMPTY `IN-PROGRESS`: up to v2026.12.16.1 that file was made before it was written, so a cut or a
+    full disk there left it empty. Every later phase is journaled only after the mark is whole. None: not proven (another mark, a later phase, a line that cannot be read, a pointer,
+    a manifest or a database that is not the old release's)."""
+    fs = deps.fs
+    try:
+        if fs.read_bytes(_update_dir(lay) / "IN-PROGRESS", 256) != b"":
+            return None
+        entries = [json.loads(line) for line in fs.read_bytes(_update_dir(lay) / "journal").decode().rpartition('"phase": "begin"')[2].splitlines()[1:]]
+        begin = next(e for e in reversed(journal_all(deps, lay)) if e.get("phase") == "begin")
+        old, dbfile = begin["old"], lay.xs / "state" / "crewhub.db"
+        if any(e["id"] != begin["id"] or e["phase"] not in ("rolled-back", "aborted") for e in entries):  # `rolled-back`: what that version wrote when it was asked to finish this one
+            return None
+        if _pointer_tag(deps, lay) != old["tag"] or _man(deps, lay).get("release") != old["rid"] or fs.exists(_update_dir(lay) / "candidate-token"):
+            return None
+        if fs.exists(dbfile):
+            schema = deps.db.schema(dbfile)
+            if schema is None or schema > deps.db.known_schema(lay.xd / "releases" / old["tag"]):
+                return None
+        return begin["id"]
+    except (OSError, ValueError, KeyError, TypeError, StopIteration, service_fs.UnsafePath):
+        return None
+
+
+def _drop_empty_mark(cmd, deps) -> None:  # noqa: ANN001
+    """Before an update (with or without a tarball) and before a restore: an empty mark names no update, so nothing could ever finish it."""
+    lay = cmd.layout(deps)
+    if _in_progress(deps, lay) is not None or not deps.fs.exists(_update_dir(lay) / "IN-PROGRESS"):
+        return
+    jid = _only_marked(deps, lay)
+    if jid is None:
+        raise cmd.Refused(f"an update is marked in progress, but the mark does not say which one, and it is not certain that nothing was changed. Nothing was started. Look at {_update_dir(lay)} by hand")
+    service_fs.d_unlink(deps.fs, _update_dir(lay) / "IN-PROGRESS")
+    journal_add(deps, lay, jid, "aborted", reason="it had only made its mark")
+    deps.out("The last update was cut off before it changed anything, and what it left is cleared. If crewhub does not run, start it with this:\n    crewhub service start")
+
+
 def _wrapper_path(lay) -> Path:  # noqa: ANN001
     return lay.home / ".local" / "bin" / "crewhub"
 
@@ -779,6 +816,7 @@ def running(deps, lay) -> bool:  # noqa: ANN001
 
 def cmd_update(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
     with _only_one(cmd, deps) as held:
+        _drop_empty_mark(cmd, deps)
         return _update(cmd, deps, args, held)
 
 
@@ -872,7 +910,7 @@ def _update(cmd, deps, args: argparse.Namespace, held: int | None) -> int:  # no
 
     begin = {"old": {"tag": old_rid.split("+", 1)[0], "rid": old_rid}, "new": {"tag": version, "rid": new_rid, "tree": tree}}
     journal_add(deps, lay, jid, "begin", **begin)
-    service_fs.d_create(fs, _update_dir(lay) / "IN-PROGRESS", (jid + "\n").encode())
+    service_fs.d_replace(fs, _update_dir(lay) / "IN-PROGRESS", (jid + "\n").encode())  # whole or not there: an empty one names no update
     step(deps, "in-progress-written")
     lock = None
     archive_name: str | None = None
@@ -1065,6 +1103,7 @@ def _settled(manifest: dict, tag: str) -> dict:
 
 def cmd_restore(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
     with _only_one(cmd, deps):
+        _drop_empty_mark(cmd, deps)
         return _restore(cmd, deps, args)
 
 

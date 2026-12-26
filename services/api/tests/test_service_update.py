@@ -483,7 +483,8 @@ def test_the_signature_the_digest_the_pinned_key_and_the_tag_are_checked() -> No
 UPDATE_CUTS = [
     *service_update.UPDATE_STEPS,
     "renamed-before-fsync+kept",
-]  # generated from the code's own list; the rename that the disk kept is the extra variant
+    "inside-in-progress",
+]  # generated from the code's own list; extra: the rename that the disk kept, and a cut while the mark is being written
 RECOVERY_CUTS = [
     None,
     *service_update.RECOVERY_STEPS,
@@ -588,8 +589,19 @@ def end_state(world: World, durable_pointer: str, update_cut: str) -> None:
 def cut_the_update(world: World, mode: str, update_cut: str) -> None:
     """The update dies at `update_cut`; `power` loses everything not fsynced, `kill` only ends the updater (the page cache survives)."""
     world.cut = update_cut.split("+")[0]
+    write_new = world.fs.write_new
+
+    def torn(path: Path, data: bytes, mode: int = 0o600) -> None:
+        inside = "IN-PROGRESS" in path.name
+        write_new(path, b"" if inside else data, mode)
+        if inside:
+            raise PowerCut("inside-in-progress")
+
+    if update_cut == "inside-in-progress":
+        world.fs.write_new = torn  # type: ignore[method-assign]
     with pytest.raises(PowerCut):
         world.update_new()
+    world.fs.write_new = write_new  # type: ignore[method-assign]
     if mode == "power":
         world.power_cut(persist=(XD,) if update_cut.endswith("+kept") else ())
     else:
@@ -958,6 +970,65 @@ def test_a_restore_never_says_it_went_back_when_the_old_release_does_not_answer(
     assert restore(world, archive, out=out.append, health=lambda _port: None) == 1
     assert not any("restored and rolled back" in line for line in out)
     assert any(line.startswith("RED: ") and OLD_RID in line for line in out)
+
+
+def empty_mark(cut: str = "in-progress-written", journal: bytes = b"") -> World:
+    """An update that was killed at `cut`, with an EMPTY mark: at the first cut this is what v2026.12.16.1 could leave."""
+    world = World()
+    cut_the_update(world, "kill", cut)
+    world.fs.unlink(XS / "update/IN-PROGRESS")
+    world.fs.write_new(XS / "update/IN-PROGRESS", b"")
+    world.fs.append(XS / "update/journal", journal)
+    world.fs.sync_all()
+    return world
+
+
+@pytest.mark.parametrize("road", ["update", "update with the release", "restore"])
+@pytest.mark.parametrize("asked", [False, True])
+def test_an_empty_mark_of_an_update_that_changed_nothing_is_cleared(road: str, asked: bool) -> None:
+    """`asked`: v2026.12.16.1 was asked to finish it: it closed the journal and left the mark, and every command named the other."""
+    world = empty_mark()
+    if asked:
+        service_update.journal_add(
+            world.deps(), service_cmd.Layout(HOME), world.journal()[-1]["id"], "rolled-back"
+        )
+    out: list[str] = []
+    if road == "restore":
+        assert restore(world, snapshot_folder(world), out=out.append) == 0
+        assert world.database()["rows"] == ["snap"]
+    else:
+        assert (world.update if road == "update" else world.update_new)(out=out.append) == 0
+        assert world.pointer() == ("v1" if road == "update" else "v2")
+    assert launcher_accepts(world)
+    assert any("crewhub service start" in line for line in out)
+    assert world.update_new() == (0 if road != "update with the release" else 6)
+    assert world.pointer() == "v2" and world.active
+
+
+NOT_PROVEN = {
+    "a later phase": ("ports-closed", b""),
+    "a migrated database": ("migrated-journaled", b""),
+    "the new pointer": ("fsynced", b""),
+    "a line that cannot be read": ("in-progress-written", b'{"id": "x", "pha'),
+    "another update": ("in-progress-written", b'{"id": "x", "phase": "stopped"}\n'),
+}
+
+
+@pytest.mark.parametrize("why", [*NOT_PROVEN, "a newer database", "a token", "no journal"])
+def test_an_empty_mark_stays_when_the_disk_does_not_prove_that_nothing_changed(why: str) -> None:
+    world = empty_mark(*NOT_PROVEN.get(why, ("in-progress-written", b"")))
+    if why == "a newer database":
+        world.fs.db_write(XS / "state/crewhub.db", json.dumps({"v": 4, "rows": []}).encode())
+    elif why == "a token":
+        world.fs.write_new(XS / "update/candidate-token", b"{}")
+    elif why == "no journal":
+        world.fs.unlink(XS / "update/journal")
+    folder = snapshot_folder(world)
+    world.active = False
+    before = untouched(world)
+    assert world.update() == world.update_new() == restore(world, folder) == 6
+    assert untouched(world) == before and world.fs.exists(XS / "update/IN-PROGRESS")
+    assert not world.active and not world.held
 
 
 def test_a_key_comparison_that_raises_never_changes_the_restores_outcome() -> None:
