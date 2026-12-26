@@ -124,7 +124,12 @@ def may_wake(tx: Tx, actor_id: str, recipient_id: str, *, addressed: bool = True
     return _may_wake(tx, actor_id, recipient_id, addressed)
 
 
-def _may_wake(tx: Tx, actor_id: str, recipient_id: str, addressed: bool) -> bool:
+def ask_wake(reader: Reader, actor_id: str, recipient_id: str) -> None:
+    """The same question for who only wants to know. Nothing is written, so in nobody's name."""
+    _may_wake(reader, actor_id, recipient_id, True)
+
+
+def _may_wake(tx: Reader, actor_id: str, recipient_id: str, addressed: bool) -> bool:
     if not is_external(tx, actor_id):
         return True
     if tx.query_one(

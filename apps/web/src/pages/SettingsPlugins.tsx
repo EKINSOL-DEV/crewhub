@@ -138,6 +138,12 @@ export default function SettingsPluginsPage() {
               <p className="muted">
                 <Contributes tabs={plugin.contributes.projectTabs.length} cards={plugin.contributes.ticketCards.length} />
               </p>
+              {plugin.forAgents ? (
+                <div data-testid={`plugin-for-agents-${plugin.id}`}>
+                  <p>{t("plugins.forAgents", { version: plugin.version })}</p>
+                  <blockquote>{plugin.forAgents}</blockquote>
+                </div>
+              ) : null}
               <ul className="plugin-projects" aria-label={t("plugins.projects", { plugin: plugin.title })}>
                 {projects.map((p) => (
                   <ProjectSwitch key={p.slug} plugin={plugin} slug={p.slug} name={projectLabel(t, p)} />

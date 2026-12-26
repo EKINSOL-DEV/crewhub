@@ -132,6 +132,7 @@ def _out(
         listens=project_id is not None
         and plugin_permissions.may_listen(item, state.db, project_id),
         statuses=item.manifest.statuses,
+        for_agents=(item.current_review() or item.manifest).for_agents,
     )
 
 

@@ -3861,6 +3861,8 @@ export interface PluginOut {
   listens: boolean
   /** CL-854: the words it brings */
   statuses: PluginStatus[]
+  /** CL-970: what agents read about it, in this version */
+  forAgents: string | null
 }
 
 /** CL-859: the state of a built-in feature that ships as a plugin (`unavailable` means it failed in its own import or `register(ctx)`, `left_out` that the folder is not crewhub's own package; `reason` is then the loader's fixed word, and the admin's own words for `removed`). */

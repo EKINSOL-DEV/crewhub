@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.db.reading import ReadTx
 from crewhub_loops.domain import external_limits, plugins, role_asks, thread_notices
 from crewhub_loops.domain.common import Reader, decode_cursor, encode_cursor, strip_control
 from crewhub_loops.domain.project_access import is_restricted
@@ -172,16 +173,35 @@ def _sent_before(
     return str(row["thread_id"])
 
 
-def _may_write(tx: Tx, principal: Principal, project_id: str) -> sqlite3.Row | None:
+def _may_write(tx: Tx | ReadTx, principal: Principal, project_id: str) -> sqlite3.Row | None:
     """The questions before anything is saved: the roles, and whom it would wake. The project whose
     lead hears of it, or None: an answer of the lead itself wakes nobody, so no two agents can keep
-    each other going. A sender that may not wake the lead is refused whole."""
+    each other going. A sender that may not wake the lead is refused whole. A window that only
+    reads asks the same, and nothing of it is counted."""
     project = require_active_project(tx, project_id)
-    role_asks.ask(tx, principal.id, "comment.create", project_id)
+    if isinstance(tx, Tx):
+        role_asks.ask(tx, principal.id, "comment.create", project_id)
+    elif not role_asks.would_allow(tx, principal.id, ACTION, project_id):
+        raise role_asks.no_role(ACTION)
     if project["lead_id"] == principal.id:
         return None
-    external_limits.may_wake(tx, principal.id, str(project["lead_id"]))
+    if isinstance(tx, Tx):
+        external_limits.may_wake(tx, principal.id, str(project["lead_id"]))
+    else:
+        external_limits.ask_wake(tx, principal.id, str(project["lead_id"]))
     return project
+
+
+def ask_read(reader: Reader, principal: Principal, project_id: str) -> None:
+    """What the list of threads of a project asks first. A no is the refusal it would give."""
+    _open_to(reader, principal, project_id, "Project")
+
+
+def ask_write(reader: ReadTx, principal: Principal, project_id: str) -> None:
+    """What a new thread and a message ask before anything is saved, for who only wants to know.
+    Nobody is woken. A no is the refusal the write would give."""
+    _open_to(reader, principal, project_id, "Project", saving=True)
+    _may_write(reader, principal, project_id)
 
 
 def _new_thread(tx: Tx, author_id: str, project_id: str, title: str) -> str:

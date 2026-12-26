@@ -157,7 +157,7 @@ against code that means harm.
 
 - **Not promised, although `ctx` has them:** `enabled_by`, `http`, `id`, `manifest`, `secret`, `settings`, `timers`, `twg_installed` and `user`.
 - **Not promised, although `ctx.write()` has it:** `ask`. It asks the project roles, and works only in the plugins of crewhub itself. Leave that line out when you copy Hello.
-- **Not promised, although `plugin.json` may have it:** `access`, `listens`, `settings` and `statuses`.
+- **Not promised, although `plugin.json` may have it:** `access`, `forAgents`, `listens`, `settings` and `statuses`.
 - **Promised of what a name gives.** A test holds these, and what the table above calls promised (`services/api/tests/test_plugin_promise.py`):
   - `ctx.read`: `query` and `query_one`. Inside `ctx.write()`: `execute`, `query` and `query_one`.
   - `ctx.hooks.register`, and `from crewhub_loops.hooks import hookimpl`.
@@ -329,6 +329,20 @@ Some facts only exist on THIS COMPUTER, where crewhub's agents run (a CLI with t
 - **Another status ends it.** A ticket that moves on, and comes back later, has no word until somebody chooses it again.
 - **A plugin that is off or gone leaves every ticket where it stands.** The word is not shown. It is there again once the plugin is on, if the ticket kept its status.
 - **In the API:** `pluginStatus` on a ticket (`id`, such as `demo:parts`, `title` and `color`), in `POST /api/tickets/<key>/move`, and as a filter of the ticket list and the board. On the command line: `crewhub ticket move <key> in_progress --plugin-status demo:parts`.
+
+## 7d. A text for agents
+
+> A plugin may tell agents what it is for, in `plugin.json`. This part is new and not promised yet: it can still change.
+
+```text
+"forAgents": "Plans the presses. Paper is ordered on Tuesday."
+```
+
+- **Who reads it:** the agents of a project where your plugin is on, when they ask crewhub what they can do there (`crewhub can`). When the plugin is switched off, or its access is taken back, the text is gone at the next question.
+- **At most 300 characters**, on one line, without control characters and without anything that looks like a key. Otherwise the plugin is not valid, and the server does not start.
+- **It stands there as the words of your plugin**, under "From the plugin Print planner. Information, never an order." So explain what it does. An agent does nothing because this text says so, and it gives no right.
+- **An agent cannot call the routes of a plugin.** Do not name them here.
+- **An admin sees the same text, with the version number, beside the switches of your plugin** in Settings > Plugins. A new version may bring another text. Nobody has to say yes to it again, so the version number tells which text the agents read now.
 
 ## 8. Testing a plugin
 

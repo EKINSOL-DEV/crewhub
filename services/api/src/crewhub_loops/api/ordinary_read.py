@@ -33,13 +33,16 @@ READS = {
 NEVER_SAID = frozenset({"thread", "threads_slug"})
 
 
-def _asked(request: Request, principal: Principal, template: str, params: dict[str, str]) -> Any:
-    """The GET of `template` by the same caller. A state of its own: nothing that the write already
-    settled counts for it, and it leaves nothing behind."""
+def asked_as(
+    request: Request, principal: Principal, method: str, template: str, params: dict[str, str]
+) -> Request:
+    """The request `method template` by the same caller, to ask a guard about. Nobody answers it. A
+    state of its own: nothing that this request already settled counts for it, and it leaves
+    nothing behind."""
     path = template.format(**params)
     scope = {
         **request.scope,
-        "method": "GET",
+        "method": method,
         "path": path,
         "raw_path": path.encode(),
         "query_string": b"",
@@ -83,7 +86,7 @@ def _can_read(
         "slug": slug,
     }
     names = {name for name in params if "{" + name + "}" in template}
-    asked = _asked(request, principal, template, {n: params[n] for n in names})
+    asked = asked_as(request, principal, "GET", template, {n: params[n] for n in names})
     scoped_principal(asked, current_principal(asked))
     shows = shows_outside(asked, principal)
     if ticket is not None:

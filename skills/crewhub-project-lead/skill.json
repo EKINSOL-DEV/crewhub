@@ -1,8 +1,8 @@
 {
   "name": "crewhub-project-lead",
-  "version": 11,
+  "version": 12,
   "files": [
     "SKILL.md"
   ],
-  "sha256": "8c8fcdb8bc3d95e285599abb561fdb0c3ca7db9bc37136006535e1cf861361b6"
+  "sha256": "ba81d48a68d8955abaecf029afb6983474b47b72d7788e7e9150363a4e3315bd"
 }

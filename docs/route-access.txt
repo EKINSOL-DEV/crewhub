@@ -114,6 +114,7 @@ POST	/api/agents/export/diff	guard	auth.deps.bound_principal, auth.deps.current_
 POST	/api/agents/export/diff	write-boundary	exempt:agent_administration	all
 POST	/api/agents/export/{generation}/installed	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
 POST	/api/agents/export/{generation}/installed	write-boundary	exempt:agent_administration	all
+GET	/api/agents/me/can	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_agent, auth.deps.scoped_principal	all
 GET	/api/agents/me/queue	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_agent, auth.deps.scoped_principal	all
 DELETE	/api/agents/{name}	admin-scope	-	all
 DELETE	/api/agents/{name}	guard	auth.authorize.require_admin_or_lead, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.scoped_principal	all

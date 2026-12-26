@@ -619,6 +619,9 @@ def _switched_on(state: AppState, project_id: str, plugin_id: str) -> bool:
     return _route_state(state, project_id, plugin_id) == "on"
 
 
+switched_on = _switched_on  # what a plugin's own routes ask, for who only wants to know
+
+
 def _route_state(
     state: AppState, project_id: str, plugin_id: str
 ) -> Literal["on", "off", "denied", "missing_access", "requirement"]:
