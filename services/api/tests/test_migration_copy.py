@@ -646,6 +646,32 @@ def test_an_update_that_fails_on_this_data_is_found_on_a_copy(
     assert list(Path(ask[-1]).iterdir()) == []  # no copy stays
 
 
+def test_the_first_migration_of_a_new_plugin_is_tried_on_a_copy_too(
+    waiting: tuple[Settings, Path, list[str]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    current, update, ask = waiting
+    update.unlink()
+    assert check.main(ask) == 0 and "copy" not in capsys.readouterr().out  # nothing new: no trial
+    new = current.plugins_dir / "pots"
+    shutil.copytree(update.parent.parent, new)
+    for file in [p for p in new.rglob("*") if p.is_file()]:
+        file.write_text(file.read_text().replace("notes", "pots"))
+    [first] = (new / "migrations").glob("*.sql")
+    good = first.read_text()
+    before = sorted(os.listdir(current.state_dir)), current.db_path.read_bytes()
+    first.write_text(f"{good}\nCREATE INDEX p_pots_size ON p_pots_pots (size);")
+    assert check.main(ask) == check.EXIT_TRIAL_FAILED
+    said = capsys.readouterr().err
+    assert "the plugin pots cannot migrate it" in said
+    assert said.endswith("Your own database was not touched\n")
+    first.write_text(good)
+    assert check.main(ask) == 0
+    assert "the migrations work on a copy of your database" in capsys.readouterr().out
+    with closing(sqlite3.connect(current.db_path)) as conn:
+        assert not migration_copy.is_pending(conn, current.plugins_dir)  # a start makes no copy
+    assert (sorted(os.listdir(current.state_dir)), current.db_path.read_bytes()) == before
+
+
 def test_only_the_owner_can_read_the_copy_of_the_trial(
     waiting: tuple[Settings, Path, list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
