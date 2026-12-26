@@ -11,7 +11,7 @@
 # --out      everything is written under it (required). Result: <out>/app/<kind>/<name>.app and <out>/app/<kind>/<name>.dmg
 # --sidecar  an existing `build-sidecar.sh --out DIR` folder to reuse; default: build one under <out>/sidecar (that needs apps/web/dist: never built here).
 # --cli      the Tauri CLI's npm prefix (node_modules/.bin/tauri); default <out>/cli, installed there with npm when absent.
-# --tag      the public release this app belongs to (v2026.12.16): the app then names the user guide of that release. Without it the guide of `main`, which is always there.
+# --tag      the public release this app belongs to (v2026.12.16): the app then names the user guide of that release. Needed for the release kind; a lab build without it names the guide of `main`, which is always there.
 # --cargo-home  CARGO_HOME for the build (default <cache>/cargo-home); never inherited.   --tool-dir  an absolute folder to find uv, python3.13, node, npm, cargo in, before the fixed ones.
 # --version  merged over tauri.conf.json's version (the update proof needs two versions of the same app).
 # --update-* an update build (createUpdaterArtifacts): the updater's public key and endpoint are merged through --config, the archive is signed by Tauri's signer
@@ -132,6 +132,7 @@ done
 for f in "$CARGO_HOME/config.toml" "$CARGO_HOME/config"; do
   [ -f "$f" ] && grep -Eq "$shaping" "$f" && no "cargo configuration with build-shaping keys: $f (nothing was built)" 2
 done
+[ "$kind" = lab ] || [ -n "$tag" ] || no "a release needs --tag: give the tag of the public release this app is for, like --tag v2026.12.16; the app names the user guide of that release (nothing was built)" 2
 
 # 1. the sidecar (build-sidecar.sh, proven), with the web app frozen into it
 if [ -z "$sidecar_dir" ]; then

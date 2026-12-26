@@ -135,7 +135,7 @@ sidecar as a bundle resource. Notarisation is the owner's later choice.
 ```sh
 # Set OUT to an absolute output directory and choose one build.
 /usr/bin/env -i HOME="$HOME" /bin/bash --noprofile --norc apps/desktop/scripts/build-app.sh --kind lab --out "$OUT"
-/usr/bin/env -i HOME="$HOME" /bin/bash --noprofile --norc apps/desktop/scripts/build-app.sh --kind release --out "$OUT"
+/usr/bin/env -i HOME="$HOME" /bin/bash --noprofile --norc apps/desktop/scripts/build-app.sh --kind release --tag v2026.12.16 --out "$OUT"   # the tag of the public release it is for
 ```
 
 | | `--kind lab` | `--kind release` |
@@ -378,7 +378,7 @@ A start with exported functions or `BASH_ENV` outside the entry described in "Th
 
 ```sh
 /usr/bin/env -i HOME="$HOME" [BUILD_APP_KEY_PASSWORD=...] /bin/bash --noprofile --norc apps/desktop/scripts/build-app.sh --kind lab|release --out DIR \
-    [--cache DIR] [--cargo-home DIR] [--tool-dir DIR]...
+    [--tag vV (needed for release)] [--cache DIR] [--cargo-home DIR] [--tool-dir DIR]...
 /usr/bin/env -i HOME="$HOME" /bin/bash --noprofile --norc apps/desktop/scripts/build-sidecar.sh [--out DIR] [--cache DIR] [--tool-dir DIR]...
 ```
 
