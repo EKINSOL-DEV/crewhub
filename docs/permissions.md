@@ -367,7 +367,7 @@ of that step is asked. Whoever takes a right out of a role should look here for 
 - **Prepare a release** (`release.draft`) also makes the ticket of that release and archives the tickets
   in it. Changing the release (`release.edit`) archives and restores the tickets that go in and out, and
   deleting it (`release.delete`) restores them.
-- **Change what a ticket waits on** (`ticket.set_wait`) also empties it, without `ticket.withdraw_wait`.
+- **Change what a ticket waits on** (`ticket.set_wait`) also empties it, without `ticket.withdraw_wait`; a person can do that also when it waits on somebody else. The history of the ticket shows who did it.
 - **Report progress** (`ticket.progress`): an agent that reports a question puts a question card on the
   ticket, and the ticket then waits on that person.
 - **The lead agent takes a ticket that nobody has** when it moves it, comments on it or lets it wait on
