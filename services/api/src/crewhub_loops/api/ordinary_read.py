@@ -28,6 +28,10 @@ READS = {
     "body_project": "/api/projects/{slug}",
 }
 
+# Threads (CL-969): who is not of the project may not learn that a thread, or Threads itself, is
+# there. So its refusal never gives the reason, not even to who can read the project.
+NEVER_SAID = frozenset({"thread", "threads_slug"})
+
 
 def _asked(request: Request, principal: Principal, template: str, params: dict[str, str]) -> Any:
     """The GET of `template` by the same caller. A state of its own: nothing that the write already
@@ -70,6 +74,8 @@ def _can_read(
     from crewhub_loops.domain.projects import get_project
     from crewhub_loops.domain.releases import get_active_release
 
+    if how in NEVER_SAID:
+        return False
     template = READS[how]
     params = {
         "ref": str(ticket["id"]) if ticket is not None else str(request.path_params.get("ref", "")),

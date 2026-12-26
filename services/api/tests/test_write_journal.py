@@ -636,6 +636,13 @@ def test_every_governed_table_journals_a_real_insert_update_and_delete() -> None
         conn.execute("INSERT INTO hosts (id, label, created_at) VALUES ('hs_x', 'x', 'now')")
         conn.execute("INSERT INTO project_access_seed VALUES (1,'s','nick','t')")
         conn.execute(
+            "INSERT INTO threads (id,project_id,title,author_id,created_at,last_message_at)"
+            " SELECT 'th_x',id,'A thread','nick','t','t' FROM projects WHERE slug='demo'"
+        )
+        conn.execute(
+            "INSERT INTO thread_messages VALUES ('th_x',1,'nick','a','Hello','','t',NULL,NULL)"
+        )
+        conn.execute(
             "INSERT INTO project_access_revisions (project_id,revision,operation_id,plan_kind,"
             "saved_by,saved_at) SELECT id,1,'s','seed','nick','t' FROM projects WHERE slug='demo'"
         )
@@ -703,6 +710,21 @@ def test_every_governed_table_journals_a_real_insert_update_and_delete() -> None
             ("insert", "INSERT INTO external_agent_wakes (agent_id, lead_id) SELECT principal_id, principal_id FROM agents LIMIT 1"),
             ("update", "UPDATE external_agent_wakes SET agent_id = lead_id"),
             ("delete", "DELETE FROM external_agent_wakes"),
+        ),
+        "threads": (
+            ("insert", "INSERT INTO threads (id, project_id, title, author_id, created_at, last_message_at) SELECT 'th_y', id, 'A thread', 'nick', 't', 't' FROM projects WHERE slug='demo'"),
+            ("update", "UPDATE threads SET last_message_at = 'u' WHERE id = 'th_y'"),
+            ("delete", "DELETE FROM threads WHERE id = 'th_y'"),
+        ),
+        "thread_messages": (
+            ("insert", "INSERT INTO thread_messages (thread_id, number, author_id, client_id, spoken, created_at) VALUES ('th_x', 2, 'nick', 'b', 'Hello', 't')"),
+            ("update", "UPDATE thread_messages SET longer = 'More' WHERE number = 2"),
+            ("delete", "DELETE FROM thread_messages WHERE number = 2"),
+        ),
+        "thread_reads": (
+            ("insert", "INSERT INTO thread_reads (thread_id, reader_id, read_to, read_at) VALUES ('th_x', 'nick', 1, 't')"),
+            ("update", "UPDATE thread_reads SET read_at = 'u' WHERE thread_id = 'th_x'"),
+            ("delete", "DELETE FROM thread_reads WHERE thread_id = 'th_x'"),
         ),
         "agent_keys": (
             ("insert", "INSERT INTO agent_keys (fingerprint, agent_id, digest, created_at) SELECT 'f', principal_id, 'd', 'now' FROM agents LIMIT 1"),

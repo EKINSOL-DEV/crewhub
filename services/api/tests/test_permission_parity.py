@@ -27,6 +27,7 @@ import re
 import stat
 import textwrap
 import threading
+import uuid
 import zipfile
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -516,7 +517,7 @@ def comment_by(w: World, author: Any, key: str) -> str:
     return str(made.json()["comment"]["id"])
 
 
-@probe("comment.create")
+@probe("comment.create", roads=(("POST", "/api/tickets/{ref}/comments"),))
 def _comment(w: World, who: Any, state: str | None) -> Any:
     return w.send(
         who, "POST", f"/api/tickets/{w.ticket()}/comments", json={"bodyMarkdown": "hello"}
@@ -3000,6 +3001,10 @@ ROAD_COVERAGE: dict[str, dict[tuple[str, str], str]] = {
         ("DELETE", "/api/projects/{slug}/links/{link_id}"): "project.links:change-and-delete-roads",
         ("PATCH", "/api/projects/{slug}/links/{link_id}"): "project.links:change-and-delete-roads",
     },
+    "comment.create": {
+        ("POST", "/api/projects/{slug}/threads"): "comment.create:threads-roads",
+        ("POST", "/api/threads/{thread_id}/messages"): "comment.create:threads-roads",
+    },
     "project.reports": {
         ("POST", "/api/projects/{slug}/reports/{number}/comments"): "project.reports:comment-road",
     },
@@ -3137,11 +3142,11 @@ def _revoke_plugin_access(w: World, who: Principal, state: str | None, road: Roa
 def _role_contents(w: World, who: Principal, state: str | None, road: Road) -> Any:
     url = road[1].format(slug=PROJECT)
     with first_version(w):
+        alive_session(w, who)  # before the preview: a new person makes that stale
         made_from = w.admin("GET", url).json()["contentsRevision"]
         body = {"roles": {"reviewer": ["ticket.close"]}, "contentsRevision": made_from}
         shown = w.admin("POST", f"{url}/preview", json=body)
         assert shown.status_code == 200, shown.text
-        alive_session(w, who)
         sent = {**body, "hash": shown.json()["hash"], "reason": "Less"}
         got = w.send(who, "POST", url, json=sent, headers={"cookie": f"{SESSION_COOKIE}=parity"})
         page = w.admin("GET", url).json()
@@ -3295,6 +3300,33 @@ def _report_comment(w: World, who: Principal, state: str | None, road: Road) -> 
     wrote(got, lambda b: b["comment"]["author"]["id"] == who.id, 201)
     comments = w.admin("GET", url).json()["comments"]
     assert [c["author"]["id"] for c in comments] == ([who.id] if got.status_code == 201 else [])
+    return got
+
+
+def _write_in_threads(w: World, who: Principal, state: str | None, road: Road) -> Any:
+    app = w.client.app.state.chl  # type: ignore[attr-defined]
+    with app.db.write() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO project_plugins VALUES (?, 'threads', 1, 1, 't', ?)",
+            (project_id(w, PROJECT), OWNER_ID),
+        )
+        if who.kind == "agent":  # who is not of the project: `test_real_door_threads.py`
+            conn.execute(
+                "INSERT OR IGNORE INTO agent_projects VALUES (?, ?, ?, 't')",
+                (who.id, project_id(w, PROJECT), OWNER_ID),
+            )
+    url, body = f"/api/projects/{PROJECT}/threads", {"title": "T", "spoken": "Hello"}
+    with (
+        pytest.MonkeyPatch.context() as mp
+    ):  # its package is there, also in a world without plugins
+        mp.setitem(app.services["plugins"].installed, "threads", object())
+        if road[1] != "/api/projects/{slug}/threads":
+            made = w.send(WHO["admin"], "POST", url, json={**body, "clientId": uuid.uuid4().hex})
+            assert made.status_code == 201, made.text
+            url = f"/api/threads/{made.json()['thread']['id']}/messages"
+            del body["title"]
+        got = w.send(who, "POST", url, json={**body, "clientId": uuid.uuid4().hex})
+    wrote(got, lambda b: b["thread"]["lastMessageAt"] != "", 201)
     return got
 
 
@@ -4504,6 +4536,7 @@ VARIANT_PROBES: dict[str, VariantProbe] = {
     "project.lead:create-road": _project_with_lead,
     "project.links:change-and-delete-roads": _change_project_link,
     "project.repo_admin:unretire-and-release-target": _restore_or_target,
+    "comment.create:threads-roads": _write_in_threads,
     "project.reports:comment-road": _report_comment,
     "project.reports_bulk:undo-road": _undo_reports,
     "project.reports_change:delete-archive-restore-comment-roads": _change_report,

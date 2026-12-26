@@ -45,6 +45,7 @@ PREFIXES = {
     "checklist_item": "ci_",  # CL-373 b: one line of it
     "brief": "br_",  # CL-936: what a plugin gives an agent to do, in memory only
     "project_link": "pl_",  # CL-546: a link on a project's Overview
+    "thread": "th_",  # CL-969: a conversation in Threads
 }
 
 _BODY = f"[{CROCKFORD}]{{{ID_LEN}}}"

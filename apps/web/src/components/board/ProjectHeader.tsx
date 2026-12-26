@@ -22,7 +22,7 @@ import { ProjectMark } from "../ProjectMark";
 export function ProjectTabs({ slug, search, current, archived: archivedProject = null, sub }: {
   /* CL-523: `sub` is the ticket page's slim second row (`.menu-tabs-sub`: the ticket's place and its actions); it joins the bar in one sticky header. */
   sub?: ReactNode;
-  slug: string; search: string; current: "overview" | "board" | "reports" | "list" | "milestones" | "archive" | "releases" | "automations" | "scheduled" | "intake" | `x/${string}`; archived?: ProjectOut | boolean | null;
+  slug: string; search: string; current: "overview" | "board" | "reports" | "list" | "milestones" | "archive" | "releases" | "automations" | "scheduled" | "threads" | "intake" | `x/${string}`; archived?: ProjectOut | boolean | null;
 }) {
   const { t } = useT();
   const projects = useProjectsAuthed();
@@ -94,6 +94,13 @@ export function ProjectTabs({ slug, search, current, archived: archivedProject =
         <MiniIcon name="board" size="sm" />
         {t("board.tab.board")}
       </Link></li>
+      {/* CL-969: only where the built-in Threads is on; beside the Board, as further on it falls off the screen at 1280. */}
+      {!archived && plugins.some((p) => p.id === "threads") ? (
+        <li><Link className="menu-tab" to={`/p/${slug}/threads`} aria-current={current === "threads" ? "page" : undefined}>
+          <Icon name="message" size="sm" />
+          {t("plugin.threads.page")}
+        </Link></li>
+      ) : null}
       {/* CL-498: right after the Board (the owner): the project's reports, for every live project. */}
       {archived ? null : (
         <li><Link className="menu-tab" to={`/p/${slug}/reports`} aria-current={current === "reports" ? "page" : undefined}>

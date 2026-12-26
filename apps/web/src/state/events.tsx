@@ -3,7 +3,7 @@
 import { useQueryClient, type InvalidateQueryFilters, type QueryKey } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { followStream, STREAM_URL, type StreamControl, type StreamStatus } from "../api/stream";
-import { onboardingKey, tutorialKey, deployKeys, activityKeys, archiveKeys, boardKeys, dmKeys, featureKeys, featureStateKeys, healthKeys, keys, labelKeys, milestoneKeys, miscKeys, agentKeys, projectExtraKeys, projectKeys, releaseKeys, repoKeys, reportKeys, scheduledKeys, ticketKeys, ticketListKeys, waitingKeys, rolesSwitchKey, rolesReadyKey } from "../api/keys";
+import { threadKeys, onboardingKey, tutorialKey, deployKeys, activityKeys, archiveKeys, boardKeys, dmKeys, featureKeys, featureStateKeys, healthKeys, keys, labelKeys, milestoneKeys, miscKeys, agentKeys, projectExtraKeys, projectKeys, releaseKeys, repoKeys, reportKeys, scheduledKeys, ticketKeys, ticketListKeys, waitingKeys, rolesSwitchKey, rolesReadyKey } from "../api/keys";
 import { pluginKeys } from "../api/plugins";
 import { ticketKeyQuery } from "../api/ticketKeys";
 import type { Envelope } from "../api/types";
@@ -43,6 +43,7 @@ export function invalidationsFor(e: Envelope): QueryKey[] {
   if (e.type.startsWith("dm.") || typeof e.payload.dmThreadId === "string") return [dmKeys.messagesAll, dmKeys.threads];
   /* A host report whose content changed (CL-43 O3a): the Tools page, the wizard's environment step and the project folder checks (O7) refetch (and the facts of the
      steps); an unchanged one emits nothing, the page polls. An onboarding write changes the steps (CL-43 O5). */
+  if (e.type === "thread.written") return [threadKeys.all]; // CL-969: it says which thread and which number, never a word of it
   if (e.type === "host.reported") return [keys.tools, ["onboarding"], projectExtraKeys.foldersAll];
   if (e.type === "onboarding.updated") return [["onboarding"]];
   /* A terminal login asked the owner for something, or it was decided (CL-298): the approval cards refetch at once (the 5 s poll stays as the fallback). */
@@ -123,7 +124,7 @@ export function invalidationsFor(e: Envelope): QueryKey[] {
   return out;
 }
 
-const POLLED: QueryKey[] = [featureStateKeys.all, dmKeys.messagesAll, dmKeys.threads, featureKeys.global("bubbles"), dmKeys.summaryAll, boardKeys.all, ticketListKeys.all, activityKeys.all, waitingKeys.all, ticketKeys.all, projectKeys.all, archiveKeys.all, releaseKeys.all, labelKeys.all, repoKeys.all, projectExtraKeys.historyAll, healthKeys.watchdog, milestoneKeys.lists, milestoneKeys.progressAll, milestoneKeys.all, milestoneKeys.handoffsAll, reportKeys.all, reportKeys.oneAll, reportKeys.commentsAll, reportKeys.revisionsAll, onboardingKey, tutorialKey, deployKeys.all, scheduledKeys.all]; // ["tools"] polls itself (useTools)
+const POLLED: QueryKey[] = [threadKeys.all, featureStateKeys.all, dmKeys.messagesAll, dmKeys.threads, featureKeys.global("bubbles"), dmKeys.summaryAll, boardKeys.all, ticketListKeys.all, activityKeys.all, waitingKeys.all, ticketKeys.all, projectKeys.all, archiveKeys.all, releaseKeys.all, labelKeys.all, repoKeys.all, projectExtraKeys.historyAll, healthKeys.watchdog, milestoneKeys.lists, milestoneKeys.progressAll, milestoneKeys.all, milestoneKeys.handoffsAll, reportKeys.all, reportKeys.oneAll, reportKeys.commentsAll, reportKeys.revisionsAll, onboardingKey, tutorialKey, deployKeys.all, scheduledKeys.all]; // ["tools"] polls itself (useTools)
 /* What only a start of the server changes, without any event: whether the scheduler is there (the notice on the Scheduled page, the reason in the Features table). A restart takes less
    time than the poll, so every new connection asks for these again. */
 const AFTER_A_NEW_CONNECTION: QueryKey[] = [scheduledKeys.all, featureStateKeys.all];

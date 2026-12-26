@@ -3,3 +3,7 @@
 .appbar-search .menu-search { flex: 1; min-width: 0; }
 /* The second line of a title is a block of its own, so it needs its own dots when it is too long. */
 .appbar-title small { overflow: hidden; text-overflow: ellipsis; }
+/* The name in the bar's menu button: one line, its own dots when it is too long; the caret stays in view. */
+.appbar-title > .menu-wrap { display: block; }
+.appbar-title > .menu-wrap > .btn { max-width: 100%; }
+.appbar-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

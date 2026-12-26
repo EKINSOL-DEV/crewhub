@@ -38,6 +38,13 @@ export const CORE_ROADS = {
     ["POST", `${SCHEDULED}/proposals/:id/decline`],
     ["PUT", `${SCHEDULED}-settings`],
   ],
+  threads: [
+    ["GET", "/api/threads"],
+    ["GET", "/api/threads/:id"],
+    ["POST", "/api/projects/:slug/threads"],
+    ["POST", "/api/threads/:id/messages"],
+    ["POST", "/api/threads/:id/read"],
+  ],
 } as const satisfies Record<string, Road>;
 
 export type BuiltinId = keyof typeof CORE_ROADS;

@@ -1,0 +1,48 @@
+/* CL-969: the pages of Threads (plugins/threads/web). The kit's rows, comments and fields; here stands only layout, and the dashed edge of an outside agent's message. */
+.threads-column { width: 100%; max-width: 52rem; margin-inline: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+.threads-head { display: flex; justify-content: flex-end; }
+.threads-column > .card { overflow: hidden; }
+.threads-list > li:last-child > .row-stack { border-bottom: 0; }
+.row-stack > .trail.thread-trail { align-self: start; display: grid; justify-items: end; gap: var(--space-1); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.threads-more { justify-self: center; }
+.threads-column .empty > .btn { margin-top: var(--space-3); }
+.thread-head { display: grid; justify-items: start; gap: var(--space-1); }
+.thread-head > .hint { margin: 0; }
+.thread-back { margin-left: calc(-1 * var(--control-pad-x-sm)); }
+.thread-title { margin: 0; font-size: var(--text-xl); line-height: var(--leading-snug); overflow-wrap: anywhere; } /* never cut: a title has at most 100 characters */
+.threads-column .comment[data-outside] > .comment-main > .comment-body { border-style: dashed; border-color: var(--border-strong); }
+.thread-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.thread-longer { margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--border); color: var(--text-muted); }
+.thread-send { display: grid; gap: var(--space-2); padding: var(--space-3); background: var(--surface); }
+.thread-send .hint { margin: 0; }
+.thread-notes { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-1) var(--space-2); }
+.thread-notes > .hint:nth-last-child(n + 3), .thread-notes > .field { grid-column: 1 / -1; }
+/* On a narrow screen the two warnings run on in one text and the button stands behind them: they take two rows less. */
+@media (max-width: 40rem) {
+  .thread-notes { display: block; line-height: var(--leading-snug); font-size: var(--text-xs); }
+  .thread-notes > .hint { display: inline; }
+  .thread-notes > .btn { margin-block: calc(-1 * var(--space-2)); vertical-align: middle; }
+  .thread-notes > .field { margin-top: var(--space-2); }
+}
+/* A wide screen: the field stays in view too, above the dock when that shows. The shadow in the page's own colour covers the messages in the room below it. */
+.threads-column > .thread-foot { --thread-below: var(--space-4); position: sticky; bottom: var(--thread-below); z-index: var(--z-panel); box-shadow: 0 var(--thread-below) 0 var(--bg), 0 calc(var(--thread-below) + var(--space-4)) 0 var(--bg); }
+body:has(.dock) .threads-column > .thread-foot { --thread-below: calc(3.5rem + var(--space-4) + var(--space-3)); }
+/* The dock comes a moment later: its room (the kit's) is there from the start, or a page that opens at its end stops short of it. */
+@media (min-width: 900px) { .main:has(.thread-foot) { padding-bottom: calc(3.5rem + var(--space-4) + var(--space-3)); } }
+.thread-way { margin: var(--space-1) 0 0; }
+.thread > li[data-number] { scroll-margin-top: 11rem; } /* the first new message: under the bars, with the line "New" above it in view */
+.thread :is(a, button) { scroll-margin-bottom: calc(var(--thread-field, 7rem) + 6rem); } /* by keyboard: above the field, and above what stands under it (the dock, the phone's menu bar) */
+.thread-end { scroll-margin-bottom: 12rem; } /* under a phone's menu bar too */
+.thread-send > .chat-compose { padding: 0; border-top: 0; }
+.thread-add-details { justify-self: start; margin-left: calc(-1 * var(--control-pad-x-sm)); }
+.thread-form { display: grid; gap: var(--space-4); margin: 0; }
+.thread-form > .hint { margin: 0; }
+.thread-form-foot { display: flex; justify-content: flex-end; gap: var(--space-2); }
+/* The phone: the rows run to the edges, everything else has the page's side space; the field stands right above the menu bar. */
+.phone-threads > .threads-column { gap: 0; }
+.phone-threads:has(.thread-send) { padding-bottom: 0; }
+.phone-threads .thread-form { padding: var(--space-4) var(--space-4) 0; }
+.phone-threads .thread-form > .phone-flow-actions { margin-inline: calc(-1 * var(--space-4)); }
+.phone-threads .thread-head, .phone-threads .thread { padding: var(--space-4); }
+.phone-threads .threads-more { margin-block: var(--space-3); }
+.phone-threads .thread-send { position: sticky; bottom: calc(3.5rem + 1px + env(safe-area-inset-bottom, 0px)); z-index: var(--z-sticky); padding-inline: var(--space-4); border-top: 1px solid var(--border); }

@@ -417,7 +417,7 @@ def test_the_rows_of_a_plugin_survive_its_move_to_sdk_2() -> None:
     moved = [
         (f, m)
         for f, m in discover_plugins(ROOT / "plugins")
-        if m.sdk == 2 and m.id not in bundled.BUNDLED_BUILT_INS
+        if m.sdk == 2 and m.id not in bundled.BUNDLED_BUILT_INS and (f / "migrations").is_dir()
     ]
     assert [f.name for f, _m in moved] == sorted(seeds)  # a plugin that moves is added to `seeds`
     schema_sql = "SELECT version, checksum FROM plugin_schema WHERE plugin_id = ?"

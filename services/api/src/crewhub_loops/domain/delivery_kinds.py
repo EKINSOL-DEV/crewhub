@@ -16,7 +16,14 @@ from functools import cache
 from typing import TYPE_CHECKING, Any, Literal, Protocol, get_args
 
 from crewhub_loops.contracts.common import DeliveryReason
-from crewhub_loops.domain import intake_notices, nudge_text, outside, plugin_answers, shadow_tap
+from crewhub_loops.domain import (
+    intake_notices,
+    nudge_text,
+    outside,
+    plugin_answers,
+    shadow_tap,
+    thread_notices,
+)
 from crewhub_loops.domain.common import Reader, clip, has_subtasks
 from crewhub_loops.domain.deliveries import (
     RELEASE_WITHDRAWN,
@@ -552,16 +559,19 @@ class DmKind(BaseKind):
     leaves_with_agent = "keeps"  # belongs to no project
 
     def send_check(self, reader: Reader, row: sqlite3.Row) -> str | None:
-        """A message has no hand-off. Only the line of Intake to the lead is looked at again."""
+        """A message has no hand-off. Only a line to the lead about Intake or Threads is looked at
+        again."""
         message = reader.query_one(
             "SELECT author_id, client_id FROM dm_messages WHERE id = ?", (row["dm_message_id"],)
         )
         if message is None or message["author_id"] != "system" or not isinstance(reader, Tx):
             return None
         client = str(message["client_id"])
-        if not client.startswith(intake_notices.WAKE):
-            return None
-        return intake_notices.wake_over(reader, client, str(row["recipient_id"]))
+        if client.startswith(intake_notices.WAKE):
+            return intake_notices.wake_over(reader, client, str(row["recipient_id"]))
+        if client.startswith(thread_notices.WAKE):
+            return thread_notices.wake_over(reader, client, str(row["recipient_id"]))
+        return None
 
     def recipient_rule(self, reader: Reader, row: sqlite3.Row) -> str | None:
         return lead_ineligible(reader, row, project=False)

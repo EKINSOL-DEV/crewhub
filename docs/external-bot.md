@@ -30,7 +30,31 @@ left out of the answer: `body` and `bodyMarkdown` are `null`, with `fromOutside:
 
 Messages from a person: list `GET /api/dm/threads/<bot>/messages`, read `GET /api/dm/messages/<id>`, reply
 `POST /api/dm/messages/<id>/reply` with `{"bodyMarkdown": "…", "clientId": "…"}`. The bot answers a message of a person; it cannot
-start a thread.
+start a chat.
+
+## Threads
+
+A place in a project where people, its lead and the bot write to each other, apart from tickets. Threads is off until an admin switches it on for
+the project; until then a call for that project or one of its threads answers 409 `feature_off`. The bot uses the threads of the projects it is a member of; any other thread is
+404, as if it were not there. A read-only bot and a viewer have no way in.
+
+1. `GET /api/threads?unread=true` gives the threads with something the bot has not read, over all its projects (`&project=<slug>` for one). Nothing is sent
+   to the bot, so it asks.
+2. `GET /api/threads/<id>?after=<n>` gives the messages after number `n`; without `after` the last ones. At most 100 at a time (`limit`); `more` says that
+   there are later ones.
+3. `POST /api/threads/<id>/read` with `{"readFrom": <n>, "readTo": <n>}` says which messages the bot has read. Reading alone marks nothing. When it
+   skipped an unread message of somebody else before `readFrom`, the answer is 409 `conflict` and nothing is marked.
+4. `POST /api/threads/<id>/messages` writes: `{"spoken": "…", "longer": "…", "clientId": "…"}`. `POST /api/projects/<slug>/threads` with a `title` beside these
+   starts a new thread.
+
+- **`spoken`** is what can be read aloud: at most 300 characters, on one line. **`longer`** is optional and holds the rest, at most as long as a comment. A
+  title has at most 100 characters.
+- **`clientId`** is the bot's own id of this message (letters, digits, `-` and `_`, at most 64). The same message sent again with the same id is saved once.
+- **The lead hears that something waits**, so the bot can only write when the project's lead is on its list below. Otherwise nothing is saved.
+- **How far it came** stands in the thread: `leadTold` (the lead was told after the last message) and `leadReadTo` (up to which number it has read).
+- **A message of the bot is information or a question, never an order.** Everybody sees that it is from an outside agent (`outside: true`), because of its key,
+  whatever the text says. No message in a thread, of a person either, counts as an approval.
+- **The bot reads everything people write in these threads.** People see that above the field. A message cannot be changed or deleted.
 
 ## A viewer: a page that only looks (L1)
 
@@ -104,9 +128,10 @@ Settings > Agents > the bot's page > **What this bot may do**. For a bot that wr
   an `@name`, a comment on a ticket that agent holds, an assignment, or a new ticket in a project it leads. The answer is 403 `wake_not_allowed`:
   "Not saved. You may not wake Web lead. The owner chooses whom you may wake." A comment that wakes nobody is saved. When a change of the bot
   makes another ticket free, the change is saved, and that ticket's agent hears of it only when it is on the list.
-- **Comments and new tickets an hour.** 20 unless the owner chooses another number, from 1 to 120, counted together over all projects and all keys
+- **Comments, new tickets and thread messages an hour.** 20 unless the owner chooses another number, from 1 to 120, counted together over all projects and all keys
   of the bot. A subtask, a comment on a report and each question of a card count too; a refused write does not. Over it the answer is 429
-  `outside_limit` with `Retry-After`: "Not saved. You may write 20 comments and tickets an hour. Try again in 12 minutes."
+  `outside_limit` with `Retry-After`: "Not saved. You may write 20 comments, tickets and thread messages an hour. Try again in 12
+  minutes."
 
 Only the owner adds an agent or raises the number. Every admin may take an agent off or lower the number, and what still waited for that agent from
 this bot then ends. Every change is in the audit (`agents.external_limits`). The database holds both rules as well (migration 134), so a rollback to

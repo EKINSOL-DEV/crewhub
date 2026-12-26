@@ -105,6 +105,7 @@ EventType = Literal[
     "restriction.updated",
     "plugin.left_out",
     "intake.notice",  # CL-856: only the person it is for; the number and what happened, no text
+    "thread.written",  # CL-969: a message in Threads, for who may read the thread; never a text
 ]
 
 # CL-654: the one hand list is the `EventType` Literal above; this tuple is read from it
@@ -261,6 +262,14 @@ class ReportEventPayload(Response):
     parent_id: str | None = None
     source: str | None = None
     changed: list[str] | None = None
+
+
+class ThreadWrittenPayload(Response):
+    """`thread.written` (CL-969): the thread and the number of the message. Never its text and never
+    the title: an admin can erase those, and an event stays."""
+
+    thread_id: str
+    number: int
 
 
 class ReleaseCreatedPayload(Response):

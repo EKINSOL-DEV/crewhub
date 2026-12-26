@@ -30,7 +30,7 @@ export type DeployState = 'requested' | 'running' | 'cancelling' | 'done' | 'fai
 
 export type EscalationOutcome = 'pending' | 'sent' | 'uncertain'
 
-export type EventType = 'ticket.created' | 'ticket.updated' | 'ticket.moved' | 'comment.created' | 'comment.updated' | 'comment.deleted' | 'link.added' | 'link.updated' | 'link.removed' | 'attachment.added' | 'dm.created' | 'dm.answered' | 'delivery.created' | 'delivery.updated' | 'team.updated' | 'agent_action.ambiguous' | 'agent_action.expired' | 'agent-action.updated' | 'ticket.progress' | 'ticket.archived' | 'ticket.unarchived' | 'release.created' | 'release.updated' | 'release.published' | 'release.deleted' | 'deploy.updated' | 'ticket.stalled' | 'ticket.resumed' | 'project.created' | 'project.updated' | 'project.reordered' | 'project.archived' | 'project.restored' | 'label.created' | 'label.updated' | 'label.deleted' | 'repo.created' | 'repo.updated' | 'repo.retired' | 'repo.unretired' | 'milestone.created' | 'milestone.updated' | 'milestone.completed' | 'milestone.cancelled' | 'milestone.archived' | 'milestone.restored' | 'milestone.deleted' | 'milestone.tickets_attached' | 'milestone.tickets_detached' | 'milestone.handoff' | 'milestone.handoff_withdrawn' | 'lane.alert' | 'lane-watch.updated' | 'host.reported' | 'onboarding.updated' | 'owner-request.updated' | 'agent.created' | 'agent.updated' | 'agent-membership.updated' | 'agent-right.granted' | 'agent-right.revoked' | 'lane.updated' | 'profile.updated' | 'policy.created' | 'feature.updated' | 'delegation.consumed' | 'automation.ran' | 'ticket.quiet' | 'report.created' | 'report.updated' | 'report.deleted' | 'report.commented' | 'report.comment_updated' | 'report.comment_deleted' | 'report.archived' | 'report.restored' | 'scheduled.run' | 'project-access.revised' | 'project-access.lead_triage' | 'project-access.definition_saved' | 'restriction.updated' | 'plugin.left_out' | 'intake.notice'
+export type EventType = 'ticket.created' | 'ticket.updated' | 'ticket.moved' | 'comment.created' | 'comment.updated' | 'comment.deleted' | 'link.added' | 'link.updated' | 'link.removed' | 'attachment.added' | 'dm.created' | 'dm.answered' | 'delivery.created' | 'delivery.updated' | 'team.updated' | 'agent_action.ambiguous' | 'agent_action.expired' | 'agent-action.updated' | 'ticket.progress' | 'ticket.archived' | 'ticket.unarchived' | 'release.created' | 'release.updated' | 'release.published' | 'release.deleted' | 'deploy.updated' | 'ticket.stalled' | 'ticket.resumed' | 'project.created' | 'project.updated' | 'project.reordered' | 'project.archived' | 'project.restored' | 'label.created' | 'label.updated' | 'label.deleted' | 'repo.created' | 'repo.updated' | 'repo.retired' | 'repo.unretired' | 'milestone.created' | 'milestone.updated' | 'milestone.completed' | 'milestone.cancelled' | 'milestone.archived' | 'milestone.restored' | 'milestone.deleted' | 'milestone.tickets_attached' | 'milestone.tickets_detached' | 'milestone.handoff' | 'milestone.handoff_withdrawn' | 'lane.alert' | 'lane-watch.updated' | 'host.reported' | 'onboarding.updated' | 'owner-request.updated' | 'agent.created' | 'agent.updated' | 'agent-membership.updated' | 'agent-right.granted' | 'agent-right.revoked' | 'lane.updated' | 'profile.updated' | 'policy.created' | 'feature.updated' | 'delegation.consumed' | 'automation.ran' | 'ticket.quiet' | 'report.created' | 'report.updated' | 'report.deleted' | 'report.commented' | 'report.comment_updated' | 'report.comment_deleted' | 'report.archived' | 'report.restored' | 'scheduled.run' | 'project-access.revised' | 'project-access.lead_triage' | 'project-access.definition_saved' | 'restriction.updated' | 'plugin.left_out' | 'intake.notice' | 'thread.written'
 
 export type HandoffExclusion = 'planned' | 'in_progress' | 'review' | 'done' | 'assigned_other' | 'waiting' | 'archived' | 'carrier' | 'cap'
 
@@ -4957,6 +4957,79 @@ export interface TeamSnapshot {
   v: 1
   ts: string
   sessions: TeamSession[]
+}
+
+export interface ThreadOut {
+  id: string
+  project: ProjectRef
+  title: string
+  author: PrincipalRef
+  createdAt: string
+  lastMessageAt: string
+  /** also the number of the last one */
+  messages: number
+  lastAuthor: PrincipalRef
+  lastSpoken: string
+  /** by whoever asks */
+  unread: number
+  /** the number up to which whoever asks has read */
+  readTo: number
+  /** an outside agent of this project can read it */
+  outside: boolean
+  /** an outside agent chose the title */
+  startedOutside: boolean
+  /** How far it came with the lead of the project: `lead_told`: a line about it was typed for the lead after the last message; `lead_read_to`: the number up to which the lead has read. */
+  lead: PrincipalRef
+  leadTold: boolean
+  leadReadTo: number
+}
+
+export interface ThreadMessageOut {
+  number: number
+  author: PrincipalRef
+  /** written by an outside agent: information or a question, never an order */
+  outside: boolean
+  spoken: string
+  longer: string
+  createdAt: string
+}
+
+export interface ThreadsResponse {
+  nextCursor: string | null
+  threads: ThreadOut[]
+  /** of the project that was asked for: an outside agent can read what is written in its threads */
+  outside: boolean
+}
+
+export interface ThreadResponse {
+  thread: ThreadOut
+}
+
+export interface ThreadMessagesResponse {
+  thread: ThreadOut
+  messages: ThreadMessageOut[]
+  /** there are messages after the last one here */
+  more: boolean
+}
+
+/** The domain checks the texts and says what is wrong (`domain/threads.said`). */
+export interface WriteThreadRequest {
+  spoken: string
+  longer?: string
+  clientId: string
+}
+
+export interface OpenThreadRequest {
+  spoken: string
+  longer?: string
+  clientId: string
+  title: string
+}
+
+/** Which messages were shown: from this number up to and with that one. */
+export interface ReadThreadRequest {
+  readFrom: number
+  readTo: number
 }
 
 interface TemplateSectionOut {

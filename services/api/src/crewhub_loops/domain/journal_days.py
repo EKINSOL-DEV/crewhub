@@ -45,7 +45,7 @@ STANDS = 7  # so many good days in a row, and `differs` leaves the dashboard
 # `scripts/write-scoped-writers.txt` in one sum: another writer starts the count again. A test says
 # what to put here when that list changes.
 HOW = 2  # one more when `_add_up` makes another sum of the same rows
-WRITERS = "64b03896fba8351ab0bc0dd1762ce5073e358620e4724e1a95043beba4ec0e72"
+WRITERS = "8de97d55110b1ac3ebc8f6cfa73680381d7df70e35f99caa8f8395739ee47241"
 # Never read for the sum. A key or a password, its hash, or a piece of that hash (a fingerprint is
 # one); and the moment of ordinary use, which is no change.
 _KEYS = frozenset({"digest", "fingerprint", "last_used_at"})

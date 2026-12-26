@@ -18,7 +18,7 @@ import { PLUGIN_WEB } from "../plugins/registry";
 import { useAppBar } from "./appbar";
 import { nameOrOff } from "../components/leadName";
 
-export type Section = "overview" | "board" | "reports" | "list" | "milestones" | "archive" | "releases" | "automations" | "scheduled" | "intake" | `x/${string}`;
+export type Section = "overview" | "board" | "reports" | "list" | "milestones" | "archive" | "releases" | "automations" | "scheduled" | "threads" | "intake" | `x/${string}`;
 
 interface Tab {
   id: Section;
@@ -26,7 +26,7 @@ interface Tab {
   label: string;
 }
 
-export function useProjectBar({ slug, current, archived, search, filtersOn = 0, onFilters, end }: {
+export function useProjectBar({ slug, current, archived, search, filtersOn = 0, onFilters, end, page }: {
   slug: string;
   current: Section;
   archived: ProjectOut | null;
@@ -39,6 +39,8 @@ export function useProjectBar({ slug, current, archived, search, filtersOn = 0, 
   onFilters?: (opener: HTMLElement) => void;
   /** The bar's last action instead of New ticket (a page's own + : New milestone). Must be stable (a useMemo'd node). */
   end?: ReactNode;
+  /** The name of the one thing this page shows (a thread): it stands in the bar, and the project and the section in the small line under it. */
+  page?: string;
 }) {
   const { t } = useT();
   const navigate = useNavigate();
@@ -53,6 +55,7 @@ export function useProjectBar({ slug, current, archived, search, filtersOn = 0, 
   const tabs: Tab[] = [
     ...(live ? [{ id: "overview" as const, to: `/p/${slug}/overview`, label: t("board.tab.overview") }] : []),
     { id: "board", to: `/p/${slug}${q}`, label: t("board.tab.board") },
+    ...(live && plugins.some((p) => p.id === "threads") ? [{ id: "threads" as const, to: `/p/${slug}/threads`, label: t("plugin.threads.page") }] : []),
     ...(live ? [{ id: "reports" as const, to: `/p/${slug}/reports`, label: t("board.tab.reports") }] : []),
     { id: "list", to: `/p/${slug}/list${q}`, label: t("board.tab.list") },
     ...(live && milestones ? [{ id: "milestones" as const, to: `/p/${slug}/milestones`, label: t("board.tab.milestones") }] : []),
@@ -78,19 +81,20 @@ export function useProjectBar({ slug, current, archived, search, filtersOn = 0, 
   const section = tabs.find((x) => x.id === current)?.label ?? "";
   const open = project ? Object.entries(project.counts).reduce((n, [s, c]) => (s === "done" ? n : n + c), 0) : null;
   const sub = project && open !== null ? `${t("board.summary", { open })} · ${t("board.lead", { lead: nameOrOff(t, project.lead.displayName, project.leadOff) })}` : "";
+  const place = section ? `${name} · ${section}` : name;
   const title = useMemo(
     () => (
       <>
         <Menu
           name={t("mobile.sections")}
           initialFocus="checked"
-          trigger={{ variant: "ghost", size: "sm", label: section ? `${name} · ${section}` : name, caret: true }}
+          trigger={{ variant: "ghost", size: "sm", label: <span className="appbar-name">{page ?? place}</span>, caret: true }}
           items={items}
         />
-        {sub ? <small>{sub}</small> : null}
+        {page || sub ? <small>{page ? place : sub}</small> : null}
       </>
     ),
-    [t, name, section, items, sub],
+    [t, page, place, items, sub],
   );
   const open_ = useCallback((e: MouseEvent<HTMLElement>) => onFilters?.(e.currentTarget), [onFilters]);
   const action = useMemo(

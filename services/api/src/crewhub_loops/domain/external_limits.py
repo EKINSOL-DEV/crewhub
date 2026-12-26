@@ -1,5 +1,5 @@
 """CL-314: what an external bot that writes may do: which agents its writes wake, and how many
-comments and new tickets it writes in an hour (migration 134).
+comments, new tickets and messages in Threads it writes in an hour (migrations 134 and 135).
 
 `Tx.emit` asks `require_room` and the two makers of a delivery ask `may_wake`, so every road passes
 here. A refusal takes the whole write back: nothing is saved, and the bot hears why. The triggers of
@@ -23,17 +23,21 @@ if TYPE_CHECKING:
     from crewhub_loops.domain.common import Reader
     from crewhub_loops.domain.tx import Tx
 
-COUNTED = frozenset({"comment.created", "ticket.created", "report.commented"})
+# `thread.written`: one for every message in a thread, so opening one with its first message is one
+COUNTED = frozenset({"comment.created", "ticket.created", "report.commented", "thread.written"})
 PER_HOUR = 20  # without a row; migration 134 says the same number
 MAX_PER_HOUR = 120
 MAX_WAKES = 100
 WINDOW_S = 3600
 NOT_ON_LIST = "not_on_list"  # why a waiting line ended: its recipient went off the list
 
-# word for word the WHERE of `idx_events_written`, or SQLite does not use that index
+# word for word the WHERE of `idx_events_written` and of `idx_events_thread_written`, or SQLite does
+# not use those indexes
 _WRITTEN = (
-    " FROM events WHERE actor_id = ?"
-    " AND type IN ('comment.created', 'ticket.created', 'report.commented') AND ts > ?"
+    " FROM (SELECT ts FROM events WHERE actor_id = :who"
+    " AND type IN ('comment.created', 'ticket.created', 'report.commented') AND ts > :since"
+    " UNION ALL"
+    " SELECT ts FROM events WHERE actor_id = :who AND type = 'thread.written' AND ts > :since)"
 )
 
 
@@ -71,26 +75,27 @@ def over(limit: int, frees_at: str) -> ApiError:
     minutes = -(-wait // 60)
     return ApiError(
         "outside_limit",
-        f"Not saved. You may write {limit} comments and tickets an hour. Try again in {minutes}"
-        f" {'minute' if minutes == 1 else 'minutes'}.",
+        f"Not saved. You may write {limit} comments, tickets and thread messages an hour. Try again"
+        f" in {minutes} {'minute' if minutes == 1 else 'minutes'}.",
         {"limit": limit, "retryAfterSeconds": wait},
         headers={"Retry-After": str(wait)},
     )
 
 
 def require_room(tx: Tx, actor_id: str) -> None:
-    """One more comment or new ticket by `actor_id`. Asked before its event is written."""
+    """One more comment, new ticket or message by `actor_id`. Asked before its event is written."""
     if not is_external(tx, actor_id):
         return
-    since = iso_after(-WINDOW_S)
-    row = tx.query_one("SELECT count(*) AS n" + _WRITTEN, (actor_id, since))
+    hour: dict[str, object] = {"who": actor_id, "since": iso_after(-WINDOW_S)}
+    row = tx.query_one("SELECT count(*) AS n" + _WRITTEN, hour)
     written = 0 if row is None else int(row["n"])
     limit = limits_of(tx, actor_id).per_hour
     if written < limit:
         return
     # with a number that was made lower more than one has to leave the hour
     frees = tx.query_one(
-        "SELECT ts" + _WRITTEN + " ORDER BY ts LIMIT 1 OFFSET ?", (actor_id, since, written - limit)
+        "SELECT ts" + _WRITTEN + " ORDER BY ts LIMIT 1 OFFSET :gone",
+        {**hour, "gone": written - limit},
     )
     assert frees is not None
     raise over(limit, str(frees["ts"]))

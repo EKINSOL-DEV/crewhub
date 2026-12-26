@@ -9,6 +9,9 @@ ask_person | tickets | update
 card.answer | tickets | update
 card.ask | tickets | update
 card.withdraw | tickets | update
+comment.create | thread_messages | insert
+comment.create | threads | insert
+comment.create | threads | update
 comment.create | tickets | update
 identity_and_host | agent_keys | delete
 identity_and_host | agent_keys | insert
@@ -29,6 +32,7 @@ identity_and_host | principals | update
 identity_and_host | project_access_revisions | insert
 identity_and_host | project_roles | insert
 identity_and_host | project_roles | update
+identity_and_host | thread_reads | delete
 identity_and_host | users | insert
 identity_and_host | users | update
 intake.admit | p_intake_history | insert
@@ -73,6 +77,8 @@ own | p_intake_files | delete
 own | p_intake_texts | update
 own | project_access_revisions | insert
 own | project_roles | insert
+own | thread_reads | insert
+own | thread_reads | update
 own | ticket_labels | insert
 own | tickets | insert
 own | tickets | update

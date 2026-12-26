@@ -26,6 +26,7 @@ domain/agents.py::_delete_agent_rows | agent_keys | - | -
 domain/agents.py::_delete_agent_rows | agents | - | -
 domain/agents.py::_delete_agent_rows | external_agent_limits | - | -
 domain/agents.py::_delete_agent_rows | external_agent_wakes | - | -
+domain/agents.py::_delete_agent_rows | thread_reads | - | -
 domain/agents.py::_delete_principal | principals | - | -
 domain/agents.py::register_first_key_in_tx | agent_keys | - | -
 domain/agents.py::write_lane_in_tx | agents | - | -
@@ -70,6 +71,10 @@ domain/role_contents_changes.py::_write | project_own_role_actions | - | -
 domain/role_contents_changes.py::_write | project_own_roles | - | -
 domain/role_contents_changes.py::_write | project_status_rules | - | -
 domain/setup_lead.py::_follow_lead | agents | - | -
+domain/threads.py::_mark | thread_reads | - | -
+domain/threads.py::_message | thread_messages | - | -
+domain/threads.py::_message | threads | - | -
+domain/threads.py::_new_thread | threads | - | -
 domain/ticket_write.py::change_ticket | tickets | - | -
 domain/tickets.py::_store_patch | tickets | - | -
 domain/tickets.py::_write_labels | ticket_labels | - | -

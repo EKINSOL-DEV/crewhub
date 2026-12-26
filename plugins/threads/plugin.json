@@ -1,0 +1,9 @@
+{
+  "id": "threads",
+  "version": "0.1.0",
+  "title": "Threads",
+  "sdk": 2,
+  "requires": { "hooks": ">=2.1.0 <3.0.0" },
+  "commands": [],
+  "contributes": {}
+}

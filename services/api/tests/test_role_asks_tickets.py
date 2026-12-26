@@ -159,6 +159,7 @@ BESIDE = {
 NOT_HERE = {
     ("POST", R + "/move"),  # the status rules
     catalogue.HELLO_COMMENT_ROAD,  # a plugin's own road
+    *(road for road in catalogue.ROADS if "/threads" in road[1]),  # `test_role_asks_rest.py`
 }
 
 

@@ -1,0 +1,154 @@
+"""Threads (CL-969). Who may what is decided in the domain (`domain/threads.py`); whoever may not
+see a thread or its project hears what an unknown id gives.
+
+    GET    /api/threads                       R  of every own project, or of one; last active first
+    GET    /api/threads/{thread_id}           R  one, with its messages after a number
+    POST   /api/projects/{slug}/threads       W  open one, with its first message
+    POST   /api/threads/{thread_id}/messages  W  write in it
+    POST   /api/threads/{thread_id}/read      W  mark as read up to a number"""
+
+import sqlite3
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query, Response
+
+from crewhub_loops.api.serializers import Lookup
+from crewhub_loops.api.state import StateDep
+from crewhub_loops.auth.deps import Principal, PrincipalDep, require_user
+from crewhub_loops.auth.write_boundary import write_boundary
+from crewhub_loops.contracts.threads import (
+    OpenThreadRequest,
+    ReadThreadRequest,
+    ThreadMessageOut,
+    ThreadMessagesResponse,
+    ThreadOut,
+    ThreadResponse,
+    ThreadsResponse,
+    WriteThreadRequest,
+)
+from crewhub_loops.domain import threads as service
+from crewhub_loops.domain.common import Reader
+from crewhub_loops.domain.projects import get_project
+
+MOUNT_ORDER = 425  # CL-592.1: where create_app mounts this router
+
+
+def installed(state: StateDep) -> None:
+    """Without its package Threads is off everywhere, also where the switch was left on. Everybody
+    hears the same, so it says nothing about a thread or a project."""
+    registry = state.services.get("plugins")
+    if registry is None or registry.get(service.ID) is None:
+        raise service.off()
+
+
+router = APIRouter(
+    prefix="/api",
+    dependencies=[Depends(require_user), Depends(write_boundary), Depends(installed)],
+)
+
+
+def _out(reader: Reader, rows: list[sqlite3.Row]) -> list[ThreadOut]:
+    lookup = Lookup(reader)
+    last = {row["id"]: service.messages(reader, row["id"], limit=1)[0][0] for row in rows}
+    return [
+        ThreadOut(
+            id=row["id"],
+            project=lookup.project(row["project_id"]),
+            title=row["title"],
+            author=lookup.require_principal(row["author_id"]),
+            created_at=row["created_at"],
+            last_message_at=row["last_message_at"],
+            messages=row["messages"],
+            last_author=lookup.require_principal(last[row["id"]]["author_id"]),
+            last_spoken=last[row["id"]]["spoken"],
+            unread=row["unread"],
+            read_to=row["read_to"],
+            outside=service.outside_reads(reader, row["project_id"]),
+            started_outside=bool(row["started_outside"]),
+            lead=lookup.require_principal(row["lead_id"]),
+            lead_told=service.lead_told(reader, row),
+            lead_read_to=row["lead_read_to"],
+        )
+        for row in rows
+    ]
+
+
+def _one(reader: Reader, principal: Principal, thread_id: str) -> ThreadOut:
+    return _out(reader, [service.shown(reader, principal, thread_id)])[0]
+
+
+@router.get("/threads")
+def list_threads(
+    principal: PrincipalDep,
+    state: StateDep,
+    project: str | None = None,
+    unread: bool = False,
+    limit: Annotated[int, Query(ge=1, le=service.LIST_MAX)] = 20,
+    cursor: str | None = None,
+) -> ThreadsResponse:
+    rows, following = service.list_threads(
+        state.db, principal, slug=project, unread=unread, limit=limit, cursor=cursor
+    )
+    outside = project is not None and service.outside_reads(
+        state.db, str(get_project(state.db, project)["id"])
+    )
+    return ThreadsResponse(threads=_out(state.db, rows), next_cursor=following, outside=outside)
+
+
+@router.get("/threads/{thread_id}")
+def get_thread(
+    thread_id: str,
+    principal: PrincipalDep,
+    state: StateDep,
+    after: Annotated[int | None, Query(ge=0, le=2**53)] = None,
+    limit: Annotated[int, Query(ge=1, le=service.MESSAGES_MAX)] = 50,
+) -> ThreadMessagesResponse:
+    """Without `after` the last messages. Reading it here marks nothing as read."""
+    thread = _one(state.db, principal, thread_id)  # first who may read it
+    rows, more = service.messages(state.db, thread_id, after=after, limit=limit)
+    lookup = Lookup(state.db)
+    return ThreadMessagesResponse(
+        thread=thread,
+        messages=[
+            ThreadMessageOut(
+                number=row["number"],
+                author=lookup.require_principal(row["author_id"]),
+                outside=bool(row["outside"]),
+                spoken=row["spoken"],
+                longer=row["longer"],
+                created_at=row["created_at"],
+            )
+            for row in rows
+        ],
+        more=more,
+    )
+
+
+@router.post("/projects/{slug}/threads", status_code=201)
+def open_thread(
+    slug: str, body: OpenThreadRequest, principal: PrincipalDep, state: StateDep
+) -> ThreadResponse:
+    message = service.said(body.spoken, body.longer, body.client_id)
+    thread_id = service.open_thread(
+        state.db, state.bus, slug, principal, title=body.title, message=message
+    )
+    return ThreadResponse(thread=_one(state.db, principal, thread_id))
+
+
+@router.post("/threads/{thread_id}/messages", status_code=201)
+def write(
+    thread_id: str, body: WriteThreadRequest, principal: PrincipalDep, state: StateDep
+) -> ThreadResponse:
+    message = service.said(body.spoken, body.longer, body.client_id)
+    service.write(state.db, state.bus, thread_id, principal, message=message)
+    return ThreadResponse(thread=_one(state.db, principal, thread_id))
+
+
+@router.post("/threads/{thread_id}/read", status_code=204)
+def mark_read(
+    thread_id: str, body: ReadThreadRequest, principal: PrincipalDep, state: StateDep
+) -> Response:
+    service.mark_read(
+        state.db, thread_id, principal, read_from=body.read_from, read_to=body.read_to
+    )
+    return Response(status_code=204)

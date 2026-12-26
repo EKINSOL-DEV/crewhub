@@ -170,7 +170,27 @@ def event_visibility_sql(
         "e.type NOT IN ('agent_action.ambiguous', 'agent_action.expired', 'agent-action.updated')"
         f" OR {admin}"
     )
-    base = f"({known_event}) AND ({action_event}) AND ({chat_participant})"
+    # Threads (CL-969), as `threads.may_read` and its routes: people who are not restricted to
+    # Intake; of the agents a member of the project, its lead and an operator, but no key that only
+    # reads (a viewer, a reader, the builders' one). And for nobody while Threads is off there: its
+    # events are kept, and are back when it is on again.
+    thread_event = (
+        "(e.type != 'thread.written' OR (EXISTS (SELECT 1 FROM project_plugins pp"  # noqa: S608
+        " WHERE pp.project_id = e.project_id AND pp.plugin_id = 'threads' AND pp.enabled = 1)"
+        " AND NOT EXISTS (SELECT 1 FROM agents ra"
+        f" WHERE ra.principal_id = {viewer_parameter}"
+        " AND (ra.viewer = 1 OR ra.reader = 1 OR ra.is_builder_reader = 1))"
+        " AND (EXISTS (SELECT 1 FROM users u"
+        f" WHERE u.principal_id = {viewer_parameter} AND u.disabled = 0"
+        " AND COALESCE((SELECT re.event FROM restriction_events re"
+        f" WHERE re.principal_id = {viewer_parameter} ORDER BY re.seq DESC LIMIT 1), '') != 'set')"
+        f" OR {operator_parameter} = 1"
+        " OR EXISTS (SELECT 1 FROM agent_projects ap WHERE ap.project_id = e.project_id"
+        f" AND ap.agent_id = {viewer_parameter})"
+        " OR EXISTS (SELECT 1 FROM projects tp WHERE tp.id = e.project_id"
+        f" AND tp.lead_id = {viewer_parameter}))))"
+    )
+    base = f"({known_event}) AND ({action_event}) AND ({chat_participant}) AND {thread_event}"
     if feed:  # the activity feed: lane events are hidden there by type
         return base
     return (
