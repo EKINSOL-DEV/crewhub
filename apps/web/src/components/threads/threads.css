@@ -30,6 +30,10 @@
 .threads-column .comment[data-outside] > .comment-main > .comment-body { border-style: dashed; border-color: var(--border-strong); }
 .thread-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .thread-longer { margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--border); color: var(--text-muted); }
+/* The tickets a message names: one chip each, no wider than the message. */
+.thread-tickets { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
+.thread-tickets:empty { display: none; }
+.thread-tickets > .chip { max-width: 100%; }
 .thread-send { display: grid; gap: var(--space-2); padding: var(--space-3); background: var(--surface); }
 .thread-send .hint { margin: 0; }
 .thread-notes { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-1) var(--space-2); }
