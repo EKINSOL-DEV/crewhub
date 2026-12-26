@@ -29,6 +29,11 @@ A RELEASE WITHOUT ITS BASELINE is refused (CL-905): with `--release`, and by its
 must be exactly the current files, never the marker or an older release. That step also takes every published name out of the real
 baseline, one at a time, and each removal must be refused (`unguarded`); `--promote` does the same before it writes anything.
 
+THE NUMBER GOES UP WITH EVERY ADDITION (`raised`): the current files are also compared with the BASE's own current files. Something
+added (a name, an argument, a field, or anything that accepts more than before) asks the big step in the same pull request, 2.11.0 to 2.12.0. Any other change of
+the API asks at least the small step, 2.11.0 to 2.11.1: the text of a hook, or a name that was never released and goes away. The prose
+of plugin.json and another spelling of the same type ask nothing, as in the comparison with the release.
+
 What the check refuses, comparing the current files (kept current by gen_plugin_docs.py) with the baseline:
 - the hook API version went down (a lower major too), or the API changed without a higher version;
 - a hook, an event, a command or a `ctx` name was removed, or a manifest field (top level or in a `$defs` object) was removed,
@@ -51,7 +56,9 @@ cannot be read gives a fixed sentence. Every file is read strictly (no duplicate
 
 import argparse
 import ast
+import contextlib
 import copy
+import io
 import json
 import os
 import re
@@ -517,6 +524,40 @@ def unguarded(baseline: dict[str, Any]) -> tuple[int, list[str]]:
     return tried, passed or ([] if tried else ["the baseline holds no name to protect"])
 
 
+def added(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
+    """What `new` promises and `old` does not, as counts per kind (no name is printed). What belongs to a new hook or view counts with it."""
+    o, n = old["hook-api.json"], new["hook-api.json"]
+    o_specs, n_specs = {s["name"]: s for s in o["specs"]}, {s["name"]: s for s in n["specs"]}
+    o_views, n_views = o.get("views", {}), n.get("views", {})
+    both, o_jobs, n_jobs = set(o_specs) & set(n_specs), o["job_limits"], n["job_limits"]
+    fields = wider = 0
+    o_man, n_man = old["plugin-manifest.schema.json"], new["plugin-manifest.schema.json"]
+    for o_obj, n_obj in [(o_man, n_man), *((o_man.get("$defs", {}).get(d, {}), obj) for d, obj in n_man.get("$defs", {}).items())]:
+        o_props, n_props = o_obj.get("properties", {}), n_obj.get("properties", {})
+        fields += len(set(n_props) - set(o_props))
+        pairs = [(_strip(o_props[f]), _strip(n_props[f])) for f in set(o_props) & set(n_props)]
+        wider += sum(not _same(a, b) and _only_wider(a, b) for a, b in pairs)
+        wider += len((set(o_obj.get("required", [])) - set(n_obj.get("required", []))) & set(n_props))
+    # what a plugin builds and may leave out now; in a view that crewhub builds it gives a plugin nothing new
+    answers = [(o_views[v]["fields"], n_views[v]["fields"]) for v in set(o_views) & set(n_views) if n_views[v]["built_by"] == "plugin"]
+    optional = sum(a[f]["required"] and not b[f]["required"] for a, b in answers for f in set(a) & set(b))
+    counts = (
+        (len(set(n_specs) - set(o_specs)), "hook", "hooks"),
+        (sum(len(set(n_specs[h]["args"]) - set(o_specs[h]["args"])) for h in both), "argument of a hook", "arguments of a hook"),
+        (sum(n_specs[h]["status"] == "called" and o_specs[h]["status"] != "called" for h in both), "hook that is called now", "hooks that are called now"),
+        (len({e["type"] for e in n["events"]} - {e["type"] for e in o["events"]}), "event", "events"),
+        (len(set(n["commands"]) - set(o["commands"])), "command", "commands"),
+        (len(set(n["ctx"]) - set(o["ctx"])), "name of `ctx`", "names of `ctx`"),
+        (len(set(n_views) - set(o_views)), "view", "views"),
+        (sum(len(set(n_views[v]["fields"]) - set(o_views[v]["fields"])) for v in set(o_views) & set(n_views)), "field of a view", "fields of a view"),
+        (optional, "field of a view that a plugin may leave out now", "fields of a view that a plugin may leave out now"),
+        (sum(n_jobs[k] < o_jobs[k] for k in ("min", "core_min")) + (n_jobs["max"] > o_jobs["max"]), "wider limit of a job", "wider limits of a job"),
+        (fields, "field of plugin.json", "fields of plugin.json"),
+        (wider, "field of plugin.json that accepts more", "fields of plugin.json that accept more"),
+    )
+    return [f"{count} {one if count == 1 else more}" for count, one, more in counts if count]
+
+
 def release_issues(head: dict[str, Any] | None, now: dict[str, Any]) -> tuple[int, list[str]]:
     """What stops a release: no baseline, a baseline that is not exactly the current files, or one that does not bite."""
     if head is None:
@@ -565,12 +606,7 @@ def base_entries(ref: str | None = None) -> dict[str, bytes] | None:
     """The BASE's released/ entries, read from git: the trusted previous release (None = the base has no released/ folder).
     The base is PLUGIN_API_BASE (a commit), or else the merge base with origin/develop. Anything that cannot be read raises
     BaseUnreadable: a hard failure, except in CI (`check`), where only the comparison with the base is skipped and said."""
-    if ref is None and "PLUGIN_API_BASE" in os.environ:
-        ref = os.environ["PLUGIN_API_BASE"]
-        if not ref:
-            raise Refused("PLUGIN_API_BASE is set but empty (no fallback: name the base commit)")
-    ref = ref or _git("merge-base", "HEAD", "origin/develop").decode().strip()
-    commit = _git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").decode().strip()
+    commit = _base_commit(ref)
     listing = _git("ls-tree", "-z", commit, "docs/plugin-api/released/").split(b"\0")
     entries = {}
     for line in filter(None, listing):
@@ -594,6 +630,25 @@ def promoted_before(head: Mapping[str, Any]) -> str | None:
         if _git("cat-file", "blob", f"{log}:{here}/released/{name}") != current or strict_loads(current, "a promoted file") != head[name]:
             return None
     return log
+
+
+def _base_commit(ref: str | None = None) -> str:
+    """PLUGIN_API_BASE (a commit), or else the merge base with origin/develop."""
+    if ref is None and "PLUGIN_API_BASE" in os.environ:
+        ref = os.environ["PLUGIN_API_BASE"]
+        if not ref:
+            raise Refused("PLUGIN_API_BASE is set but empty (no fallback: name the base commit)")
+    ref = ref or _git("merge-base", "HEAD", "origin/develop").decode().strip()
+    return _git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").decode().strip()
+
+
+def base_files() -> dict[str, Any] | None:
+    """The BASE's own current files, so what develop has now, released or not. None: it publishes no plugin API at all."""
+    commit = _base_commit()
+    paths = [f"docs/plugin-api/{name}" for name in FILES]
+    if not _git("ls-tree", "-z", "--name-only", commit, *paths):
+        return None
+    return {name: strict_loads(_git("cat-file", "blob", f"{commit}:{path}"), f"the base's {name}") for name, path in zip(FILES, paths, strict=True)}
 
 
 def _git(*args: str) -> bytes:
@@ -687,6 +742,48 @@ def check(
     if note:
         return 0, [*said, f"plugin API compatibility: {note}"]
     return 0, [*said, f"plugin API compatibility: {_v(now_v)} keeps every promise of the base's release"]
+
+
+def raised(
+    before: Callable[[], dict[str, Any] | None] = base_files,
+    current: Callable[[], dict[str, Any]] = lambda: load_current(CURRENT),
+    ci: bool | None = None,
+    named: bool | None = None,
+) -> tuple[int, list[str]]:
+    """Whoever changes the API raises the number in the same pull request. `check` compares with the last RELEASE, and its number is
+    often lower already. This compares with what the BASE has now: else a change gets the number of a release that went out without
+    it, and only bringing that release back into develop is refused."""
+    ci = os.environ.get("GITHUB_ACTIONS") == "true" if ci is None else ci
+    named = "PLUGIN_API_BASE" in os.environ if named is None else named
+    try:
+        old, new = before(), current()
+        if old is None:
+            return 0, []
+        old_v, new_v = (version(files["hook-api.json"]["version"], "hook-api.json") for files in (old, new))
+        more = added(old, new)
+        old_api, new_api = ({**_canon(files["hook-api.json"]), "version": ""} for files in (old, new))
+        manifests = (_strip(files["plugin-manifest.schema.json"]) for files in (old, new))
+        changed = not _same(_strip(old_api), _strip(new_api)) or not _same(*manifests)
+    except BaseUnreadable as exc:
+        if ci:
+            return 0, ["plugin API number: NOTE: not compared in CI, where the base is not readable. The local check before the merge compares it."]
+        return 1 if named else NOT_COMPARED, [f"plugin API number: not compared: {exc}"]
+    except Refused as exc:
+        return 1, [f"plugin API number: refused: {exc}"]
+    except (KeyError, TypeError, AttributeError, IndexError, ValueError) as exc:
+        return 1, [f"plugin API number: refused: a file does not have the expected shape ({type(exc).__name__})"]
+    how = "raise HOOK_API_VERSION in contracts/plugins.py to"
+    if not more and changed and new_v <= old_v:
+        return 1, ["This branch changes the plugin API without adding anything (for example a text, or a name that was never released and goes"
+                   f" away), but its number {_v(new_v)} is not higher than {_v(old_v)}, the number of the branch it goes into:"
+                   f" {how} {old_v[0]}.{old_v[1]}.{old_v[2] + 1} and run scripts/gen_plugin_docs.py."]  # fmt: skip
+    if not more or new_v[:2] > old_v[:2]:
+        return 0, []
+    if new_v > old_v:
+        return 1, [f"This branch adds to the plugin API ({', '.join(more)}), and that asks the big step:"
+                   f" {how} {old_v[0]}.{old_v[1] + 1}.0, not {_v(new_v)}, and run scripts/gen_plugin_docs.py."]  # fmt: skip
+    return 1, [f"This branch adds to the plugin API ({', '.join(more)}), but its number {_v(new_v)} is not higher than"
+               f" {_v(old_v)}, the number of the branch it goes into: {how} {old_v[0]}.{old_v[1] + 1}.0 and run scripts/gen_plugin_docs.py."]  # fmt: skip
 
 
 # -- the self-test: a fixture of its own (never the live files, whose deprecations could change what a case means) ----------------
@@ -969,7 +1066,7 @@ def self_test() -> list[str]:
         pass
     setting = os.environ.pop("PLUGIN_API_BASE", None)  # the check before a merge sets it: the self-test says itself when it is there
     try:
-        return failures + _self_test_files() + _self_test_env() + _self_test_promoted() + _self_test_brought_back()
+        return failures + _self_test_files() + _self_test_env() + _self_test_promoted() + _self_test_brought_back() + _self_test_raised() + _self_test_main()
     finally:
         if setting is not None:
             os.environ["PLUGIN_API_BASE"] = setting
@@ -1122,6 +1219,124 @@ def _self_test_env() -> list[str]:
     return failures
 
 
+def _self_test_raised() -> list[str]:
+    """What is added asks a higher number than the base has, also when the last release has a lower one. In memory."""
+
+    def api(d: dict[str, Any]) -> dict[str, Any]:
+        return d["hook-api.json"]
+
+    def man(d: dict[str, Any]) -> dict[str, Any]:
+        return d["plugin-manifest.schema.json"]
+
+    def view(d: dict[str, Any]) -> None:
+        api(d)["views"]["ZzFact"]["fields"]["zznew"] = {"type": "int", "required": False}
+        api(d)["views"]["ZzFact"]["order"].append("zznew")
+
+    adds: list[tuple[str, Callable[[dict[str, Any]], Any], str]] = [
+        ("a hook", lambda d: api(d)["specs"].append(dict(api(d)["specs"][0], name="zznew")), "1 hook)"),
+        ("two arguments", lambda d: api(d)["specs"][0].update(args=["zzarg1", "zzarg2", "zznew", "zzmore"]), "2 arguments of a hook)"),
+        ("a hook that is called now", lambda d: api(d)["specs"][0].update(status="called"), "1 hook that is called now)"),
+        ("an event", lambda d: api(d)["events"].append(dict(api(d)["events"][0], type="zznew")), "1 event)"),
+        ("a command", lambda d: api(d)["commands"].append("zznew"), "1 command)"),
+        ("a ctx name", lambda d: api(d)["ctx"].append("zznew"), "1 name of `ctx`)"),
+        ("a view", lambda d: api(d)["views"].update(ZzNew=api(d)["views"]["ZzFact"]), "1 view)"),
+        ("a field of a view", view, "1 field of a view)"),
+        ("a wider job limit", lambda d: api(d)["job_limits"].update(max=90000), "1 wider limit of a job)"),
+        ("a field of plugin.json", lambda d: man(d)["properties"].update(zznew={"type": "string"}), "1 field of plugin.json)"),
+        ("a $defs field", lambda d: man(d)["$defs"]["ZzReq"]["properties"].update(zznew={"type": "string"}), "1 field of plugin.json)"),
+        ("a field that accepts more", lambda d: man(d)["properties"]["zzid"].update(maxLength=41), "1 field of plugin.json that accepts more)"),
+        ("a field that is no longer required", lambda d: man(d).update(required=[]), "1 field of plugin.json that accepts more)"),
+        ("an answer that may be left out", lambda d: api(d)["views"]["ZzAnswer"]["fields"]["zzc"].update(required=False),
+         "1 field of a view that a plugin may leave out now)"),
+        ("a command and an event", lambda d: (api(d)["commands"].append("zznew"), api(d)["events"].append(dict(api(d)["events"][0], type="zznew"))),
+         "1 event, 1 command)"),
+    ]  # fmt: skip
+    failures = []
+
+    def expect(label: str, rc: int, words: str, before: Callable[[], dict[str, Any] | None], now: dict[str, Any], *, ci: bool = False, named: bool = True) -> None:
+        got, lines = raised(before, lambda: now, ci, named)
+        if got != rc or words not in " ".join(lines) or "zz" in " ".join(lines).lower():
+            failures.append(f"self-test: the number of the plugin API: {label}: expected exit {rc} and its words, got {got}")
+
+    def base() -> dict[str, Any]:
+        old = fixture()
+        api(old)["specs"][0]["status"] = "declared_only"
+        return old
+
+    for label, add, words in adds:
+        now = base()
+        add(now)
+        expect(f"{label} added, the same number", 1, words, base, now)
+        api(now)["version"] = "2.0.9"
+        expect(f"{label} added, a lower number", 1, words, base, now)
+        api(now)["version"] = "2.2.0"
+        expect(f"{label} added, a higher number", 0, "", base, now)
+        api(now)["version"] = "2.1.1"
+        expect(f"{label} added, only the small step", 1, "asks the big step: raise", base, now)
+        api(now)["specs"][1]["doc"] = "zz other words"
+        api(now)["version"] = "2.1.0"
+        expect(f"{label} added and a text changed", 1, words, base, now)
+    changes: list[tuple[str, Callable[[dict[str, Any]], Any]]] = [
+        ("the text of a hook", lambda d: api(d)["specs"][0].update(doc="zz other words")),
+        ("a command gone", lambda d: api(d)["commands"].clear()),
+        ("a field of plugin.json gone", lambda d: man(d)["properties"].pop("zzopt")),
+        ("a required field of plugin.json gone", lambda d: (man(d)["properties"].pop("zzid"), man(d).update(required=[]))),
+        ("a field that crewhub itself always filled in", lambda d: api(d)["views"]["ZzFact"]["fields"]["zza"].update(required=False)),
+    ]
+    for label, change in changes:
+        now = base()
+        change(now)
+        expect(f"{label}, the same number", 1, "without adding anything", base, now)
+        expect(f"{label}, the same number: the small step", 1, " to 2.1.1 ", base, now)
+        api(now)["version"] = "2.1.1"
+        expect(f"{label}, the small step", 0, "", base, now)
+    now = base()
+    man(now)["title"] = "zz other words"
+    api(now)["views"]["ZzFact"]["fields"]["zza"]["type"] = "Optional[str]"
+    expect("only prose of plugin.json and another spelling of a type", 0, "", base, now)
+    expect("a base without a published plugin API", 0, "", lambda: None, now)
+
+    def gone() -> dict[str, Any] | None:
+        raise BaseUnreadable("the base commit cannot be read")
+
+    expect("an unreadable base", 1, "cannot be read", gone, now)
+    expect("an unreadable base that nobody named", NOT_COMPARED, "cannot be read", gone, now, named=False)
+    expect("an unreadable base in CI", 0, "NOTE", gone, now, ci=True)
+    expect("a base of another shape", 1, "expected shape", lambda: {"hook-api.json": {"version": "2.1.0"}}, now)
+    return failures
+
+
+def _self_test_main() -> list[str]:
+    """`main` uses both answers, and `raised` by itself reads the base's own current files, not its release. In memory: git is a stand-in."""
+    failures = []
+    names = globals()
+    kept = {name: names[name] for name in ("self_test", "check", "raised", "_git")}
+    argv, more = sys.argv, fixture()
+    more["hook-api.json"]["ctx"].append("zznew")
+
+    def git(*args: str) -> bytes:
+        if args[0] != "cat-file":
+            return b"docs/plugin-api"
+        folder, name = args[2].rsplit(":", 1)[1].rsplit("/", 1)
+        return json.dumps((more if folder.endswith("released") else fixture())[name]).encode()
+
+    try:
+        sys.argv = argv[:1]
+        for looked, number, rc in ((0, 0, 0), (0, 1, 1), (0, 3, 3), (3, 0, 3), (3, 1, 1), (1, 0, 1)):
+            names.update(self_test=list, check=lambda looked=looked, **_: (looked, ["first"]), raised=lambda number=number: (number, ["second"]))
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                got = main()
+            if got != rc or out.getvalue().split() != (["first"] if looked == 1 else ["first", "second"]):
+                failures.append(f"self-test: main with {looked} and {number}: expected exit {rc} and every line, got {got}")
+        names.update(kept, _git=git)
+        if raised(current=lambda: more, ci=False, named=True)[0] != 1:
+            failures.append("self-test: the number of the plugin API is not compared with the base's own current files")
+    finally:
+        names.update(kept)
+        sys.argv = argv
+    return failures
+
+
 def _write(folder: Path, data: dict[str, Any]) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     for name, value in data.items():
@@ -1242,6 +1457,9 @@ def main() -> int:
         print("\n".join(failures) if failures else "plugin API compatibility: self-test passed")
         return 1 if failures else 0
     rc, lines = check(release=args.release or release_wanted(os.environ))
+    if rc != 1:
+        number, more = raised()
+        rc, lines = 1 if number == 1 else max(rc, number), [*lines, *more]
     print("\n".join(lines))
     return rc
 
