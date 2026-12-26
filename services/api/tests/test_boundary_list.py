@@ -513,6 +513,8 @@ ROADS = {
     "POST /api/projects/{slug}/threads": _THREADS,
     "POST /api/threads/{thread_id}/messages": _THREADS,
     "POST /api/threads/{thread_id}/read": _THREADS,
+    "POST /api/threads/{thread_id}/close": _THREADS,
+    "POST /api/threads/{thread_id}/reopen": _THREADS,
     "POST /api/projects/{slug}/automations/proposals": _LEAD,
     "POST /api/projects/{slug}/scheduled-tasks/proposals": _LEAD,
     "POST /api/intake/{project_id}/lead/next": _LEAD,

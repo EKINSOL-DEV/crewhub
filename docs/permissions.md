@@ -603,6 +603,7 @@ This is a copy at CL-850 (the `lead` kind is split in two); the live list is the
 | `intake.policy_publish` | - | Y | - | - | - | - | - | - | - | - | - | installation | planned | Publish guardrails and triage prompts | Publish guardrails and triage prompts (decision 8: human admins, with version history and owner notifications) |
 
 Writing in a thread of a project (CL-969) is the action `comment.create` too: who may comment in the project may write in its threads.
+So is closing a thread and opening it again. Of the agents, only the lead of the project can close a thread or open it again. Erasing a message or a title there is `comment.erase_text`.
 
 ## The standard roles
 

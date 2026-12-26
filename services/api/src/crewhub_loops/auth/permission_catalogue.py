@@ -1173,6 +1173,10 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", f"{_P}/links"): ("project.links",),
     ("POST", f"{_P}/threads"): ("comment.create",),  # who may comment may write in the threads
     ("POST", "/api/threads/{thread_id}/messages"): ("comment.create",),
+    ("POST", "/api/threads/{thread_id}/close"): ("comment.create",),  # an agent only as the lead
+    ("POST", "/api/threads/{thread_id}/reopen"): ("comment.create",),
+    ("POST", "/api/threads/{thread_id}/messages/{number}/erase"): ("comment.erase_text",),
+    ("POST", "/api/threads/{thread_id}/title/erase"): ("comment.erase_text",),
     ("PATCH", f"{_P}/links/{{link_id}}"): ("project.links",),
     ("DELETE", f"{_P}/links/{{link_id}}"): ("project.links",),
     # project configuration
@@ -1290,6 +1294,7 @@ ROADS: dict[tuple[str, str], tuple[str, ...]] = {
 READ_ONLY: dict[tuple[str, str], str] = {
     ("POST", f"{_P}/automations/validate"): "read_only_validate",
     ("POST", f"{_P}/automations/preview"): "read_only_validate",
+    ("POST", "/api/threads/search"): "read_only_validate",  # a POST for the words, not to write
     ("POST", f"{_M}/handoff/preview"): "read_only_preview",
     ("POST", "/api/project-types/import/preview"): "read_only_preview",
     ("POST", "/api/permissions/preview"): "read_only_preview",

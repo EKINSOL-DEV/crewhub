@@ -1,6 +1,23 @@
 /* CL-969: the pages of Threads (plugins/threads/web). The kit's rows, comments and fields; here stands only layout, and the dashed edge of an outside agent's message. */
 .threads-column { width: 100%; max-width: 52rem; margin-inline: auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
-.threads-head { display: flex; justify-content: flex-end; }
+.threads-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.threads-head > .field-search { flex: 1 1 12rem; margin-left: auto; }
+.phone-threads .threads-head { padding: var(--space-3) var(--space-4); }
+.phone-threads .threads-head > .segmented { flex: 1 1 100%; }
+.threads-said { display: grid; justify-items: center; gap: var(--space-2); }
+.threads-said > p, .threads-part { margin: 0; }
+.phone-threads .threads-part { padding: 0 var(--space-4) var(--space-3); }
+.phone-threads .threads-said { padding: var(--space-4); }
+.thread-closed { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.threads-column .thread-erased { margin: 0; }
+/* The "…" of a message at the end of the line with the name and the time; it makes that line no higher. A finger gets 44 px. */
+.comment-head > .thread-more { margin: calc(-1 * var(--space-2)) 0 calc(-1 * var(--space-2)) auto; }
+.phone-threads .thread-more { --thread-more: calc(var(--control-h-touch) + var(--space-1)); }
+.phone-threads .thread-more > .btn { width: var(--thread-more); height: var(--thread-more); }
+.phone-threads .comment-head > .thread-more { margin-block: calc((1.25rem - var(--thread-more)) / 2); margin-right: calc(-1 * var(--space-2)); }
+/* At the end of the line "New". It takes no height: nothing moves when it goes. */
+.thread-all { display: grid; grid-template-rows: 0; place-items: center end; height: 0; margin-top: calc(-1 * var(--space-4)); }
+.thread-all > .btn { transform: translateY(calc(-1 * var(--space-4) - var(--text-sm) * 0.75)); }
 .threads-column > .card { overflow: hidden; }
 .threads-list > li:last-child > .row-stack { border-bottom: 0; }
 .row-stack > .trail.thread-trail { align-self: start; display: grid; justify-items: end; gap: var(--space-1); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }

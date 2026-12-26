@@ -81,7 +81,7 @@ COVERED: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"^/api/intake/\{project_id\}/lead(/.*)?$"), "project_id"),
     # CL-969: a thread is there only for who is of its project: no reason in the refusal (`READS`)
     (re.compile(r"^/api/projects/\{slug\}/threads$"), "threads_slug"),
-    (re.compile(r"^/api/threads/\{thread_id\}/(messages|read)$"), "thread"),
+    (re.compile(r"^/api/threads/\{thread_id\}/(messages|read|close|reopen)$"), "thread"),
 )
 
 _COMMENT_ROADS = re.compile(r"^/api/(tickets/\{ref\}/comments|comments/\{comment_id\})$")

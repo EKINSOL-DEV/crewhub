@@ -11,6 +11,7 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.agents import AgentKeys, key_digest
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.write_boundary import judge
+from crewhub_loops.contracts.events import EVENT_TYPES
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import (
     agents,
@@ -279,6 +280,184 @@ def test_who_is_not_of_the_project_never_hears_that_a_thread_is_there(
         assert heard(on, Viewer(id=viewer)) == sees, viewer
 
 
+def roles_on(on: Database) -> None:
+    with on.write() as conn:
+        conn.execute("INSERT INTO project_access_seed VALUES (1, 'seed1', 'ada', 't')")
+        conn.execute(
+            "INSERT INTO project_access_revisions (project_id, revision, operation_id, plan_kind, saved_by, saved_at) VALUES ('pr_1', 1, 'seed1', 'seed', 'ada', 't')"
+        )
+        conn.execute(
+            "INSERT INTO global_features (key, value, updated_at, updated_by) VALUES ('roles_enforced', 'true', 't', 'ada')"
+        )
+
+
+def shut(db: Database, thread: str, who: Principal = PERSON, seen: int | None = 1) -> None:
+    threads.close(db, None, thread, who, seen=seen)
+
+
+def test_nobody_writes_in_a_closed_thread_until_it_is_opened_again(on: Database) -> None:
+    thread = start(on)
+    answer(on, thread, BOT, "Tell me when", "b")
+    shut(on, thread, seen=2)
+    kept = number(on, KEPT)
+    for who in (BOT, LEAD, PERSON):
+        with pytest.raises(ApiError) as no:
+            answer(on, thread, who, "One thing more", "z")
+        assert (no.value.status, no.value.message) == (
+            409,
+            "Not saved. This thread is closed. A person or the lead of this project can open it"
+            " again.",
+        )
+    assert start(on) == thread  # sent again after a lost connection: it was saved before
+    answer(on, thread, BOT, "Tell me when", "b")
+    assert number(on, KEPT) == kept
+    assert unread(on, LEAD) == [2]  # it can still be read
+    row = threads.shown(on, BOT, thread)
+    assert row["closed_by"] == "ada" and row["closed_at"]
+    shut(on, thread, LEAD, None)
+    answer(on, thread, BOT, "One thing more", "z")
+    assert threads.shown(on, BOT, thread)["closed_by"] is None
+
+
+def test_only_a_person_or_the_lead_closes_a_thread(on: Database) -> None:
+    thread = start(on)
+    with on.write() as conn:
+        conn.execute("INSERT INTO agent_projects VALUES ('api-lead', 'pr_1', 'ada', 't')")
+    for who in (BOT, OTHER):
+        for seen in (1, None):
+            with pytest.raises(ApiError) as no:
+                shut(on, thread, who, seen)
+            assert (no.value.status, no.value.message) == (
+                403,
+                "Only a person or the lead of this project can close a thread or open it again.",
+            )
+    shut(on, thread, LEAD)
+    with pytest.raises(sqlite3.IntegrityError), on.write() as conn:  # so an outside agent never
+        conn.execute("UPDATE projects SET lead_id = 'some-bot'")
+
+
+def test_in_the_archive_a_closed_thread_does_not_say_that_it_can_be_opened(on: Database) -> None:
+    thread = start(on)
+    shut(on, thread)
+    with on.write() as conn:
+        conn.execute("UPDATE projects SET archived_at = 't'")
+    with pytest.raises(ApiError, match="This project is archived"):
+        answer(on, thread, PERSON, "Hello", "b")
+
+
+def test_the_open_and_the_closed_threads_are_asked_apart(on: Database) -> None:
+    one, two = start(on), start(on, sent="b")
+    shut(on, one, PERSON)
+
+    def ids(closed: bool | None) -> set[str]:
+        rows, _ = threads.list_threads(on, PERSON, slug="web", closed=closed)
+        return {row["id"] for row in rows}
+
+    assert (ids(True), ids(False), ids(None)) == ({one}, {two}, {one, two})
+
+
+def test_the_button_to_close_and_the_server_say_the_same(on: Database) -> None:
+    """Every reader, with the roles off and on, and in the archive: who sees the button can close, and who does not is refused."""
+    thread = start(on)
+
+    def closes(who: Principal) -> bool:
+        try:
+            shut(on, thread, who)
+            shut(on, thread, who, None)
+        except ApiError:
+            return False
+        return True
+
+    def who_can() -> set[str]:
+        shown = {}
+        for who in (ADMIN, GUEST, LEAD, BOT):
+            shown[who.id] = threads.can_close(on, who, "pr_1")
+            assert shown[who.id] == closes(who), who.id
+        return {name for name, yes in shown.items() if yes}
+
+    assert who_can() == {"ada", "guest", "web-lead"}
+    roles_on(on)
+    assert "guest" not in who_can()  # reads, and has no role here
+    with on.write() as conn:
+        conn.execute(
+            "INSERT INTO project_roles VALUES ('pr_1', 'guest', 'contributor', 'admin', 1, NULL)"
+        )
+    assert {"ada", "guest"} <= who_can()
+    with on.write() as conn:
+        conn.execute("UPDATE projects SET archived_at = 't'")
+    assert who_can() == set()
+
+
+def test_a_thread_is_not_closed_over_a_message_that_was_not_seen(on: Database) -> None:
+    thread = start(on)
+    answer(on, thread, LEAD, "Yes", "b")
+    with pytest.raises(ApiError) as no:
+        shut(on, thread, seen=1)
+    assert (no.value.status, no.value.message) == (
+        409,
+        "Not closed. Somebody wrote in this thread in between. Read it first.",
+    )
+    shut(on, thread, seen=2)
+    said = "SELECT count(*) AS n FROM events WHERE type = 'thread.changed'"
+    first = threads.shown(on, PERSON, thread)["closed_at"]
+    shut(on, thread, LEAD, seen=2)  # closed already: who was first stays, and no event
+    row = threads.shown(on, PERSON, thread)
+    assert (row["closed_by"], row["closed_at"], number(on, said)) == ("ada", first, 1)
+    shut(on, thread, seen=None)
+    shut(on, thread, seen=None)
+    assert number(on, said) == 2
+    lines = "SELECT count(*) AS n FROM deliveries"
+    told = number(on, lines)
+    shut(on, thread, seen=2)
+    assert number(on, lines) == told  # nobody is woken
+
+
+def test_every_kind_of_event_of_threads_has_the_same_readers(on: Database) -> None:
+    """One rule for all of them, a kind that comes later too: who hears of one hears of each."""
+    kinds = sorted(kind for kind in EVENT_TYPES if kind.startswith("thread."))
+    assert {"thread.changed", "thread.written"} <= set(kinds)
+    with on.write() as conn:
+        conn.execute("INSERT INTO restriction_events VALUES (1, 'guest', 'set', 'op', 'ada', 't')")
+        conn.executemany(
+            "INSERT INTO events (type, actor_id, project_id, payload, ts) VALUES (?, 'ada', 'pr_1', '{}', 't')",
+            [(kind,) for kind in kinds],
+        )
+
+    readers = ("viewer", "reader", "is_builder_reader")
+    with on.write() as conn:
+        for flag in readers:  # a member of the project, with a key that only reads
+            name = f"{flag.replace('_', '-')}-bot"
+            conn.execute("INSERT INTO principals VALUES (?, 'agent', ?, 't')", (name, name))
+            conn.execute(
+                f"INSERT INTO agents (principal_id, herdr_session, role, external, {flag}) VALUES (?, '', ?, ?, 1)",
+                (name, *(("probe", 0) if flag == "is_builder_reader" else ("lead", 1))),
+            )
+            conn.execute("INSERT INTO agent_projects VALUES (?, 'pr_1', 'ada', 't')", (name,))
+    everybody = (
+        "ada",
+        "guest",
+        "web-lead",
+        "some-bot",
+        "api-lead",
+        *(f"{f.replace('_', '-')}-bot" for f in readers),
+    )
+
+    def hear() -> dict[str, list[str]]:
+        """Per reader the kinds of events of Threads it gets."""
+        found = {}
+        for who in everybody:
+            rule, params = stream_clause(Viewer(id=who))
+            sql = f"SELECT type FROM events e WHERE type LIKE 'thread.%' AND {rule} ORDER BY type"
+            found[who] = [str(row["type"]) for row in on.query(sql, params)]
+        return found
+
+    who_reads = ("ada", "web-lead", "some-bot")
+    assert hear() == {who: kinds if who in who_reads else [] for who in everybody}
+    with on.write() as conn:
+        conn.execute("UPDATE project_plugins SET enabled = 0")
+    assert hear() == {who: [] for who in everybody}
+
+
 @pytest.mark.parametrize("flag", ["viewer", "reader", "is_builder_reader"])
 def test_a_key_that_only_reads_hears_of_no_thread_as_a_member_either(
     on: Database, flag: str
@@ -426,14 +605,7 @@ def test_a_person_is_asked_for_the_role_as_with_a_comment_an_admin_too(
             lambda: answer(on, thread, who, "Hello", "c"),
         )
 
-    with on.write() as conn:
-        conn.execute("INSERT INTO project_access_seed VALUES (1, 'seed1', 'ada', 't')")
-        conn.execute(
-            "INSERT INTO project_access_revisions (project_id, revision, operation_id, plan_kind, saved_by, saved_at) VALUES ('pr_1', 1, 'seed1', 'seed', 'ada', 't')"
-        )
-        conn.execute(
-            "INSERT INTO global_features (key, value, updated_at, updated_by) VALUES ('roles_enforced', 'true', 't', 'ada')"
-        )
+    roles_on(on)
     for road in roads(GUEST):  # a person without a role here
         with pytest.raises(ApiError, match="do not allow this: write comments"):
             road()

@@ -37,6 +37,7 @@ ACTION = "comment.create"  # who may comment in a project may write in its threa
 TITLE_MAX, SPOKEN_MAX = 100, 300
 LONGER_MAX, LONGER_MAX_BYTES = TICKET.max_text, TICKET.max_bytes  # as a comment
 LIST_MAX = MESSAGES_MAX = 100
+CLOSED = "Not saved. This thread is closed. A person or the lead of this project can open it again."
 CLIENT_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
@@ -257,10 +258,82 @@ def write(
         project_id = str(thread["project_id"])
         if _sent_before(tx, principal.id, message, project_id, thread_id) is not None:
             return
+        if thread["closed_at"] is not None:
+            require_active_project(tx, project_id)  # in the archive nobody can open it again
+            raise ApiError("conflict", CLOSED)
         wakes = _may_write(tx, principal, project_id)
         _message(tx, principal, thread, message)
         if wakes is not None:
             thread_notices.wake_lead(tx, wakes)
+
+
+def may_close(reader: Reader, principal: Principal, project_id: str) -> bool:
+    """Of who may read the thread: a person, or the lead of the project. So never an outside agent:
+    the database takes none as a lead."""
+    if principal.kind == "user":
+        return True
+    lead = reader.query_one("SELECT lead_id FROM projects WHERE id = ?", (project_id,))
+    return lead is not None and lead["lead_id"] == principal.id
+
+
+def can_close(db: Database, principal: Principal, project_id: str) -> bool:
+    """Whether the page shows the button: what `close` asks, for a project of this reader."""
+    with db.reading() as reader:
+        project = reader.query_one("SELECT archived_at FROM projects WHERE id = ?", (project_id,))
+        return (
+            project is not None
+            and project["archived_at"] is None
+            and may_close(reader, principal, project_id)
+            and role_asks.would_allow(reader, principal.id, "comment.create", project_id)
+        )
+
+
+def close(
+    db: Database, bus: Bus | None, thread_id: str, principal: Principal, *, seen: int | None
+) -> None:
+    """Nobody writes in it until it is opened again; who may read it still can. `seen`: the last
+    message that whoever closes it has seen; None opens the thread again. Closing a closed thread
+    changes nothing."""
+    with write_tx(db, bus) as tx:
+        thread = get_thread(tx, principal, thread_id)
+        project_id = str(thread["project_id"])
+        if not may_close(tx, principal, project_id):
+            raise ApiError(
+                "forbidden",
+                "Only a person or the lead of this project can close a thread or open it again.",
+            )
+        require_active_project(tx, project_id)
+        role_asks.ask(tx, principal.id, "comment.create", project_id)
+        if (thread["closed_at"] is None) == (seen is None):
+            return
+        if seen is not None and tx.query_one(
+            "SELECT 1 FROM thread_messages WHERE thread_id = ? AND number > ?", (thread_id, seen)
+        ):
+            raise ApiError(
+                "conflict",
+                "Not closed. Somebody wrote in this thread in between. Read it first.",
+            )
+        _set_closed(tx, thread_id, None if seen is None else principal.id)
+        changed(tx, principal.id, project_id, thread_id)
+
+
+def _set_closed(tx: Tx, thread_id: str, by: str | None) -> None:
+    row = one_row("threads", UPDATE, thread_id, "closed_at", "closed_by")
+    with authorize(tx, (ACTION,), row):
+        tx.execute(
+            "UPDATE threads SET closed_at = ?, closed_by = ? WHERE id = ?",
+            (now_iso() if by else None, by, thread_id),
+        )
+
+
+def changed(tx: Tx, actor_id: str, project_id: str, thread_id: str) -> None:
+    """Something else than a new message: the open pages load the thread again. Nobody is told."""
+    tx.emit(
+        "thread.changed",
+        actor_id=actor_id,
+        project_id=project_id,
+        payload={"threadId": thread_id},
+    )
 
 
 def mark_read(
@@ -314,7 +387,8 @@ _UNREAD = (
 
 
 _COLUMNS = (
-    f"t.*, p.slug AS project_slug, p.lead_id, {_UNREAD} AS unread,"  # noqa: S608
+    f"t.*, p.slug AS project_slug, p.lead_id,"  # noqa: S608
+    f" p.archived_at IS NOT NULL AS project_archived, {_UNREAD} AS unread,"  # noqa: S608
     " (SELECT max(m.number) FROM thread_messages m WHERE m.thread_id = t.id) AS messages,"
     " COALESCE((SELECT r.read_to FROM thread_reads r WHERE r.thread_id = t.id"
     " AND r.reader_id = p.lead_id), 0) AS lead_read_to,"
@@ -357,17 +431,12 @@ def lead_told(reader: Reader, row: sqlite3.Row) -> bool:
     return told is not None and told >= str(row["last_message_at"])
 
 
-def list_threads(
-    reader: Reader,
-    principal: Principal,
-    *,
-    slug: str | None = None,
-    unread: bool = False,
-    limit: int = 20,
-    cursor: str | None = None,
-) -> tuple[list[sqlite3.Row], str | None]:
-    """The threads of one project, or of every project of this reader where Threads is on; the last
-    active first. `unread`: only those with something this reader has not read."""
+def of_reader(
+    reader: Reader, principal: Principal, *, slug: str | None, unread: bool
+) -> tuple[str, dict[str, Any]]:
+    """The condition on `threads t`, with its values, for the threads of one project or of every
+    project of this reader where Threads is on. `unread`: only those with something this reader has
+    not read."""
     if slug is not None:
         project = get_project(reader, slug)
         _open_to(reader, principal, str(project["id"]), "Project")
@@ -378,18 +447,35 @@ def list_threads(
             for row in reader.query("SELECT id FROM projects WHERE archived_at IS NULL")
             if is_on(reader, str(row["id"])) and may_read(reader, principal, str(row["id"]))
         ]
-    limit = min(max(limit, 1), LIST_MAX)
-    params: dict[str, Any] = {"reader": principal.id, "more": limit + 1}
+    params: dict[str, Any] = {"reader": principal.id}
     params |= {f"p{i}": place for i, place in enumerate(places)}
     where = f"t.project_id IN ({', '.join(f':p{i}' for i in range(len(places)))})"
+    return (f"{where} AND {_UNREAD} > 0" if unread else where), params
+
+
+def list_threads(
+    reader: Reader,
+    principal: Principal,
+    *,
+    slug: str | None = None,
+    unread: bool = False,
+    closed: bool | None = None,
+    limit: int = 20,
+    cursor: str | None = None,
+) -> tuple[list[sqlite3.Row], str | None]:
+    """The threads of this reader (`of_reader`), the last active first; `closed`: only
+    the closed ones, or only the open ones."""
+    where, params = of_reader(reader, principal, slug=slug, unread=unread)
+    if closed is not None:
+        where += f" AND t.closed_at IS {'NOT ' if closed else ''}NULL"
+    limit = min(max(limit, 1), LIST_MAX)
+    params["more"] = limit + 1
     after = decode_cursor(cursor, 2)
     if after is not None:
         if not all(isinstance(part, str) for part in after):
             raise ApiError("validation_error", "Invalid cursor")
         params |= {"at": after[0], "id": after[1]}
         where += " AND (t.last_message_at, t.id) < (:at, :id)"
-    if unread:
-        where += f" AND {_UNREAD} > 0"
     rows = reader.query(
         f"SELECT {_COLUMNS}"  # noqa: S608
         " FROM threads t JOIN projects p ON p.id = t.project_id"
@@ -399,6 +485,17 @@ def list_threads(
     page = rows[:limit]
     more = len(rows) > limit
     return page, encode_cursor([page[-1]["last_message_at"], page[-1]["id"]]) if more else None
+
+
+def rows_of(reader: Reader, principal: Principal, ids: list[str]) -> list[sqlite3.Row]:
+    """These threads as `list_threads` gives them, in this order. Who may read them was asked."""
+    params: dict[str, Any] = {"reader": principal.id} | {f"t{i}": x for i, x in enumerate(ids)}
+    rows = reader.query(
+        f"SELECT {_COLUMNS} FROM threads t JOIN projects p ON p.id = t.project_id"  # noqa: S608
+        f" WHERE t.id IN ({', '.join(f':t{i}' for i in range(len(ids)))})",
+        params,
+    )
+    return sorted(rows, key=lambda row: ids.index(row["id"]))
 
 
 def messages(

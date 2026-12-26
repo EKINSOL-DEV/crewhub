@@ -221,7 +221,8 @@ export const scheduledKeys = {
 };
 export const threadKeys = {
   all: ["threads"] as const,
-  list: (slug: string) => ["threads", "list", slug] as const,
+  list: (slug: string, closed: boolean) => ["threads", "list", slug, closed] as const,
+  search: (slug: string, words: string) => ["threads", "search", slug, words] as const,
   one: (id: string) => ["threads", "one", id] as const,
 };
 export const miscKeys = {

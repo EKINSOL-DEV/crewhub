@@ -3,7 +3,7 @@
 export * from "./sdk";
 export { useCore, useT } from "./builtinPage";
 export { lazy, Suspense, useLayoutEffect } from "react";
-export { useInfiniteQuery } from "@tanstack/react-query";
+export { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 export type { ComponentType, CSSProperties, MouseEvent, ReactNode, RefObject } from "react";
 export { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
@@ -32,6 +32,8 @@ export { Time } from "../components/Time";
 export { Avatar } from "../components/Avatar";
 export { FeatureOff } from "../components/board/FeatureOff";
 export { Linkified } from "../components/ticket/Rich";
+export { Ask } from "../components/ticket/Removal";
+export { useDebounced } from "../components/ticket/TicketPicker";
 export { FieldError, isSendChord } from "../components/primitives";
 export { formatDay, formatFuture } from "../lib/time";
 export { LoadError } from "../components/LoadError";
@@ -60,7 +62,7 @@ export { useAskInChat } from "../components/bubbles/queries";
 export type {
   AutomationAction, AutomationErrorItem, AutomationFilters, AutomationLayoutOut, AutomationLayoutPoint, AutomationLayoutResponse, AutomationMoment, AutomationOut,
   AutomationRecoveryResponse, AutomationResponse, AutomationSchema, AutomationSchemaResponse, AutomationSettings, AutomationSettingsResponse, AutomationStatus,
-  AutomationWhen, AutomationsResponse, OpenThreadRequest, ReadThreadRequest, ThreadMessageOut, ThreadMessagesResponse, ThreadOut, ThreadResponse, ThreadsResponse, WriteThreadRequest, CreateAutomationRequest, DismissMissedAutomationRequest, MissedAutomationOut, PreviewOut, ProjectDraftsOut, ProjectOut,
+  AutomationWhen, AutomationsResponse, CloseThreadRequest, Erased, OpenThreadRequest, ReadThreadRequest, SearchThreadsRequest, SearchThreadsResponse, ThreadMessageOut, ThreadMessagesResponse, ThreadOut, ThreadResponse, ThreadsResponse, WriteThreadRequest, CreateAutomationRequest, DismissMissedAutomationRequest, MissedAutomationOut, PreviewOut, ProjectDraftsOut, ProjectOut,
   ProjectRuleDraftsResponse, ProposalDecisionRequest, PutAutomationRequest, PutAutomationSettingsRequest, ScheduleSpec, ScheduledProduce, ScheduledRunOut,
   ScheduledRunsResponse, ScheduledTaskBody, ScheduledTaskOut, ScheduledTaskResponse, ScheduledTasksResponse, ValidateAutomationRequest, ValidateAutomationResponse,
 } from "../api/types";

@@ -18,7 +18,7 @@ Copy this file to another folder only together with them.
     crewhub ticket new|show|comment|comments|move|assign|label ...
     crewhub ticket label REF add|remove NAME
     crewhub ticket comments REF [--limit N] [--since ISO|cm_ID]
-    crewhub thread list [--project P] [--unread] | read ID [--after N] | reply ID --body T [--details-file F] --client-id C   (CL-969: only where the project has Threads on)
+    crewhub thread list [--project P] [--unread] | read ID [--after N] | reply ID --body T [--details-file F] --client-id C | search WORDS [--project P] | close ID | reopen ID   (CL-969: only where the project has Threads on)
     crewhub attachment get AT_ID [--out PATH] [--force] | list REF
     crewhub ticket attach REF FILE... [--message T] | ticket comment|new ... --attach FILE   (CL-311: files go up as the caller; an image is shown in the ticket)
     crewhub ticket show REF [--attachments]
@@ -1588,8 +1588,16 @@ THREAD_PAGE = 50
 
 def thread_line(t: dict[str, Any]) -> str:
     """One thread in a line, the title marked when an outside agent chose it."""
-    mark = f"{FROM_OUTSIDE} " if t.get("startedOutside") else ""
-    return f"{shown(t.get('id'))}  {shown((t.get('project') or {}).get('slug'))}  {shown(t.get('messages'))} messages, {shown(t.get('unread'))} new  {mark}{shown(t.get('title'))}"
+    mark = ("closed  " if t.get("closed") else "") + (f"{FROM_OUTSIDE} " if t.get("startedOutside") else "")
+    title = "(title erased)" if t.get("titleErased") else shown(t.get("title"))
+    return f"{shown(t.get('id'))}  {shown((t.get('project') or {}).get('slug'))}  {shown(t.get('messages'))} messages, {shown(t.get('unread'))} new  {mark}{title}"
+
+
+def thread_text(m: dict[str, Any], text: str) -> list[str]:
+    """What stands in a message; of an outside agent under its sentence, each line marked: nothing in the text can end it."""
+    if erased := m.get("erased"):
+        return [f"(this text was erased by {shown(erased.get('by'))} on {shown(str(erased.get('at'))[:10])})"]
+    return [OUTSIDE_AGENT, *(f"| {line}" for line in text.splitlines())] if m.get("outside") else [text]
 
 
 def cmd_thread_list(api: Api, args: argparse.Namespace) -> int:
@@ -1626,7 +1634,7 @@ def cmd_thread_read(api: Api, args: argparse.Namespace) -> int:
     for m in messages:
         text = clean(m["spoken"]) + (f"\n\n{clean(m['longer'])}" if m.get("longer") else "")
         lines += ["", f"{shown(m['number'])}  {shown(m['author'].get('displayName'))} ({shown(m['author'].get('id'))})  {shown(m['createdAt'])}"]
-        lines += [OUTSIDE_AGENT, *(f"| {line}" for line in text.splitlines())] if m.get("outside") else [text]  # each line marked: nothing in the text can end it
+        lines += thread_text(m, text)
     if data.get("more"):
         lines += ["", f"there are more: crewhub thread read {shown(thread['id'])} --after {messages[-1]['number']}"]
     if messages and after > thread["readTo"]:
@@ -1634,6 +1642,39 @@ def cmd_thread_read(api: Api, args: argparse.Namespace) -> int:
     emit(args, data, "\n".join(lines))
     if messages and after <= thread["readTo"] < messages[-1]["number"]:
         api.request("POST", at + "/read", {"readFrom": messages[0]["number"], "readTo": messages[-1]["number"]})
+    return EXIT_OK
+
+
+def cmd_thread_search(api: Api, args: argparse.Namespace) -> int:
+    data = api.request("POST", "/api/threads/search", {"words": " ".join(args.words), "project": args.project, "limit": args.limit})
+    lines = [] if data["threads"] else ["No threads found."]
+    for t in data["threads"]:
+        lines += [OUTSIDE_AGENT] if t.get("startedOutside") else []
+        lines.append(thread_line(t))
+        if found := t.get("found"):
+            lines += thread_text(found, f"message {shown(found['number'])}: {clean(found['spoken'])}")
+    if data.get("more"):
+        lines.append("There are more. Add a word.")
+    if not data.get("complete", True):
+        lines.append("Not everything was searched: there is too much text." + ("" if args.project else " Choose a project or look in the list."))
+    emit(args, data, "\n".join(lines))
+    return EXIT_OK
+
+
+def cmd_thread_close(api: Api, args: argparse.Namespace) -> int:
+    """Only over what was read: the server refuses it too when somebody writes in between."""
+    at = f"/api/threads/{quote_ref(args.thread)}"
+    thread = api.request("GET", at + "?limit=1")["thread"]
+    if thread["unread"] and not thread.get("closed"):
+        raise CliError(f"Not closed. There are messages you have not read. Read them with: crewhub thread read {shown(thread['id'])}", EXIT_ERROR)
+    data = api.request("POST", at + "/close", {"seen": thread["messages"]})
+    emit(args, data, f"{shown(data['thread']['id'])}: closed")
+    return EXIT_OK
+
+
+def cmd_thread_reopen(api: Api, args: argparse.Namespace) -> int:
+    data = api.request("POST", f"/api/threads/{quote_ref(args.thread)}/reopen")
+    emit(args, data, f"{shown(data['thread']['id'])}: open again")
     return EXIT_OK
 
 
@@ -15170,6 +15211,17 @@ def build_parser() -> argparse.ArgumentParser:
     thread_reply.add_argument("--details-file", metavar="FILE", help="the rest, for who asks for it, or - for stdin")
     thread_reply.add_argument("--client-id", required=True, help="stable id for safe retries")
     thread_reply.set_defaults(run=cmd_thread_reply)
+    thread_search = thread.add_parser("search", parents=[common], help="find threads by their title or a message; open ones first")
+    thread_search.add_argument("words", nargs="+", metavar="WORDS")
+    thread_search.add_argument("--project", help="project slug (default: every project of yours)")
+    thread_search.add_argument("--limit", type=positive, default=20)
+    thread_search.set_defaults(run=cmd_thread_search)
+    thread_close = thread.add_parser("close", parents=[common], help="close a thread: nobody can write in it until it is opened again; closing never counts as an approval")
+    thread_close.add_argument("thread")
+    thread_close.set_defaults(run=cmd_thread_close)
+    thread_reopen = thread.add_parser("reopen", parents=[common], help="open a closed thread again")
+    thread_reopen.add_argument("thread")
+    thread_reopen.set_defaults(run=cmd_thread_reopen)
 
     chat = sub.add_parser("chat", help="your chat with the owner").add_subparsers(dest="sub", required=True)
     chat_tw = chat.add_parser("terminal-wait", parents=[common], help="say you wait on something only your terminal can answer (a question, a permission, a trust dialog): the owner gets a View terminal button. The server writes the sentence; once every ten minutes; then wait")

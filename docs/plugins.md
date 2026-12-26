@@ -411,7 +411,7 @@ Make a new plugin by copying this shape, not by editing hello.
 
 ## 11. Outside the SDK
 
-A plugin panel on Settings > Plugins (settings that you declare have no screen yet, see section 7a); a secret per project; events of a plugin on the event stream; CLI commands, chat or Team screens for a plugin; plugin-owned core tables or triggers; loading a plugin without a deploy; rotating the operator's key file. If a plugin needs one of these, stop and ask the lead: it is a new SDK version.
+A plugin panel on Settings > Plugins; a secret per project; events of a plugin on the event stream; CLI commands, chat or Team screens for a plugin; plugin-owned core tables or triggers; loading a plugin without a deploy; rotating the operator's key file. If a plugin needs one of these, stop and ask the lead: it is a new SDK version.
 
 ## 12. SDK 2 and the hook API
 

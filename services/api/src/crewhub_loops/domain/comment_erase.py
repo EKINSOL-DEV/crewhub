@@ -313,7 +313,9 @@ def after_a_start(db: Database) -> None:
             " SELECT min(ts) AS at FROM ticket_history WHERE field = 'comment.erased'"
             " UNION ALL"
             " SELECT min(json_extract(body_json, '$.erased.at')) FROM report_comments"
-            " WHERE deleted_at IS NOT NULL)"
+            " WHERE deleted_at IS NOT NULL"
+            " UNION ALL SELECT min(erased_at) FROM thread_messages"  # CL-969
+            " UNION ALL SELECT min(title_erased_at) FROM threads)"
         )
         if first is not None and first["at"] is not None:
             erase_traces.of(db).later(first["at"])

@@ -189,7 +189,7 @@ def _held(reader: Reader, principal_id: str, project_id: str) -> tuple[Role, ...
     return tuple(r for r in role_contents.in_project(reader, project_id).values() if r.id in held)
 
 
-def kinds(tx: Tx, principal_id: str, project_id: str) -> tuple[str, ...]:
+def kinds(tx: Tx | ReadTx, principal_id: str, project_id: str) -> tuple[str, ...]:
     """What the account is in this project. Nothing at all for an account that is none, or that is
     off: an admin needs no role, so no roles alone would not stop one. An agent that came in with
     its admin key is that key."""
@@ -209,7 +209,7 @@ def _kinds(reader: Reader, principal_id: str, project_id: str) -> tuple[str, ...
     return caller_kinds(found[0].principal, designated_lead=found[1])
 
 
-def roles_or_fault(tx: Tx, principal_id: str, project_id: str) -> tuple[Role, ...]:
+def roles_or_fault(tx: Tx | ReadTx, principal_id: str, project_id: str) -> tuple[Role, ...]:
     """`held_roles`, for whoever may not take roles that cannot be read for a no: the fault is
     raised. Ask it only when the answer needs a role."""
     try:

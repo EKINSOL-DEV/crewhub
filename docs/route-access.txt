@@ -64,7 +64,7 @@
 #   service-table           a row of the service profile's route table (kind, local = closed on the
 #                           sharing listener, who)
 #   sharing-always-closed   paths the sharing listener closes besides the table's local rows
-# Not called in those two checks (see above): api.routers.attachments.uploads_service, api.routers.auth.auth_of, api.routers.tickets.list_filter, auth.authorize.require_admin_or_lead
+# Not called in those two checks (see above): api.routers.attachments.uploads_service, api.routers.auth.auth_of, api.routers.threads.installed, api.routers.tickets.list_filter, auth.authorize.require_admin_or_lead
 POST	/api/(?:agents(?:/[^/]+/keys)?|agent-rights(?:/[^/]+/revoke)?|projects(?:/[^/]+/(?:labels|milestones|repos|archive|restore))?|labels|milestones/[^/]+/(?:move|archive|restore)|projects/[^/]+/repos/[^/]+/(?:retire|unretire)|dm/messages/[^/]+/reply)	admin-scope-rule	-	all
 PUT	/api/(?:agents/[^/]+/(?:projects/[^/]+|lane)|projects/[^/]+/(?:features|release-target)|claude-accounts/[0-9]+/check)	admin-scope-rule	-	all
 PATCH	/api/(?:agents|projects|labels|milestones)/[^/]+(?:/(?:labels|repos)/[^/]+)?	admin-scope-rule	-	all
@@ -1024,11 +1024,21 @@ PUT	/api/team/snapshot	guard	auth.deps.bound_principal, auth.deps.current_princi
 PUT	/api/team/snapshot	probe-write	-	all
 PUT	/api/team/snapshot	write-boundary	exempt:system_role	all
 GET	/api/threads	guard	api.routers.threads.installed, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+POST	/api/threads/search	guard	api.routers.threads.installed, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+POST	/api/threads/search	write-boundary	exempt:read_only_validate	all
 GET	/api/threads/{thread_id}	guard	api.routers.threads.installed, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+POST	/api/threads/{thread_id}/close	guard	api.routers.threads.installed, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+POST	/api/threads/{thread_id}/close	write-boundary	covered:thread	all
 POST	/api/threads/{thread_id}/messages	guard	api.routers.threads.installed, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 POST	/api/threads/{thread_id}/messages	write-boundary	covered:thread	all
+POST	/api/threads/{thread_id}/messages/{number}/erase	guard	api.routers.threads.installed, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+POST	/api/threads/{thread_id}/messages/{number}/erase	write-boundary	person-only	all
 POST	/api/threads/{thread_id}/read	guard	api.routers.threads.installed, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
 POST	/api/threads/{thread_id}/read	write-boundary	covered:thread	all
+POST	/api/threads/{thread_id}/reopen	guard	api.routers.threads.installed, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+POST	/api/threads/{thread_id}/reopen	write-boundary	covered:thread	all
+POST	/api/threads/{thread_id}/title/erase	guard	api.routers.threads.installed, auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_human, auth.deps.require_user, auth.deps.scoped_principal, auth.write_boundary.write_boundary	all
+POST	/api/threads/{thread_id}/title/erase	write-boundary	person-only	all
 GET	/api/ticket-templates	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_user, auth.deps.scoped_principal	all
 POST	/api/ticket-templates	guard	auth.deps.bound_principal, auth.deps.current_principal, auth.deps.require_admin, auth.deps.scoped_principal	all
 POST	/api/ticket-templates	write-boundary	person-only	all

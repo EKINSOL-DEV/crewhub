@@ -105,6 +105,7 @@ EventType = Literal[
     "restriction.updated",
     "plugin.left_out",
     "intake.notice",  # CL-856: only the person it is for; the number and what happened, no text
+    "thread.changed",  # CL-969: a thread was closed or opened again, or a text of it erased
     "thread.written",  # CL-969: a message in Threads, for who may read the thread; never a text
 ]
 
@@ -262,6 +263,12 @@ class ReportEventPayload(Response):
     parent_id: str | None = None
     source: str | None = None
     changed: list[str] | None = None
+
+
+class ThreadChangedPayload(Response):
+    """`thread.changed` (CL-969): only which thread; the page asks for the rest."""
+
+    thread_id: str
 
 
 class ThreadWrittenPayload(Response):

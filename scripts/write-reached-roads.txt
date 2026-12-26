@@ -13,6 +13,8 @@ comment.create | thread_messages | insert
 comment.create | threads | insert
 comment.create | threads | update
 comment.create | tickets | update
+comment.erase_text | thread_messages | update
+comment.erase_text | threads | update
 identity_and_host | agent_keys | delete
 identity_and_host | agent_keys | insert
 identity_and_host | agent_keys | update

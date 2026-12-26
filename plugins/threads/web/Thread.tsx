@@ -1,27 +1,30 @@
 /* /p/:slug/threads/:id (CL-969): one thread. It opens at the first new message; what has been on the screen counts as read; under the newest message stands how far it got with the lead. */
 import {
-  Avatar, Button, Card, Field, FieldError, Icon, isSendChord, Linkified, LoadError, NO_ACTION, Notice, type ThreadMessageOut, type ThreadOut, Time, useEffect, usePageLayout, useParams, useRef, useSession, useState, useT,
+  ApiError, Avatar, Button, Card, Field, FieldError, formatDay, Icon, isSendChord, Linkified, LoadError, NO_ACTION, Notice, type ThreadMessageOut, type ThreadOut, Time, useEffect, usePageLayout, useParams, useRef, useSession, useState, useT, useToast,
 } from "@crewhub/plugin-sdk/pages";
-import { isMissing, isOff, useMarkRead, useThread, useWriteThread } from "./api";
+import { isMissing, isOff, useCloseThread, useMarkRead, useThread, useWriteThread } from "./api";
+import { EraseMenu, ErasedLine } from "./Erase";
 import { Details, Frame, messageField, OutsideNote, useFailure, useMessage } from "./parts";
 
-function MessageItem({ m, own, under }: Readonly<{ m: ThreadMessageOut; own: boolean; under?: string }>) {
+function MessageItem({ m, own, under, eraseIn }: Readonly<{ m: ThreadMessageOut; own: boolean; under?: string; eraseIn?: string }>) {
   const { t } = useT();
   const [open, setOpen] = useState(false);
   const { kind, displayName } = m.author;
+  const self = useRef<HTMLElement>(null);
   return (
     <li data-testid="thread-message-row" data-number={m.number} data-own={own ? "" : undefined}>
-      <article className="comment" data-actor={kind === "agent" ? "agent" : "person"} data-outside={m.outside ? "" : undefined} aria-label={displayName}>
+      <article ref={self} tabIndex={-1} className="comment" data-actor={kind === "agent" ? "agent" : "person"} data-outside={m.outside ? "" : undefined} aria-label={displayName}>
         <Avatar kind={kind} name={displayName} />
         <div className="comment-main">
           <header className="comment-head">
             <span className="actor-name">{displayName}</span>
             {m.outside ? <span className="actor-tag">{t("tag.outside")}</span> : kind === "agent" ? <span className="actor-tag">{t("tag.agent")}</span> : null}
             <Time className="comment-time" iso={m.createdAt} />
+            {eraseIn ? <EraseMenu id={eraseIn} number={m.number} of={displayName} back={self} /> : null}
           </header>
           <div className="comment-body">
-            <p className="thread-text"><Linkified text={m.spoken} /></p>
-            {open ? <p className="thread-text thread-longer"><Linkified text={m.longer} /></p> : null}
+            {m.erased ? <ErasedLine erased={m.erased} /> : <p className="thread-text"><Linkified text={m.spoken} /></p>}
+            {open && m.longer ? <p className="thread-text thread-longer"><Linkified text={m.longer} /></p> : null}
           </div>
           {m.longer ? <div className="comment-actions"><Button variant="ghost" aria-expanded={open} onClick={() => setOpen(!open)}>{t(open ? "details.hide" : "details.show")}</Button></div> : null}
           {under ? <p className="hint thread-way" data-testid="thread-way">{under}</p> : null}
@@ -40,23 +43,46 @@ function useWay(thread: ThreadOut | undefined): string | undefined {
   return t(thread.leadTold ? "way.told" : "way.not", { name });
 }
 
+/** Closing a thread and opening it again; `seen`: the last message that is here, null to open it. */
+function useClose(id: string) {
+  const { toast, toastError } = useToast();
+  const { mutate, isPending } = useCloseThread(id);
+  return { busy: isPending, close: (seen: number | null) => mutate(seen, { onError: (e) => (e instanceof ApiError && e.status === 409 ? toast(e.message) : toastError(e)) }) };
+}
+
+function Closed({ thread }: Readonly<{ thread: ThreadOut }>) {
+  const { t, lang } = useT();
+  const { busy, close } = useClose(thread.id);
+  const { closed, canClose } = thread;
+  return closed ? (
+    <div className="thread-closed">
+      <p className="hint" role="status">{t("closed.by", { name: closed.by.displayName, date: formatDay(closed.at, { lang }) })}</p>
+      {canClose ? <Button size="sm" disabled={busy} onClick={() => close(null)} data-testid="thread-reopen">{t("reopen")}</Button> : null}
+    </div>
+  ) : null;
+}
+
+/** In a closed thread the field gives its place to who closed it; what somebody had typed by then stays, and can be sent when it is open again. */
 function Send({ thread }: Readonly<{ thread: ThreadOut }>) {
   const { t } = useT();
   const m = useMessage();
   const write = useWriteThread(thread.id);
   const failure = useFailure(write.error);
+  const closed = thread.closed !== null;
   const send = () => {
-    if (m.empty || write.isPending) return;
+    if (m.empty || write.isPending || closed) return;
     const message = m.body();
     write.mutate(message, { onSuccess: () => m.clear(message) });
   };
+  if (closed && m.empty && m.longer.trim() === "") return <div className="thread-send"><Closed thread={thread} /></div>;
   return (
     <div className="thread-send">
+      <Closed thread={thread} />
       {failure ? <FieldError role="alert">{failure}</FieldError> : null}
       <div className="thread-notes"><OutsideNote on={thread.outside} /> <p className="hint">{t("form.note")}</p> <Details m={m} /></div>
       <form className="chat-compose" onSubmit={(e) => { e.preventDefault(); send(); }}>
         <Field control="textarea" autoGrow rows={1} label={t("form.message")} hideLabel placeholder={t("form.message")} {...messageField(m)} onKeyDown={(e) => { if (isSendChord(e)) { e.preventDefault(); send(); } }} data-testid="thread-write" />
-        <Button variant="accent" type="submit" disabled={m.empty || write.isPending} data-testid="thread-send">{t("form.send")}</Button>
+        <Button variant="accent" type="submit" disabled={m.empty || write.isPending || closed} data-testid="thread-send">{t("form.send")}</Button>
       </form>
     </div>
   );
@@ -72,11 +98,12 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
   const all = query.data ? [...query.data.pages].reverse().flatMap((p) => p.messages) : [];
   const last = all.at(-1)?.number ?? 0, first = all[0]?.number ?? 0;
   const way = useWay(thread);
+  const { busy: closing, close } = useClose(id);
   const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = query;
   const [before, setBefore] = useState<number | null>(null); // where this reader was when the page opened: the line "New" stays there
   if (before === null && thread && query.isFetchedAfterMount) setBefore(thread.unread > 0 ? thread.readTo : last); // nothing new: my own last ones do not count as new either
   const firstNew = before === null ? undefined : all.find((x) => x.number > before && x.author.id !== me)?.number;
-  const end = useRef<HTMLDivElement>(null), messages = useRef<HTMLOListElement>(null);
+  const title = useRef<HTMLHeadingElement>(null), end = useRef<HTMLDivElement>(null), messages = useRef<HTMLOListElement>(null);
   const seen = useRef(0), marked = useRef(0), came = useRef(0);
   const readTo = thread?.readTo ?? 0;
   const own = all.at(-1)?.author.id === me;
@@ -133,6 +160,8 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
     return () => growing.disconnect();
   }, [there]);
   const list = `/p/${slug}/threads`;
+  /* In the line "New", or at the top when all of it is new. Up to the last one that is here: one that comes in meanwhile stays unread. */
+  const readAll = firstNew !== undefined && (thread?.unread ?? 0) > 0 ? <Button size="sm" onClick={() => mark({ readFrom: 1, readTo: last })} data-testid="thread-read-all">{t("read.all")}</Button> : null;
   if (isMissing(query.error)) return <Notice title={t("missing.title")} text={t("missing.text")} way={{ label: t("back"), to: list }} alert={false} testId="thread-missing" />;
   return (
     <>
@@ -142,14 +171,23 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
         <>
           <header className="thread-head">
             <Button variant="ghost" size="sm" className="thread-back" to={list} icon={<Icon name="arrow-left" />}>{t("back")}</Button>
-            <h2 className="thread-title">{thread.title}</h2>
+            <h2 ref={title} tabIndex={-1} className="thread-title">{thread.titleErased ? t("erased.title") : thread.title}</h2>
+            {thread.titleErased ? <ErasedLine erased={thread.titleErased} title /> : null}
             <p className="hint">{t(thread.messages === 1 ? "started.one" : "started.other", { name: thread.author.displayName, n: thread.messages })}</p>
+            {(thread.canClose && !thread.closed) || (thread.canErase && !thread.titleErased) || (firstNew === 1 && readAll) ? (
+              <div className="cluster thread-acts">
+                {thread.canClose && !thread.closed ? <Button size="sm" disabled={closing} onClick={() => close(last)} data-testid="thread-close">{t("close")}</Button> : null}
+                {firstNew === 1 ? readAll : null}
+                {thread.canErase && !thread.titleErased ? <EraseMenu id={id} number={null} of={thread.title} back={title} /> : null}
+              </div>
+            ) : null}
           </header>
           {query.hasNextPage ? <Button size="sm" className="threads-more" disabled={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>{t("earlier")}</Button> : null}
           <ol ref={messages} className="thread" aria-label={t("messages")}>
             {all.flatMap((x) => [
               ...(x.number === firstNew && firstNew > 1 ? [<li key="new" className="system-line" data-marker="" role="separator">{t("marker")}</li>] : []),
-              <MessageItem own={x.author.id === me} key={x.number} m={x} under={x.number === last && last === thread.messages ? way : undefined} />,
+              ...(x.number === firstNew && firstNew > 1 && readAll ? [<li key="all" className="thread-all">{readAll}</li>] : []),
+              <MessageItem eraseIn={thread.canErase && !x.erased ? id : undefined} own={x.author.id === me} key={x.number} m={x} under={x.number === last && last === thread.messages ? way : undefined} />,
             ])}
           </ol>
           {archived ? null : phone ? <Send thread={thread} /> : <Card className="thread-foot"><Send thread={thread} /></Card>}
@@ -162,9 +200,12 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
 
 export default function ThreadPage() {
   const { slug = "", id = "" } = useParams();
+  const { t } = useT();
   const query = useThread(id);
+  const thread = query.data?.pages[0]?.thread;
+  const page = thread?.titleErased ? t("erased.title") : thread?.title;
   return (
-    <Frame slug={slug} testId="page-thread" end={NO_ACTION} error={isOff(query.error) ? query.error : null} page={query.data?.pages[0]?.thread.title}>
+    <Frame slug={slug} testId="page-thread" end={NO_ACTION} error={isOff(query.error) ? query.error : null} page={page}>
       {(archived) => <Messages key={id} id={id} slug={slug} archived={archived !== null} />}
     </Frame>
   );

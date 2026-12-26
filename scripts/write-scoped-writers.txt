@@ -71,10 +71,13 @@ domain/role_contents_changes.py::_write | project_own_role_actions | - | -
 domain/role_contents_changes.py::_write | project_own_roles | - | -
 domain/role_contents_changes.py::_write | project_status_rules | - | -
 domain/setup_lead.py::_follow_lead | agents | - | -
+domain/thread_erase.py::_empty_message | thread_messages | - | -
+domain/thread_erase.py::_empty_title | threads | - | -
 domain/threads.py::_mark | thread_reads | - | -
 domain/threads.py::_message | thread_messages | - | -
 domain/threads.py::_message | threads | - | -
 domain/threads.py::_new_thread | threads | - | -
+domain/threads.py::_set_closed | threads | - | -
 domain/ticket_write.py::change_ticket | tickets | - | -
 domain/tickets.py::_store_patch | tickets | - | -
 domain/tickets.py::_write_labels | ticket_labels | - | -
