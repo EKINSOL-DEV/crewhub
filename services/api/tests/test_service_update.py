@@ -1356,6 +1356,46 @@ def test_a_restore_goes_on_when_the_uploaded_files_cannot_be_counted() -> None:
     assert restore(world, BK / "uploads-20261026-000000.tar") == 0
 
 
+@pytest.mark.parametrize("there", ["folder", "file", "link", "link to nothing"])
+def test_the_count_before_a_restore_never_removes_what_was_there(
+    there: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The name of its own temporary folder is taken: it is refused, and nothing goes."""
+    world = World()
+    archive = backup_archive(world, {}, (FILE,))
+    monkeypatch.setattr(service_restore.secrets, "token_hex", lambda _n: "taken")
+    taken = XS / "backup/.work-taken"
+    world.fs.put(Path("/mine/crewhub.db"), "mine")
+    if there == "folder":
+        world.fs.put(taken / "crewhub.db", "mine")
+    elif there == "file":
+        world.fs.put(taken, "mine")
+    else:
+        world.fs.link(taken, "/mine" if there == "link" else "/nowhere")
+    world.fs.rmtree = removed = Mock()  # type: ignore[method-assign]
+    before, target = world.fs.tree_files(Path("/")), world.fs.readlink(taken)
+    said = said_before_the_word(world, archive)
+    assert said == service_restore.UNCOUNTED
+    assert not removed.called and world.fs.tree_files(Path("/")) == before
+    assert world.fs.readlink(taken) == target and world.fs.exists(taken)
+
+
+def test_the_count_before_a_restore_removes_only_the_folder_it_just_made() -> None:
+    world = World()
+    sources = [
+        backup_archive(world, {}, (FILE,)),
+        uploads_archive(world, {}),
+        snapshot_folder(world, files=(FILE,)),
+    ]
+    world.fs.mkdir = made = Mock(wraps=world.fs.mkdir)  # type: ignore[method-assign]
+    world.fs.rmtree = removed = Mock(wraps=world.fs.rmtree)  # type: ignore[method-assign]
+    for source in sources:
+        said_before_the_word(world, source)
+    ((work, _mode),) = [call.args for call in made.call_args_list]  # only an archive needs one
+    assert [call.args for call in removed.call_args_list] == [(work,)]
+    assert work.parent == XS / "backup" and work.name.startswith(".work-")
+
+
 def test_a_backup_whose_uploads_hold_a_refused_name_is_refused_before_the_database_moves() -> None:
     """CL-650: the names inside uploads.tar are judged with the rest of the source, so the restore never ends with the database replaced and the uploads refused. The writer's rule is the reader's."""
     world = World()
