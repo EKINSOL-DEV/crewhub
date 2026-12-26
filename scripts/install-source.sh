@@ -696,7 +696,22 @@ fi
 build=$install_dir/source
 case "$plan" in
   same) printf 'This version is installed already.\n' ;;
-  here) new=$(git -C "$install_dir/source" rev-parse HEAD) || fail "cannot read which version source/ holds; $retry" ;;
+  here)
+    new=$(git -C "$install_dir/source" rev-parse HEAD) || fail "cannot read which version source/ holds; $retry"
+    # What was downloaded is the installed version, but what is built here is what source/ holds now.
+    # Only what `git stash push` takes counts as a change: else they are refused again and again.
+    # The commands may never wipe anything: a plain checkout would, a file that .gitignore names.
+    if [ -n "$coming" ]; then
+      mine=$(git -C "$install_dir/source" diff --name-only --diff-filter=a HEAD) || fail "cannot read the status of the source checkout; $retry"
+      if [ "$new" != "$coming" ] || [ -n "$mine" ]; then
+        source_git="    git -C $(printf %q "$install_dir/source")"
+        aside=
+        if [ -n "$mine" ]; then
+          aside=$'\n'$(printf '%s\n' "$mine" | sed 's/^/    /')$'\nThis puts your changes aside inside Git. To get them back later: git stash pop\n'"$source_git stash push"
+        fi
+        fail "The downloaded version is not the one in the source folder, or that folder has changes of your own. Nothing was changed. If you changed something there, save it first. Then put the folder back on that version and try again.$aside"$'\n'"$source_git checkout --no-overwrite-ignore $coming"
+      fi
+    fi ;;
   'build '*)
     new=${plan#build }
     from=$install_dir/source

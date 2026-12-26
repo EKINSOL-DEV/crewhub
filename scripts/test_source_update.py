@@ -261,6 +261,82 @@ class UpdateTests(unittest.TestCase):
         for option in ("--leave-out=my plugin", "--migrate-damaged"):
             self.assertIn(option, seen.read_text().splitlines())
 
+    def test_the_installed_version_is_not_built_from_another_one_or_from_changes(self):
+        """`source` was pulled or edited, and then the installed version is asked for. The commands are
+        taken over as they are printed; then it works, and nothing of a person is gone."""
+        ask, script = ("--update", "--commit", self.one), REPO / "scripts/install-source.sh"
+        words = "The downloaded version is not the one in the source folder, or that folder has changes of your own. Nothing was changed."
+        changed, unknown = self.source / "README.md", self.source / "a new file.txt"
+
+        def commands(done):
+            self.assertEqual(done.returncode, 1, done.stdout)
+            self.assertIn(words, done.stderr)
+            lines = [line for line in done.stderr.splitlines() if line.startswith("    git -C ")]
+            return [subprocess.run(["/bin/bash", "-c", line], env=self.env, capture_output=True, text=True, check=False) for line in lines]
+
+        for pulled in (False, True):
+            for mine in ((), (changed,), (unknown,), (changed, unknown)):  # the own plugin is always there
+                with self.subTest(pulled=pulled, mine=[p.name for p in mine]):
+                    self.setUp()
+                    changed, unknown = (self.source / p.name for p in (changed, unknown))
+                    mine = [self.source / p.name for p in mine]
+                    if pulled:
+                        self.pull(self.two)
+                    for file in mine:
+                        file.write_text("mine")
+                    done = self.install(*ask, script=script)
+                    if pulled or changed in mine:
+                        self.assertEqual("stash pop" in done.stderr, changed in mine)
+                        self.assertEqual("    README.md\n" in done.stderr, changed in mine)
+                        self.assertNotIn(unknown.name, done.stderr)
+                        self.assertNotIn("plugins/mine", done.stderr)
+                        for file in mine:
+                            self.assertEqual(file.read_text(), "mine")
+                        for step in commands(done):
+                            self.assertEqual(step.returncode, 0, step.stderr)
+                        done = self.install(*ask, script=script)
+                    self.good(done)
+                    self.assertEqual(self.runs(), "one")
+                    if changed in mine:
+                        self.assertEqual(changed.read_text(), "the same")
+                        self.git(self.source, "stash", "pop")
+                    for file in mine:
+                        self.assertEqual(file.read_text(), "mine")
+
+    def test_a_file_in_the_way_of_the_way_back_is_never_overwritten(self):
+        """Theirs has the name of one that only the installed version has. A plain checkout would take
+        one that .gitignore names, without a word."""
+        script = REPO / "scripts/install-source.sh"
+        for ignored in (False, True):
+            with self.subTest(ignored=ignored):
+                self.at(self.one)
+                commits = []
+                for change in ("with", "without"):
+                    file = self.upstream / "later.txt"
+                    file.write_text("ours") if change == "with" else file.unlink()
+                    if ignored and change == "without":
+                        (self.upstream / ".gitignore").write_text(".venv/\nnode_modules/\napps/web/dist/\nlater.txt\n")
+                    self.git(self.upstream, "add", "-A")
+                    self.git(self.upstream, "commit", "-q", "-m", change)
+                    commits.append(self.git(self.upstream, "rev-parse", "HEAD"))
+                self.at(commits[0])
+                self.root = Path(tempfile.mkdtemp(dir=self.base)) / "an installation"
+                self.source = self.root / "source"
+                self.good(self.install(script=script))
+                self.pull(commits[1])
+                file = self.source / "later.txt"
+                file.write_text("mine")
+                back = self.install("--update", "--commit", commits[0], script=script).stderr.splitlines()[-1]
+                go = {"env": self.env, "capture_output": True, "text": True, "check": False}
+                refused = subprocess.run(["/bin/bash", "-c", back], **go)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn("later.txt", refused.stderr)
+                self.assertEqual(file.read_text(), "mine")
+                file.rename(self.root / "later.txt")  # as Git says, and then it goes on
+                self.assertEqual(subprocess.run(["/bin/bash", "-c", back], **go).returncode, 0)
+                self.good(self.install("--update", "--commit", commits[0], script=script))
+                self.assertEqual(file.read_text(), "ours")
+
     def test_a_change_of_a_person_stops_the_first_update(self):
         for pulled in (True, False):
             with self.subTest(pulled=pulled):
