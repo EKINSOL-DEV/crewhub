@@ -19,7 +19,7 @@ It does NOT trust the journal's last phase: it READS THE POINTER as the disk has
 Every step of the recovery is resumable (see `service_restore` for its intermediate files). THE LAST WINDOW: IN-PROGRESS removed but the units not yet started: the journal has no
 terminal line (`done` / `rolled-back`), so the next `crewhub service update` (or `crewhub service start`) sees the unfinished journal and starts the units.
 After the flip there is no automatic rollback (users may have written): `service restore <the update's snapshot>` is the person's choice, and it then also switches the pointer
-back to the previous release (durably) before it restores, and starts THAT release.
+back to the previous release (durably) once the backup is on the disk and before a live file moves, and starts THAT release.
 
 ONE AT A TIME (CL-927): an update (a tarball, `--latest`, or no argument) and a restore hold the `XD/releases` folder locked from before their first look at the install until their
 last line; a second one refuses at once. The order with the owner lock is always: this one first.
@@ -826,6 +826,7 @@ def running(deps, lay) -> bool:  # noqa: ANN001
 def cmd_update(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
     with _only_one(cmd, deps) as held:
         _drop_empty_mark(cmd, deps)
+        _put_right(deps, cmd.layout(deps))
         return _update(cmd, deps, args, held)
 
 
@@ -1114,6 +1115,24 @@ def _settled(manifest: dict, tag: str) -> dict:
     return {**kept, "release": rid}
 
 
+def _put_right(deps, lay) -> None:  # noqa: ANN001
+    """Before an update: what a cut-off restore left between the pointer and the manifest. The update writes down the version it comes from, and must be able to go back to it: so the
+    pointer names a version that knows the data there is now (else it goes back to the one the restore left), and the manifest names the version the pointer names."""
+    fs, manifest, tag = deps.fs, _man(deps, lay), _pointer_tag(deps, lay)
+    if tag is None or not manifest.get("release") or fs.exists(_update_dir(lay) / "IN-PROGRESS"):
+        return
+    if tag == str(manifest.get("previous") or "").split("+", 1)[0]:  # only a restore that went back to it and was cut off leaves this
+        left = next((r for r in (manifest["release"], manifest.get("next")) if r and r != manifest["previous"]), None)
+        schema = deps.db.schema(lay.xs / "state" / "crewhub.db")
+        here = left is not None and fs.exists(lay.xd / "releases" / left.split("+", 1)[0])
+        if left and here and schema is not None and schema > deps.db.known_schema(lay.xd / "releases" / tag):
+            tag = left.split("+", 1)[0]
+            service_fs.d_flip(fs, lay.xd / "current", f"releases/{tag}", lambda _n: None)
+    settled = _settled(manifest, tag)
+    if settled != manifest:
+        _man_write(deps, lay, settled)
+
+
 def cmd_restore(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
     with _only_one(cmd, deps):
         _drop_empty_mark(cmd, deps)
@@ -1160,16 +1179,22 @@ def _restore(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
         raise cmd.Refused("the word typed does not match; nothing was changed")
     lock = deps.take_lock(lay.xs / "state", manifest["install_id"], "updater")  # refused when anyone holds it
     was, began = dict(manifest), tag
+
+    def go_back() -> None:
+        """Only once the backup is on this disk: a full disk stops it before the manifest or the pointer is touched."""
+        nonlocal tag
+        if not rollback:
+            return
+        # First a manifest that allows BOTH releases, then the pointer: whatever a cut or a full disk leaves here, the launcher knows it, and so does the next restore.
+        if manifest["release"] != manifest["previous"]:
+            manifest["release"], manifest["next"] = manifest["previous"], manifest["release"]
+            _man_write(deps, lay, manifest)
+        step(deps, "rollback-named")
+        service_fs.d_flip(fs, lay.xd / "current", f"releases/{prev_tag}", lambda name: step(deps, f"rollback-{name}"))  # the older program refuses a newer database: restore again
+        tag = prev_tag
+
     try:
-        if rollback and committed:
-            # First a manifest that allows BOTH releases, then the pointer: whatever a cut or a full disk leaves here, the launcher knows it, and so does the next restore.
-            if manifest["release"] != manifest["previous"]:
-                manifest["release"], manifest["next"] = manifest["previous"], manifest["release"]
-                _man_write(deps, lay, manifest)
-            step(deps, "rollback-named")
-            service_fs.d_flip(fs, lay.xd / "current", f"releases/{prev_tag}", lambda name: step(deps, f"rollback-{name}"))  # the older program refuses a newer database: restore again
-            tag = prev_tag
-        aside = service_restore.apply(fs, db, lay.xs, source, now=deps.now(), checkpoint=deps.checkpoint)
+        aside = service_restore.apply(fs, db, lay.xs, source, now=deps.now(), checkpoint=deps.checkpoint, staged=go_back)
         settled = _settled(manifest, tag)
         if settled != manifest:
             manifest = settled
@@ -1177,9 +1202,10 @@ def _restore(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
         if rollback:
             step(deps, "rollback-settled")
     except service_restore.RestoreRefused as exc:
-        if rollback:  # nothing was put back, so the version goes back too, to where it was when this run began
-            service_fs.d_flip(fs, lay.xd / "current", f"releases/{began}", lambda _n: None)
-            _man_write(deps, lay, was)
+        if (tag, manifest) != (began, was):  # nothing was put back, so the version goes back too, to where it was when this run began
+            with contextlib.suppress(OSError):  # a disk that is full now: the manifest still allows both, and the next restore or update puts it right
+                service_fs.d_flip(fs, lay.xd / "current", f"releases/{began}", lambda _n: None)
+                _man_write(deps, lay, was)
         raise cmd.Refused(f"{exc}: what it replaced (if anything) is in XS/backup/replaced-*; the service stays stopped") from None
     finally:
         deps.release_lock(lock)

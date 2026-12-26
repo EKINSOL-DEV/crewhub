@@ -303,8 +303,9 @@ def elsewhere(fs, xs: Path) -> str | None:  # noqa: ANN001
     return "a disk of its own" if st is not None and own is not None and st.dev != own.dev else None
 
 
-def apply(fs, db, xs: Path, src: Source, *, now: float | None = None, checkpoint: Callable[[str], None] = lambda _n: None) -> Path:  # noqa: ANN001
-    """Do the restore (see the module docstring). Returns the `replaced-<UTC>` folder that now holds everything that was replaced."""
+def apply(fs, db, xs: Path, src: Source, *, now: float | None = None, checkpoint: Callable[[str], None] = lambda _n: None, staged: Callable[[], None] = lambda: None) -> Path:  # noqa: ANN001
+    """Do the restore (see the module docstring). Returns the `replaced-<UTC>` folder that now holds everything that was replaced. `staged` is called once everything new is on this
+    disk and verified, before the first live file moves: what must only happen when the backup fits."""
     backup, state, uploads = xs / "backup", xs / "state", xs / "uploads"
     if src.has_uploads and (where := elsewhere(fs, xs)):
         raise RestoreRefused(f"the uploads folder is {where}, and a restore cannot move that: nothing was replaced")
@@ -358,6 +359,7 @@ def apply(fs, db, xs: Path, src: Source, *, now: float | None = None, checkpoint
         moved.append((old, new))
         service_fs.d_move(fs, old, new)
 
+    staged()
     try:
         _replace(fs, src, state, uploads, aside, (new_db, new_up), move, checkpoint)
     except (OSError, service_fs.UnsafePath):  # one that cannot be moved: all of them go back, never the one without the other

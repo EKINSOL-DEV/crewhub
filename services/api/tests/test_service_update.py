@@ -902,10 +902,13 @@ def test_restore_after_an_unhealthy_update_rolls_the_release_back_too() -> None:
     assert world.pointer() == "v1"  # the pointer switch was durable
 
 
+V3_RID = "v3+" + "c" * 40
+
+
 def launcher_accepts(world: World) -> bool:
     """The launcher's own rule (`crewhub_launch.run_ordinary`): no update under way, and the pointer names a release the manifest expects."""
     manifest = world.manifest()
-    rid = {"v1": OLD_RID, "v2": NEW_RID}[world.pointer()]
+    rid = {"v1": OLD_RID, "v2": NEW_RID, "v3": V3_RID}[world.pointer()]
     return not world.fs.exists(XS / "update/IN-PROGRESS") and rid in (
         manifest["release"],
         manifest.get("next"),
@@ -969,6 +972,82 @@ def test_a_pointer_that_went_back_without_the_manifest_is_put_right_by_a_restore
     assert launcher_accepts(world) and world.manifest()["release"] == OLD_RID
     assert world.database()["rows"] == (["snap"] if daily else ["old"])
     assert world.active is not daily  # only the update's own snapshot starts the release
+
+
+@pytest.mark.parametrize("room", [0, 1, 2, 3, 4])
+def test_a_restore_that_does_not_fit_on_the_disk_leaves_the_version_alone(room: int) -> None:
+    """The disk is full after `room` more files, and stays full: neither the pointer nor the manifest was touched, so nothing has to be written back."""
+    world, archive = updated()
+    before = world.fs.read_bytes(XC / "service.json")
+    create, left = world.fs.create, [room]
+
+    def full(path: Path, mode: int = 0o600) -> object:
+        if not left[0]:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        left[0] -= 1
+        return create(path, mode)
+
+    world.fs.create = full  # type: ignore[method-assign,assignment]
+    assert restore(world, archive) == 6
+    assert world.pointer() == "v2" and world.fs.read_bytes(XC / "service.json") == before
+    assert world.database()["v"] == 4
+    world.fs.create = create  # type: ignore[method-assign]
+    assert restore(world, archive) == 0 and world.pointer() == "v1" and launcher_accepts(world)
+
+
+def to_v3(world: World, **over: object) -> int:
+    data = tarball({**support_members("v3"), "RELEASE": b"version=v3\ncommit=" + b"c" * 40 + b"\n"})
+    name = "crewhub-loops-v3.tar.gz"
+    world.fs.put(world.dl / name, data)
+    world.fs.put(world.dl / "SHA256SUMS", f"{hashlib.sha256(data).hexdigest()}  {name}\n")
+    world.fs.sync_all()
+    return world.update(str(world.dl / name), **over)
+
+
+HALF = {  # what a cut restore from v2 to v1 can leave: the pointer, and what the manifest says besides
+    "the manifest only": ("v2", {"release": OLD_RID, "next": NEW_RID, "previous": OLD_RID}),
+    "the manifest and the pointer": (
+        "v1",
+        {"release": OLD_RID, "next": NEW_RID, "previous": OLD_RID},
+    ),
+    "the pointer only, by v2026.12.16.1": ("v1", {"release": NEW_RID, "previous": OLD_RID}),
+}
+
+
+@pytest.mark.parametrize("half", HALF)
+@pytest.mark.parametrize("ends", ["well", "refused", "candidate-done", "migrated-journaled"])
+def test_an_update_after_a_restore_that_was_cut_off_can_always_go_back(
+    half: str, ends: str
+) -> None:
+    """The data is still that of v2, so v2 is the version an update to v3 comes from, and the one that is back when it fails or is cut."""
+    world, _archive = updated()
+    pointer, names = HALF[half]
+    world.fs.unlink(XD / "current")
+    world.fs.link(XD / "current", f"releases/{pointer}")
+    manifest = {k: v for k, v in world.manifest().items() if k not in ("release", "previous")}
+    world.fs.put(XC / "service.json", json.dumps({**manifest, **names}))
+    world.fs.sync_all()
+    data, answers = world.database(), world.health
+    world.health = lambda port: (  # type: ignore[method-assign]
+        {"ok": True, "installId": IID, "releaseId": V3_RID}
+        if world.pointer() == "v3" and launcher_accepts(world)
+        else answers(port)
+    )
+    if ends == "well":
+        assert to_v3(world) == 0
+        assert world.pointer() == "v3" and world.manifest()["previous"] == NEW_RID
+    elif ends == "refused":
+        assert to_v3(world, run_candidate=lambda *_a: 1) == 6
+    else:
+        world.cut = ends
+        with pytest.raises(PowerCut):
+            to_v3(world)
+        world.power_cut()
+        assert world.update() == 0
+    if ends != "well":
+        assert world.pointer() == "v2" and world.manifest()["release"] == NEW_RID
+        assert world.database() == data
+    assert launcher_accepts(world) and world.active
 
 
 def test_a_restore_never_says_it_went_back_when_the_old_release_does_not_answer() -> None:
