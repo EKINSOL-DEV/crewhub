@@ -19,6 +19,7 @@ from crewhub_loops.domain import (
     automation_recovery,
     held_roles,
     project_access,
+    report_export,
     ties,
 )
 from crewhub_loops.plugins.errors import CoreRefusal
@@ -343,3 +344,40 @@ def test_only_a_new_file_on_a_report_asks_too_and_a_refusal_leaves_nothing(
         )
         row = db.query_one("SELECT report_id FROM attachments WHERE id = ?", (file,))
         assert row["report_id"] is None
+
+
+def test_who_may_not_export_never_takes_the_turn(
+    world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One export runs at a time, so a refusal comes before it. At the save the right is looked at
+    again: gone in the meantime, then no file stays and the turn is free."""
+    has, taken, files = [False], [], []
+    acquire, build = report_export.acquire, report_export.build_to_file
+
+    def turn(*args: Any) -> str:
+        taken.append(1)
+        return acquire(*args)
+
+    def built(*args: Any) -> Any:
+        made = build(*args)
+        files.append(made[0])
+        has[0] = False
+        return made
+
+    def export() -> Any:
+        return world.send(ADMIN2, "POST", f"/api/projects/{PROJECT}/reports/export")
+
+    monkeypatch.setattr(project_access, "position", lambda _: "on")
+    monkeypatch.setattr(held_roles, "kinds", lambda *_: ("admin",) if has[0] else ())
+    monkeypatch.setattr(report_export, "acquire", turn)
+    said = export()
+    assert (said.status_code, taken) == (403, [])
+    monkeypatch.setattr(report_export, "build_to_file", built)
+    has[0] = True
+    late = export()
+    assert late.status_code == 403 and late.json() == said.json()
+    assert len(files) == 1 and not files[0].exists()
+    monkeypatch.setattr(report_export, "build_to_file", build)
+    has[0] = True
+    assert export().status_code == 200 and taken == [1, 1]
