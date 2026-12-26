@@ -462,7 +462,7 @@ def test_the_mode_stops_clean_when_the_pipe_to_its_parent_closes(monkeypatch) ->
         events.append("eof")
         return b""
 
-    def blocked_copy(_data, version=""):
+    def blocked_copy(_data, version="", without=0):
         events.append("started")
         try:
             pending.pop()()
@@ -471,7 +471,12 @@ def test_the_mode_stops_clean_when_the_pipe_to_its_parent_closes(monkeypatch) ->
             events.append("cleaned")
 
     fake = SimpleNamespace(
-        copy_data=blocked_copy, Failure=copydata.Failure, NoRoom=copydata.NoRoom, KEEP=5
+        copy_data=blocked_copy,
+        Failure=copydata.Failure,
+        NoRoom=copydata.NoRoom,
+        FilesGone=copydata.FilesGone,
+        NoDatabase=copydata.NoDatabase,
+        KEEP=5,
     )
     signals = SimpleNamespace(
         SIGTERM=signal.SIGTERM,
@@ -885,7 +890,7 @@ def test_a_copy_without_its_uploaded_files_never_takes_the_place_of_a_whole_one(
     know_files(data, "ab/one", "ab/two")
     whole = [run(data, clock, keep=2)[0].name for _ in range(2)]
     (data / "uploads").rename(tmp_path / "away")
-    bare = [run(data, clock, keep=2)[0].name for _ in range(3)]
+    bare = [run(data, clock, keep=2, without=2)[0].name for _ in range(3)]
     assert tars(data) == sorted(whole + bare[1:])  # each kind has its own newest two
     (tmp_path / "away").rename(data / "uploads")
     whole.append(run(data, clock, keep=2)[0].name)
@@ -899,13 +904,81 @@ def test_copies_that_were_there_before_are_told_apart_by_what_is_in_them(tmp_pat
     (data / "uploads" / "f0").unlink()
     old.append(run(data, clock, keep=99)[0].name)  # one of many is gone: an ordinary copy
     (data / "uploads").rename(tmp_path / "away")
-    bare = [run(data, clock, keep=99)[0].name for _ in range(3)]
+    bare = [run(data, clock, keep=99, without=12)[0].name for _ in range(3)]
     (tmp_path / "away").rename(data / "uploads")
     aside = data / "uploads" / ".aside" / "2026-12-26"
     aside.mkdir(parents=True)
     (data / "uploads" / "f1").rename(aside / "f1")  # crewhub puts it back itself: it is there
     new = run(data, clock, keep=2)[0].name
     assert tars(data) == sorted([old[1], new, *bare[1:]])
+
+
+@pytest.fixture
+def forty(tmp_path, monkeypatch, capsys):  # noqa: ANN001, ANN201
+    """An app whose folder with 40 uploaded files is away, and `start(schema)`: (exit code, what it says)."""
+    data = claimed(tmp_path)
+    know_files(data, *(f"f{n:02}" for n in range(40)))
+    (data / "uploads").rename(tmp_path / "away")
+    (data / "uploads").mkdir(mode=0o700)
+
+    def start(schema: int, **extra: object) -> tuple[int, str]:
+        monkeypatch.setattr(entry, "highest_migration", lambda: schema)
+        code = entry.mode_copy_data(mode_args(data, if_migrating=True, **extra))
+        return code, capsys.readouterr().out.strip()
+
+    return data, tmp_path / "away", start
+
+
+def test_an_update_without_the_uploaded_files_stops_until_a_person_says_so(forty) -> None:  # noqa: ANN001
+    data, _away, start = forty
+    page = (9, "copy-data: files gone: 40 of 40")
+    assert start(8) == page and start(8) == page  # opened again: it looks again
+    assert tars(data) == []
+    assert start(8, without_files=39) == page  # a yes for fewer is no yes for these
+    assert start(8, without_files=40)[0] == 0 and len(tars(data)) == 1
+
+
+def test_the_yes_holds_for_those_files_at_the_next_update_and_not_for_one_more(forty) -> None:  # noqa: ANN001
+    data, _away, start = forty
+    assert start(8, without_files=40)[0] == 0
+    assert start(9)[0] == 0  # the next update: the same 40
+    know_files(data, "new")
+    assert start(10)[0] == 0
+    (data / "uploads" / "new").unlink()
+    assert start(11) == (9, "copy-data: files gone: 41 of 41")
+
+
+@pytest.mark.parametrize("seen_at", ["an update", "an ordinary start"])
+def test_files_that_came_back_and_go_once_more_are_asked_again(forty, seen_at: str) -> None:  # noqa: ANN001
+    data, away, start = forty
+    assert start(8, without_files=40)[0] == 0
+    (data / "uploads").rename(away.with_name("empty"))
+    away.rename(data / "uploads")
+    assert start(8 if seen_at == "an update" else 7)[0] == 0
+    (data / "uploads").rename(away)
+    (data / "uploads").mkdir(mode=0o700)
+    assert start(9) == (9, "copy-data: files gone: 40 of 40")
+
+
+def test_a_lost_database_beside_uploaded_files_is_said_as_such(tmp_path, capsys) -> None:
+    data = claimed(tmp_path)
+    (data / "state" / "crewhub.db").unlink()
+    assert entry.mode_copy_data(mode_args(data, if_migrating=True)) == 10
+    assert capsys.readouterr().out == "copy-data: no database\n"
+
+
+def test_a_few_missing_files_stop_nobody_and_are_said(tmp_path) -> None:
+    data = make_data(tmp_path)
+    know_files(data, *(f"f{n:02}" for n in range(40)))
+    for n in range(9):
+        (data / "uploads" / f"f{n:02}").unlink()
+    assert run(data, Clock())[2] == (
+        "9 of the 40 uploaded files that the database knows are not there any more, "
+        "so they are not in this copy"
+    )
+    (data / "uploads" / "f09").unlink()
+    with pytest.raises(copydata.FilesGone):
+        run(data, Clock())
 
 
 def test_the_shells_list_of_work_names_is_copy_datas_own_list() -> None:

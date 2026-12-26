@@ -57,6 +57,7 @@ struct State {
     generation: Mutex<u64>, // bumped on every (re)start, so an old watcher thread ends
     boots: Mutex<u64>,      // bumped by every boot and every stop: a wait for the port that belongs to an older one ends without starting anything
     restarts: Mutex<u64>,   // CL-322: bumped by every "Start again" REQUEST and by nothing else: a request waiting for the stack lock is replaced only by a newer request (the generation moves with every start)
+    without: Mutex<sidecar::WithoutFiles>, // the missing uploaded files that the page showed, and the person's yes to go on without them
     away: Mutex<u64>,       // bumped whenever the window navigates to the API's page: a pending log-tail task for the error page must stop
     blocked: Mutex<Option<String>>, // CL-324: why the one-instance lock could not be had (fail closed: nothing is started, the page says why)
     other_item: Mutex<Option<tauri::menu::MenuItem<tauri::Wry>>>, // CL-402: the "Use another port" menu item, to say that the budget of held ports is used
@@ -129,6 +130,7 @@ fn show_problem_text(app: &AppHandle, word: &str, text: Option<String>) {
         let _ = window.eval(&format!("window.location.replace('tauri://localhost/index.html#e={word}')"));
         let tail = match text {
             Some(text) => text,
+            None if word == "nodatabase" => sidecar::guide_address(option_env!("CREWHUB_RELEASE_TAG")), // the log names the guides of the other ways to run crewhub
             None => with_claim(&state.data, |claimed| claimed.log_tail("sidecar.log", 2000)).unwrap_or_default(),
         };
         if !tail.is_empty() {
@@ -484,8 +486,9 @@ fn start_copy(app: &AppHandle, binary: &Path, token: &stack::StackToken) -> bool
         return false;
     };
     show_progress(app, "copying");
-    let parent = std::process::id().to_string();
-    let answer = sidecar::run_mode(binary, &["copy-data", "--if-migrating", "--parent-pid", parent.as_str()], &data, err, START_COPY_DEADLINE, &log, token);
+    let args = sidecar::start_copy_args(std::process::id(), state.without.lock().unwrap().start());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let answer = sidecar::run_mode(binary, &args, &data, err, START_COPY_DEADLINE, &log, token);
     let Some((code, said)) = answer else {
         note(&data, "copy-data could not be started (or the app is exiting): the engine was not started");
         show_problem(app, "nocopy");
@@ -504,6 +507,17 @@ fn start_copy(app: &AppHandle, binary: &Path, token: &stack::StackToken) -> bool
         sidecar::Copied::NoRoom(bytes) => {
             note(&data, &format!("copy-data: not enough free space (need {bytes} bytes): no copy was kept, the engine was not started"));
             show_problem_text(app, "nospace", Some(sidecar::space_text(bytes)));
+            false
+        }
+        sidecar::Copied::FilesGone(missing, known) => {
+            note(&data, &format!("copy-data: {missing} of the {known} uploaded files are not there: no copy was kept, the engine was not started"));
+            state.without.lock().unwrap().show(missing);
+            show_problem_text(app, "nofiles", Some(sidecar::files_text(missing, known, &data)));
+            false
+        }
+        sidecar::Copied::NoDatabase => {
+            note(&data, "copy-data: there is data and no database: the engine was not started");
+            show_problem(app, "nodatabase");
             false
         }
         sidecar::Copied::Failed => {
@@ -702,6 +716,11 @@ fn watch(app: AppHandle, port: u16, generation: u64, binary: PathBuf) {
             None => true,
         }
     };
+    let ended_word = |app: &AppHandle| {
+        let state = app.state::<State>();
+        let mut guard = state.child.lock().unwrap();
+        sidecar::ended_word(guard.as_mut().and_then(|child| child.try_wait().ok().flatten()).and_then(|status| status.code()))
+    };
     // TASK-4 step A2 item 2: the child's exit is checked FIRST in every turn (not only while unhealthy): an answer on the port from anything but our
     // living child is never trusted
     loop {
@@ -709,7 +728,7 @@ fn watch(app: AppHandle, port: u16, generation: u64, binary: PathBuf) {
             return;
         }
         if exited(&app) {
-            show_problem_for(&app, generation, "died");
+            show_problem_for(&app, generation, ended_word(&app));
             return;
         }
         if sidecar::healthy(port) {
@@ -1192,6 +1211,7 @@ fn restart_stack(app: &AppHandle) {
             let state = app.state::<State>();
             *state.boots.lock().unwrap() += 1; // under the lock: a pending wait for the port that belongs to the running start is history (`stop_children` bumps it too)
         }
+        app.state::<State>().without.lock().unwrap().start_again(); // here, under the lock, and on no other road
         stop_child_locked(&app, &token);
         // the lab delays the new bind after the stop (labknobs, feature `lab` only): another process takes the port in that window and must get nothing
         #[cfg(feature = "lab")]
@@ -1408,6 +1428,7 @@ fn main() {
                 generation: Mutex::new(0),
                 boots: Mutex::new(0),
                 restarts: Mutex::new(0),
+                without: Mutex::default(),
                 away: Mutex::new(0),
                 blocked: Mutex::new(None),
                 other_item: Mutex::new(None),

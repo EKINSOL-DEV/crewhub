@@ -8,11 +8,13 @@ ROOT = Path(__file__).resolve().parents[3]
 
 def test_the_app_says_it_copies_the_data_itself_and_how_much_space_it_needs() -> None:
     """CL-248 step 2c: the app makes its own checked copy before it changes the data, needs free space of about twice the data plus 200 MB, and says so in
-    its own words when it cannot (nocopy / nospace / newerdata). (The testers' download page that repeated this was removed: the Mac app is not offered.)"""
+    its own words when it cannot (nocopy / nospace / nofiles / newerdata). (The testers' download page that repeated this was removed: the Mac app is not offered.)"""
     words = (ROOT / "apps/desktop/src-tauri/ui/page.js").read_text()
     for word in (
         "nocopy",
         "nospace",
+        "nofiles",
+        "nodatabase",
         "newerdata",
     ):  # the app's own page words, with the space it needs in the second
         assert f"    {word}:" in words, word

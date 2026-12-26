@@ -66,6 +66,8 @@ NAME_RE = re.compile(
     r"^crewhub-backup-([A-Za-z0-9][A-Za-z0-9._+-]{0,63})-(\d{8}T\d{6}Z)(?:-(\d{1,3}))?\.tar$"
 )
 ID_RE = re.compile(r"^[0-9a-f]{32}$")
+FILES_GONE_FILE = "files-gone"  # which missing files a person went on without, and of which database
+MAX_GONE = 16 << 20
 INSTALL_ID_FILE = "install-id"
 MAX_PART = 64 << 30
 MAX_META = 64 * 1024
@@ -89,6 +91,18 @@ class NoRoom(Failure):
     def __init__(self, message: str, need: int) -> None:
         super().__init__(message)
         self.need = need
+
+
+class NoDatabase(Failure):
+    """There is data of an earlier database, and no database. Exit 10."""
+
+
+class FilesGone(Failure):
+    """All uploaded files that the database knows are missing, or many more than before: only a person can say that they are gone. The numbers are all the shell reads. Exit 9."""
+
+    def __init__(self, missing: int, known: int) -> None:
+        super().__init__(f"{missing} of the {known} uploaded files that the database knows are not there: no copy was made")
+        self.missing, self.known = missing, known
 
 
 # -- folders, by descriptor ---------------------------------------------------------------------------------------------------------------------------
@@ -153,7 +167,7 @@ def require_fresh(data: Path) -> None:
             finally:
                 os.close(fd)
             if held:
-                raise Failure(f"the data folder holds data ({sub}/) but no database file: no copy was kept, nothing was touched")
+                raise NoDatabase(f"the data folder holds data ({sub}/) but no database file: no copy was kept, nothing was touched")
     finally:
         os.close(data_fd)
 
@@ -308,17 +322,23 @@ def many_missing(missing: int, known: int) -> bool:
     return missing > 0 and (missing == known or missing >= GONE_AT_ONCE)
 
 
-def lacks_files(database: str, uploads_tar: str) -> bool:
-    """Whether this copy misses the uploaded files that its own database knows. A file that crewhub set aside (`.aside/<day>/`) is there: it puts that back itself."""
+def missing_files(database: str, uploads_tar: str) -> tuple[set[str], int]:
+    """(the uploaded files that this database knows and that are not in the tar, how many it knows). A file that crewhub set aside (`.aside/<day>/`) is there: it puts that back itself."""
     try:
         known = known_files(database)
-    except sqlite3.Error:  # an older shape that does not say it: an ordinary copy
-        return False
+    except sqlite3.Error:  # an older shape that does not say it: nothing is known, nobody is stopped
+        return set(), 0
     if not known:
-        return False
+        return set(), 0
     with tarfile.open(uploads_tar, "r:") as tar:
         have = {re.sub(r"^(intake/)?\.aside/[^/]+/", r"\1", m.name) for m in tar if m.isreg()}
-    return many_missing(len(known - have), len(known))
+    return known - have, len(known)
+
+
+def lacks_files() -> bool:
+    """Whether the copy unpacked in the current folder misses the uploaded files that its own database knows."""
+    missing, known = missing_files(DB, UPLOADS)
+    return many_missing(len(missing), known)
 
 
 def check_uploads_tar(name: str) -> int:
@@ -385,7 +405,7 @@ def read_copy(handle: Any) -> dict[str, Any]:
     if version != meta.get("user_version"):
         raise Failure("the database in the copy is not the schema BACKUP.json says")
     check_uploads_tar(UPLOADS)
-    return {"meta": meta, "schema": version, "born": born(DB), "lacks": lacks_files(DB, UPLOADS)}
+    return {"meta": meta, "schema": version, "born": born(DB), "lacks": lacks_files()}
 
 
 def verify_named(folder_fd: int, name: str, work_fd: int) -> dict[str, Any]:
@@ -450,6 +470,55 @@ def install_id(folder_fd: int) -> str:
         return _read_id(folder_fd)
     except FileNotFoundError:
         raise Failure("the install id was not made: no copy was kept") from None
+
+
+def gone_before(folder_fd: int, birth: str | None) -> set[str]:
+    """The missing files that a person went on without, for this database; empty when nobody said so, or it cannot be read (then it is asked again)."""
+    try:
+        with os.fdopen(os.open(FILES_GONE_FILE, OPEN_RO | os.O_NONBLOCK, dir_fd=folder_fd)) as handle:
+            said = json.loads(handle.read(MAX_GONE))
+        return {str(name) for name in said["files"]} if birth and said["of"] == birth else set()
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
+
+
+def remember_gone(folder_fd: int, birth: str | None, files: set[str]) -> None:
+    """Under a temporary name first, so a killed run leaves no half answer. It cannot be written: a person is asked again, no more."""
+    temp = f".{FILES_GONE_FILE}.{secrets.token_hex(6)}"
+    try:
+        with os.fdopen(os.open(temp, OPEN_NEW, 0o600, dir_fd=folder_fd), "w") as handle:
+            handle.write(json.dumps({"of": birth, "files": sorted(files)}))
+        os.rename(temp, FILES_GONE_FILE, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(temp, dir_fd=folder_fd)
+
+
+def see_who_came_back(data: Path) -> None:
+    """At a start that copies nothing: a file that a person went on without and that is there again is no longer in that yes, so when it goes once more a person is asked again."""
+    try:
+        folder_fd = os.open(data / "backup", OPEN_DIR)
+    except OSError:
+        return
+    try:
+        with os.fdopen(os.open(FILES_GONE_FILE, OPEN_RO | os.O_NONBLOCK, dir_fd=folder_fd)) as handle:
+            said = json.loads(handle.read(MAX_GONE))
+        files = {str(name) for name in said["files"]}
+        still = {name for name in files if not os.path.lexists(data / "uploads" / name)}
+        if still != files:
+            remember_gone(folder_fd, said["of"], still)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    finally:
+        os.close(folder_fd)
+
+
+def ask_first(missing: set[str], known: int, before: set[str], without: int) -> bool:
+    """Whether a person must say first that the files are gone. `before`: what they went on without earlier; `without`: the number they chose to go on without now. A yes holds for that,
+    not for more."""
+    if missing <= before or len(missing) <= without:
+        return False
+    return bool(before) or without > 0 or many_missing(len(missing), known)
 
 
 TEMP_ID_RE = re.compile(r"^\.install-id\.[0-9a-f]{12}$")
@@ -785,11 +854,12 @@ def copy_data(
     *,
     version: str,
     keep: int = KEEP,
+    without: int = 0,
     now: Callable[[], float] = time.time,
     free_bytes: Callable[[Path], int] = lambda p: shutil.disk_usage(p).free,
 ) -> tuple[Path | None, list[str], str]:
     """Returns (the new copy, the names removed, a warning); (None, [], "") when there is no database to copy. A warning is a failure to remove an older
-    copy AFTER the new one verified: the copy is there."""
+    copy AFTER the new one verified: the copy is there. `without`: a person chose to go on without this many uploaded files."""
     db_path = data / "state" / DB
     if not db_path.is_file():
         require_fresh(data)  # only a truly fresh folder has nothing to copy; data that lost its database is a failure
@@ -798,7 +868,7 @@ def copy_data(
     clear_old_work(data)  # a killed run's leftovers (exact names only) FIRST: a big one must not make the space check say "no room" for a copy that would fit
     need = disk_check(database_size(db_path), uploads_stats(up_dir), free_bytes(data))
     try:
-        return _make_copy(data, db_path, up_dir, version, keep, now)
+        return _make_copy(data, db_path, up_dir, version, keep, without, now)
     except NoRoom as exc:
         if exc.need:
             raise
@@ -824,6 +894,7 @@ def _make_copy(
     up_dir: Path,
     version: str,
     keep: int,
+    without: int,
     now: Callable[[], float],
 ) -> tuple[Path | None, list[str], str]:
     try:
@@ -846,6 +917,11 @@ def _make_copy(
             user_version = check_database(DB)
             pack_uploads(up_dir)
             check_uploads_tar(UPLOADS)
+            missing, known = missing_files(DB, UPLOADS)
+            birth = born(DB)
+            before = gone_before(folder_fd, birth)
+            if ask_first(missing, known, before, without):
+                raise FilesGone(len(missing), known)
             parts = {}
             for name in (DB, UPLOADS):
                 digest, size = sha256_of(name)
@@ -896,7 +972,12 @@ def _make_copy(
                     f"{final} is NOT verified and could not be removed: remove it by hand"
                 ) from None
             raise
+        if before or without:
+            remember_gone(folder_fd, birth, missing)
         gone, warning = _prune(folder_fd, final, keep, work_fd, install)
+        if missing:
+            said = f"{len(missing)} of the {known} uploaded files that the database knows are not there any more, so they are not in this copy"
+            warning = f"{said}. {warning}" if warning else said
         return data / "backup" / final, gone, warning
     finally:
         if work_fd >= 0:
