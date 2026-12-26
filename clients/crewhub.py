@@ -15250,7 +15250,7 @@ def build_parser() -> argparse.ArgumentParser:
     queue = sub.add_parser("queue", parents=[common], help="my deliveries and tickets")
     queue.add_argument("--line", type=int, metavar="N", help="only the comments that the line `[ev N]` counted, per ticket")
     queue.set_defaults(run=cmd_queue)
-    can = sub.add_parser("can", parents=[common], help="what I can do in each of my projects now, and what their plugins say about themselves")
+    can = sub.add_parser("can", parents=[common], help="what I can do in each of my projects now, and what their plugins say about themselves (Threads only, for now: tickets and comments are not in it)")
     can.add_argument("--new", action="store_true", help="only what is new or gone since the last time you asked this on this computer")
     can.set_defaults(run=cmd_can)
     boundary = sub.add_parser("write-boundary", parents=[common], help="writes of agents outside the write boundary: refused, or only recorded (operators)")
