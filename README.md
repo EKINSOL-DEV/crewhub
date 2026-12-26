@@ -83,6 +83,7 @@ temporary directory printed below. You can remove it after installation.
 ```sh
 (
   set -eu
+  umask 077
   tag=v2026.12.16.1
   key=$(cat signing/minisign.pub)
   work=$(mktemp -d "${TMPDIR:-/tmp}/crewhub-check.XXXXXXXX")
