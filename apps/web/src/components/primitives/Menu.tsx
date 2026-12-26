@@ -306,6 +306,7 @@ function DropdownMenu({ trigger, items, name, align = "start", multiple, onSelec
     setOpen(true);
   };
   /* A floating list is put at its trigger once it is measured: under it (above it if there is no room, over it if there is none there either), its right edge on the trigger's for `end`;
+     never taller than the window (`dvh`: what a phone's own bars leave free): a longer list scrolls inside itself, and the page stays where it is;
      it follows the trigger when anything scrolls and when the window changes size. */
   const place = useCallback(() => {
     const el = list.current;
@@ -318,6 +319,7 @@ function DropdownMenu({ trigger, items, name, align = "start", multiple, onSelec
     const top = below + height + MARGIN <= window.innerHeight ? below : r.top - 4 - height > MARGIN ? r.top - 4 - height : Math.max(MARGIN, window.innerHeight - height - MARGIN);
     el.style.left = `${Math.max(MARGIN, Math.min(left, window.innerWidth - width - MARGIN))}px`;
     el.style.top = `${top}px`;
+    el.style.overscrollBehavior = el.scrollHeight > el.clientHeight ? "contain" : ""; // at its end the wheel does not go on with the page; over a list that is whole it does
     el.style.visibility = "visible";
   }, [align]);
   useLayoutEffect(() => {
@@ -399,7 +401,7 @@ function DropdownMenu({ trigger, items, name, align = "start", multiple, onSelec
   };
 
   const menu = (
-      <ul className={cx("menu", align === "end" && "menu-end")} id={id} role="menu" aria-label={name} aria-labelledby={name ? undefined : triggerId} hidden={!open} ref={list} style={floating ? { position: "fixed", left: 0, top: 0, right: "auto", visibility: "hidden" } : undefined}>
+      <ul className={cx("menu", align === "end" && "menu-end")} id={id} role="menu" aria-label={name} aria-labelledby={name ? undefined : triggerId} hidden={!open} ref={list} style={floating ? { position: "fixed", left: 0, top: 0, right: "auto", visibility: "hidden", maxHeight: `calc(100dvh - ${2 * MARGIN}px)`, overflowY: "auto" } : undefined}>
         {items.map((item, i) => {
           if ("separator" in item) return <li className="menu-sep" role="separator" key={i} />;
           if ("group" in item)

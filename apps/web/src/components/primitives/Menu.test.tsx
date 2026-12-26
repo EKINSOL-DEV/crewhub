@@ -60,3 +60,22 @@ it.each([false, true])("goes on from its button with Tab when it floats, and to 
   expect(goesOn).toBe(!shiftKey);
   expect(screen.queryByRole("menu")).toBeNull();
 });
+
+it("is never taller than the window when it floats, and scrolls inside itself; in its place it is as it was", () => {
+  behind = true;
+  open();
+  const { maxHeight, overflowY } = screen.getByRole("menu").style;
+  expect({ maxHeight, overflowY }).toEqual({ maxHeight: "calc(100dvh - 16px)", overflowY: "auto" });
+  behind = false;
+  fireEvent.keyDown(screen.getByRole("menuitem"), { key: "Escape" });
+  fireEvent.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu").style.cssText).toBe("");
+});
+
+it.each([[900, "contain"], [0, ""]])("keeps the wheel to itself only when it scrolls (%s px of rows)", (rows, keeps) => {
+  behind = true;
+  const tall = vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(rows);
+  open();
+  expect(screen.getByRole("menu").style.overscrollBehavior).toBe(keeps);
+  tall.mockRestore();
+});
