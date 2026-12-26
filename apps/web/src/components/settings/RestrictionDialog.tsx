@@ -11,6 +11,8 @@ import { Button, Card, useCardDialog } from "../primitives";
 import { useToast } from "../Toast";
 
 export type RestrictionKind = "marking" | "conversion";
+/** Converting back gives no role: what that means depends on where the roles stand. */
+const WHAT = { unseeded: "restriction.what.conversion", seeded: "restriction.what.conversion.given", active: "restriction.what.conversion.on" };
 
 export function RestrictionDialog({ user, kind, onClose }: { user: UserOut; kind: RestrictionKind; onClose: () => void }) {
   const { t } = useT();
@@ -84,7 +86,7 @@ export function RestrictionDialog({ user, kind, onClose }: { user: UserOut; kind
               <div className="stack" data-testid="restriction-plan">
                 <p className="muted">{plan.disabled
                   ? t(kind === "marking" ? "restriction.disabled.marking" : "restriction.disabled.conversion")
-                  : t(kind === "marking" ? "restriction.what.marking" : "restriction.what.conversion")}</p>
+                  : t(kind === "marking" ? "restriction.what.marking" : WHAT[plan.state])}</p>
                 {plan.state === "unseeded" ? <p>{t(kind === "marking" ? "restriction.unseeded.marking" : "restriction.unseeded.conversion")}</p> : null}
                 {ending.length > 0 ? (
                   <section>

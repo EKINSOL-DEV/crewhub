@@ -76,6 +76,16 @@ it("names the projects without a first version of their roles before a conversio
   expect(screen.getByTestId("restriction-no-first-version")).toHaveTextContent(/they can do nothing there while the roles are on: Beta$/);
 });
 
+it.each([
+  ["unseeded", /^They become an ordinary person again: they read and work in every project as other members do\.$/],
+  ["seeded", /They get no role back, so once the roles are on they can only read in the projects that exist today, until an admin gives them a role there\.$/],
+  ["active", /can read every project\. They get no role back: to work in a project that exists today, they need a role there from an admin\.$/],
+] as const)("says what converting back gives when the roles are %s", (state, words) => {
+  respond({ ...conversion, state });
+  render(<RestrictionDialog user={{ ...user, restricted: true }} kind="conversion" onClose={vi.fn()} />);
+  expect(screen.getByText(words)).toBeInTheDocument();
+});
+
 it("says nothing about missing roles before the roles are filled in for the first time", () => {
   respond(conversion);
   render(<RestrictionDialog user={{ ...user, restricted: true }} kind="conversion" onClose={vi.fn()} />);

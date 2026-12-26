@@ -188,6 +188,8 @@ const settings: Record<string, string> = {
   "restriction.title.conversion": "Convert {name} back",
   "restriction.what.marking": "A restricted person can sign in but reaches nothing else: every page and action is refused from their next request, and their open live updates end now.",
   "restriction.what.conversion": "They become an ordinary person again: they read and work in every project as other members do.",
+  "restriction.what.conversion.given": "They become an ordinary person again: they read and work in every project as other members do. They get no role back, so once the roles are on they can only read in the projects that exist today, until an admin gives them a role there.",
+  "restriction.what.conversion.on": "They become an ordinary person again and can read every project. They get no role back: to work in a project that exists today, they need a role there from an admin.",
   "restriction.disabled.marking": "This account stays disabled. They cannot sign in. If you enable the account later, they will still be restricted.",
   "restriction.disabled.conversion": "They become an ordinary member again. The account stays disabled and they cannot sign in.",
   "restriction.checking": "Checking what changes…",
