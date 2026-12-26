@@ -17,7 +17,7 @@ from typing import Any
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
-from crewhub_loops.contracts.grill import ANSWER_MAX, MAX_QUESTIONS, QuestionIn
+from crewhub_loops.contracts.grill import ANSWER_MAX, MAX_QUESTIONS, AnswerSeen, QuestionIn
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import (
     comment_erase,
@@ -279,6 +279,17 @@ def _chosen_labels(row: sqlite3.Row, chosen: list[str] | None) -> list[str]:
     return [option for option in options if option in chosen]
 
 
+def _saved(tx: Tx, row: sqlite3.Row) -> AnswerSeen | None:
+    """The answer that stands under the question now; a deleted one is none."""
+    found = tx.query_one(
+        "SELECT id, edited_at FROM comments WHERE id = ? AND deleted_at IS NULL",
+        (row["answer_comment_id"],),
+    )
+    if found is None:
+        return None
+    return AnswerSeen(answer_comment_id=str(found["id"]), edited_at=found["edited_at"])
+
+
 def answer(
     db: Database,
     bus: Bus | None,
@@ -290,12 +301,17 @@ def answer(
     envelope: dict[str, Any] | None = None,
     body_text: str | None = None,
     chosen: list[str] | None = None,
+    seen: AnswerSeen | None = None,
+    ask_seen: bool = False,
     check_typed: CheckTyped | None = None,
 ) -> dict[str, Any]:
     """A person answers question `position`: a reply comment held back (no delivery). An answer can
     be changed until it was sent. The last answer sends them all. The answer is plain `text`, or
     a rich `envelope` with its plain `body_text` (CL-253); the pairs the agent gets always carry
     the plain text.
+
+    `seen`: the saved answer this one began from, None when there was none. With `ask_seen`, and
+    another one there now, nothing is saved.
 
     `check_typed` (CL-624 step 3): only a route that takes TYPED text passes it, an automatic
     writer never. It runs LAST in this transaction (`judged_last`): every answer of today comes
@@ -312,6 +328,10 @@ def answer(
             raise ApiError("conflict", "This answer was sent already", status=409)
         if row["withdrawn_at"] is not None:
             raise ApiError("conflict", "This question was withdrawn", status=409)
+        if ask_seen and seen != _saved(tx, row):
+            raise ApiError(
+                "answer_changed", "This answer was changed since you started; nothing was saved"
+            )
         labels = _chosen_labels(row, chosen)
         if labels:
             # CL-253 2b: the chosen labels first (ONE paragraph, joined for display), then the

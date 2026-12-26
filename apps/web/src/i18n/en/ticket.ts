@@ -421,6 +421,12 @@ const ticket = {
   "grill.allSent": "All questions are answered and the agent has the answers.",
   "grill.personOnly": "Only a person answers these questions.",
   "grill.error": "The answer could not be saved. Nothing was changed. Try again.",
+  "grill.changedText": "This answer was changed somewhere else, so yours was not saved. The answer that is saved now stands above. What you filled in is still here: save again to put it in its place.",
+  "grill.changedChoice": "This answer was changed somewhere else, so your choice was not saved. Look at the answer that is saved now, and choose again if you want another one.",
+  "grill.removedText": "The answer that stood here was removed somewhere else, so yours was not saved. What you filled in is still here: save again if you want it.",
+  "grill.removedChoice": "The answer that stood here was removed somewhere else, so your choice was not saved. Choose again if you want it.",
+  "grill.sentMeanwhile": "The answers were sent already, so yours was not saved. What you filled in is still here: copy it if you need it.",
+  "grill.savedNow": "Saved now",
   "grill.loadError": "The questions could not be loaded.",
 
   /* CL-373 b: the list a rule put on the ticket ("Required by a rule"); only a person ticks it, nothing is held back */

@@ -48,6 +48,7 @@ STATUS_BY_CODE: dict[str, int] = {
     "no_link_type": 400,
     "attachment_foreign": 400,
     "version_conflict": 409,
+    "answer_changed": 409,  # another answer stands under the question than the one it began from
     "exists": 409,
     "conflict": 409,
     "dispatch_gated": 409,

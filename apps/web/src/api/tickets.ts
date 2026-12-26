@@ -226,6 +226,9 @@ export function useTicketRequest(ref: string, enabled: boolean) {
     refetchInterval: (query) => query.state.data?.gone.traces ? 10_000 : false });
 }
 
+/** Which saved answer a person had before them: its comment, and when that was changed. */
+export interface AnswerSeen { answerCommentId: string; editedAt: string | null }
+
 /** Saving an answer (a new one, or a change before it was sent) and sending the answers so far; both return the grill as it is now. */
 export function useGrillWrites(ref: string) {
   const qc = useQueryClient();
@@ -235,9 +238,9 @@ export function useGrillWrites(ref: string) {
     void qc.invalidateQueries({ queryKey: tk.ticket(ref), exact: true });
   };
   const answer = useMutation({
-    /* CL-253: a rich answer sends the editor's envelope as `body`; a chosen option is plain `text` */
-    mutationFn: ({ position, text, body, chosen }: { position: number; text?: string; body?: RichBody; chosen?: string[] }) =>
-      api.post<GrillResponse>(`/api/tickets/${enc(ref)}/grill/${position}/answer`, { ...(chosen ? { chosen } : {}), ...(body ? { body } : text !== undefined ? { text } : {}) }),
+    /* CL-253: a rich answer sends the editor's envelope as `body`; a chosen option is plain `text`. `startedFrom`: the saved answer this one began from, so the server refuses when another one stands there now */
+    mutationFn: ({ position, text, body, chosen, startedFrom }: { position: number; text?: string; body?: RichBody; chosen?: string[]; startedFrom: AnswerSeen | null }) =>
+      api.post<GrillResponse>(`/api/tickets/${enc(ref)}/grill/${position}/answer`, { startedFrom, ...(chosen ? { chosen } : {}), ...(body ? { body } : text !== undefined ? { text } : {}) }),
     onSuccess: refresh,
   });
   const send = useMutation({ mutationFn: () => api.post<GrillResponse>(`/api/tickets/${enc(ref)}/grill/send`), onSuccess: refresh });

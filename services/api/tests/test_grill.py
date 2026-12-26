@@ -305,3 +305,39 @@ def test_a_question_may_let_the_person_choose_several_options(client: TestClient
     assert any(
         "Choices (several may be chosen): red | green; dark | blue" in t for t in texts
     )  # the agent's question says so
+
+
+def test_an_answer_says_which_one_it_began_from(client: TestClient) -> None:
+    """Another answer there now: refused, nothing written. Who does not say it is not asked."""
+    as_(client, PERSON)
+    made = client.post("/api/tickets", json={"project": "crewhub-loops", "title": "Plan"})
+    key = made.json()["ticket"]["key"]
+    as_(client, LEAD)
+    client.post(f"/api/tickets/{key}/grill", json={"questions": ["Why?", "Who?"]})
+    as_(client, PERSON)
+    url = f"/api/tickets/{key}/grill/1/answer"
+
+    def now() -> tuple[str | None, dict[str, str | None] | None]:
+        q = client.get(f"/api/tickets/{key}/grill").json()["grill"]["questions"][0]
+        seen = {"answerCommentId": q["answerCommentId"], "editedAt": q["answerEditedAt"]}
+        return q["answer"], seen if q["answer"] is not None else None
+
+    def save(text: str, seen: object) -> int:
+        answer = client.post(url, json={"text": text, "startedFrom": seen})
+        if answer.status_code == 409:
+            assert answer.json()["error"]["code"] == "answer_changed"
+        return answer.status_code
+
+    assert save("one", None) == 200
+    _, first = now()
+    assert save("two", None) == 409 and now() == ("one", first)
+    assert save("two", first) == 200
+    _, second = now()
+    assert second != first
+    assert save("three", first) == 409 and save("three", None) == 409 and now() == ("two", second)
+    assert client.post(url, json={"text": "four"}).status_code == 200 and now()[0] == "four"
+    _, fourth = now()
+    assert fourth is not None
+    assert client.delete(f"/api/comments/{fourth['answerCommentId']}").status_code < 300
+    assert save("five", fourth) == 409 and now() == (None, None)
+    assert save("five", None) == 200 and now()[0] == "five"
