@@ -171,6 +171,15 @@ def test_the_status_says_it_too_and_is_not_red(tmp_path: Path) -> None:
     code, said = run_status(home, run, manifest)
     line = f"other backups: {sb.others_line({'others': others})}"
     assert (code, [s for s in said if s != line]) == before and line in said
+    without = {"without_sums": {"n": 2, "bytes": 504_000_000}}
+    sb.write_last(lay.xs / "backup", {"ok": True, **without})
+    code, said = run_status(home, run, manifest)
+    line = (
+        "backups without a checksum file: 2 backup folders in "
+        f"{lay.xs / 'backup'} have no checksum file (504.0 MB): crewhub does not remove them."
+        " Look whether you still need them."
+    )
+    assert (code, [s for s in said if s != line]) == before and line in said
 
 
 def test_the_archives_of_the_uploads_follow_the_same_rule(tmp_path: Path) -> None:

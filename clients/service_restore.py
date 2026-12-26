@@ -1,6 +1,6 @@
 """CL-536 slice 5: put a backup back (`crewhub service restore <file>`, and the update's recovery). Standard library only.
 
-NOTHING IS DELETED. What a restore replaces (the database, its -journal, -wal and -shm, the uploads folder) is MOVED to `XS/backup/replaced-<UTC>/` (0700, kept, never
+NOTHING OF YOURS IS DELETED (only a copy this run made itself, when it could not be put in place). What a restore replaces (the database, its -journal, -wal and -shm, the uploads folder) is MOVED to `XS/backup/replaced-<UTC>/` (0700, kept, never
 removed by this program). Every file operation goes through `fs` (the `service_fs` interface: directory descriptors, no link followed anywhere on a path, the
 source's too; moves only by `rename`, never over an existing name) and every database question through `db`; every change is made DURABLE with the helpers of
 `service_fs` (the file and its parent folder; a new folder and its parent) before the next step depends on it.
@@ -25,7 +25,9 @@ RESUMABLE. A run can be cut at any point (the power-cut test does). The intermed
 
 from __future__ import annotations
 
+import errno
 import hashlib
+import os
 import re
 import tarfile
 import time
@@ -37,11 +39,19 @@ import service_backup
 import service_fs
 
 DB, UPLOADS, META = "crewhub.db", "uploads.tar", "BACKUP.json"
+MOUNTS = Path("/proc/self/mountinfo")
 RESTORE_STEPS = ("restore-aside-made", "restore-new-written", "restore-db-moved", "restore-db-placed", "restore-uploads-moved", "restore-uploads-placed")
 
 
 class RestoreRefused(RuntimeError):
     """The restore cannot go on; the message is one sentence. Nothing was moved when this is raised before `apply`."""
+
+
+MOUNTED = "a disk is mounted at the uploads folder, and a restore cannot move that: nothing was replaced"
+
+
+class UploadsMounted(RestoreRefused):
+    """A disk is mounted at the uploads folder, so that cannot be moved: everything stands where it stood."""
 
 
 @dataclass
@@ -294,9 +304,33 @@ def _compared(fs, db, secrets: Path, replaced_db: Path, restored_db: Path, names
     return lines
 
 
-def apply(fs, db, xs: Path, src: Source, *, now: float | None = None, checkpoint: Callable[[str], None] = lambda _n: None) -> Path:  # noqa: ANN001
-    """Do the restore (see the module docstring). Returns the `replaced-<UTC>` folder that now holds everything that was replaced."""
+def mounted_at(place: Path) -> bool:
+    """Whether a disk is mounted exactly there, by the list of Linux. The device number does not tell: a btrfs subvolume has one of its own and can be moved. No list (a Mac): the move is
+    tried, and `_mounted` judges it."""
+    try:
+        points = {re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split()[4]) for line in MOUNTS.read_text(encoding="latin-1").splitlines() if line.count(" ") > 4}
+        return os.fsencode(os.path.realpath(place.parent) + "/" + place.name).decode("latin-1") in points
+    except OSError:
+        return False
+
+
+def _mounted(fs, xs: Path, error: Exception) -> bool:  # noqa: ANN001
+    """Whether the uploads folder could not be moved because a disk is mounted there."""
+    code = getattr(error, "errno", None)
+    if code != errno.EXDEV:
+        return code == errno.EBUSY
+    own, there, backup = (getattr(fs.lstat(path), "dev", None) for path in (xs, xs / "uploads", xs / "backup"))
+    return there != own == backup
+
+
+def apply(fs, db, xs: Path, src: Source, *, now: float | None = None, checkpoint: Callable[[str], None] = lambda _n: None, staged: Callable[[], None] = lambda: None) -> Path:  # noqa: ANN001
+    """Do the restore (see the module docstring). Returns the `replaced-<UTC>` folder that now holds everything that was replaced. `staged` is called once everything new is on this
+    disk and verified, before the first live file moves: what must only happen when the backup fits."""
     backup, state, uploads = xs / "backup", xs / "state", xs / "uploads"
+    if src.has_uploads and (target := fs.readlink(uploads)):  # a link is never moved
+        raise RestoreRefused(f"the uploads folder is a link to {target}, and a restore cannot move that: nothing was replaced")
+    if src.has_uploads and mounted_at(uploads):  # before the copy: each try would leave a whole one on this disk
+        raise UploadsMounted(MOUNTED)
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now))
     aside, n = backup / f"replaced-{stamp}", 0
     while fs.exists(aside):
@@ -341,19 +375,57 @@ def apply(fs, db, xs: Path, src: Source, *, now: float | None = None, checkpoint
             raise RestoreRefused("the uploads could not be read while they were applied") from None
         for item in made:
             service_fs.d_sync(fs, item)
+    moved: list[tuple[Path, Path]] = []
+
+    def move(old: Path, new: Path) -> None:
+        moved.append((old, new))
+        service_fs.d_move(fs, old, new)
+
+    staged()
+    try:
+        _replace(fs, src, state, uploads, aside, (new_db, new_up), move, checkpoint)
+    except (OSError, service_fs.UnsafePath) as exc:  # one that cannot be moved: all of them go back, never the one without the other
+        for old, new in reversed(moved):
+            if fs.exists(new) and not fs.exists(old):
+                service_fs.d_move(fs, new, old)
+        _clear(fs, (new_db, new_tar, new_up), aside)
+        if moved and moved[-1][0] == uploads and _mounted(fs, xs, exc):
+            raise UploadsMounted(MOUNTED) from None
+        raise RestoreRefused("a file or folder could not be moved, so everything stands where it stood: nothing was replaced") from None
+    if src.has_uploads:
+        service_fs.d_move(fs, new_tar, aside / "uploads-source.tar")  # the staged copy is kept with the rest, never deleted
+    return aside
+
+
+def _clear(fs, made: tuple[Path, ...], aside: Path) -> None:  # noqa: ANN001
+    """Every original is back: the copies THIS run made go away, or each try would leave a whole one. What an earlier run left was moved into `aside`, and then that folder stays."""
+    try:
+        for path in made:
+            if fs.is_dir(path):
+                fs.rmtree(path)
+            elif fs.exists(path):
+                service_fs.d_unlink(fs, path)
+        if fs.listdir(aside) == ["RESTORED-FROM"]:
+            service_fs.d_unlink(fs, aside / "RESTORED-FROM")
+            fs.rmdir(aside)
+            fs.fsync_dir(aside.parent)
+    except (OSError, service_fs.UnsafePath):
+        pass  # the refusal is what the person has to read; the next run moves a leftover aside
+
+
+def _replace(fs, src: Source, state: Path, uploads: Path, aside: Path, new: tuple[Path, Path], move: Callable[[Path, Path], None], checkpoint: Callable[[str], None]) -> None:  # noqa: ANN001
+    new_db, new_up = new
     if src.has_db:
         checkpoint("restore-new-written")  # every new part is staged and verified; nothing live has moved yet
         for name in (DB, DB + "-journal", DB + "-wal", DB + "-shm"):  # CL-962: an old -journal damages the one that comes
             if fs.exists(state / name):
-                service_fs.d_move(fs, state / name, aside / name)
+                move(state / name, aside / name)
         checkpoint("restore-db-moved")
-        service_fs.d_move(fs, new_db, state / DB)
+        move(new_db, state / DB)
         checkpoint("restore-db-placed")
     if src.has_uploads:
         if fs.exists(uploads):
-            service_fs.d_move(fs, uploads, aside / "uploads")
+            move(uploads, aside / "uploads")
         checkpoint("restore-uploads-moved")
-        service_fs.d_move(fs, new_up, uploads)
+        move(new_up, uploads)
         checkpoint("restore-uploads-placed")
-        service_fs.d_move(fs, new_tar, aside / "uploads-source.tar")  # the staged copy is kept with the rest, never deleted
-    return aside

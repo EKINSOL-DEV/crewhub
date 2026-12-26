@@ -23,7 +23,13 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from crewhub_loops import checked_copy, migration_copy
-from crewhub_loops.db.migrate import EXIT_SCHEMA_NEWER, SchemaNewer, check_opened
+from crewhub_loops.db.migrate import (
+    EXIT_SCHEMA_NEWER,
+    SchemaNewer,
+    check_opened,
+    current_version,
+    discover,
+)
 from crewhub_loops.plugins import loader, migration_trial
 from crewhub_loops.plugins.errors import PluginError
 
@@ -95,12 +101,31 @@ def report(
     return 0, lines
 
 
+def new_ones_wait(
+    conn: sqlite3.Connection, plugins: Path, removed: set[str], kept: list[str]
+) -> bool:
+    """Whether a plugin that has nothing here yet brings migrations. A start makes no copy for that
+    (`migration_copy.plugins_wait`); an update tries them on one all the same."""
+    try:
+        found, _ = loader.judge(plugins, removed, kept)
+        applied = {row[0] for row in conn.execute("SELECT plugin_id FROM plugin_schema")}
+        return any(
+            discover(folder / "migrations")
+            for folder, m in found
+            if m.id not in applied and m.id not in found.without_migrations
+        )
+    except PluginError:
+        return False  # `report` names it
+    except ValueError:
+        return True
+
+
 def look_before_build(
-    conn: sqlite3.Connection, database: Path, plugins: Path, damaged_ok: bool, trial: bool
+    conn: sqlite3.Connection, database: Path, due: bool, damaged_ok: bool, trial: bool
 ) -> None:
     """Refuse now, while the installed program still works, what the first start would refuse.
     `trial`: the copy for it is checked, so the database is not read twice."""
-    if migration_copy.is_pending(conn, plugins):
+    if due:
         migration_copy.refuse_without_room(database, database.parent, extra=migration_copy.BUILD)
         if damaged_ok or trial:
             return
@@ -159,9 +184,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 check_opened(conn)
                 removed, kept = read_kept(conn)
                 if args.before_build:
-                    due = migration_copy.is_pending(conn, directory)
+                    due = migration_copy.is_pending(conn, directory) or (
+                        current_version(conn) > 0 and new_ones_wait(conn, directory, removed, kept)
+                    )
                     trial = due and args.trial_in is not None and not args.migrate_damaged
-                    look_before_build(conn, database, directory, args.migrate_damaged, trial)
+                    look_before_build(conn, database, due, args.migrate_damaged, trial)
             finally:
                 conn.close()
         code, lines = report(directory, removed, kept, args.leave_out, not args.no_offer)

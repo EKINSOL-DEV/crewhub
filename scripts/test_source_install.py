@@ -1795,7 +1795,7 @@ class PublicationTests(unittest.TestCase):
         original = before + move + common + legacy.split(b"\n", 1)[1] + build
         self.assertEqual(
             hashlib.sha256(original).hexdigest(),
-            "78840bc3207794a1eff1f8f12d42c63fdec9bf093af9f1bb59a08572da4bc8fb",
+            "e675ce2782bae032eabfe98faaa0595820be6de850d10a446e2e5c6a70c6a998",
         )
 
 

@@ -153,13 +153,102 @@ def _private_dir(path: Path) -> None:
 
 def _walk_uploads(uploads: Path):  # noqa: ANN202
     """(path, arcname) of every entry of the uploads folder; arcname is None for an entry that is no plain file or folder (a link, a device): it is not backed up."""
-    if uploads.is_dir() and not uploads.is_symlink():
+    if uploads.is_dir():  # the folder itself may be a link to another disk; a link inside it is not followed
         for here, dirs, files in os.walk(uploads, followlinks=False):
             for name in sorted(dirs) + sorted(files):
                 path = Path(here) / name
                 os.lstat(path)  # an entry that vanished mid-walk is an error, as it always was
                 plain = not path.is_symlink() and (path.is_dir() or path.is_file())
                 yield path, (path.relative_to(uploads).as_posix() if plain else None)
+
+
+GONE_AT_ONCE = 10  # this many uploaded files more missing than at the last good copy: rather a disk that is not connected than files that are gone
+FILES_GONE = "FILES ARE GONE"  # what a person types for those: `crewhub service backup --uploads-backup once` asks it
+
+
+class ManyGone(BackupFailed):
+    """So many are missing that a person says whether they are gone. `n`: how many are missing now."""
+
+    def __init__(self, said: str, n: int) -> None:
+        super().__init__(f"{said} No copy of the uploaded files was made. Are the files gone for good? Then run this at a terminal, it asks you: crewhub service backup --uploads-backup once")
+        self.said, self.n = said, n
+
+
+def known_files(database: Path) -> set[str]:
+    """The uploaded files that this database knows, by their name in the uploads folder."""
+    try:
+        conn = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True, timeout=30)
+        try:
+            tables = {name for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            files = {key for (key,) in conn.execute("SELECT storage_key FROM attachments WHERE deleted_at IS NULL")} if "attachments" in tables else set()
+            return files | ({f"intake/{key}" for (key,) in conn.execute("SELECT storage_key FROM p_intake_files")} if "p_intake_files" in tables else set())
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError):
+        raise BackupFailed("the database does not say which uploaded files there are, so no copy of them was made") from None
+
+
+def on_disk(uploads: Path) -> set[str]:
+    return {arc for _path, arc in _walk_uploads(uploads) if arc is not None}
+
+
+def in_archive(archive: Path) -> set[str]:
+    """The files in an archive of the uploads; an error when it cannot be read to its end."""
+    with tarfile.open(archive, "r:") as tar:
+        return {m.name for m in tar.getmembers() if m.isfile()}
+
+
+def _absent(keys: set[str], uploads: Path) -> set[str]:
+    """Which of these are really not there. One that is there, or whose folder cannot be looked into, is an error: a copy without it is not whole."""
+    gone = set()
+    for key in sorted(keys):
+        try:
+            os.lstat(uploads / key)
+        except FileNotFoundError:
+            gone.add(key)
+            continue
+        except OSError:
+            pass
+        raise BackupFailed(
+            f"the folder {(uploads / key).parent} cannot be read, or it is behind a link, so its files would be missing: no copy of the uploaded files was made. "
+            "Let this user read it, or put the folder itself in the place of the link. Then run: crewhub service backup"
+        )
+    return gone
+
+
+def check_whole(copy: Path, xs: Path, have: set[str]) -> int:
+    """A copy of the uploads (`have`: the files in it) that misses a file its database `copy` knows is never called good. The exception is a file that was gone before: no copy can hold it, so
+    it is counted, and the count is returned. Are they suddenly many, or all of them, then the disk is perhaps not connected: an error, until a person says that they are gone (`accept_gone`)."""
+    known, uploads = known_files(copy), xs / "uploads"
+    gone = _absent(known - have, uploads)
+    if gone and gone - known_files(xs / "state" / DB):
+        raise BackupFailed("an uploaded file was removed while the copy was made, so no copy of the uploaded files was made. Wait for the next night, or run: crewhub service backup")
+    n, before = len(gone), gone_before(xs / "backup")
+    if n - before >= GONE_AT_ONCE or n > before and n == len(known):
+        raise ManyGone(f"Of the uploaded files that crewhub knows ({len(known)}), {n} are not there; at the last good copy that was {before}. Is the disk with {uploads} connected?", n)
+    return n
+
+
+def gone_before(backup: Path) -> int:
+    """How many were missing at the last good copy of the uploads beside this database, or when a person said that they are gone."""
+    said = (_read_json_file(backup / LAST_UPLOADS) or {}).get("gone")
+    return said["n"] if isinstance(said, dict) and isinstance(said.get("n"), int) and said.get("of") == _born_now(backup) else 0
+
+
+def accept_gone(backup: Path, n: int) -> None:
+    _private_dir(backup)
+    _write_last_uploads(backup, {**(_read_json_file(backup / LAST_UPLOADS) or {}), "gone": {"n": n, "of": _born_now(backup)}})
+
+
+def many_gone(xs: Path) -> ManyGone | None:
+    """What a person is asked before a copy of the uploads, or nothing. Every other error is for the backup itself."""
+    try:
+        check_whole(xs / "state" / DB, xs, on_disk(xs / "uploads"))
+    except ManyGone as asked:
+        return asked
+    except (BackupFailed, OSError):
+        pass
+    return None
 
 
 def refused_names(uploads: Path) -> list[str]:
@@ -192,8 +281,9 @@ def _uploads_tar(uploads: Path, out: Path) -> int:
     return skipped
 
 
-def make_archive(xs: Path, *, version: str, commit: str, install_id: str, now: float | None = None) -> tuple[Path, int]:
-    """The verified archive of `XS/state/crewhub.db` and `XS/uploads`; returns (its path, the schema it holds)."""
+def make_archive(xs: Path, *, version: str, commit: str, install_id: str, now: float | None = None, whole: bool = True) -> tuple[Path, int]:
+    """The verified archive of `XS/state/crewhub.db` and `XS/uploads`; returns (its path, the schema it holds). `whole=False` is for a start that only changes the database:
+    uploaded files that would be missing do not stop it, they are counted and said. The database is always whole."""
     db = xs / "state" / "crewhub.db"
     have = user_version(db)
     if have is None:
@@ -217,7 +307,21 @@ def make_archive(xs: Path, *, version: str, commit: str, install_id: str, now: f
                 dst.close()
         finally:
             src.close()
-        skipped = _uploads_tar(xs / "uploads", work / UPLOADS)
+        try:
+            skipped = _uploads_tar(xs / "uploads", work / UPLOADS)
+        except (OSError, BackupFailed):
+            if whole or not (xs / "uploads").is_symlink():
+                raise
+            skipped = 0  # on another disk: no room for all of it here, or a name that is refused
+            with tarfile.open(work / UPLOADS, "w"):
+                pass
+        gone = missing = 0
+        try:
+            gone = check_whole(copy, xs, in_archive(work / UPLOADS))
+        except BackupFailed:
+            if whole:
+                raise
+            missing = len(known_files(copy) - in_archive(work / UPLOADS))
         parts = {}
         for name in (DB, UPLOADS):
             digest, size = _sha(work / name)
@@ -252,6 +356,12 @@ def make_archive(xs: Path, *, version: str, commit: str, install_id: str, now: f
         _sync_dir(backup)  # the archive's directory entry is durable
         if skipped:
             print(f"backup: {skipped} entries of the uploads folder are not plain files and were not copied")
+        if gone:
+            print(f"backup: {gone_line({'gone': {'n': gone}})}", flush=True)
+        if missing:
+            print(
+                f"backup: {final.name} holds the whole database. Uploaded files that crewhub knows and that are not in it: {missing}."
+                f" Is the disk with {xs / 'uploads'} connected, and can this user read all of it? crewhub starts all the same.", flush=True)  # fmt: skip
         return final, have
     except BaseException:
         for path in made:
@@ -463,7 +573,7 @@ def uploads_listing(uploads: Path) -> tuple[str, int]:
     """(a hash of the names, sizes and mtimes of the plain files and folders, the total bytes); links are skipped."""
     digest, total = hashlib.sha256(), 0
     rows = []
-    if uploads.is_dir() and not uploads.is_symlink():
+    if uploads.is_dir():  # the folder itself may be a link to another disk; a link inside it is not followed
         for here, dirs, files in os.walk(uploads, followlinks=False):
             for name in dirs + files:
                 path = Path(here) / name
@@ -485,11 +595,23 @@ def _write_last_uploads(backup: Path, record: dict) -> None:
     os.replace(tmp, backup / LAST_UPLOADS)
 
 
-def make_uploads(xs: Path, *, now: float | None = None, free_bytes: int | None = None) -> Path | None:
-    """The uploads archive (flag on): None when the listing is the same as at the last one; refused when the backup disk has less than twice the uploads' size
+def _good(archive: Path, database: Path, xs: Path) -> bool:
+    """Whether the archive that is there already is a copy to rely on: with its check file, readable to its end, and missing nothing."""
+    try:
+        if _size(archive.with_name(archive.name + ".sha256")) == 0:
+            return False
+        have = in_archive(archive)
+    except (OSError, tarfile.TarError):
+        return False
+    return not (known_files(database) & on_disk(xs / "uploads")) - have
+
+
+def make_uploads(xs: Path, *, now: float | None = None, free_bytes: int | None = None, database: Path | None = None) -> Path | None:
+    """The uploads archive (flag on), whole for `database` (the copy of this run; else the one of now): None when the listing is the same as at the last one and that one is good; refused when the backup disk has less than twice the uploads' size
     free; otherwise `uploads-<stamp>.tar` + `.sha256`, read back. It removes nothing: `prune_uploads` does."""
     backup = xs / "backup"
     _private_dir(backup)
+    database = database or xs / "state" / DB
     listing, total = uploads_listing(xs / "uploads")
     births, ours = {n: b for n, b in _uploads_births(backup) if b}, _born_now(backup)
     last = _read_json_file(backup / LAST_UPLOADS)
@@ -497,26 +619,30 @@ def make_uploads(xs: Path, *, now: float | None = None, free_bytes: int | None =
         _write_last_uploads(backup, {**last, "born": births})
     copied = str((last or {}).get("name", ""))
     of_another = ours and births.get(copied, ours) != ours  # the same files, but `copied` goes with its own database and can be cleaned up with it
-    if last is not None and last.get("listing") == listing and (backup / copied).is_file() and not of_another:
+    if last is not None and last.get("listing") == listing and not of_another and _good(backup / copied, database, xs):
+        accept_gone(backup, check_whole(database, xs, on_disk(xs / "uploads")))
         return None
     free = shutil.disk_usage(backup).free if free_bytes is None else free_bytes
     if free < 2 * total + (1 << 20):
         raise BackupFailed("there is not twice the uploads' size free on the backup disk: no uploads copy was made")
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(now))
     final = backup / f"uploads-{stamp}.tar"
+    if any(os.path.lexists(p) for p in (final, final.with_name(final.name + ".sha256"))):  # the clock went back: the older one is never written over, nor removed when this one fails
+        raise BackupFailed("an uploads copy of this second already exists: no copy of the uploaded files was made. Run it again: crewhub service backup")
     work = backup / f".uploads-{secrets.token_hex(6)}.tmp"
     try:
         _uploads_tar(xs / "uploads", work)
         os.chmod(work, 0o600)
         with tarfile.open(work, "r:") as tar:
             tar.getmembers()  # read back: a damaged archive fails here
+        gone = check_whole(database, xs, in_archive(work))
         digest, _ = _sha(work)
         os.replace(work, final)
         side = backup / f"uploads-{stamp}.tar.sha256"
         fd = os.open(side, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w") as handle:
             handle.write(f"{digest}  {final.name}\n")
-        _write_last_uploads(backup, {"listing": listing, "name": final.name, "born": births | ({final.name: ours} if ours else {})})
+        _write_last_uploads(backup, {"listing": listing, "name": final.name, "born": births | ({final.name: ours} if ours else {}), "gone": {"n": gone, "of": ours}})
     except (OSError, tarfile.TarError, BackupFailed) as exc:
         for leftover in (work, final):
             try:
@@ -530,7 +656,7 @@ def make_uploads(xs: Path, *, now: float | None = None, free_bytes: int | None =
 
 
 def _whole(folder: Path) -> bool:
-    """`SHA256SUMS` is written last, so a daily folder without it is what a power cut or a kill left: it never counts as a backup."""
+    """`SHA256SUMS` is written last, so a daily folder without it never counts as a backup. It is never removed either: its database can be whole."""
     try:
         return os.lstat(folder / "SHA256SUMS").st_size > 0
     except OSError:
@@ -621,6 +747,50 @@ def others_line(last: dict) -> str:
     return _of_one(line) if said.get("n") == 1 else line
 
 
+def without_sums(backup: Path) -> dict | None:
+    """The daily folders without a check file, for the log and the status: how many and how much room. Nothing removes them, so they are said."""
+    names = _daily(backup)[1]
+    return {"n": len(names), "bytes": sum(_size(p) for n in names for p in (backup / n).glob("*"))} if names else None
+
+
+def without_sums_line(last: dict, backup: Path) -> str:
+    """One sentence on them, or nothing."""
+    said = last.get("without_sums")
+    if not isinstance(said, dict):
+        return ""
+    one, room = said.get("n") == 1, f"({(said.get('bytes') or 0) / 1e6:.1f} MB)"
+    if one:
+        return f"1 backup folder in {backup} has no checksum file {room}: crewhub does not remove it. Look whether you still need it."
+    return f"{said.get('n')} backup folders in {backup} have no checksum file {room}: crewhub does not remove them. Look whether you still need them."
+
+
+def holds_gone(backup: Path) -> tuple[int, list[str]]:
+    """(how many files the database of now knows that are not there, the archives that stay for them: of each such file the newest one that still holds it)."""
+    xs = backup.parent
+    left = _absent(known_files(xs / "state" / DB) - on_disk(xs / "uploads"), xs / "uploads")
+    n, stays = len(left), []
+    for name in reversed([name for name, _ in _uploads_births(backup)] if left else []):
+        try:
+            found = left & in_archive(backup / name)
+        except (OSError, tarfile.TarError):
+            continue
+        if found:
+            stays.append(name)
+            left -= found
+    return n, stays
+
+
+def gone_line(last: dict) -> str:
+    """What is said about the files that are gone and the copies that stay for them, or nothing."""
+    said = last.get("gone")
+    if not isinstance(said, dict) or not said.get("n"):
+        return ""
+    line = f"Uploaded files that crewhub knows and that are not there any more: {said['n']}. No new copy holds them."
+    if "stays" not in said:
+        return line
+    return line + (f" Kept because it still holds some of them: {', '.join(said['stays'])}." if said["stays"] else " No older copy of the uploads holds them.")
+
+
 def later_daily(backup: Path, name: str) -> int:
     """How many whole daily folders have a later date than `name`, the one just made: any means that the clock went back."""
     return sum(n > name for n in _daily(backup)[0])
@@ -628,13 +798,18 @@ def later_daily(backup: Path, name: str) -> int:
 
 def old_uploads(backup: Path) -> list[str]:
     """Never the one made last: after the clock went back it has the oldest name. Nor, while the one made last is less than half of the biggest one of this database, the newest
-    that is not so small: an uploads folder that was lost, or that is not put back yet, never pushes out the newest archive with the files in it."""
+    that is not so small: an uploads folder that was lost, or that is not put back yet, never pushes out the newest archive with the files in it. Nor one that `holds_gone` names."""
     made, copies, ours = (_read_json_file(backup / LAST_UPLOADS) or {}).get("name"), _uploads_births(backup), _born_now(backup)
     sizes = {name: _size(backup / name) for name, _ in copies}
     half = max((sizes[name] for name, birth in copies if birth == ours), default=0) / 2
     full = [name for name, birth in copies if birth == ours and sizes[name] >= half]
     stays = {made, *(full[-1:] if sizes.get(str(made), 0) < half else [])}
-    return [name for name in spare(copies, ours, UPLOADS_KEEP) if name not in stays]
+    old = [name for name in spare(copies, ours, UPLOADS_KEEP) if name not in stays]
+    try:
+        held = holds_gone(backup)[1] if old else []
+    except (BackupFailed, OSError):
+        return []  # it cannot be told what they hold that is nowhere else
+    return [name for name in old if name not in held]
 
 
 def _size(path: Path) -> int:
@@ -689,11 +864,11 @@ def _read_json_file(path: Path) -> dict | None:
 
 
 def prune_daily(backup: Path, made: str = "") -> list[str]:
-    """Remove the daily folders beyond the newest 7 of this database and 2 of each other (by the stamp in the name) and the half ones, by exact name, at most two old ones; never `made`, the one of this run (after the clock went back
+    """Remove the daily folders beyond the newest 7 of this database and 2 of each other (by the stamp in the name), by exact name, at most two; one without a check file stays (`without_sums`); never `made`, the one of this run (after the clock went back
     it has the oldest name); a folder that holds anything but the files
     this program makes is left and reported. Returns the names removed."""
     old = [name for name in old_daily(backup, made) if name != made][:A_NIGHT]
-    return [name for name in old + _daily(backup)[1] if name != made and _remove_daily(backup / name)]
+    return [name for name in old if _remove_daily(backup / name)]
 
 
 def _remove_daily(folder: Path) -> bool:

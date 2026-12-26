@@ -103,6 +103,8 @@ def answer_grill(
             envelope=None if sanitized is None else sanitized.envelope,
             body_text=None if sanitized is None else sanitized.body_text,
             chosen=body.chosen,
+            seen=body.started_from,
+            ask_seen="started_from" in body.model_fields_set,
             # the person's own words only; the chosen labels are copied from the question
             check_typed=typed_text.check_typed(
                 typed_text.plain("answer", body.text)

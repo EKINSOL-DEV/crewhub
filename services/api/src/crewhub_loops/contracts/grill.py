@@ -103,6 +103,14 @@ class PostGrillRequest(Request):
     addressee: str | None = None
 
 
+class AnswerSeen(Request):
+    """Which saved answer a person had before them: the `answerCommentId` and `answerEditedAt` of
+    the question."""
+
+    answer_comment_id: str
+    edited_at: str | None = None
+
+
 class AnswerGrillRequest(BodyInput):
     """CL-253: ONE of `text` (plain, as before), `body` (the comment editor's envelope, profile
     ticket) or `bodyMarkdown`. The stored answer comment is rich when a body came; the agent's
@@ -116,6 +124,9 @@ class AnswerGrillRequest(BodyInput):
 
     text: Answer | None = None
     chosen: Annotated[list[Option], Field(min_length=1, max_length=MAX_OPTIONS)] | None = None
+    # The saved answer this one began from, null = there was none. When another one stands there
+    # now, nothing is saved (`answer_changed`). Not sent: not asked.
+    started_from: AnswerSeen | None = None
 
     @model_validator(mode="after")
     def _one_answer(self) -> "AnswerGrillRequest":

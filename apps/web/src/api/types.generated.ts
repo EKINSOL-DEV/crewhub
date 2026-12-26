@@ -127,6 +127,7 @@ export type ApiErrorCode =
   | 'no_link_type'
   | 'attachment_foreign'
   | 'version_conflict'
+  | 'answer_changed'
   | 'exists'
   | 'conflict'
   | 'dispatch_gated'

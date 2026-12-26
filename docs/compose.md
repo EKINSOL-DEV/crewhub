@@ -51,6 +51,7 @@ and `run` inside your `CHL_STATE_HOME`. Replace the path below with yours.
 
 ```sh
 mkdir -p ~/.local/state/crewhub-loops/state ~/.local/state/crewhub-loops/uploads ~/.local/state/crewhub-loops/run
+chmod 700 ~/.local/state/crewhub-loops/run
 ```
 
 If `id -u` does not print 1000, give the folders to uid 1000:

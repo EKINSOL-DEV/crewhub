@@ -83,7 +83,14 @@ then says how many more than usual are kept, and the nightly backups after a sta
 If crewhub is always off at 02:30, old backups are never removed at night. When `status` names more than usual, make a backup by hand while crewhub runs, `crewhub service backup`: each one removes up to two old ones.
 If another backup is running at that moment, that command says that it made none and ends with exit 1. A new copy that is the same as the last one is not kept: `status` then
 shows the older date and says that nothing has changed since. During an update or a restore the nightly backup waits, at most one hour; after that it fails and `status` is red.
-A half folder, left by a power cut, does not count as a backup. When the clock of the computer went back, the backup just made is still kept, and `status` says it.
+A half folder, left by a power cut, does not count as a backup. crewhub does not remove a folder without its checksum file: `status` and the log say how many there are, where, and
+how much room they take. When the clock of the computer went back, the backup just made is still kept, and `status` says it.
+**A copy of the uploaded files is whole, or it is not made.** The uploads folder itself may be a link to another disk; a link inside it is not followed. When a folder cannot be read or is behind a link, or a file is removed during the backup, the copy of the database stays and `status` is red:
+it says which folder it is and what to do. Such a folder is found before anything old is removed. An update makes the same copy first: it then does not start, and crewhub goes on with the version you had. The last copy of the uploads is made again when it cannot be read to its end or has no `.sha256`.
+**Files that are gone.** `status` counts the uploaded files that crewhub knows and that are not there any more, and names the older uploads file that stays because it still holds them (of each file the newest one). Are none of the files there, or are 10 or more
+missing since the last good copy, then the backup is red and an update does not start: the disk is perhaps not connected. Are they gone for good? Then run `crewhub service backup --uploads-backup once` at a terminal and type `FILES ARE GONE`.
+From then on those are counted too, and the backup and the update go on. This removes nothing.
+A start that has to change an older database, for instance after you put back an old backup on a new computer, does not wait for this: it copies the whole database first, says how many uploaded files are not in that copy, and starts.
 The file that an update makes (`crewhub-backup-<version>-<time>.tar`) is never removed.
 A backup now refuses to run when the uploads folder holds a file name that a restore could not put back (a path is accepted only when it is relative, no part of it is exactly `..`, and every part is made of the letters a-z and A-Z, the digits 0-9, spaces and `. _ @ + = , ~ -` and nothing else); the message says how many and how to list such names: `crewhub service backup --list-names`, on your own terminal (the names are never written to a log or the status file).
 
@@ -273,7 +280,7 @@ not come up, `crewhub service status` is red and the choices are to fix forward 
 
 A backup knows nothing of what happened after it was made. Keys, accounts and roles that you ended since then work again after a restore: end them again before you let anybody back in. Only the database you have now knows which ones, so keep it, even when it looks broken. If crewhub still starts, first write down which ones you ended: Settings shows ended keys and switched-off accounts. For roles and agents, write down who and what there is now. After the restore, whatever is there but not on your list was ended or removed later: end it again. A key or an account made after the backup is gone, so make it again.
 
-After the restore, the database you had is in `~/.local/state/crewhub-loops/backup/replaced-<time>/`: keep all the files in that folder. Did you restore more than once just now? Then the oldest of the folders you made just now has it.
+After the restore, the database you had is in `~/.local/state/crewhub-loops/backup/replaced-<time>/`: keep all the files in that folder. Did you restore more than once just now? Then the oldest of the folders you made just now has it. Is there a `crewhub.db-wal` in a newer folder and not in the oldest? Then lay it beside the `crewhub.db` of the oldest.
 
 `crewhub service restore <file>` accepts the daily snapshot folder (`state-<date>-<time>-daily`, or one of the production machine's manual snapshots), the pre-update archive
 (`crewhub-backup-<version>-<time>.tar`, database and uploads) or an uploads archive. **Stop the service first** (`crewhub service stop`): restore refuses while the service runs or
@@ -281,7 +288,7 @@ anyone holds the owner lock; it never stops anything itself. It checks the file 
 refused), asks you to type the word `restore` at a terminal, and then makes the new files beside the old ones (copying the very bytes it verified, uploads too: the archive is copied once into a private file while hashed, and that copy is what is extracted), and **moves** the current
 `crewhub.db`, `-journal`, `-wal`, `-shm` (and the uploads folder, when the backup has uploads) into `backup/replaced-<time>/`, where they stay until you remove them yourself. Nothing is deleted;
 a run that was cut can simply be run again (a leftover `crewhub.db.restoring` or `uploads.restoring` is moved aside, never trusted). The service stays stopped; `crewhub service start`
-starts it. The exception: restoring the snapshot an update just took (after the new release was committed) also switches the pointer back to the previous release, durably, tells how
+starts it. Is the uploads folder itself a link to another disk, or is a disk mounted on it? Then a restore with uploaded files changes nothing and says what to do; one of only the database goes on. The exception: restoring the snapshot an update just took (after the new release was committed) also switches the pointer back to the previous release, durably, tells how
 many audit rows were written since the commit, and starts that previous release.
 
 The archive of an update has the name of the version you updated **to**, and holds what you had before it.
@@ -557,6 +564,8 @@ and its marker, and everything left above). It never prints the content of a fil
 **After it, the service stays stopped.** Start it yourself with `crewhub service start` (it now also starts the team probe's and the backup's timers): it runs with an empty
 database, you set up the owner account again as on a fresh install, and it makes new keys within seconds. The units stay enabled, so **a reboot before that starts it too**, with an
 empty database. `crewhub service uninstall --purge-data` removes the install as well.
+Is an older copy of a database still in the state folder (`before-anew-...` from an earlier `begin-anew`, or `crewhub-rescued-...`)? Then the purge did not list it, so it stays, and crewhub does not start beside it. The report says
+`only PARTLY removed` and names the folder: remove it yourself, or run `crewhub service begin-anew`.
 
 ## How the server ends
 

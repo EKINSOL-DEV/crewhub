@@ -72,5 +72,5 @@ def _migrate(db: Database, found: Found, plugins: Path) -> list[str]:
             ) from exc
         raise TrialFailed(
             f"the update does not work on a copy of your database: {whose} cannot migrate it"
-            f" ({type(exc).__name__}: {exc})"
+            f" ({type(exc).__name__}: {exc}). Your own database was not touched"
         ) from exc

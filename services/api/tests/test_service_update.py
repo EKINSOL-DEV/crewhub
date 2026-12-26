@@ -483,7 +483,8 @@ def test_the_signature_the_digest_the_pinned_key_and_the_tag_are_checked() -> No
 UPDATE_CUTS = [
     *service_update.UPDATE_STEPS,
     "renamed-before-fsync+kept",
-]  # generated from the code's own list; the rename that the disk kept is the extra variant
+    "inside-in-progress",
+]  # generated from the code's own list; extra: the rename that the disk kept, and a cut while the mark is being written
 RECOVERY_CUTS = [
     None,
     *service_update.RECOVERY_STEPS,
@@ -588,8 +589,19 @@ def end_state(world: World, durable_pointer: str, update_cut: str) -> None:
 def cut_the_update(world: World, mode: str, update_cut: str) -> None:
     """The update dies at `update_cut`; `power` loses everything not fsynced, `kill` only ends the updater (the page cache survives)."""
     world.cut = update_cut.split("+")[0]
+    write_new = world.fs.write_new
+
+    def torn(path: Path, data: bytes, mode: int = 0o600) -> None:
+        inside = "IN-PROGRESS" in path.name
+        write_new(path, b"" if inside else data, mode)
+        if inside:
+            raise PowerCut("inside-in-progress")
+
+    if update_cut == "inside-in-progress":
+        world.fs.write_new = torn  # type: ignore[method-assign]
     with pytest.raises(PowerCut):
         world.update_new()
+    world.fs.write_new = write_new  # type: ignore[method-assign]
     if mode == "power":
         world.power_cut(persist=(XD,) if update_cut.endswith("+kept") else ())
     else:
@@ -665,6 +677,13 @@ def test_power_cut_at_every_step_of_the_update_and_of_its_recovery(
         assert world.update() == 0
     end_state(world, reference, update_cut.split("+")[0])
     assert world.update() == 0 and world.pointer() == reference  # nothing left to do
+    if (
+        reference == "v2"
+    ):  # and the way back is still there: the snapshot of THIS update brings the old release back
+        archive = next(e["archive"] for e in world.journal() if e.get("archive"))
+        assert restore(world, XS / "backup" / archive) == 0
+        assert world.pointer() == "v1" and world.manifest()["release"] == OLD_RID and world.active
+        assert world.database() == {"v": 3, "rows": ["old"], "audit": []}
 
 
 def test_every_recovery_step_is_reachable_by_the_matrix() -> None:
@@ -881,6 +900,238 @@ def test_restore_after_an_unhealthy_update_rolls_the_release_back_too() -> None:
     assert any("2 audit rows" in line for line in out)
     world.power_cut()
     assert world.pointer() == "v1"  # the pointer switch was durable
+
+
+V3_RID = "v3+" + "c" * 40
+
+
+def launcher_accepts(world: World) -> bool:
+    """The launcher's own rule (`crewhub_launch.run_ordinary`): no update under way, and the pointer names a release the manifest expects."""
+    manifest = world.manifest()
+    rid = {"v1": OLD_RID, "v2": NEW_RID, "v3": V3_RID}[world.pointer()]
+    return not world.fs.exists(XS / "update/IN-PROGRESS") and rid in (
+        manifest["release"],
+        manifest.get("next"),
+    )
+
+
+def updated() -> tuple[World, Path]:
+    """v2 runs, and the snapshot the update made. A version the launcher refuses does not answer."""
+    world = World()
+    assert world.update_new() == 0
+    answers = world.health
+    world.health = lambda port: answers(port) if launcher_accepts(world) else None  # type: ignore[method-assign]
+    archive = next(n for n in world.fs.listdir(XS / "backup") if n.startswith("crewhub-backup-"))
+    return world, XS / "backup" / archive
+
+
+@pytest.mark.parametrize("mode", ["power", "kill"])
+@pytest.mark.parametrize("cut", (*service_update.ROLLBACK_STEPS, *service_restore.RESTORE_STEPS))
+def test_a_restore_that_goes_back_a_release_can_be_cut_anywhere_and_run_again(
+    mode: str, cut: str
+) -> None:
+    """At every cut the launcher knows the release the pointer names, and the same restore again ends on the old release, started."""
+    world, archive = updated()
+    world.cut = cut
+    with pytest.raises(PowerCut):
+        restore(world, archive)
+    if mode == "power":
+        world.power_cut()
+    world.cut = None
+    world.held.clear()
+    assert launcher_accepts(world)
+    world.run.calls.clear()
+    out: list[str] = []
+    assert restore(world, archive, out=out.append, now=lambda: 1_700_000_500.0) == 0
+    assert world.pointer() == "v1" and launcher_accepts(world)
+    assert world.database() == {"v": 3, "rows": ["old"], "audit": []}
+    manifest = world.manifest()
+    assert manifest["release"] == OLD_RID and not {"previous", "next"} & manifest.keys()
+    if cut != "rollback-settled":  # everything was back already, so there it is an ordinary restore
+        assert any(f"restored and rolled back to {OLD_RID}" in line for line in out)
+        assert world.starts() == 1
+
+
+@pytest.mark.parametrize("source", ["the snapshot of the update", "a daily backup"])
+@pytest.mark.parametrize("data", ["new", "put back"])
+def test_a_pointer_that_went_back_without_the_manifest_is_put_right_by_a_restore(
+    source: str, data: str
+) -> None:
+    """v2026.12.16.1 moved the pointer first: a cut there left the manifest on the new release, and a second restore said "restored" while nothing could start."""
+    world, archive = updated()
+    world.fs.unlink(XD / "current")
+    world.fs.link(XD / "current", "releases/v1")
+    if data == "put back":
+        world.fs.db_write(
+            XS / "state/crewhub.db", json.dumps({"v": 3, "rows": ["old"], "audit": []}).encode()
+        )
+    world.fs.sync_all()
+    assert not launcher_accepts(world)
+    daily = source == "a daily backup"
+    assert restore(world, snapshot_folder(world) if daily else archive) == 0
+    assert launcher_accepts(world) and world.manifest()["release"] == OLD_RID
+    assert world.database()["rows"] == (["snap"] if daily else ["old"])
+    assert world.active is not daily  # only the update's own snapshot starts the release
+
+
+@pytest.mark.parametrize("room", [0, 1, 2, 3, 4])
+def test_a_restore_that_does_not_fit_on_the_disk_leaves_the_version_alone(room: int) -> None:
+    """The disk is full after `room` more files, and stays full: neither the pointer nor the manifest was touched, so nothing has to be written back."""
+    world, archive = updated()
+    before = world.fs.read_bytes(XC / "service.json")
+    create, left = world.fs.create, [room]
+
+    def full(path: Path, mode: int = 0o600) -> object:
+        if not left[0]:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        left[0] -= 1
+        return create(path, mode)
+
+    world.fs.create = full  # type: ignore[method-assign,assignment]
+    assert restore(world, archive) == 6
+    assert world.pointer() == "v2" and world.fs.read_bytes(XC / "service.json") == before
+    assert world.database()["v"] == 4
+    world.fs.create = create  # type: ignore[method-assign]
+    assert restore(world, archive) == 0 and world.pointer() == "v1" and launcher_accepts(world)
+
+
+def to_v3(world: World, **over: object) -> int:
+    data = tarball({**support_members("v3"), "RELEASE": b"version=v3\ncommit=" + b"c" * 40 + b"\n"})
+    name = "crewhub-loops-v3.tar.gz"
+    world.fs.put(world.dl / name, data)
+    world.fs.put(world.dl / "SHA256SUMS", f"{hashlib.sha256(data).hexdigest()}  {name}\n")
+    world.fs.sync_all()
+    return world.update(str(world.dl / name), **over)
+
+
+HALF = {  # what a cut restore from v2 to v1 can leave: the pointer, and what the manifest says besides
+    "the manifest only": ("v2", {"release": OLD_RID, "next": NEW_RID, "previous": OLD_RID}),
+    "the manifest and the pointer": (
+        "v1",
+        {"release": OLD_RID, "next": NEW_RID, "previous": OLD_RID},
+    ),
+    "the pointer only, by v2026.12.16.1": ("v1", {"release": NEW_RID, "previous": OLD_RID}),
+}
+
+
+@pytest.mark.parametrize("half", HALF)
+@pytest.mark.parametrize("ends", ["well", "refused", "candidate-done", "migrated-journaled"])
+def test_an_update_after_a_restore_that_was_cut_off_can_always_go_back(
+    half: str, ends: str
+) -> None:
+    """The data is still that of v2, so v2 is the version an update to v3 comes from, and the one that is back when it fails or is cut."""
+    world, _archive = updated()
+    pointer, names = HALF[half]
+    world.fs.unlink(XD / "current")
+    world.fs.link(XD / "current", f"releases/{pointer}")
+    manifest = {k: v for k, v in world.manifest().items() if k not in ("release", "previous")}
+    world.fs.put(XC / "service.json", json.dumps({**manifest, **names}))
+    world.fs.sync_all()
+    data, answers = world.database(), world.health
+    world.health = lambda port: (  # type: ignore[method-assign]
+        {"ok": True, "installId": IID, "releaseId": V3_RID}
+        if world.pointer() == "v3" and launcher_accepts(world)
+        else answers(port)
+    )
+    if ends == "well":
+        assert to_v3(world) == 0
+        assert world.pointer() == "v3" and world.manifest()["previous"] == NEW_RID
+    elif ends == "refused":
+        assert to_v3(world, run_candidate=lambda *_a: 1) == 6
+    else:
+        world.cut = ends
+        with pytest.raises(PowerCut):
+            to_v3(world)
+        world.power_cut()
+        assert world.update() == 0
+    if ends != "well":
+        assert world.pointer() == "v2" and world.manifest()["release"] == NEW_RID
+        assert world.database() == data
+    assert launcher_accepts(world) and world.active
+
+
+def test_a_restore_never_says_it_went_back_when_the_old_release_does_not_answer() -> None:
+    world, archive = updated()
+    out: list[str] = []
+    assert restore(world, archive, out=out.append, health=lambda _port: None) == 1
+    assert not any("restored and rolled back" in line for line in out)
+    assert any(line.startswith("RED: ") and OLD_RID in line for line in out)
+
+
+@pytest.mark.parametrize("cut", ["not cut", "after the pointer"])
+def test_the_way_back_of_an_update_without_its_committed_line(cut: str) -> None:
+    """A recovered update whose release does not come up has neither `committed` nor `done`; and the restore of it can have been cut off by v2026.12.16.1."""
+    world, archive = updated()
+    lines = [e for e in world.journal() if e["phase"] not in ("committed", "done")]
+    world.fs.unlink(XS / "update/journal")
+    world.fs.write_new(XS / "update/journal", "".join(json.dumps(e) + "\n" for e in lines).encode())
+    if cut == "after the pointer":
+        world.fs.unlink(XD / "current")
+        world.fs.link(XD / "current", "releases/v1")
+    world.fs.sync_all()
+    out: list[str] = []
+    assert restore(world, archive, out=out.append) == 0
+    assert any(f"restored and rolled back to {OLD_RID}" in line for line in out)
+    assert world.pointer() == "v1" and launcher_accepts(world)
+
+
+def empty_mark(cut: str = "in-progress-written", journal: bytes = b"") -> World:
+    """An update that was killed at `cut`, with an EMPTY mark: at the first cut this is what v2026.12.16.1 could leave."""
+    world = World()
+    cut_the_update(world, "kill", cut)
+    world.fs.unlink(XS / "update/IN-PROGRESS")
+    world.fs.write_new(XS / "update/IN-PROGRESS", b"")
+    world.fs.append(XS / "update/journal", journal)
+    world.fs.sync_all()
+    return world
+
+
+@pytest.mark.parametrize("road", ["update", "update with the release", "restore"])
+@pytest.mark.parametrize("asked", [False, True])
+def test_an_empty_mark_of_an_update_that_changed_nothing_is_cleared(road: str, asked: bool) -> None:
+    """`asked`: v2026.12.16.1 was asked to finish it: it closed the journal and left the mark, and every command named the other."""
+    world = empty_mark()
+    if asked:
+        service_update.journal_add(
+            world.deps(), service_cmd.Layout(HOME), world.journal()[-1]["id"], "rolled-back"
+        )
+    out: list[str] = []
+    if road == "restore":
+        assert restore(world, snapshot_folder(world), out=out.append) == 0
+        assert world.database()["rows"] == ["snap"]
+    else:
+        assert (world.update if road == "update" else world.update_new)(out=out.append) == 0
+        assert world.pointer() == ("v1" if road == "update" else "v2")
+    assert launcher_accepts(world)
+    assert any("crewhub service start" in line for line in out)
+    assert world.update_new() == (0 if road != "update with the release" else 6)
+    assert world.pointer() == "v2" and world.active
+
+
+NOT_PROVEN = {
+    "a later phase": ("ports-closed", b""),
+    "a migrated database": ("migrated-journaled", b""),
+    "the new pointer": ("fsynced", b""),
+    "a line that cannot be read": ("in-progress-written", b'{"id": "x", "pha'),
+    "another update": ("in-progress-written", b'{"id": "x", "phase": "stopped"}\n'),
+}
+
+
+@pytest.mark.parametrize("why", [*NOT_PROVEN, "a newer database", "a token", "no journal"])
+def test_an_empty_mark_stays_when_the_disk_does_not_prove_that_nothing_changed(why: str) -> None:
+    world = empty_mark(*NOT_PROVEN.get(why, ("in-progress-written", b"")))
+    if why == "a newer database":
+        world.fs.db_write(XS / "state/crewhub.db", json.dumps({"v": 4, "rows": []}).encode())
+    elif why == "a token":
+        world.fs.write_new(XS / "update/candidate-token", b"{}")
+    elif why == "no journal":
+        world.fs.unlink(XS / "update/journal")
+    folder = snapshot_folder(world)
+    world.active = False
+    before = untouched(world)
+    assert world.update() == world.update_new() == restore(world, folder) == 6
+    assert untouched(world) == before and world.fs.exists(XS / "update/IN-PROGRESS")
+    assert not world.active and not world.held
 
 
 def test_a_key_comparison_that_raises_never_changes_the_restores_outcome() -> None:
@@ -1540,3 +1791,226 @@ def test_recovery_syncs_every_support_file_it_finds_already_in_place() -> None:
     assert world.update() == 0
     world.power_cut()
     assert support_files(world) == expected_support("v2")
+
+
+def uploads_on_another_disk(world: World) -> None:
+    """The person made the uploads folder itself a link: its files are on another disk."""
+    world.fs.unlink(XS / "uploads/a.txt")
+    world.fs.rmdir(XS / "uploads")
+    world.fs.link(XS / "uploads", "/other/disk")
+    world.fs.sync_all()
+
+
+@pytest.mark.parametrize("a_link", [True, False])
+def test_a_failed_update_comes_back_when_the_uploads_folder_cannot_be_moved(a_link: bool) -> None:
+    """The update did not touch the files, so they stay where they are: only the database is put
+    back. Stopping there would leave crewhub down with half a restore."""
+    world, said = World(), []
+    real = world.fs.rename
+
+    def rename(src: Path, dst: Path, **kw: bool) -> None:
+        if src == XS / "uploads":
+            raise OSError(16, "in use")  # a folder that is mounted there
+        real(src, dst, **kw)
+
+    def fails(launcher: Path, rid: str, lock: int, held: int | None) -> int:
+        world.candidate(launcher, rid, lock, held)  # the database is changed
+        if a_link:
+            uploads_on_another_disk(world)
+        else:
+            world.fs.rename = rename  # type: ignore[method-assign]
+        return 1
+
+    assert world.update_new(run_candidate=fails, out=said.append) == 6
+    assert world.pointer() == "v1" and world.active and world.database()["rows"] == ["old"]
+    assert world.fs.readlink(XS / "uploads") == ("/other/disk" if a_link else None)
+    assert a_link or world.fs.listdir(XS / "uploads") == ["a.txt"]
+    assert not world.fs.exists(XS / "update/IN-PROGRESS")
+    assert any("uploaded files were not touched" in line for line in said)
+
+
+def test_a_restore_refuses_a_linked_uploads_folder_first_and_its_way_works(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    world = World()
+    archive = XS / "backup" / world.snapshot(None, "v1", "a" * 40, IID)[0]
+    folder = snapshot_folder(world)
+    uploads_on_another_disk(world)
+    before = untouched(world)
+    assert restore(world, archive) == 6 and untouched(world) == before
+    assert f"\n    unlink {XS / 'uploads'}\n" in capsys.readouterr().err
+    assert restore(world, folder) == 0  # a database alone does not touch the files
+    assert world.database()["rows"] == ["snap"]
+    assert world.fs.readlink(XS / "uploads") == "/other/disk"
+    world.fs.unlink(XS / "uploads")  # what the message says
+    assert restore(world, archive) == 0 and world.database()["rows"] == ["old"]
+    assert world.fs.listdir(XS / "uploads") == ["a.txt"]
+
+
+@pytest.mark.parametrize("code", [0, errno.EBUSY, errno.EXDEV])
+def test_an_uploads_folder_with_a_device_of_its_own_is_moved_when_it_can_be(
+    code: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A btrfs subvolume has another device number and can be moved (0). A disk that is mounted there
+    cannot: only then the message says what such a disk needs."""
+    world = World()
+    archive = XS / "backup" / world.snapshot(None, "v1", "a" * 40, IID)[0]
+    world.fs._node(XS / "uploads").dev = 99
+    world.fs.put(XS / "state/crewhub.db", json.dumps({"v": 3, "rows": ["now"], "audit": []}))
+    world.fs.put(XS / "uploads/later.txt", "newer")
+    world.fs.sync_all()
+    real = world.fs.rename
+
+    def rename(src: Path, dst: Path, **kw: bool) -> None:
+        if code and src == XS / "uploads":
+            raise OSError(code, "mounted")
+        real(src, dst, **kw)
+
+    world.fs.rename = rename  # type: ignore[method-assign]
+    if code:
+        assert restore(world, archive) == 6
+        said = capsys.readouterr().err
+        assert f"\n    sudo umount {XS / 'uploads'}\n" in said and "nothing was changed" in said
+        assert world.database()["rows"] == ["now"]
+        assert world.fs.listdir(XS / "uploads") == ["a.txt", "later.txt"]
+        world.fs.rename = real  # type: ignore[method-assign]
+    assert restore(world, archive, now=lambda: 1_700_000_100.0) == 0
+    assert world.database()["rows"] == ["old"] and world.fs.listdir(XS / "uploads") == ["a.txt"]
+    assert "umount" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "which", [XS / "uploads", XS / "uploads.restoring", XS / "state/crewhub.db"]
+)
+def test_a_restore_that_cannot_move_something_puts_everything_back(
+    which: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A folder that is not yours, a place in use: whatever it is, never the new database beside
+    the old files."""
+    world = World()
+    archive = XS / "backup" / world.snapshot(None, "v1", "a" * 40, IID)[0]
+    world.fs.put(XS / "state/crewhub.db", json.dumps({"v": 3, "rows": ["now"], "audit": []}))
+    world.fs.put(XS / "state/crewhub.db-wal", "last work")
+    world.fs.put(XS / "uploads/later.txt", "newer")
+    world.fs.sync_all()
+    real = world.fs.rename
+
+    def rename(src: Path, dst: Path, **kw: bool) -> None:
+        if src == which:
+            raise PermissionError(13, "not yours")
+        real(src, dst, **kw)
+
+    live = {k: v for k, v in untouched(world).items() if k.startswith(("xs/state", "xs/uploads/"))}
+    world.fs.rename = rename  # type: ignore[method-assign]
+    assert restore(world, archive) == 6
+    after = untouched(world)
+    assert "umount" not in capsys.readouterr().err
+    assert {k: after.get(k) for k in live} == live
+    world.fs.rename = real  # type: ignore[method-assign]
+    later = 1_700_000_100.0
+    assert restore(world, archive, now=lambda: later) == 0 and world.database()["rows"] == ["old"]
+    assert world.fs.listdir(XS / "uploads") == ["a.txt"]
+
+
+@pytest.mark.parametrize("cut", ["", "rollback-fsynced", "restore-db-placed"])
+def test_going_back_to_the_version_before_that_cannot_move_something_changes_nothing(
+    cut: str,
+) -> None:
+    """Also when it finishes one that was cut off: it stands where that one left it."""
+    world = World()
+    assert world.update_new() == 0
+    archive = next(n for n in world.fs.listdir(XS / "backup") if n.startswith("crewhub-backup-"))
+    if cut:
+        world.cut = cut
+        with pytest.raises(PowerCut):
+            restore(world, XS / "backup" / archive)
+        world.power_cut()
+    before = world.pointer(), world.database(), world.manifest()
+    assert before[0] == ("v1" if cut else "v2")
+    real = world.fs.rename
+
+    def rename(src: Path, dst: Path, **kw: bool) -> None:
+        if src == XS / "uploads":
+            raise OSError(16, "in use")
+        real(src, dst, **kw)
+
+    world.fs.rename = rename  # type: ignore[method-assign]
+    assert restore(world, XS / "backup" / archive, now=lambda: 1_700_000_050.0) == 6
+    assert (world.pointer(), world.database(), world.manifest()) == before
+    world.fs.rename = real  # type: ignore[method-assign]
+    assert restore(world, XS / "backup" / archive, now=lambda: 1_700_000_100.0) == 0
+    assert world.pointer() == "v1" and world.database()["rows"] == ["old"]
+
+
+def test_a_disk_mounted_at_the_uploads_folder_is_refused_before_anything_is_copied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every try would leave a whole copy on the first disk otherwise."""
+    world, table = World(), tmp_path / "mountinfo"
+    archive = XS / "backup" / world.snapshot(None, "v1", "a" * 40, IID)[0]
+    world.fs.sync_all()
+    line = "36 35 98:0 / {} rw,noatime shared:1 - ext4 /dev/sdb1 rw\n"
+    table.write_text(line.format("/") + line.format(XS / "uploads"))
+    monkeypatch.setattr(service_update.service_restore, "MOUNTS", table)
+    before, folders = untouched(world), world.fs.listdir(XS / "backup")
+    for _ in range(2):
+        assert restore(world, archive, typed=lambda _q: pytest.fail("asked")) == 6
+        assert f"\n    sudo umount {XS / 'uploads'}\n" in capsys.readouterr().err
+    assert untouched(world) == before and world.fs.listdir(XS / "backup") == folders
+    table.write_text(line.format("/"))
+    assert restore(world, archive) == 0
+
+
+def test_the_list_of_mounts_is_read_as_it_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mounted, table = service_update.service_restore.mounted_at, tmp_path / "mountinfo"
+    place = tmp_path / "my data" / "uploads"
+    place.mkdir(parents=True)
+    monkeypatch.setattr(service_update.service_restore, "MOUNTS", table)
+    assert not mounted(place)  # no such list, as on a Mac: then the move is tried
+    escaped = str(place).replace(" ", "\\040")
+    table.write_text(f"36 35 98:0 / {escaped} rw - ext4 /dev/sdb1 rw\n")
+    assert mounted(place) and not mounted(place.parent)
+    (tmp_path / "home").symlink_to(tmp_path / "my data")
+    assert mounted(tmp_path / "home" / "uploads")  # the list has the real place
+    table.write_text(f"36 35 98:0 / {escaped}/inside rw - ext4 /dev/sdb1 rw\n\nhalf a line\n")
+    assert not mounted(place)
+
+
+@pytest.mark.parametrize("code", [errno.EBUSY, errno.EACCES])
+@pytest.mark.parametrize("older", [False, True])
+def test_a_restore_that_is_refused_at_the_move_clears_only_what_it_made_itself(
+    older: bool, code: int
+) -> None:
+    """Without a list of mounts (a Mac) the copy is made before the refusal. What a run that was cut
+    off left there earlier is not of this run: that is kept."""
+    world = World()
+    archive = XS / "backup" / world.snapshot(None, "v1", "a" * 40, IID)[0]
+    if older:
+        world.fs.put(XS / "state/crewhub.db.restoring", "of an earlier run")
+        world.fs.put(XS / "uploads.restoring/kept.txt", "of an earlier run")
+    world.fs.sync_all()
+    before = set(world.fs.listdir(XS / "backup"))
+    real = world.fs.rename
+
+    def rename(src: Path, dst: Path, **kw: bool) -> None:
+        if src == XS / "uploads":
+            raise OSError(code, "no")
+        real(src, dst, **kw)
+
+    world.fs.rename = rename  # type: ignore[method-assign]
+    for turn in range(3):
+        assert restore(world, archive, now=lambda n=turn: 1_700_000_100.0 + n) == 6
+    names = world.fs.listdir(XS) + world.fs.listdir(XS / "state")
+    assert not [n for n in names if n.endswith(".restoring")]
+    new = sorted(set(world.fs.listdir(XS / "backup")) - before)
+    assert len(new) == (1 if older else 0)
+    for folder in new:
+        assert sorted(world.fs.listdir(XS / "backup" / folder)) == [
+            "RESTORED-FROM",
+            "stale-crewhub.db.restoring",
+            "stale-uploads.restoring",
+        ]
+    world.fs.rename = real  # type: ignore[method-assign]
+    assert restore(world, archive, now=lambda: 1_700_000_200.0) == 0

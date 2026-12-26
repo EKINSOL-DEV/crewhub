@@ -1641,14 +1641,36 @@ def test_a_clock_that_goes_back_never_costs_the_copy_just_made(
     assert "clock" in capsys.readouterr().out
 
 
-def test_half_folders_push_no_good_backup_out(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_folder_without_its_check_file_stays_and_is_said(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    daily, xs, names = nightly(tmp_path, monkeypatch, count=6)
-    for n in range(1, 7):  # what a power cut during the copy leaves
-        (xs / "backup" / f"state-2020020{n}-023000-daily").mkdir()
-    assert daily.run(str(tmp_path)) == 0 and names()[0] == 7
-    assert (xs / "backup" / "state-20200101-023000-daily").is_dir()
+    daily, xs, names = nightly(tmp_path, monkeypatch, count=9)
+    backup, database = xs / "backup", (xs / "state" / "crewhub.db").read_bytes()
+    for n in range(1, 7):
+        folder = backup / f"state-2020020{n}-023000-daily"
+        folder.mkdir()
+        (folder / "crewhub.db").write_bytes(database if n < 6 else database[:4096])
+        if n == 1:
+            (folder / "SHA256SUMS").write_text("")
+    (folder / "crewhub.db-journal").write_bytes(b"x" * 100)  # what a kill during the copy leaves
+    for whole in (8, 7, 7):  # these never push a good one out, and none of them goes
+        assert daily.run(str(tmp_path)) == 0 and names()[0] == whole + 6
+    room = 5 * len(database) + 4096 + 100
+    last = service_backup.read_last(backup)
+    assert last is not None and last["without_sums"] == {"n": 6, "bytes": room}
+    line = service_backup.without_sums_line(last, backup)
+    assert line == (
+        f"6 backup folders in {backup} have no checksum file ({room / 1e6:.1f} MB): crewhub does"
+        " not remove them. Look whether you still need them."
+    )
+    assert f"crewhub-backup: {line}\n" in capsys.readouterr().out
+    for n in range(2, 7):
+        shutil.rmtree(backup / f"state-2020020{n}-023000-daily")
+    assert daily.run(str(tmp_path)) == 0
+    said = capsys.readouterr().out
+    assert f"1 backup folder in {backup} has no checksum file" in said and "remove it. Look" in said
+    shutil.rmtree(backup / "state-20200201-023000-daily")
+    assert daily.run(str(tmp_path)) == 0 and "checksum file" not in capsys.readouterr().out
 
 
 def test_of_two_backups_at_once_the_second_does_nothing_and_a_person_hears_it(

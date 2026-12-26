@@ -42,8 +42,9 @@ from GitHub release assets. Python packages come from `pypi.org` and
 from `services/api/uv.lock`, including the `build` group with Hatchling. The
 second builds the project with `--no-build-isolation` so it uses that locked
 backend. The API installation is non-editable. After changing API code,
-stop the server and rerun the installer to rebuild it. For live editing,
-follow [Build from source](build-from-source.md).
+stop the server and rerun the installer to rebuild it. This rebuild works until
+the first update. After an update, changes you make to CrewHub's own code here
+are not built. To change CrewHub itself, use [Build from source](build-from-source.md).
 
 npm downloads packages from `registry.npmjs.org` using
 `apps/web/package-lock.json`. These checks rely on the tools already on PATH.
@@ -209,6 +210,8 @@ the installer did not make, and one with work of yours that the present version 
 and one that something in a version that stays points into.
 Three things it does not look for, and says so before it asks: a file that you only staged once (`git add`) and changed after it,
 the text of a tag that you deleted, and your own hooks and settings inside `.git`. Copy those yourself first.
+It also does not look at files you put yourself into the built web app, its packages or the Python environment. They are removed with
+the version.
 
 The versions share `tools/`: do not empty that folder.
 
@@ -222,6 +225,9 @@ says of it "cannot be used to go back", and you may remove it.
 - **Files of CrewHub that you changed, removed or committed:** the first update stops and names them.
   To go on, add `--replace-my-changes`: the new version does not have them, and yours are kept. Later
   updates only say where they are.
+- **Changes that you put aside with `git stash push`** stay with the version you had. After an update, `git stash pop` in
+  `source` does not find them. Go to the folder of that version in `versions/` and give this command there:
+  `git --git-dir=.git-before --work-tree=. stash pop`. Your changes are then in that folder.
 - **A plugin that does not fit the new version:** the update stops and names it. Fix it, or add
   `--leave-out <plugin>`: CrewHub then starts without it and
   [keeps its data](plugins.md#a-plugin-that-no-longer-fits-is-left-out). Give the option at every

@@ -16,6 +16,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -291,6 +292,18 @@ class RunTests(unittest.TestCase):
         self.assertEqual(self.compose_calls(fake)[-1][12:], ["down", "-v", "--rmi", "local"])
         self.assertEqual(files.removed, [FAKE_FOLDER])
         self.assertEqual((files.dirs, files.text), (set(), {}))
+
+
+class GuideTests(unittest.TestCase):
+    def test_the_folders_of_the_guide_are_closed_to_the_group_also_with_a_loose_umask(self):
+        """The server refuses to start on a `run` that the group may write in."""
+        guide = (Path(__file__).parents[1] / "docs/compose.md").read_text(encoding="utf-8")
+        lines = guide.split("## 3. Make the state folders")[1].split("```sh\n")[1].split("```")[0]
+        with tempfile.TemporaryDirectory(prefix="guide-") as home:
+            subprocess.run(["/bin/sh", "-ec", f"umask 0002\n{lines}"], env={"HOME": home, "PATH": "/usr/bin:/bin"}, check=True)
+            run = Path(home, ".local/state/crewhub-loops/run")
+            self.assertEqual(run.stat().st_mode & 0o077, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

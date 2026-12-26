@@ -4,10 +4,12 @@ stand-ins. Every test looks at what a person has afterwards.
 Run with: python3 -m unittest discover -s scripts -p test_source_update.py
 """
 
+import contextlib
 import json
 import os
 import pty
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -60,7 +62,9 @@ elif tool == 'npm':
         words = sorted(p.name for p in pathlib.Path('../../plugins').iterdir())
         pathlib.Path('dist/index.html').write_text(pathlib.Path('name').read_text() + ' ' + ' '.join(words))
 """.replace("PYTHON", sys.executable)
-CHECK = """import os, sys
+CHECK = """import os, sys  # knows --before-build
+if 'TEST_SEEN' in os.environ:
+    open(os.environ['TEST_SEEN'], 'w').write('\\n'.join(sys.argv[1:]))
 sys.exit(int(os.environ.get('TEST_CHECK', '0')))
 """
 
@@ -204,7 +208,10 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(listed.returncode, 0, listed.stderr)
         for name in (old, new):
             self.assertIn(f"go-back {name}\n", listed.stdout)
-        (self.root / "data/state/crewhub.db").unlink()  # it is no real one
+        database = self.root / "data/state/crewhub.db"
+        database.unlink()  # it is no real one
+        with contextlib.closing(sqlite3.connect(database)) as db, db:
+            db.execute("CREATE TABLE something (id)")
         looked = subprocess.run([*go, old], env=self.env, capture_output=True, text=True, check=False)
         self.assertIn("Nothing was changed yet", looked.stdout)
         self.assertNotIn("plugins/", looked.stdout)  # `git` is ours, and theirs is there too
@@ -236,6 +243,99 @@ class UpdateTests(unittest.TestCase):
                     done = subprocess.run(["/bin/bash", "-c", f"{again} --no-start"], env=self.env, capture_output=True, text=True, check=False)
                     self.assertIn("cannot be used to go back", self.good(done))  # the unfinished one
                     self.assertEqual(self.runs(), "two")
+
+    def test_the_line_to_try_again_asks_for_the_same(self):
+        """Taken over as it is printed. Without --ref it is another version, without --no-start it starts."""
+        self.at(self.three)
+        self.git(self.upstream, "branch", "-f", "next", self.two)
+        (self.source / "README.md").write_text("mine")
+        given = ["--replace-my-changes", "--migrate-damaged", "--leave-out", "my plugin"]
+        done = self.install("--update", "--ref", "next", *given, TEST_FAIL="npm")
+        self.assertEqual(done.returncode, 1)
+        again = done.stderr.split("To try again:\n")[1].strip()
+        seen = self.root.parent / "seen"
+        ask = ["/bin/bash", "-c", again]
+        done = subprocess.run(ask, env=self.env | {"TEST_SEEN": str(seen)}, capture_output=True, text=True, timeout=30, check=False)
+        self.good(done)  # a start of this made-up version would fail
+        self.assertEqual(self.runs(), "two")
+        for option in ("--leave-out=my plugin", "--migrate-damaged"):
+            self.assertIn(option, seen.read_text().splitlines())
+
+    def test_the_installed_version_is_not_built_from_another_one_or_from_changes(self):
+        """`source` was pulled or edited, and then the installed version is asked for. The commands are
+        taken over as they are printed; then it works, and nothing of a person is gone."""
+        ask, script = ("--update", "--commit", self.one), REPO / "scripts/install-source.sh"
+        words = "The downloaded version is not the one in the source folder, or that folder has changes of your own. Nothing was changed."
+        changed, unknown = self.source / "README.md", self.source / "a new file.txt"
+
+        def commands(done):
+            self.assertEqual(done.returncode, 1, done.stdout)
+            self.assertIn(words, done.stderr)
+            lines = [line for line in done.stderr.splitlines() if line.startswith("    git -C ")]
+            return [subprocess.run(["/bin/bash", "-c", line], env=self.env, capture_output=True, text=True, check=False) for line in lines]
+
+        for pulled in (False, True):
+            for mine in ((), (changed,), (unknown,), (changed, unknown)):  # the own plugin is always there
+                with self.subTest(pulled=pulled, mine=[p.name for p in mine]):
+                    self.setUp()
+                    changed, unknown = (self.source / p.name for p in (changed, unknown))
+                    mine = [self.source / p.name for p in mine]
+                    if pulled:
+                        self.pull(self.two)
+                    for file in mine:
+                        file.write_text("mine")
+                    done = self.install(*ask, script=script)
+                    if pulled or changed in mine:
+                        self.assertEqual("stash pop" in done.stderr, changed in mine)
+                        self.assertEqual("    README.md\n" in done.stderr, changed in mine)
+                        self.assertNotIn(unknown.name, done.stderr)
+                        self.assertNotIn("plugins/mine", done.stderr)
+                        for file in mine:
+                            self.assertEqual(file.read_text(), "mine")
+                        for step in commands(done):
+                            self.assertEqual(step.returncode, 0, step.stderr)
+                        done = self.install(*ask, script=script)
+                    self.good(done)
+                    self.assertEqual(self.runs(), "one")
+                    if changed in mine:
+                        self.assertEqual(changed.read_text(), "the same")
+                        self.git(self.source, "stash", "pop")
+                    for file in mine:
+                        self.assertEqual(file.read_text(), "mine")
+
+    def test_a_file_in_the_way_of_the_way_back_is_never_overwritten(self):
+        """Theirs has the name of one that only the installed version has. A plain checkout would take
+        one that .gitignore names, without a word."""
+        script = REPO / "scripts/install-source.sh"
+        for ignored in (False, True):
+            with self.subTest(ignored=ignored):
+                self.at(self.one)
+                commits = []
+                for change in ("with", "without"):
+                    file = self.upstream / "later.txt"
+                    file.write_text("ours") if change == "with" else file.unlink()
+                    if ignored and change == "without":
+                        (self.upstream / ".gitignore").write_text(".venv/\nnode_modules/\napps/web/dist/\nlater.txt\n")
+                    self.git(self.upstream, "add", "-A")
+                    self.git(self.upstream, "commit", "-q", "-m", change)
+                    commits.append(self.git(self.upstream, "rev-parse", "HEAD"))
+                self.at(commits[0])
+                self.root = Path(tempfile.mkdtemp(dir=self.base)) / "an installation"
+                self.source = self.root / "source"
+                self.good(self.install(script=script))
+                self.pull(commits[1])
+                file = self.source / "later.txt"
+                file.write_text("mine")
+                back = self.install("--update", "--commit", commits[0], script=script).stderr.splitlines()[-1]
+                go = {"env": self.env, "capture_output": True, "text": True, "check": False}
+                refused = subprocess.run(["/bin/bash", "-c", back], **go)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn("later.txt", refused.stderr)
+                self.assertEqual(file.read_text(), "mine")
+                file.rename(self.root / "later.txt")  # as Git says, and then it goes on
+                self.assertEqual(subprocess.run(["/bin/bash", "-c", back], **go).returncode, 0)
+                self.good(self.install("--update", "--commit", commits[0], script=script))
+                self.assertEqual(file.read_text(), "ours")
 
     def test_a_change_of_a_person_stops_the_first_update(self):
         for pulled in (True, False):
@@ -348,7 +448,8 @@ class UpdateTests(unittest.TestCase):
         before, question, _ = gone.stdout.partition("Type yes to remove it: ")
         self.assertTrue(question)
         self.assertIn(str(path), before)  # what goes, and right before the question what nobody looked for
-        self.assertTrue(" ".join(before.split()).endswith("the text of a tag that you deleted, and your own hooks and settings inside .git."), before)
+        built = " It also does not look at files you put yourself into the built web app, its packages or the Python environment. They are removed with the version."
+        self.assertTrue(" ".join(before.split()).endswith("the text of a tag that you deleted, and your own hooks and settings inside .git." + built), before)
         self.assertEqual(self.versions(), sorted([two, three]))
         self.assertEqual(self.runs(), "three")
         # A run that was cut off: half of it is gone, and nothing uses it.
@@ -364,6 +465,8 @@ class UpdateTests(unittest.TestCase):
         done = self.remove(two)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertNotIn("You cannot go back", done.stdout)
+        self.assertNotIn("inside .git", done.stdout)  # a later version has no Git folder
+        self.assertIn(built, " ".join(done.stdout.split()))
         self.assertIn(f"What was left of {two} is removed", done.stdout)
         self.assertEqual(self.versions(), sorted([".DS_Store", two, three]))
         done = self.remove(two)

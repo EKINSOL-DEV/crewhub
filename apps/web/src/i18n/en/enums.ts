@@ -66,6 +66,7 @@ const enums = {
   "error.no_link_type": "That link type is not known.",
   "error.attachment_foreign": "That attachment belongs elsewhere.",
   "error.version_conflict": "Someone else changed this. Reload and try again.",
+  "error.answer_changed": "This answer was changed since you started; nothing was saved",
   "error.exists": "That already exists.",
   "error.rules_unreadable": "Nothing was saved: the rules of this project cannot be read now. Your text is still in the field. Try again in a moment.",
   "error.starters_unreadable": "The starter templates could not be read, so none were added.",
