@@ -11,7 +11,7 @@ export interface ModelChangeFormProps {
   choice: ModelChoiceState;
   /** The Field ids (unique on the page). */
   ids: { model: string; effort: string; other: string };
-  /** The model the thing holds now: offered as its own option when the model list does not hold it. */
+  /** The model the thing holds now (`""` = none of its own): offered as its own option when the model list does not hold it. */
   current: string;
   /** The question above the buttons, for the model (`…` while the typed id is not one) and the effort. */
   question: (model: string, effort: string) => ReactNode;
@@ -23,16 +23,18 @@ export interface ModelChangeFormProps {
 
 export function ModelChangeForm({ choice, ids, current, question, pending, onConfirm, onCancel, testId = "model-confirm" }: ModelChangeFormProps) {
   const { t } = useT();
-  const { modelId, effort, kindModels: known, modelBad: bad, otherModel } = choice;
+  const { modelId, effort, efforts, kindModels: known, modelBad: bad, otherModel } = choice;
+  const open = choice.model === "" ? "agents.model.none.text" : efforts !== null && efforts.length > 0 && effort === "" ? "agents.model.effort.none.text" : null; // what a person has not chosen yet
   return (
     <div className="lane-model-form" data-testid={testId}>
       <ModelChoiceFields choice={choice} layout="stack" ids={ids}
-        labels={{ model: t("agents.model.model"), otherModel: t("agents.model.other"), effort: t("agents.model.effort"), modelId: t("agents.model.modelId") }}
+        labels={{ model: t("agents.model.model"), otherModel: t("agents.model.other"), effort: t("agents.model.effort"), modelId: t("agents.model.modelId"), noEffort: t("agents.model.effort.none") }}
+        noModelOption={current === "" ? <option value="">{t("agents.model.none")}</option> : undefined}
         extraModelOption={current !== "" && !known.some((m) => m.model === current) ? <option value={current}>{current}</option> : undefined}
         idError={otherModel.trim() !== "" && bad ? t("agents.model.bad") : undefined} />
-      <p>{question(bad ? "…" : modelId, effort)}</p>
+      <p>{open ? t(open) : question(bad ? "…" : modelId, effort)}</p>
       <div className="notice-actions">
-        <Button variant="primary" size="sm" disabled={bad || pending} onClick={onConfirm}>{t("agents.model.confirmYes")}</Button>
+        <Button variant="primary" size="sm" disabled={bad || open !== null || pending} onClick={onConfirm}>{t("agents.model.confirmYes")}</Button>
         <Button size="sm" onClick={onCancel}>{t("agents.model.confirmNo")}</Button>
       </div>
     </div>

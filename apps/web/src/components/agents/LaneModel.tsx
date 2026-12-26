@@ -26,10 +26,11 @@ export function LaneModel({ lane, agent }: { lane: LaneOut; agent: AgentDetailOu
   const current = lane.desired.model ?? "";
   /* CL-665 (PR 5): the same rules as "Start my assistant" (the hook), this lane's own model and effort as the start (kept while listed / offered). The efforts are the model's own (the server's
      `models.check_effort` for a claude model, no longer narrowed to low/medium/high). While the model list is UNKNOWN (loading or failed) no effort chooser is offered and the lane's OWN effort is sent
-     (`medium` when it holds none): never a value this form picked from a list it does not have. A listed model without an effort list sends `medium`. */
-  const unknown = models === null;
+     (it holds none: the person chooses one, the server judges it): never a value this form picked from a list it does not have. A listed model without an effort list sends `medium`.
+     CL-968: a lane without a model or an effort of its own says so, and gets only what the person chose (`chosenOnly`). */
+  const unknown = models === null, own = lane.desired.effort ?? "";
   const choice = useModelChoice({
-    models, programs: ["claude"], noEffort: unknown ? (lane.desired.effort ?? "") || "medium" : "medium", efforts: (listed) => (unknown ? null : listed),
+    models, programs: ["claude"], chosenOnly: true, noEffort: unknown && own ? own : "medium", efforts: (listed) => (unknown && own ? null : listed),
     start: { model: current, effort: lane.desired.effort ?? undefined },
   });
   const { modelId, effort: wanted, reset } = choice;

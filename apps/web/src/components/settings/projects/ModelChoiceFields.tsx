@@ -19,11 +19,13 @@ export interface ModelChoiceFieldsProps {
   layout: ModelChoiceLayout;
   /** The ids of the Fields; no `kind` id = the form has no program select in this group (its program select is laid out elsewhere, or it starts one program). */
   ids: { kind?: string; model: string; effort: string; other: string };
-  labels: { kind?: string; model: string; otherModel: string; effort: string; modelId: string };
+  labels: { kind?: string; model: string; otherModel: string; effort: string; modelId: string; noEffort?: string };
   /** The text of a program's option (default: the program's name). */
   programText?: (program: Program) => string;
   /** The text of a listed model's option (default: its label, else its id). */
   modelText?: (model: ModelOut) => string;
+  /** The form's own option for no model: first in the list. */
+  noModelOption?: ReactNode;
   /** An option between the listed models and "Another model" (the lane form's own model when it is not listed). */
   extraModelOption?: ReactNode;
   hints?: { kind?: string; model?: string };
@@ -46,7 +48,7 @@ function ModelRemarkLine({ choice, disabled }: Pick<ModelChoiceFieldsProps, "cho
   </>;
 }
 
-export function ModelChoiceFields({ choice, layout, ids, labels, programText = (p) => p, modelText = (m) => m.label ?? m.model, extraModelOption, hints, disabled, idError }: ModelChoiceFieldsProps) {
+export function ModelChoiceFields({ choice, layout, ids, labels, programText = (p) => p, modelText = (m) => m.label ?? m.model, noModelOption, extraModelOption, hints, disabled, idError }: ModelChoiceFieldsProps) {
   const kind = ids.kind === undefined ? null : (
     <Field control="select" id={ids.kind} label={labels.kind} value={choice.kind} disabled={disabled} onChange={(e) => choice.setKind(e.target.value as Program)} hint={hints?.kind}>
       {choice.programs.map((p) => <option key={p} value={p}>{programText(p)}</option>)}
@@ -54,6 +56,7 @@ export function ModelChoiceFields({ choice, layout, ids, labels, programText = (
   );
   const model = (
     <Field control="select" id={ids.model} label={labels.model} value={choice.model} disabled={disabled} onChange={(e) => choice.setModel(e.target.value)} hint={hints?.model}>
+      {noModelOption}
       {choice.kindModels.map((m) => <option key={m.model} value={m.model}>{modelText(m)}</option>)}
       {extraModelOption}
       <option value={OTHER_MODEL}>{labels.otherModel}</option>
@@ -61,6 +64,7 @@ export function ModelChoiceFields({ choice, layout, ids, labels, programText = (
   );
   const effort = choice.efforts !== null && choice.efforts.length > 0 ? (
     <Field control="select" id={ids.effort} label={labels.effort} value={choice.effort} disabled={disabled} onChange={(e) => choice.setEffort(e.target.value)}>
+      {choice.effort === "" ? <option value="">{labels.noEffort}</option> : null}
       {choice.efforts.map((x) => <option key={x} value={x}>{x}</option>)}
     </Field>
   ) : null;
