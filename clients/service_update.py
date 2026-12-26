@@ -54,7 +54,8 @@ RECOVERY_STEPS = (
     "recover-stopped", "recover-locked", "recover-pointer-synced", "recover-old-manifest", "recover-old-in-progress-removed", "recover-old-units-started",
     *service_restore.RESTORE_STEPS,
 )  # fmt: skip
-ALL_STEPS = frozenset(UPDATE_STEPS) | frozenset(RECOVERY_STEPS)
+ROLLBACK_STEPS = ("rollback-named", "rollback-before-flip", "rollback-renamed-before-fsync", "rollback-fsynced", "rollback-settled")  # around service_restore's own steps
+ALL_STEPS = frozenset(UPDATE_STEPS) | frozenset(RECOVERY_STEPS) | frozenset(ROLLBACK_STEPS)
 PHASES = ("begin", "stopped", "locked", "backed-up", "migrating", "migrated", "committed", "done")
 TERMINAL = ("done", "rolled-back", "aborted")
 RESTORE_WORD = "restore"
@@ -1054,6 +1055,14 @@ def _last_committed(deps, lay) -> tuple[dict, dict] | None:  # noqa: ANN001
     return None
 
 
+def _settled(manifest: dict, tag: str) -> dict:
+    """The manifest once nothing is under way: `release` is the one of its releases that the pointer names (`tag`), and `next` and a `previous` that is that same release are gone."""
+    named = (manifest.get(key) for key in ("release", "next", "previous"))
+    rid = next((r for r in named if isinstance(r, str) and r.split("+", 1)[0] == tag), manifest["release"])
+    kept = {key: value for key, value in manifest.items() if key != "next" and not (key == "previous" and value == rid)}
+    return {**kept, "release": rid}
+
+
 def cmd_restore(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
     with _only_one(cmd, deps):
         return _restore(cmd, deps, args)
@@ -1078,12 +1087,14 @@ def _restore(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
     except service_restore.RestoreRefused as exc:
         raise cmd.Refused(f"{exc}: nothing was changed") from None
     committed = _last_committed(deps, lay)
-    rollback = bool(committed and manifest.get("previous") and committed[1].get("archive") and source.path.name == committed[1]["archive"] and tag == committed[1]["new"]["tag"])
+    prev_tag = str(manifest.get("previous") or "").split("+", 1)[0]
+    # The pointer names `previous` only after a restore that went back to it and was cut off: this one finishes it.
+    rollback = bool(committed and prev_tag and committed[1].get("archive") and source.path.name == committed[1]["archive"] and tag in (committed[1]["new"]["tag"], prev_tag))
     deps.out(f"restore from {source.path} ({source.kind}, " + (f"database schema {source.schema}" if source.has_db else "uploads only") + ")")
     deps.out("this will MOVE ASIDE (into XS/backup/replaced-<time>/, never deleted): " + ", ".join((["crewhub.db, crewhub.db-journal, crewhub.db-wal, crewhub.db-shm"] if source.has_db else []) + (["the uploads folder"] if source.has_uploads else [])))
     if rollback and committed:
         rows = db.audit_since(lay.xs / "state" / "crewhub.db", committed[0]["at"])
-        deps.out(f"this is the snapshot taken before the update to {tag}: the pointer goes back to {manifest['previous']} and that release is started. {rows} audit rows were written since the update was committed; they are in the database that is moved aside")
+        deps.out(f"this is the snapshot taken before the update to {committed[1]['new']['tag']}: the pointer goes back to {manifest['previous']} and that release is started. {rows} audit rows were written since the update was committed; they are in the database that is moved aside")
     if not deps.isatty():
         raise cmd.Refused(f"restore needs a terminal: run it where you can type the word `{RESTORE_WORD}`; nothing was changed")
     if deps.typed(f"type {RESTORE_WORD} to go on: ").strip() != RESTORE_WORD:
@@ -1091,13 +1102,20 @@ def _restore(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
     lock = deps.take_lock(lay.xs / "state", manifest["install_id"], "updater")  # refused when anyone holds it
     try:
         if rollback and committed:
-            prev_tag = manifest["previous"].split("+", 1)[0]
-            service_fs.d_flip(fs, lay.xd / "current", f"releases/{prev_tag}", lambda _n: None)  # the older program meets a newer database if cut here: it refuses to start, restore again
-            manifest["release"] = manifest["previous"]
-            manifest.pop("previous", None)
-            manifest.pop("next", None)
-            _man_write(deps, lay, manifest)
+            # First a manifest that allows BOTH releases, then the pointer: whatever a cut or a full disk leaves here, the launcher knows it, and so does the next restore.
+            if manifest["release"] != manifest["previous"]:
+                manifest["release"], manifest["next"] = manifest["previous"], manifest["release"]
+                _man_write(deps, lay, manifest)
+            step(deps, "rollback-named")
+            service_fs.d_flip(fs, lay.xd / "current", f"releases/{prev_tag}", lambda name: step(deps, f"rollback-{name}"))  # the older program refuses a newer database: restore again
+            tag = prev_tag
         aside = service_restore.apply(fs, db, lay.xs, source, now=deps.now(), checkpoint=deps.checkpoint)
+        settled = _settled(manifest, tag)
+        if settled != manifest:
+            manifest = settled
+            _man_write(deps, lay, manifest)
+        if rollback:
+            step(deps, "rollback-settled")
     except service_restore.RestoreRefused as exc:
         raise cmd.Refused(f"{exc}: what it replaced (if anything) is in XS/backup/replaced-*; the service stays stopped") from None
     finally:
@@ -1108,11 +1126,11 @@ def _restore(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
     if rollback:
         if _units_start(cmd, deps, lay):
             if not _answers(cmd, deps, lay, _man(deps, lay)["release"]):
-                deps.out(f"RED: restored and rolled back to {manifest['release']}, but it does not answer: crewhub is stopped or not ready. What it replaced is in {aside}. Start it, then look at it, with these:\n    crewhub service start\n    crewhub service status")
+                deps.out(f"RED: the backup is put back and the release is {manifest['release']} again, but it does not answer: crewhub is stopped or not ready. What it replaced is in {aside}. Start it, then look at it, with these:\n    crewhub service start\n    crewhub service status")
                 return cmd.EXIT_RED
             deps.out(f"restored and rolled back to {manifest['release']} (started). What it replaced is in {aside}.")
         else:
-            deps.out(f"RED: restored and rolled back to {manifest['release']}, but systemd could not start it. What it replaced is in {aside}. `crewhub service start` tries again.")
+            deps.out(f"RED: the backup is put back and the release is {manifest['release']} again, but systemd could not start it. What it replaced is in {aside}. `crewhub service start` tries again.")
             return cmd.EXIT_RED
     else:
         deps.out(f"restored. What it replaced is in {aside}. The service is stopped: `crewhub service start` starts it.")

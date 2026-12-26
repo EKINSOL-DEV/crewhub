@@ -883,6 +883,83 @@ def test_restore_after_an_unhealthy_update_rolls_the_release_back_too() -> None:
     assert world.pointer() == "v1"  # the pointer switch was durable
 
 
+def launcher_accepts(world: World) -> bool:
+    """The launcher's own rule (`crewhub_launch.run_ordinary`): no update under way, and the pointer names a release the manifest expects."""
+    manifest = world.manifest()
+    rid = {"v1": OLD_RID, "v2": NEW_RID}[world.pointer()]
+    return not world.fs.exists(XS / "update/IN-PROGRESS") and rid in (
+        manifest["release"],
+        manifest.get("next"),
+    )
+
+
+def updated() -> tuple[World, Path]:
+    """v2 runs, and the snapshot the update made. A version the launcher refuses does not answer."""
+    world = World()
+    assert world.update_new() == 0
+    answers = world.health
+    world.health = lambda port: answers(port) if launcher_accepts(world) else None  # type: ignore[method-assign]
+    archive = next(n for n in world.fs.listdir(XS / "backup") if n.startswith("crewhub-backup-"))
+    return world, XS / "backup" / archive
+
+
+@pytest.mark.parametrize("mode", ["power", "kill"])
+@pytest.mark.parametrize("cut", (*service_update.ROLLBACK_STEPS, *service_restore.RESTORE_STEPS))
+def test_a_restore_that_goes_back_a_release_can_be_cut_anywhere_and_run_again(
+    mode: str, cut: str
+) -> None:
+    """At every cut the launcher knows the release the pointer names, and the same restore again ends on the old release, started."""
+    world, archive = updated()
+    world.cut = cut
+    with pytest.raises(PowerCut):
+        restore(world, archive)
+    if mode == "power":
+        world.power_cut()
+    world.cut = None
+    world.held.clear()
+    assert launcher_accepts(world)
+    world.run.calls.clear()
+    out: list[str] = []
+    assert restore(world, archive, out=out.append, now=lambda: 1_700_000_500.0) == 0
+    assert world.pointer() == "v1" and launcher_accepts(world)
+    assert world.database() == {"v": 3, "rows": ["old"], "audit": []}
+    manifest = world.manifest()
+    assert manifest["release"] == OLD_RID and not {"previous", "next"} & manifest.keys()
+    if cut != "rollback-settled":  # everything was back already, so there it is an ordinary restore
+        assert any(f"restored and rolled back to {OLD_RID}" in line for line in out)
+        assert world.starts() == 1
+
+
+@pytest.mark.parametrize("source", ["the snapshot of the update", "a daily backup"])
+@pytest.mark.parametrize("data", ["new", "put back"])
+def test_a_pointer_that_went_back_without_the_manifest_is_put_right_by_a_restore(
+    source: str, data: str
+) -> None:
+    """v2026.12.16.1 moved the pointer first: a cut there left the manifest on the new release, and a second restore said "restored" while nothing could start."""
+    world, archive = updated()
+    world.fs.unlink(XD / "current")
+    world.fs.link(XD / "current", "releases/v1")
+    if data == "put back":
+        world.fs.db_write(
+            XS / "state/crewhub.db", json.dumps({"v": 3, "rows": ["old"], "audit": []}).encode()
+        )
+    world.fs.sync_all()
+    assert not launcher_accepts(world)
+    daily = source == "a daily backup"
+    assert restore(world, snapshot_folder(world) if daily else archive) == 0
+    assert launcher_accepts(world) and world.manifest()["release"] == OLD_RID
+    assert world.database()["rows"] == (["snap"] if daily else ["old"])
+    assert world.active is not daily  # only the update's own snapshot starts the release
+
+
+def test_a_restore_never_says_it_went_back_when_the_old_release_does_not_answer() -> None:
+    world, archive = updated()
+    out: list[str] = []
+    assert restore(world, archive, out=out.append, health=lambda _port: None) == 1
+    assert not any("restored and rolled back" in line for line in out)
+    assert any(line.startswith("RED: ") and OLD_RID in line for line in out)
+
+
 def test_a_key_comparison_that_raises_never_changes_the_restores_outcome() -> None:
     """CL-725 (review round 1): the key lines run after the restore is applied. Whatever goes wrong while comparing (here: an unexpected
     exception), the person gets the fixed could-not-be-compared line with the file names, never the exception's text, and the command ends
