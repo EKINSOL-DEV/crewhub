@@ -399,9 +399,12 @@ it("lifts links and buttons for the keyboard in a thread only, not in the commen
   const css = readFileSync("src/components/threads/threads.css", "utf8");
   const rules = [...css.replace(/\/\*[^]*?\*\//g, "").matchAll(/([^{}]+)\{[^{}]*--thread-field[^{}]*\}/g)].map((x) => x[1]!.trim());
   expect(rules).toHaveLength(1);
-  document.body.innerHTML = '<div class="threads-column"><ol class="thread"><li><a id="in-thread" href="#x">x</a></li></ol></div><ol class="thread"><li class="comment"><a id="in-comment" href="#x">x</a></li></ol>';
-  expect(document.querySelector("#in-thread")!.matches(rules[0]!)).toBe(true);
-  expect(document.querySelector("#in-comment")!.matches(rules[0]!)).toBe(false);
+  expect(rules[0]).toMatch(/:focus-visible$/); // a click on a button low in the window would move the page
+  const rule = rules[0]!.replace(/:focus-visible$/, "");
+  document.body.innerHTML = '<div class="threads-column"><ol class="thread"><li><a id="in-thread" href="#x">x</a><button id="menu-row" class="menu-item">x</button></li></ol></div><ol class="thread"><li class="comment"><a id="in-comment" href="#x">x</a></li></ol>';
+  expect(document.querySelector("#in-thread")!.matches(rule)).toBe(true);
+  expect(document.querySelector("#menu-row")!.matches(rule)).toBe(false); // it takes the focus at a click too
+  expect(document.querySelector("#in-comment")!.matches(rule)).toBe(false);
   document.body.innerHTML = "";
 });
 

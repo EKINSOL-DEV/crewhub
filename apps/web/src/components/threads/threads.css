@@ -52,7 +52,7 @@ body:has(.dock) .threads-column > .thread-foot { --thread-below: calc(3.5rem + v
 @media (min-width: 900px) { .main:has(.thread-foot) { padding-bottom: calc(3.5rem + var(--space-4) + var(--space-3)); } }
 .thread-way { margin: var(--space-1) 0 0; }
 .thread > li[data-number] { scroll-margin-top: 11rem; } /* the first new message: under the bars, with the line "New" above it in view */
-.threads-column .thread :is(a, button) { scroll-margin-bottom: calc(var(--thread-field, 7rem) + 6rem); } /* by keyboard: above the field, and above what stands under it (the dock, the phone's menu bar) */
+.threads-column .thread :is(a, button):not(.menu-item):focus-visible { scroll-margin-bottom: calc(var(--thread-field, 7rem) + 6rem); } /* by keyboard: above the field, and above what stands under it (the dock, the phone's menu bar). Not for a click, and not a row of an open menu: a click gives them the focus too, and would move the page */
 .threads-column .thread :is(a, button):focus-visible { scroll-margin-top: 9rem; } /* going back by keyboard: under the bars at the top. Not for a click: a menu high in the window would move the page */
 .thread-end { scroll-margin-bottom: 12rem; } /* under a phone's menu bar too */
 .thread-send > .chat-compose { padding: 0; border-top: 0; }

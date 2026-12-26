@@ -197,6 +197,16 @@ function insideClip(el: HTMLElement | null): boolean {
   return false;
 }
 
+/* Opened in its place, would the list run off the window or lie behind something (a bar or a field that stays in view)? Then it floats too: the row that takes the focus would move the page to come in sight. */
+function outOfSight(el: HTMLElement | null): boolean {
+  if (!el || typeof document.elementFromPoint !== "function") return false;
+  el.hidden = false;
+  const { left, right, top, bottom } = el.getBoundingClientRect();
+  const seen = [left + 4, right - 4].every((x) => [top + 4, bottom - 4].every((y) => el.contains(document.elementFromPoint(x, y))));
+  el.hidden = true;
+  return !seen;
+}
+
 /* One floating list at a time, dropdown or strips: the one that was open shuts at once when another opens (a row's ⋯ menu and a
    status dot's strips lie over the same rows). */
 let openMenu: (() => void) | null = null;
@@ -292,10 +302,10 @@ function DropdownMenu({ trigger, items, name, align = "start", multiple, onSelec
   /* Decided when the menu opens (not while it is open), so the list is not swapped between two parents under the focus. */
   const [floating, setFloating] = useState(false);
   const show = () => {
-    setFloating(insideClip(wrap.current));
+    setFloating(insideClip(wrap.current) || outOfSight(list.current));
     setOpen(true);
   };
-  /* A floating list is put at its trigger once it is measured: under it (above it if there is no room), its right edge on the trigger's for `end`;
+  /* A floating list is put at its trigger once it is measured: under it (above it if there is no room, over it if there is none there either), its right edge on the trigger's for `end`;
      it follows the trigger when anything scrolls and when the window changes size. */
   const place = useCallback(() => {
     const el = list.current;
@@ -305,7 +315,7 @@ function DropdownMenu({ trigger, items, name, align = "start", multiple, onSelec
     const { width, height } = el.getBoundingClientRect();
     const left = align === "end" ? r.right - width : r.left;
     const below = r.bottom + 4;
-    const top = below + height + MARGIN > window.innerHeight && r.top - 4 - height > MARGIN ? r.top - 4 - height : below;
+    const top = below + height + MARGIN <= window.innerHeight ? below : r.top - 4 - height > MARGIN ? r.top - 4 - height : Math.max(MARGIN, window.innerHeight - height - MARGIN);
     el.style.left = `${Math.max(MARGIN, Math.min(left, window.innerWidth - width - MARGIN))}px`;
     el.style.top = `${top}px`;
     el.style.visibility = "visible";
@@ -324,7 +334,10 @@ function DropdownMenu({ trigger, items, name, align = "start", multiple, onSelec
   }, [open, floating, place]);
   useEffect(() => {
     if (open) claimOpen(shut);
-    else releaseOpen(shut);
+    else {
+      releaseOpen(shut);
+      setFloating(false); // back in its place, where the next opening measures it
+    }
     return () => releaseOpen(shut);
   }, [open, shut]);
 
@@ -342,9 +355,14 @@ function DropdownMenu({ trigger, items, name, align = "start", multiple, onSelec
     (checked ?? all[0])?.focus();
   }, [open, initialFocus]);
 
+  /* Opening moved nothing, so going back to the trigger moves nothing either, unless somebody scrolled it out of the window. */
+  const back = () => {
+    const at = button.current?.getBoundingClientRect();
+    button.current?.focus({ preventScroll: !!at && at.top >= 0 && at.bottom <= window.innerHeight });
+  };
   const close = (refocus: boolean) => {
     setOpen(false);
-    if (refocus) button.current?.focus();
+    if (refocus) back();
   };
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === "Escape" && open) {
@@ -355,6 +373,10 @@ function DropdownMenu({ trigger, items, name, align = "start", multiple, onSelec
     }
     if (e.key === "Tab" && open) {
       setOpen(false);
+      if (floating && e.target !== button.current) { // the list stands at the end of the page: Tab goes on from the trigger, Shift+Tab to it, as from a list in its place
+        back();
+        if (e.shiftKey) e.preventDefault();
+      }
       return;
     }
     const all = rows();
