@@ -92,19 +92,23 @@ def app_for(tmp_path: Path, plugins: Path) -> FastAPI:
     )
 
 
-@pytest.fixture
-def client(tmp_path: Path) -> Iterator[TestClient]:
+def door_settings(tmp_path: Path) -> dict[str, Any]:
+    """The app of `client`: built once, and put back as it was before every test."""
     plugins = tmp_path / "plugins"
     make_plugin(
         plugins, "demo", "CREATE TABLE p_demo_notes (project_id TEXT NOT NULL, text TEXT NOT NULL);"
     )
     shutil.copytree(ROOT / "plugins" / "hello", plugins / "hello")
-    app = app_for(tmp_path, plugins)
-    with TestClient(
-        app, base_url="http://localhost", headers={"origin": Settings().public_url}
-    ) as c:
-        app.dependency_overrides[current_principal] = lambda: ADMIN
-        yield c
+    return {"plugins_dir": plugins}
+
+
+@pytest.fixture
+def client(real_door: Any) -> Iterator[TestClient]:
+    c = real_door.anonymous()
+    c.headers["origin"] = real_door.origin
+    real_door.app.dependency_overrides[current_principal] = lambda: ADMIN
+    yield c
+    real_door.app.dependency_overrides.clear()
 
 
 def switch(client: TestClient, slug: str, plugin: str, enabled: bool) -> int:
@@ -205,12 +209,12 @@ def test_off_and_on_again_keeps_the_data_and_the_switch_is_audited(client: TestC
 @pytest.mark.usefixtures("private_home")
 @pytest.mark.parametrize("road", ["plugins", "features"])
 def test_a_plugin_that_is_gone_can_be_switched_off_and_not_on(
-    client: TestClient, road: str
+    client: TestClient, road: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """CL-854: its folder was taken away or it did not start. Taking access away always works."""
     app = client.app.state.chl  # type: ignore[attr-defined]
     switch(client, A, "demo", True)
-    del app.services["plugins"].installed["demo"]
+    monkeypatch.delitem(app.services["plugins"].installed, "demo")
     url = f"/api/projects/{A}/{road}/demo"
 
     def row() -> dict[str, Any] | None:

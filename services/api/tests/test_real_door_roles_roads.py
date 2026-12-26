@@ -3,6 +3,7 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -14,6 +15,7 @@ from crewhub_loops.domain.intake_lead import EXAMPLES
 from door_checks import _agent_made_by_the_owner
 from first_filling import seed
 from owner_id import OWNER_ID
+from starting_point import StartingPoint, same_login
 from test_entity_images import FakeWorker, png
 from test_permission_parity import WHO
 from test_real_door_intake import ROOT as INTAKE
@@ -55,11 +57,18 @@ def fill(door: Any, version: str, monkeypatch: pytest.MonkeyPatch) -> None:
     assert project_access.position(door.db) == "on"
 
 
+ON = StartingPoint[Any]()
+
+
 @pytest.fixture
 def on(real_door: Any, owner: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
-    _boundary(real_door.db, '"on"')
-    version = ok(owner.post("/api/permissions/preview", json={}))["version"]
-    fill(real_door, version, monkeypatch)
+    def prepare() -> Any:
+        _boundary(real_door.db, '"on"')
+        version = ok(owner.post("/api/permissions/preview", json={}))["version"]
+        fill(real_door, version, monkeypatch)
+        return SimpleNamespace(cookies=dict(owner.cookies), password=owner.password)
+
+    same_login(ON.reach(real_door.db, prepare, of=real_door.app), owner)
     return real_door
 
 

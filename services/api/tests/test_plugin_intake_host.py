@@ -114,10 +114,14 @@ def mount(
     ours: PluginManifest | None = None,
 ) -> tuple[IntakeHost, AccessRequest]:
     host, request = bind(app, check, additional=additional, ours=ours)
+    switch_on(app, request)
+    return host, request
+
+
+def switch_on(app: AppState, request: AccessRequest) -> None:
     plugin_receipts.record(app, ADMIN, request, decision="approve", expected_revision=0)
     plugin_receipts.record(app, ADMIN, request, decision="opt_in", expected_revision=1)
     _switch(app, "plugins", True, 0, ADMIN, plugin="intake")
-    return host, request
 
 
 @pytest.mark.parametrize("roles", ["off", "never set"])
