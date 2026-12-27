@@ -3,9 +3,12 @@
 The older launcher that is there already loads these files of a new release too, in an update."""
 
 import ast
+import sqlite3
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
+from unittest.mock import Mock
 
 import crewhub_launch
 import pytest
@@ -60,3 +63,28 @@ def test_a_scrubber_that_cannot_be_loaded_says_why_and_starts_nothing(
     assert "(TypeError)" in old
     assert "3.11 or newer" in old
     assert "/" not in old
+
+
+def test_the_copier_works_without_the_names_that_sqlite3_has_since_3_11(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    for name in ("BUSY", "LOCKED", "CORRUPT", "NOTADB"):
+        assert getattr(checked_copy, name) == getattr(sqlite3, f"SQLITE_{name}")
+        monkeypatch.delattr(sqlite3, f"SQLITE_{name}")
+    made = tmp_path / "made.db"
+    assert checked_copy.copy(made, made, read=lambda _path: sqlite3.connect(":memory:")) == made
+
+    def busy(_target: object, *, progress: Callable[[int, int, int], None]) -> None:
+        progress(checked_copy.BUSY, 1, 1)
+        progress(checked_copy.BUSY, 1, 1)
+
+    monkeypatch.setattr(checked_copy, "LOCKED_S", -1)
+    with pytest.raises(TimeoutError, match="keeps the database locked"):
+        checked_copy.copy(made, made, read=lambda _path: Mock(backup=busy))
+
+    error = sqlite3.DatabaseError("malformed")  # 3.9 gives no code along: never taken for good
+    broken = Mock(execute=Mock(side_effect=error))
+    with pytest.raises(sqlite3.DatabaseError, match="malformed"):
+        checked_copy.is_whole(broken)
+    error.sqlite_errorcode = checked_copy.CORRUPT | 1 << 8
+    assert not checked_copy.is_whole(broken)

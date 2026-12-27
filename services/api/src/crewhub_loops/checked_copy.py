@@ -17,6 +17,8 @@ from pathlib import Path
 OTHERS_KEPT = 2  # of each other database
 TMP = ".copy-in-progress.tmp"
 LOCKED_S = 30
+# SQLite's own numbers: Python has names for them, and the code on an error, only since 3.11
+BUSY, LOCKED, CORRUPT, NOTADB = 5, 6, 11, 26
 
 
 class CopyFailed(Exception):  # noqa: N818
@@ -31,9 +33,9 @@ def is_whole(conn: sqlite3.Connection) -> bool:
     try:
         return bool(conn.execute("PRAGMA integrity_check(1)").fetchone()[0] == "ok")
     except sqlite3.DatabaseError as exc:
-        if exc.sqlite_errorcode & 0xFF in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+        if getattr(exc, "sqlite_errorcode", 0) & 0xFF in (CORRUPT, NOTADB):
             return False
-        raise  # busy or unreadable is not damage
+        raise  # busy or unreadable is not damage, and without a code nobody knows
 
 
 def read_only(database: Path) -> sqlite3.Connection:
@@ -144,7 +146,7 @@ def copy(
     def waiting(status: int, _remaining: int, _total: int) -> None:
         # Python itself tries again for ever. A copy that goes on is never stopped here.
         nonlocal locked_since
-        if status not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        if status not in (BUSY, LOCKED):
             locked_since = None
         elif locked_since is None:
             locked_since = time.monotonic()
