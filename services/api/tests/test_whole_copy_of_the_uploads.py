@@ -549,3 +549,34 @@ def test_the_half_copy_of_a_killed_night_goes_and_nothing_else(
     monkeypatch.setattr(crewhub_backup, "hold", real)
     assert nights.night()["ok"] and not half.exists()
     assert all(os.path.lexists(p) for p in (*others, fresh, folder, link, twice))
+
+
+@pytest.mark.parametrize("intake", [False, True])
+def test_a_file_erased_on_purpose_is_not_missing_and_holds_no_older_copy(
+    nights: Nights, intake: bool
+) -> None:
+    keys = sorted(p.relative_to(nights.uploads).as_posix() for p in nights.uploads.rglob("at_*"))
+    if intake:
+        nights.sql("CREATE TABLE p_intake_files (storage_key TEXT)")
+        nights.sql("CREATE TABLE p_intake_removals (storage_key TEXT)")
+        nights.sql("INSERT INTO p_intake_files SELECT storage_key FROM attachments")
+        nights.sql("DELETE FROM attachments")
+        (nights.uploads / "2026").rename(nights.home / "2026")
+        (nights.uploads / "intake").mkdir()
+        (nights.home / "2026").rename(nights.uploads / "intake/2026")
+    assert nights.night()["ok"]
+    before = nights.archives()[0]
+    for key in keys[:12]:  # the row first, then the file, as crewhub does it
+        if intake:
+            nights.sql("INSERT INTO p_intake_removals VALUES (?)", key)
+            nights.sql("DELETE FROM p_intake_files WHERE storage_key = ?", key)
+        else:
+            nights.sql("UPDATE attachments SET deleted_at = 'x' WHERE storage_key = ?", key)
+        (nights.uploads / ("intake" if intake else "") / key).unlink()
+    for n in range(3):
+        last = nights.night()
+        assert last["ok"] and last["gone"] is None
+        nights.upload(100 + n)
+    assert nights.night()["ok"] and before not in nights.archives()
+    record = json.loads((nights.backup / sb.LAST_UPLOADS).read_text())
+    assert [record["missing"][name] for name in nights.archives()] == [0, 0, 0]
