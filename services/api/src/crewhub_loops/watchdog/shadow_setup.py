@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import sqlite3
 import threading
 import time
 from collections import Counter
@@ -159,6 +160,11 @@ def _compare_report(
         outcome, digest = "error", ""
     slow = time.monotonic() - start > SLOW_S
     return ev.Result(_REPORT, _COMPOSE, kind, outcome, digest, slow, day)
+
+
+def _is_busy(exc: BaseException) -> bool:
+    """Another process is writing, by SQLite's own code and never by the text."""
+    return getattr(exc, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_BUSY
 
 
 def _failure_day() -> str:
@@ -337,8 +343,10 @@ class _ReportComparison:
         if self._writing:
             return False
         receipt = ev.BatchReceipt()
+        # Busy loses nothing: the batch is kept for the next round, so it only counts. A stop
+        # that cannot write what is left still ends without its confirmation.
         if not self._db.lock.acquire(blocking=False):
-            self._blocked("write_busy")
+            self.times.busy()
             return False
         try:
             self._writing = True
@@ -362,6 +370,8 @@ class _ReportComparison:
                 if stopping:
                     self._timely = False
                 self._blocked("worker_failed")
+            elif _is_busy(exc):
+                self.times.busy()
             else:
                 self._blocked("write_failed")
             self._writing = False
