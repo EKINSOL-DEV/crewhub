@@ -77,7 +77,7 @@ the same shape as the manual snapshots of the production machine, and keeps the 
 **Copies of another database stay.** Every copy says when its database was made. When crewhub runs with a database that was made anew, the newest two backups of each other database stay (older ones go one by one, as new backups come), and the
 newest two uploads files that were made beside it. `status` and the log say from the first night how many there are and how much room they take. Is your work gone? Then put the backup that is named there back.
 Did you begin anew yourself? Then remove them when you no longer need them: crewhub does not do that. A backup that cannot be read is never removed. When your uploads folder is suddenly less than half as big,
-the newest uploads file from before that stays too.
+the newest uploads file from before that stays too. Are uploaded files missing in some of them, then the newest uploads file that misses the fewest always stays, and so does the newest one with the most files, also when that makes a few more than three.
 Old daily backups and uploads files are removed only while crewhub answers. While it is stopped, or while an update or a restore runs, nothing is removed; `crewhub service status`
 then says how many more than usual are kept, and the nightly backups after a start clean up step by step, at most two a night.
 If crewhub is always off at 02:30, old backups are never removed at night. When `status` names more than usual, make a backup by hand while crewhub runs, `crewhub service backup`: each one removes up to two old ones.
