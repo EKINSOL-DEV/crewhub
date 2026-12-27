@@ -19,6 +19,8 @@ And, for macOS only, who answers on a loopback port (`verify_loopback_peer`): th
 a unix socket.
 """
 
+from __future__ import annotations
+
 import errno
 import json
 import os
