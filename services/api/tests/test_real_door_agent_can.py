@@ -2,12 +2,14 @@
 sign, and the question leaves nothing behind."""
 
 import json
+import logging
 import shutil
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.routers import agent_can as route
 from crewhub_loops.api.routers.plugins import decide_access
 from crewhub_loops.auth import role_counts, write_boundary
@@ -155,6 +157,39 @@ def test_what_is_not_there_gives_no_sign(world: Any, monkeypatch: pytest.MonkeyP
     assert seen() == off  # on in a project that is not its own
     assert owner.delete(f"/api/agents/some-bot/projects/{HERE}", headers=o).status_code == 200
     assert bot.get(ASK).json() == {"projects": []}
+
+
+def _lines(caplog: pytest.LogCaptureFixture, client: Any) -> list[int]:
+    """The levels of what one question writes in the log about the cards it leaves out."""
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG, logger=route.agent_can.log.name):
+        assert _cards(client) == []
+    return [r.levelno for r in caplog.records if r.name == route.agent_can.log.name]
+
+
+def test_a_project_without_threads_writes_no_ordinary_line(
+    world: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    _, _, _, who = world
+    for name, client in who.items():
+        assert _lines(caplog, client) == [logging.DEBUG] * 2, name
+
+
+def test_a_fault_keeps_its_ordinary_line(
+    world: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Also a refusal of a kind that is not known here, whatever its words say."""
+    door, _, _, who = world
+    _on(door)
+    words = "feature_off: Threads is off in this project."
+    for fault in (RuntimeError(words), ApiError("unavailable", words), ApiError("conflict", words)):
+
+        def broken(*_: Any, fault: Exception = fault) -> None:
+            raise fault
+
+        for card in route.agent_can.CARDS:
+            monkeypatch.setitem(card.__dict__, "ask", broken)
+        assert _lines(caplog, who["lead"]) == [logging.INFO] * 2, repr(fault)
 
 
 def test_the_route_of_a_card_exists_and_a_write_is_under_the_boundary() -> None:
