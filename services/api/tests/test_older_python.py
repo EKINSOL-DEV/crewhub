@@ -3,8 +3,12 @@
 The older launcher that is there already loads these files of a new release too, in an update."""
 
 import ast
+import sys
 from pathlib import Path
+from types import ModuleType
 
+import crewhub_launch
+import pytest
 import service_cmd
 
 import crewhub_loops
@@ -32,3 +36,25 @@ def test_what_another_python_loads_can_be_read_by_3_9() -> None:
         joined = [n for one in _types(tree) for n in ast.walk(one) if isinstance(n, ast.BitOr)]
         # Without `annotations` of __future__, 3.9 works out `str | None` there, and stops
         assert later or not joined, path.name
+
+
+def test_a_scrubber_that_cannot_be_loaded_says_why_and_starts_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Broken(ModuleType):
+        def __getattr__(self, name: str) -> object:
+            raise TypeError("not in /home/someone/secret")
+
+    monkeypatch.setitem(sys.modules, "crewhub_loops", Broken("crewhub_loops"))
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    with pytest.raises(crewhub_launch.Refused) as refused:
+        crewhub_launch.load_scrubber(Path("/home/someone/release"), -1)
+    said = str(refused.value)
+    assert "(TypeError)" in said
+    assert "nothing was started" in said
+    assert "/" not in said
+    old = crewhub_launch.not_loaded(TypeError("/home/someone"), (3, 9, 6))
+    assert old.startswith("Python 3.9 cannot load")
+    assert "(TypeError)" in old
+    assert "3.11 or newer" in old
+    assert "/" not in old

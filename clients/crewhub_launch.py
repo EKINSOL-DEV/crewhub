@@ -355,14 +355,25 @@ def server_env(xd: Path, xc: Path, xs: Path, release: Path, install_id: str, rid
     return env
 
 
+def not_loaded(exc: Exception, version: tuple[int, ...]) -> str:
+    """Why nothing was started, and what to do. Of the error only its kind: its text can hold a path."""
+    kind = type(exc).__name__
+    if version < (3, 11):
+        return (
+            f"Python {version[0]}.{version[1]} cannot load the release's log scrubber ({kind}), so nothing was started."
+            " Install Python 3.11 or newer, so that python3 is that one, and try again"
+        )
+    return f"the release's log scrubber cannot be loaded ({kind}), so nothing was started. Try again once. If it comes back, report it with this line"
+
+
 def load_scrubber(release: Path, rfd: int):  # noqa: ANN201
     """The release's own scrubber, imported through the open release folder where the system allows (Linux /proc/self/fd)."""
     via_fd = Path(f"/proc/self/fd/{rfd}/services/api/src")
     sys.path.insert(0, str(via_fd if via_fd.is_dir() else release / "services" / "api" / "src"))
     try:
         from crewhub_loops import logscrub
-    except Exception:  # noqa: BLE001 - a python that cannot load it must not run the server unscrubbed
-        raise Refused("this python cannot load the release's log scrubber (it needs Python 3.10 or newer)") from None
+    except Exception as exc:  # noqa: BLE001 - a python that cannot load it must not run the server unscrubbed
+        raise Refused(not_loaded(exc, sys.version_info[:3])) from None
     return logscrub
 
 
