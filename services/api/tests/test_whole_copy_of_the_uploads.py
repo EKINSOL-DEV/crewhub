@@ -469,9 +469,10 @@ def test_the_newest_copy_with_the_fewest_missing_files_stays_and_the_one_with_th
     assert left(tmp_path, copies) == stay
 
 
-def test_the_same_holds_for_the_database_of_now(tmp_path: Path) -> None:
+def test_of_the_database_of_now_only_the_newest_three_stay(tmp_path: Path) -> None:
+    """There each file that is gone keeps the newest copy that holds it, and nothing else does."""
     copies: list[tuple[int | None, int]] = [(0, 9), (0, 10), (9, 1), (9, 2), (9, 3), (9, 4)]
-    assert left(tmp_path, copies, WORK) == [1, 3, 4, 5]
+    assert left(tmp_path, copies, WORK) == [3, 4, 5]
 
 
 def test_a_damaged_copy_does_not_take_the_place_of_a_whole_one(
@@ -580,3 +581,21 @@ def test_a_file_erased_on_purpose_is_not_missing_and_holds_no_older_copy(
     assert nights.night()["ok"] and before not in nights.archives()
     record = json.loads((nights.backup / sb.LAST_UPLOADS).read_text())
     assert [record["missing"][name] for name in nights.archives()] == [0, 0, 0]
+
+
+@pytest.mark.parametrize("erased", [1, 50])
+def test_a_file_erased_after_another_was_lost_is_in_no_copy_any_more(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, erased: int
+) -> None:
+    nights = Nights(tmp_path, monkeypatch, files=2 * erased + 5)
+    keys = sorted(p.relative_to(nights.uploads).as_posix() for p in nights.uploads.rglob("at_*"))
+    (nights.uploads / keys[0]).unlink()  # lost: crewhub still knows it
+    assert nights.night()["gone"]["n"] == 1
+    for key in keys[1 : 1 + erased]:
+        nights.sql("UPDATE attachments SET deleted_at = 'x' WHERE storage_key = ?", key)
+        (nights.uploads / key).unlink()
+    for n in range(4):
+        os.utime(nights.uploads / "2026", (n, n))  # a new copy, without a file more
+        assert nights.night()["ok"]
+    assert len(nights.archives()) == 3
+    assert not [n for n in nights.archives() if keys[1] in sb.in_archive(nights.backup / n)]

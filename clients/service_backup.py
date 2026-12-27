@@ -825,7 +825,7 @@ def old_uploads(backup: Path) -> list[str]:
     full = [name for name, birth in copies if birth == ours and sizes[name] >= half]
     stays = {made, *(full[-1:] if sizes.get(str(made), 0) < half else [])}
     old = [name for name in spare(copies, ours, UPLOADS_KEEP) if name not in stays]
-    full_ones = _fullest(backup, copies) if old else set()
+    full_ones = _fullest(backup, copies, ours) if old else set()
     old = [name for name in old if name not in full_ones]
     try:
         held = holds_gone(backup)[1] if old else []
@@ -834,12 +834,14 @@ def old_uploads(backup: Path) -> list[str]:
     return [name for name in old if name not in held]
 
 
-def _fullest(backup: Path, copies: list[tuple[str, str | None]]) -> set[str]:
-    """Where an archive of a database misses uploaded files, two of that database stay on top of the count: the newest that misses the fewest, and the newest with the most files. How many one misses
-    is written down when it is made. One without that number is not taken for a whole one, and nothing goes because of it. Where nothing is missing the newest is both, and that one stays anyway."""
+def _fullest(backup: Path, copies: list[tuple[str, str | None]], ours: str | None) -> set[str]:
+    """Where an archive of another database misses uploaded files, two of that database stay on top of the count: the newest that misses the fewest, and the newest with the most files. How many one misses
+    is written down when it is made. One without that number is not taken for a whole one, and nothing goes because of it. Where nothing is missing the newest is both, and that one stays anyway.
+    Not for the database of now: there `holds_gone` knows which files are gone, and one more that stays would keep what was erased on purpose."""
     missing, of, stays = _written_missing(backup), {}, set()
     for name, birth in reversed(copies):
-        of.setdefault(birth, []).append(name)
+        if birth != ours:
+            of.setdefault(birth, []).append(name)
     for names in of.values():
         if not any(missing.get(name) for name in names):
             continue
