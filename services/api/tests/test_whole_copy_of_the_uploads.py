@@ -1,11 +1,13 @@
 """A copy of the uploaded files that misses a file its own database knows is never called good. A
 file that was gone before is counted, and the newest older copy that still holds it stays."""
 
+import fcntl
 import json
 import os
 import shutil
 import sqlite3
 import tarfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -495,3 +497,55 @@ def test_an_unchanged_night_writes_down_what_an_older_copy_misses(nights: Nights
     note.write_text(json.dumps(record))  # as an older version of this program left it
     assert nights.night()["ok"] and nights.archives() == [name]
     assert json.loads(note.read_text()) == record | {"missing": {name: 0}}
+
+
+def test_the_half_copy_of_a_killed_night_goes_and_nothing_else(
+    nights: Nights, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    half, old = nights.backup / ".uploads-0123456789ab.tmp", time.time() - 2 * 3600
+    others = [
+        nights.backup / name
+        for name in (
+            ".uploads-0123456789a.tmp",  # not our name
+            ".uploads-0123456789AB.tmp",
+            ".uploads-0123456789ab.tmp.txt",
+            "uploads-0123456789ab.tmp",
+        )
+    ]
+    for path in (half, *others):
+        path.write_bytes(b"half")
+        os.utime(path, (old, old))
+    fresh = nights.backup / ".uploads-00000000000a.tmp"
+    fresh.write_bytes(b"half")  # written to a moment ago
+    folder, link = (nights.backup / f".uploads-00000000000{n}.tmp" for n in "bc")
+    folder.mkdir()
+    os.utime(folder, (old, old))
+    link.symlink_to(nights.live)
+    os.utime(link, (old, old), follow_symlinks=False)
+    twice = nights.backup / ".uploads-00000000000d.tmp"
+    os.link(others[0], twice)  # the same file has another name too
+    real = crewhub_backup.hold
+
+    def not_to_lock(folder: Path, *, alone: bool = False) -> int | None:
+        return None if alone else real(folder)
+
+    monkeypatch.setattr(crewhub_backup, "hold", not_to_lock)
+    assert nights.night()["ok"] and half.exists()  # perhaps another backup writes it
+    monkeypatch.setattr(crewhub_backup, "hold", real)
+    busy = os.open(nights.backup, os.O_RDONLY)
+    fcntl.flock(busy, fcntl.LOCK_EX)
+    assert crewhub_backup.run(str(nights.home)) == 0 and half.exists()  # another backup runs
+    os.close(busy)
+    update = os.open(nights.home / ".local/share/crewhub-loops/releases", os.O_RDONLY)
+
+    def begins(folder: Path, *, alone: bool = False) -> int | None:
+        if alone:  # an update begins right after this backup waited for the last one
+            fcntl.flock(update, fcntl.LOCK_EX)
+        return real(folder, alone=alone)
+
+    monkeypatch.setattr(crewhub_backup, "hold", begins)
+    assert nights.night()["ok"] and half.exists()
+    os.close(update)
+    monkeypatch.setattr(crewhub_backup, "hold", real)
+    assert nights.night()["ok"] and not half.exists()
+    assert all(os.path.lexists(p) for p in (*others, fresh, folder, link, twice))

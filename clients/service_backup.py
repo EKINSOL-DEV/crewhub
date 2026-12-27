@@ -595,6 +595,24 @@ def _write_last_uploads(backup: Path, record: dict) -> None:
     os.replace(tmp, backup / LAST_UPLOADS)
 
 
+HALF_RE = re.compile(r"\.uploads-[0-9a-f]{12}\.tmp")  # the name that `make_uploads` works under
+
+
+def drop_half(backup: Path, older_than_s: float = 3600.0) -> None:
+    """The half archives of nights that were killed. Only for who holds the lock on the backup folder, so that no other backup is writing one: by exact name, a plain file of this user, not written to for an hour."""
+    try:
+        names = os.listdir(backup)
+    except OSError:
+        return
+    for name in names:
+        try:
+            info = os.lstat(backup / name)
+            if HALF_RE.fullmatch(name) and stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1 and time.time() - info.st_mtime > older_than_s:
+                os.unlink(backup / name)
+        except OSError:
+            pass
+
+
 def _good(archive: Path, database: Path, xs: Path) -> bool:
     """Whether the archive that is there already is a copy to rely on: with its check file, readable to its end, and missing nothing."""
     try:
