@@ -13,6 +13,7 @@ from unittest.mock import Mock
 import crewhub_launch
 import pytest
 import service_cmd
+import service_jobs
 
 import crewhub_loops
 from crewhub_loops import checked_copy, logscrub
@@ -46,7 +47,7 @@ def test_what_another_python_loads_can_be_read_by_3_9() -> None:
 
 
 def test_a_scrubber_that_cannot_be_loaded_says_why_and_starts_nothing(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     class Broken(ModuleType):
         def __getattr__(self, name: str) -> object:
@@ -60,6 +61,10 @@ def test_a_scrubber_that_cannot_be_loaded_says_why_and_starts_nothing(
     assert "(TypeError)" in said
     assert "nothing was started" in said
     assert "/" not in said
+    assert service_jobs.scrub_run(["/no/such/job"]) == 6
+    job = capsys.readouterr().err
+    assert "(TypeError), so the job was not started" in job
+    assert "/" not in job
     old = crewhub_launch.not_loaded(TypeError("/home/someone"), (3, 9, 6))
     assert old.startswith("Python 3.9 cannot load")
     assert "(TypeError)" in old

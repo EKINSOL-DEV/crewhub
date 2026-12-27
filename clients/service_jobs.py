@@ -356,8 +356,8 @@ def scrub_run(command: list[str]) -> int:
     sys.path.insert(0, str(xd / "current" / "services" / "api" / "src"))
     try:
         from crewhub_loops import logscrub
-    except Exception:  # noqa: BLE001 - never run a job unscrubbed
-        print("crewhub: the log scrubber of the active release cannot be loaded, so the job was not started", file=sys.stderr, flush=True)
+    except Exception as exc:  # noqa: BLE001 - never run a job unscrubbed. Of the error only its kind: its text can hold a path
+        print(f"crewhub: the log scrubber of the active release cannot be loaded ({type(exc).__name__}), so the job was not started", file=sys.stderr, flush=True)
         return 6
     if not command:
         return 2
