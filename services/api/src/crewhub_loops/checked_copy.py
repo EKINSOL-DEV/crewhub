@@ -2,6 +2,8 @@
 source_runtime.py`) and for the start that migrates. Standard library only: the first one loads
 this FILE from `source/`, because the installed program may be incomplete then."""
 
+from __future__ import annotations
+
 import os
 import sqlite3
 import sys

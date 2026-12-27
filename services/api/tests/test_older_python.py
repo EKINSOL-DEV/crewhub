@@ -12,14 +12,16 @@ import pytest
 import service_cmd
 
 import crewhub_loops
-from crewhub_loops import logscrub
+from crewhub_loops import checked_copy, logscrub
 
 ROOT = Path(service_cmd.__file__).parents[1]
 # The service from a release: its launcher, what stands beside it, and the scrubber it loads
 RELEASE = [ROOT / "clients" / source for source, _name, _mode in service_cmd.BIN_FILES]
 SCRUBBER = [Path(module.__file__ or "") for module in (crewhub_loops, logscrub)]
-# The installation from source: its installer calls these with the system's python3 too
+# The installation from source: its installer calls these with the system's python3 too, and
+# source_runtime.py loads the copier of the database by its path
 SOURCE = [*(ROOT / "clients").glob("source_*.py"), ROOT / "scripts/publish_source_macos.py"]
+COPIER = Path(checked_copy.__file__)
 
 
 def _types(tree: ast.AST) -> list[ast.expr]:
@@ -30,7 +32,7 @@ def _types(tree: ast.AST) -> list[ast.expr]:
 
 def test_what_another_python_loads_can_be_read_by_3_9() -> None:
     assert len(SOURCE) > 1
-    for path in [*RELEASE, *SCRUBBER, *SOURCE]:
+    for path in [*RELEASE, *SCRUBBER, *SOURCE, COPIER]:
         tree = ast.parse(path.read_text(), str(path), feature_version=(3, 9))
         later = any(isinstance(n, ast.ImportFrom) and n.module == "__future__" for n in tree.body)
         joined = [n for one in _types(tree) for n in ast.walk(one) if isinstance(n, ast.BitOr)]
