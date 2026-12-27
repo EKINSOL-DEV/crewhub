@@ -182,7 +182,8 @@ def test_a_fault_keeps_its_ordinary_line(
     door, _, _, who = world
     _on(door)
     words = "feature_off: Threads is off in this project."
-    for fault in (RuntimeError(words), ApiError("unavailable", words), ApiError("conflict", words)):
+    codes = ("unavailable", "roles_switch_unreadable", "conflict")
+    for fault in (RuntimeError(words), *(ApiError(code, words) for code in codes)):
 
         def broken(*_: Any, fault: Exception = fault) -> None:
             raise fault
