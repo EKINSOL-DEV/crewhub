@@ -25,6 +25,8 @@ SCRUBBER = [Path(module.__file__ or "") for module in (crewhub_loops, logscrub)]
 # source_runtime.py loads the copier of the database by its path
 SOURCE = [*(ROOT / "clients").glob("source_*.py"), ROOT / "scripts/publish_source_macos.py"]
 COPIER = Path(checked_copy.__file__)
+# scripts/check_older_python.py looks at the same list
+FILES = [*RELEASE, *SCRUBBER, *SOURCE, COPIER]
 
 
 def _types(tree: ast.AST) -> list[ast.expr]:
@@ -35,7 +37,7 @@ def _types(tree: ast.AST) -> list[ast.expr]:
 
 def test_what_another_python_loads_can_be_read_by_3_9() -> None:
     assert len(SOURCE) > 1
-    for path in [*RELEASE, *SCRUBBER, *SOURCE, COPIER]:
+    for path in FILES:
         tree = ast.parse(path.read_text(), str(path), feature_version=(3, 9))
         later = any(isinstance(n, ast.ImportFrom) and n.module == "__future__" for n in tree.body)
         joined = [n for one in _types(tree) for n in ast.walk(one) if isinstance(n, ast.BitOr)]
