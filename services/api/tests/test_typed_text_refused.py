@@ -41,7 +41,7 @@ LEAD = Principal(
     id="loop-lead", kind="agent", display_name="loop-lead", via="key", agent_role="lead"
 )
 OTHER = Principal(
-    id="build-reader", kind="agent", display_name="build-reader", via="key", agent_role="worker"
+    id="letters-lead", kind="agent", display_name="letters-lead", via="key", agent_role="lead"
 )
 VENDOR = "xo" + "xb-1234567"  # invented: a vendor shape
 KINDS = {"own_key": OWN[0], "vendor_key": VENDOR, "sign_in_token": JWT, "secret_run": BASE62}
@@ -323,7 +323,9 @@ def test_every_answer_of_today_comes_first(client: TestClient, world: dict[str, 
         ),  # an unknown rule
     ]
     as_(client, OWNER)
-    member(client, OTHER.id)  # so each refusal below is about the thing itself
+    member(
+        client, OTHER.id
+    )  # its roles allow each of these: the refusals are about the thing itself
     as_(client, OTHER)
     rows += [
         (
