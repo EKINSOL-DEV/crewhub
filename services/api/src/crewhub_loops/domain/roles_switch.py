@@ -230,7 +230,7 @@ def _other_plugins(reader: Tx | ReadTx, names: bool) -> str | None:
     if not found:
         return None
     if not names:
-        return "A plugin of somebody else is on in a project. Switch it off first."
+        return "A plugin that does not come with crewhub is on in a project. Switch it off first."
     said = []
     for archived, first in (
         (0, "Switch it off first."),
@@ -241,7 +241,7 @@ def _other_plugins(reader: Tx | ReadTx, names: bool) -> str | None:
             rest = len(places) - NAMED
             more = f" and {rest} more" if rest > 0 else ""
             listed = ", ".join(places[:NAMED])
-            said.append(f"A plugin of somebody else is on: {listed}{more}. {first}")
+            said.append(f"A plugin that does not come with crewhub is on: {listed}{more}. {first}")
     return " ".join(said)
 
 
