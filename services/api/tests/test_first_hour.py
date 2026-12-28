@@ -29,6 +29,7 @@ ROLE_STEPS = (
     "a look at contributor",
     "the role contributor",
 )
+LOG = "the roles on Log"
 NOT_A_MEMBER = "not_a_member"  # the code of the refusal: its sentence has its own tests
 BOTH = pytest.mark.parametrize(
     "real_door",
@@ -295,10 +296,10 @@ def answers(door: Any, *, off: bool) -> dict[str, tuple[int, str]]:
         step(who, "a comment", "POST", f"/api/tickets/{kept['key']}/comments", note)
         for status in ("planned", "in_progress", "review", "done"):
             if "ticket" in own:
-                path = f"/api/tickets/{own['ticket']['key']}"
-                now = web("GET", path)["ticket"]["version"]
-                move = {"version": now, "status": status, "afterId": None}
-                step(who, f"a move to {status}", "POST", f"{path}/move", move)
+                path = f"/api/tickets/{own['ticket']['key']}/move"
+                move = {"version": own["ticket"]["version"], "status": status, "afterId": None}
+                moved = step(who, f"a move to {status}", "POST", path, move)
+                own["ticket"]["version"] = moved.get("ticket", own["ticket"])["version"]
         step(who, "a label", "POST", "/api/projects/web/labels", {"name": who, "color": "coral"})
         step(who, "a member", "PUT", "/api/agents/outsider/projects/inbox")
         agent = {"name": f"of-{who}", "displayName": "A", "herdrSession": "default"}
@@ -311,6 +312,9 @@ def answers(door: Any, *, off: bool) -> dict[str, tuple[int, str]]:
             wanted = {"change": "give", "role": role}
             hash_ = step(who, f"a look at {role}", "POST", f"{url}/preview", wanted).get("hash")
             step(who, f"the role {role}", "POST", url, {**wanted, "hash": hash_ or "0" * 64})
+    now = web("GET", "/api/access/state?missing=true")["revision"]
+    for who in senders:  # the owner is the last one, so for everybody the roles are still off
+        step(who, LOG, "POST", "/api/project-access/enforcing", {"to": "log", "revision": now})
     return said
 
 
@@ -318,8 +322,11 @@ def answers(door: Any, *, off: bool) -> dict[str, tuple[int, str]]:
 def test_off_brings_everything_back_but_the_roles_that_are_filled_in(
     real_door: Any, never_on: RealDoor
 ) -> None:
-    """Off: the roles decide nothing. That they are filled in stays, so an admin can still give one by hand: that is the ONE difference with an
-    installation where they never were on. A second difference makes this red."""
+    """Off: the roles decide nothing. ONE CAUSE makes a difference with an installation where they never were on: the roles stay filled in. It shows
+    in two places: an admin can give a role by hand, and the owner can put the roles on Log at once. Both are refused until the first filling where
+    they never were on. A third place makes this red.
+
+    It is slow for a test, because it asks everything of seven senders in two installations: about 270 real requests."""
     before, after = answers(never_on, off=False), answers(real_door, off=True)
     assert before.keys() == after.keys()
     differ = {step: (before[step], after[step]) for step in before if before[step] != after[step]}
@@ -327,7 +334,11 @@ def test_off_brings_everything_back_but_the_roles_that_are_filled_in(
 
     # an admin gives a person a role by hand, first a look and then the role itself
     looks = {f"{who}: {what}" for who in ("second-admin", "owner") for what in ROLE_STEPS}
-    assert differ.keys() == looks
+    assert differ.keys() == looks | {f"owner: {LOG}"}
+
+    refused, done = differ.pop(f"owner: {LOG}")
+    assert refused[0] == 409 and "have not been filled in yet" in refused[1]
+    assert done == (200, "")
     for refused, _ in differ.values():
         assert refused[0] == 409
         assert "has no first version of its roles yet, so no role can be given" in refused[1]
