@@ -18,11 +18,11 @@ from world_db import migrated
 
 GENERIC = Path(__file__).resolve().parents[3] / "config" / "generic"
 OWNER = "anna"
-# every table that the first start writes a row in
-WRITTEN = (
-    "project_access_seed", "global_features", "audit_entries", "principals", "agents", "projects",
-    "project_access_revisions", "project_roles", "events", "meta",
-)  # fmt: skip
+# every table that the first start writes in, and how many rows
+WRITTEN = {
+    "project_access_seed": 1, "global_features": 1, "audit_entries": 2, "principals": 4, "agents": 4,
+    "projects": 1, "project_access_revisions": 1, "project_roles": 5, "events": 1, "meta": 3,
+}  # fmt: skip
 
 
 def empty() -> Database:
@@ -164,28 +164,46 @@ def test_a_doubt_whether_it_is_empty_keeps_them_off_and_without_a_name_stops_the
     assert "whether it is empty could not be read: OperationalError" in caplog.text
 
 
-def test_a_first_start_that_breaks_at_any_row_leaves_nothing_and_the_next_one_is_whole() -> None:
-    before, whole = empty(), empty()
-    none = rows(before)
-    start(whole)
-    all_of_it = rows(whole)
-    assert all(all_of_it[t] > none[t] for t in WRITTEN)
-    for table in WRITTEN:
-        for n in range(none[table], all_of_it[table]):
-            db = empty()
-            with db.write() as conn:
-                conn.execute(
-                    f"CREATE TRIGGER cut BEFORE INSERT ON {table}"  # noqa: S608
-                    f" WHEN (SELECT count(*) FROM {table}) = {n}"
-                    " BEGIN SELECT RAISE(ABORT, 'cut'); END"
-                )
-            with pytest.raises(Exception, match="cut"):
-                start(db)
-            assert (rows(db), stand(db)) == (none, (False, "off")), (table, n)
-            with db.write() as conn:
-                conn.execute("DROP TRIGGER cut")
-            start(db)
-            assert (rows(db), stand(db)) == (all_of_it, (True, "on")), (table, n)
+def test_the_breaks_below_are_every_row_that_a_first_start_writes() -> None:
+    db = empty()
+    none = rows(db)
+    start(db)
+    assert {t: n - none[t] for t, n in rows(db).items()} == WRITTEN
+    tables = db.query(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '%fts%'"
+    )
+    new = empty()
+    changed = {
+        r["name"]
+        for r in tables
+        if [tuple(x) for x in db.query(f"SELECT * FROM {r['name']}")]  # noqa: S608
+        != [tuple(x) for x in new.query(f"SELECT * FROM {r['name']}")]  # noqa: S608
+    }
+    assert changed - {"sqlite_sequence"} == set(WRITTEN)
+
+
+@pytest.mark.parametrize(
+    ("table", "nth"), [(table, n) for table, written in WRITTEN.items() for n in range(written)]
+)
+def test_a_first_start_that_breaks_at_any_row_leaves_nothing_and_the_next_one_is_whole(
+    table: str, nth: int
+) -> None:
+    db = empty()
+    none = rows(db)
+    with db.write() as conn:
+        conn.execute(
+            f"CREATE TRIGGER cut BEFORE INSERT ON {table}"  # noqa: S608
+            f" WHEN (SELECT count(*) FROM {table}) = {none[table] + nth}"
+            " BEGIN SELECT RAISE(ABORT, 'cut'); END"
+        )
+    with pytest.raises(Exception, match="cut"):
+        start(db)
+    assert (rows(db), stand(db)) == (none, (False, "off"))
+    with db.write() as conn:
+        conn.execute("DROP TRIGGER cut")
+    start(db)
+    assert {t: n - none[t] for t, n in rows(db).items()} == WRITTEN
+    assert stand(db) == (True, "on")
 
 
 def test_no_day_on_log_counts_from_the_first_start() -> None:
