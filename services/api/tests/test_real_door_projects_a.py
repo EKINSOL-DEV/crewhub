@@ -15,6 +15,8 @@ route is judged as far as its own first refusal AFTER the door, and the table sa
 
 # ruff: noqa: E731  (a one-line `send` per route reads better than a def each)
 
+from dataclasses import replace
+
 import pytest
 
 from door_checks import (
@@ -27,6 +29,7 @@ from door_checks import (
     move_to,
     new_ticket,
 )
+from roles_stand import roles_off
 
 HUMAN_ADMINS = ("another admin",)  # the owner is a caller of the successes too
 ANY_HUMAN = ("member", "another admin")
@@ -194,8 +197,7 @@ ROUTES: dict[str, Route] = {
             json={"revision": s["revision"], "leadId": "newlead"},
             headers=o,
         ),
-        open_to=(*HUMAN_ADMINS, "lead admin key"),
-        keys_caller="lead admin key",
+        open_to=HUMAN_ADMINS,  # with the project roles on that key needs the owner's click; off: the test below
         after=lambda owner, s: (
             owner.get(f"{PROJECTS}/{s['slug']}").json()["project"]["lead"]["id"] == "newlead"
         ),
@@ -314,6 +316,13 @@ CASES = door_cases(ROUTES)
 @pytest.mark.parametrize(("name", "half"), CASES, ids=[f"{n}-{h}" for n, h in CASES])
 def test_the_door_of_a_project_write_route(real_door, name, half) -> None:  # type: ignore[no-untyped-def]
     check_route(real_door, ROUTES[name], half)
+
+
+def test_with_the_roles_off_the_key_of_the_crewhub_lead_chooses_the_lead(real_door) -> None:  # type: ignore[no-untyped-def]
+    roles_off(real_door.db)
+    key = "lead admin key"
+    route = replace(ROUTES["patch-lead"], open_to=(*HUMAN_ADMINS, key), keys_caller=key)
+    check_route(real_door, route, "keys")
 
 
 # The crewhub lead's AGENT-scope key is refused with `admin_scope_required` where the route's rule asks for the crewhub lead by name; elsewhere it is an
