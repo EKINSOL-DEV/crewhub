@@ -27,6 +27,7 @@ from crewhub_loops.richtext.sanitize import sanitize_doc
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from project_place import member
 from test_consistency import NOW, seeded, switch_comments, ticket
 from test_copied_text_redact import BASE62, JWT, OWN, SHA40
 
@@ -321,6 +322,8 @@ def test_every_answer_of_today_comes_first(client: TestClient, world: dict[str, 
             client.post("/api/tickets", json={**new, "ruleOverrides": {"no_such_rule": True}}),
         ),  # an unknown rule
     ]
+    as_(client, OWNER)
+    member(client, OTHER.id)  # so each refusal below is about the thing itself
     as_(client, OTHER)
     rows += [
         (

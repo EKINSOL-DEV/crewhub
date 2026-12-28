@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from crewhub_loops.api.main import create_app
 from crewhub_loops.auth.deps import Principal, current_principal
+from crewhub_loops.auth.service import HOST
 from crewhub_loops.settings import Settings
 from owner_id import OWNER_ID
 
@@ -30,15 +31,8 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
             watchdog_mode="off",
         )
         with TestClient(create_app(settings), base_url="http://localhost") as c:
-            with c.app.state.chl.db.write() as conn:  # type: ignore[attr-defined]
-                conn.execute(
-                    "INSERT INTO principals (id, kind, display_name, created_at)"
-                    " VALUES ('mia', 'user', 'Mia', '2026-01-01T00:00:00.000Z')"
-                )
-                conn.execute(
-                    "INSERT INTO users (principal_id, role, disabled, updated_at)"
-                    " VALUES ('mia', 'member', 0, '2026-01-01T00:00:00.000Z')"
-                )
+            auth = c.app.state.chl.services["auth"]  # type: ignore[attr-defined]
+            auth.create_user("mia", "Mia", "member", acting=HOST)  # with the roles of a new person
             yield c
 
 

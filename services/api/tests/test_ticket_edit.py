@@ -18,6 +18,7 @@ from crewhub_loops.api.main import create_app
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.settings import Settings
 from owner_id import OWNER_ID
+from project_place import member
 
 CONFIG = Path(__file__).resolve().parents[3] / "config"
 PERSON = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
@@ -50,6 +51,9 @@ def client(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
         TestClient(app, base_url="http://localhost", headers={"origin": settings.public_url}) as c,
     ):
         assert not list(tmp.rglob("write-boundary.db*"))
+        as_(c, PERSON)
+        for name in ("ops-lead", "reach-lead"):  # they lead another project and are members here
+            member(c, name)
         yield c
 
 

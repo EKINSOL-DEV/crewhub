@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from crewhub_loops.auth.deps import Principal, current_principal
+from crewhub_loops.auth.service import HOST
 from crewhub_loops.contracts.richtext import RichBody
 from crewhub_loops.domain import comment_erase, erase_traces, grill
 from crewhub_loops.domain.tx import Tx
@@ -262,8 +263,7 @@ def test_only_an_admin_signed_in_on_the_page(page: Page) -> None:
     ticket = page.ticket()
     page.card(ticket, "quincewort?")
     page.made(f"/api/tickets/{ticket}/grill/1/answer", {"text": "yes"})
-    with page.db.write() as conn:
-        conn.execute("INSERT INTO principals (id, kind, display_name, created_at) VALUES ('mem', 'user', 'M', '2026-12-24T10:00:00.000Z')")  # fmt: skip
+    page.state.services["auth"].create_user("mem", "M", "member", acting=HOST)
     page.be(MEMBER)
     comment = page.comment(ticket, "medlarwort", "sloewort")  # its own author
     page.be(BOSS)
