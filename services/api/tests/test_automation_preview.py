@@ -180,8 +180,8 @@ def test_the_scan_is_bounded_by_the_projects_own_events_and_says_when_it_was_cut
     ]
     state = client.app.state.chl  # type: ignore[attr-defined]
     own = state.db.query(
-        "SELECT COUNT(*) AS n FROM events e JOIN tickets t ON t.id = e.ticket_id"
-        " WHERE t.project_id = (SELECT id FROM projects WHERE slug = 'crewhub-loops')"
+        "SELECT COUNT(*) AS n FROM events"  # its first roles are an event too, of no ticket
+        " WHERE project_id = (SELECT id FROM projects WHERE slug = 'crewhub-loops')"
     )[0]["n"]
     cap = (
         own + 3
@@ -216,8 +216,8 @@ def test_the_scan_is_cut_only_when_older_events_exist_beyond_the_cap(
     ]
     state = client.app.state.chl  # type: ignore[attr-defined]
     own = state.db.query(
-        "SELECT COUNT(*) AS n FROM events e JOIN tickets t ON t.id = e.ticket_id"
-        " WHERE t.project_id = (SELECT id FROM projects WHERE slug = 'crewhub-loops')"
+        "SELECT COUNT(*) AS n FROM events"  # its first roles are an event too, of no ticket
+        " WHERE project_id = (SELECT id FROM projects WHERE slug = 'crewhub-loops')"
     )[0]["n"]
     assert own >= 2
     monkeypatch.setattr(automations, "SCAN_CAP", own)
