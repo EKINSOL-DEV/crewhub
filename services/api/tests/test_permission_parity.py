@@ -105,6 +105,8 @@ from test_entity_images import png
 
 # Only the door kinds are checked separately, through the real current_principal. The scoped
 # credentials reach their own guards AFTER the principal override and run every action probe.
+# Off, on and on Log answer the same for these rows; with the roles on: `test_permission_parity_roles_on`.
+BEFORE_THE_ROLES = "the answers of before the roles, which the first roles are made to give again"
 PROBED = (
     "member",
     "admin",

@@ -20,6 +20,7 @@ from crewhub_loops.domain.tx import Tx
 from full_schema import full_schema  # noqa: F401  (a fixture)
 from owner_id import OWNER_ID
 
+BEFORE_THE_ROLES = "the switch is tried from every stand, also from before the first filling"
 pytestmark = pytest.mark.usefixtures("full_schema")  # a 400 answer asks for the schema
 
 OFF = "/api/project-access/enforcing/off"

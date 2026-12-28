@@ -67,12 +67,9 @@ def _roles(real_door: Any, revision: int, *holders: str, **others: str | tuple[s
 
 
 def _project(real_door: Any) -> None:
+    """Without roles for anybody: each test says who has what."""
+    assert project_access.position(real_door.db) == "on"
     with write_tx(real_door.db) as tx:
-        tx.execute("INSERT INTO project_access_seed VALUES (1,'seed',?,'t')", (OWNER_ID,))
-        tx.execute(
-            "INSERT OR REPLACE INTO global_features VALUES ('roles_enforced','true',1,'t',?)",
-            (OWNER_ID,),
-        )
         tx.execute(
             "INSERT INTO projects (id, slug, key, name, lead_id, created_at, updated_at)"
             " SELECT 'pr_1','alpha','AL','Alpha',min(principal_id),'t','t' FROM agents"

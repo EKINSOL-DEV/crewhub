@@ -14,7 +14,14 @@ import pytest
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import project_access
 
-FILES_FROM_BEFORE = frozenset[str]()
+FILES_FROM_BEFORE = frozenset(
+    {
+        "test_permission_parity",
+        "test_real_door_first_filling",
+        "test_real_door_roles_off",
+        "test_real_door_roles_on",
+    }
+)
 
 
 def roles_off(db: Database) -> None:

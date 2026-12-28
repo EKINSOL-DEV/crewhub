@@ -7,10 +7,17 @@ import pytest
 
 from crewhub_loops.api.routers import project_access as router
 from crewhub_loops.domain import filling_obstacles, filling_open, project_access
-from first_filling import NamedCopy
+from first_filling import NamedCopy, seed
 from full_schema import full_schema  # noqa: F401  (a fixture)
 from owner_id import OWNER_ID
+from test_permission_parity import WHO
+from test_real_door_roles_off import _switch
+from test_real_door_roles_roads import HERE, LEAD, ok, previewed
+from test_real_door_roles_roads import owner as owner
 
+BEFORE_THE_ROLES = (
+    "the first filling is for an installation that was there before the project roles"
+)
 pytestmark = pytest.mark.usefixtures("full_schema")  # a 400 answer asks for the schema
 
 URL, REASON = "/api/access/first-filling", "The roles start here"
@@ -113,3 +120,47 @@ def test_the_owner_fills_them_in_once_and_the_second_click_makes_no_copy(
     assert "already" in again.json()["error"]["message"]
     assert not copies[-1].kept and copies[-1].made is None
     assert len(door.db.query("SELECT 1 FROM project_roles")) == rows
+
+
+def fill(door: Any, version: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The product's own first filling, then on. In this world agents work in projects that are not theirs and lose that, which stops a real filling: not here."""
+    with monkeypatch.context() as here:
+        here.setattr(filling_obstacles, "refuse", lambda _: None)
+        seed(door.state, WHO["admin"], expected_version=version)
+    _switch(door.db, "true")
+    assert project_access.position(door.db) == "on"
+
+
+WRITERS = ("catalog-lead", LEAD)  # a lead of another project, and the lead of this one
+
+
+def _new_tickets(keys: list[Any]) -> list[int]:
+    sent = {"project": HERE, "title": "T"}
+    return [key.post("/api/tickets", json=sent).status_code for key in keys]
+
+
+@pytest.fixture
+def compared(real_door: Any, owner: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """What the comparison shows about a new ticket by these two, while both may make one; then the roles are on."""
+    url, shown = "/api/permissions/preview", dict.fromkeys(WRITERS, "")
+    keys = [real_door.key(who) for who in WRITERS]
+    assert _new_tickets(keys) == [201, 201]
+    page = previewed(real_door.db, owner, url, json={})
+    version = page["version"]
+    while not all(shown.values()):
+        for item in page["items"]:
+            if item["project"] == HERE and item["principalId"] in shown:
+                new = {c["id"]: c["proposed"] for c in item["changes"]}
+                shown[item["principalId"]] = new.get("ticket.create", "same")
+        if not all(shown.values()):
+            assert page["nextOffset"] is not None, shown
+            ask = {"offset": page["nextOffset"], "version": version}
+            page = ok(owner.post(url, json=ask))
+    fill(real_door, version, monkeypatch)
+    return keys, list(shown.values())
+
+
+def test_the_roles_decide_what_the_comparison_shows(compared: Any) -> None:
+    keys, shown = compared
+    assert shown == ["deny", "same"]
+    assert _new_tickets(keys) == [404, 201]  # 404 `not_a_member`: it may read the project
