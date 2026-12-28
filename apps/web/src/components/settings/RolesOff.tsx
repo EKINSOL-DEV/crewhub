@@ -35,6 +35,7 @@ export function RolesOff() {
             <p>{t("rolesOff.confirm")}</p>
             <p>{t(position === "log" && !isError ? "rolesOff.after.stoodOnLog" : BOUNDARY[String(boundary)] ?? "rolesOff.after")}</p>
             {position === "log" && !isError ? null : <><p>{t("rolesOff.intake")}</p><p>{t("rolesOff.checks")}</p></>}
+            {position === "on" && !isError ? <p>{t("rolesOff.again")}</p> : null /* on Log they may never have been on */}
             <div className="notice-actions">
               <Button variant="danger" onClick={() => { setAsking(false); off.mutate(undefined, { onSuccess: () => toast(t("rolesOff.done")) }); }}>{t("rolesOff.yes")}</Button>
               <Button onClick={() => setAsking(false)}>{t("common.cancel")}</Button>

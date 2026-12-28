@@ -14,6 +14,7 @@ const rolesOff: Record<string, string> = {
   "rolesOff.after.stoodOnLog": "On Log the project roles refused nothing yet. The write boundary for agents keeps following its own setting.",
   "rolesOff.intake": "Where Intake is on, its pages close until the project roles are on again: nobody can send or answer a request. The requests stay stored, and one that became a ticket can still be read there.",
   "rolesOff.checks": "Where the owner allowed a plugin to refuse changes, that stops too, until the project roles are on again.",
+  "rolesOff.again": "Turning them on again takes a few steps: put them on Log, turn the agent write boundary on, and then give a reason not to wait for a whole day on Log. Waiting works too, but a day counts only when agents asked crewhub at least 150 times.",
   "rolesOff.yes": "Turn off",
   "rolesOff.done": "The project roles are off.",
   "rolesOff.unsure": "It is not certain that the project roles are off. Reload this page and look again.",

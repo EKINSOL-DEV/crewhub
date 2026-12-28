@@ -322,6 +322,10 @@ its own setting stands. When that setting says `off` or `log`, agents are no lon
 On a new installation that setting says `log`. So after Off agents are refused nothing by it, unless
 somebody changed the setting.
 
+Turning them on again takes a few steps: put them on Log, turn the agent write boundary on, and then
+give a reason not to wait for a whole day on Log. Waiting works too, but a day counts only when agents
+asked crewhub at least 150 times.
+
 It needs four things: the owner can log in, the table `meta` can be read, the table with the settings
 can be written, and so can the audit log. When the settings cannot be written it answers `unavailable` and nothing has changed.
 Then whoever runs the server has to repair the database first.

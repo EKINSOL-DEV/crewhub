@@ -63,6 +63,13 @@ it.each([["off", "no longer refuses an agent anything"], ["log", "refuses nothin
   expect(screen.getByText("Where the owner allowed a plugin to refuse changes, that stops too, until the project roles are on again.")).toBeInTheDocument();
 });
 
+it.each<[string, unknown, number]>([["On", "on", 1], ["Log", "log", 0], ["unreadable", null, 0], ["not known", broken(), 0]])("says how they go on again only when they are on: %s", async (_, position, n) => {
+  open(position);
+  await screen.findByTestId("roles-off");
+  fireEvent.click(button("Turn the roles off"));
+  expect(screen.queryAllByText(/^Turning them on again takes a few steps: put them on Log, turn the agent write boundary on,/)).toHaveLength(n);
+});
+
 it("turns them off after the second click, says so and goes away", async () => {
   const now = open("on");
   post.mockImplementation(async () => { now.position = "off"; return { position: "off" }; });
