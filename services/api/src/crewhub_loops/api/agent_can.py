@@ -100,9 +100,10 @@ def _open(
         with state.db.reading() as reader:
             card.ask(reader, principal, project_id)
     except Exception as exc:  # noqa: BLE001 - every no and every fault leaves it out
-        plain = isinstance(exc, ApiError) and exc.code in PLAIN_NO
-        level = logging.DEBUG if plain else logging.INFO
-        log.log(level, "%s is left out: %s", card.id, type(exc).__name__)
+        if isinstance(exc, ApiError) and exc.code in PLAIN_NO:
+            log.debug("%s is left out: %s", card.id, type(exc).__name__)
+        else:
+            log.info("%s is left out: %s", card.id, type(exc).__name__)
         return False
     return True
 
