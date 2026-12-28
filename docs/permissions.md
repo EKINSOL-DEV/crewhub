@@ -259,8 +259,8 @@ in that name.
 
 This is for an installation where the roles are off: an older one, or one where the owner turned them
 off. A new installation starts with them on, without Log: there is nothing to count yet. When you turn
-them off there and want them on again, this road counts for it too: first Log for a whole day, or a
-reason not to wait.
+them off there and want them on again, this road counts for it too: put them on Log, turn the agent
+write boundary on, and wait for a whole day on Log or give a reason not to wait.
 
 `POST /api/project-access/enforcing` takes `{"to": "log" | "on", "revision": n}`. Only the owner can
 do it, in their own browser session, and nobody can ask for it with a request that waits for a click.
