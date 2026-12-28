@@ -434,14 +434,15 @@ _ROLES_OFF = (
 )
 
 
-def _why_not_empty(conn: sqlite3.Connection) -> str | None:
+def _why_not_empty(conn: sqlite3.Connection, *, must_know: bool) -> str | None:
     """For the project roles, which go on by themselves only in an EMPTY database: None when nothing
-    of an installation is there. What cannot be read is a doubt, and a doubt leaves them off."""
+    of an installation is there. What cannot be read is a doubt, and a doubt leaves them off.
+    `must_know`: something else hangs on the answer too, so then it stops the start."""
     try:
         used = installation_data(conn)
     except sqlite3.Error as exc:
-        if not conn.in_transaction:
-            raise  # SQLite ended it: nothing can be saved any more
+        if must_know or not conn.in_transaction:  # or SQLite ended it: nothing can be saved
+            raise
         return f"whether it is empty could not be read: {type(exc).__name__}"
     return f"something stands in {', '.join(used)}" if used else None
 
@@ -620,14 +621,14 @@ def seed_all(
             roles = _ROLES_OFF.format(why="it holds projects or agents")
         else:
             config = load_config(config_dir)  # invalid: raises, and nothing is written
-            doubt = _why_not_empty(conn) if pristine else "it holds people, tickets or messages"
-            # waits for the owner only when NOTHING of an installation is there (every table)
-            deferred = (
-                pristine
-                and not names_given
-                and any(a.crewhub_lead for a in config.agents)
-                and doubt is None
+            unnamed = pristine and not names_given and any(a.crewhub_lead for a in config.agents)
+            doubt = (
+                _why_not_empty(conn, must_know=unnamed)
+                if pristine
+                else "it holds people, tickets or messages"
             )
+            # waits for the owner only when NOTHING of an installation is there (every table)
+            deferred = unnamed and doubt is None
             config = (
                 defer_lead(config)
                 if deferred

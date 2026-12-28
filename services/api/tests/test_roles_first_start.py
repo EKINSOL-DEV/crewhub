@@ -2,6 +2,7 @@
 
 import json
 import logging
+import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,7 @@ import pytest
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import features, project_access, role_count_days, roles_switch
 from crewhub_loops.seed import config_loader
-from crewhub_loops.seed.config_loader import seed_all
+from crewhub_loops.seed.config_loader import LEAD_PENDING_KEY, seed_all
 from crewhub_loops.timeutil import now_iso
 from world_db import migrated
 
@@ -136,10 +137,12 @@ def test_a_database_that_holds_anything_keeps_them_off_and_the_log_says_why(
     assert not db.query("SELECT 1 FROM audit_entries WHERE target_id = 'roles_enforced'")
 
 
-def test_a_doubt_whether_it_is_empty_keeps_them_off(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("lead", ["web-lead", None])
+def test_a_doubt_whether_it_is_empty_keeps_them_off_and_without_a_name_stops_the_start(
+    lead: str | None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     db = empty()
+    none = rows(db)
 
     def unreadable(conn: Any) -> list[str]:
         conn.execute("SELECT 1 FROM not_there")
@@ -147,7 +150,16 @@ def test_a_doubt_whether_it_is_empty_keeps_them_off(
 
     monkeypatch.setattr(config_loader, "installation_data", unreadable)
     with caplog.at_level(logging.INFO, "crewhub_loops.seed.config_loader"):
-        start(db)
+        if lead is None:  # going on would give the lead its default name for good
+            with pytest.raises(sqlite3.OperationalError):
+                start(db, lead)
+            assert rows(db) == none
+            monkeypatch.undo()
+            start(db, lead)
+            assert stand(db) == (True, "on")
+            assert db.query("SELECT 1 FROM meta WHERE key = ?", (LEAD_PENDING_KEY,))
+            return
+        start(db, lead)
     assert stand(db) == (False, "off")
     assert "whether it is empty could not be read: OperationalError" in caplog.text
 
