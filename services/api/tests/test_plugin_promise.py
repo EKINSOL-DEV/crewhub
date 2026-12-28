@@ -18,6 +18,7 @@ from crewhub_loops.auth.hosts import HostKeys, host_key_digest
 from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.settings import Settings
 from owner_id import OWNER_ID
+from roles_stand import roles_off
 from test_plugins import ADMIN, A, B, app_for, switch
 
 PROJECT = ("id", "slug", "key", "name", "archived_at")
@@ -130,6 +131,7 @@ def client(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
 
 def test_each_name_gives_what_the_guide_promises(client: TestClient) -> None:
     db = client.app.state.chl.db  # type: ignore[attr-defined]
+    roles_off(db)  # a plugin of somebody else
     switch(client, A, "mine", True)
     host, _, _ = HostKeys(db).enroll("mac", host_key_digest(KEY), local=True)
     project = db.query_one("SELECT * FROM projects WHERE slug = ?", (A,))
@@ -180,6 +182,7 @@ def test_each_name_gives_what_the_guide_promises(client: TestClient) -> None:
 
 
 def test_a_plugin_writes_in_a_live_project_and_never_in_an_archived_one(client: TestClient) -> None:
+    roles_off(client.app.state.chl.db)  # type: ignore[attr-defined]  # a plugin of somebody else
     switch(client, B, "mine", True)
     note = f"{MINE}/projects/{B}/note"
     none = client.get(note)  # ApiError: the plugin's own code and sentence
