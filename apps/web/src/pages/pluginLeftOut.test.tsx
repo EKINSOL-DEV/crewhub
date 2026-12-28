@@ -27,6 +27,7 @@ import SettingsPluginsPage from "./SettingsPlugins";
 
 it("each left-out plugin has a card that says it is not running, why and what helps, and no switch", () => {
   render(<SettingsPluginsPage />);
+  expect(screen.getByText(/^The plugins of crewhub come with the release\. A plugin is on for a project when/)).toBeInTheDocument();
   for (const plugin of leftOut) {
     const card = within(screen.getByTestId(`plugin-left-out-${plugin.id}`));
     expect(card.getByText("Not running")).toBeInTheDocument();

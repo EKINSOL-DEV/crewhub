@@ -1,7 +1,7 @@
 /* Plugins (CL-259): the host's words. A plugin's own words are in plugins/<id>/i18n/en.json and live under `plugin.<id>.`. */
 const plugins: Record<string, string> = {
   "settings.section.plugins": "Plugins",
-  "plugins.intro": "Plugins come with the release. A plugin is on for a project when an admin switches it on here. When it is off, its tab and card are hidden and its data is kept.",
+  "plugins.intro": "The plugins of crewhub come with the release. A plugin is on for a project when an admin switches it on here. When it is off, its tab and card are hidden and its data is kept.",
   "plugins.projectLabel": "{name} ({slug})",
   "plugins.review.title": "Plugin permissions",
   "plugins.review.intro": "Review access for one project and release channel. Only the owner can allow checks that block a change.",
