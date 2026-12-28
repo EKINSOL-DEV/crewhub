@@ -429,9 +429,7 @@ def _holds_nothing(conn: sqlite3.Connection) -> bool:
 
 
 _ROLES_ON = "The project roles are on: this is the first start of an empty database."
-_ROLES_OFF = (
-    "The project roles stay off: crewhub is not sure that this database is empty ({why})."
-)
+_ROLES_OFF = "The project roles stay off: crewhub is not sure that this database is empty ({why})."
 
 
 def _why_not_empty(conn: sqlite3.Connection, *, must_know: bool) -> str | None:
