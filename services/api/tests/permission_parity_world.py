@@ -43,8 +43,8 @@ from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.auth.service import AuthService
 from crewhub_loops.domain import restriction
+from crewhub_loops.domain.agents import MEMBERS_ADD
 from crewhub_loops.domain.tx import write_tx
-from crewhub_loops.domain.write_journal import SETUP
 from crewhub_loops.links.service import get_service as get_links
 from crewhub_loops.settings import Settings
 from owner_id import OWNER_ID
@@ -652,7 +652,7 @@ def make_client(tmp: Path, watch: Watch | None = None) -> Iterator[TestClient]:
             press = tx.query_one("SELECT id FROM projects WHERE slug = ?", (PROJECT,))
             assert press is not None
             restriction.roles_given(
-                tx, MEMBER_AGENT, str(press["id"]), actor_id=OWNER_ID, action=SETUP
+                tx, MEMBER_AGENT, str(press["id"]), actor_id=OWNER_ID, action=MEMBERS_ADD
             )
         from crewhub_loops.domain import features
 

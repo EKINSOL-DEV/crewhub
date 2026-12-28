@@ -16,8 +16,8 @@ import pytest
 import test_permission_parity as parity
 from crewhub_loops.api.routers import projects
 from crewhub_loops.domain import project_access, restriction
+from crewhub_loops.domain.agents import MEMBERS_ADD
 from crewhub_loops.domain.tx import write_tx
-from crewhub_loops.domain.write_journal import SETUP
 from owner_id import OWNER_ID
 from permission_parity_world import MEMBER_AGENT, PROJECT, WHO, World
 from test_permission_parity import world as world
@@ -172,7 +172,7 @@ def _join(world: World, project: dict[str, Any], agent: str) -> None:  # noqa: F
             " VALUES (?, ?, ?, '2026-10-10T00:00:00Z')",
             (agent, project["id"], OWNER_ID),
         )
-        restriction.roles_given(tx, agent, project["id"], actor_id=OWNER_ID, action=SETUP)
+        restriction.roles_given(tx, agent, project["id"], actor_id=OWNER_ID, action=MEMBERS_ADD)
 
 
 @pytest.fixture(scope="module")
