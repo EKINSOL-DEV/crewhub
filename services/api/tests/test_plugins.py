@@ -177,6 +177,7 @@ def test_overlapping_ids_and_a_symlinked_folder_stop_the_start(tmp_path: Path) -
     "private_home"
 )  # CL-836: its code looks at the folder the safe paths are under, which existed for every test before
 def test_a_route_answers_where_it_is_on_and_is_409_where_it_is_off(client: TestClient) -> None:
+    roles(client.app.state.chl.db, "false")  # type: ignore[attr-defined]
     assert client.get(f"/api/plugins/demo/projects/{A}/notes").status_code == 409
     switch(client, A, "demo", True)
     assert client.get(f"/api/plugins/demo/projects/{A}/notes").json() == {"notes": []}
@@ -191,6 +192,7 @@ def test_a_route_answers_where_it_is_on_and_is_409_where_it_is_off(client: TestC
     "private_home"
 )  # CL-836: its code looks at the folder the safe paths are under, which existed for every test before
 def test_off_and_on_again_keeps_the_data_and_the_switch_is_audited(client: TestClient) -> None:
+    roles(client.app.state.chl.db, "false")  # type: ignore[attr-defined]
     switch(client, A, "demo", True)
     assert client.post(f"/api/plugins/demo/projects/{A}/notes?text=kept").status_code == 200
     switch(client, A, "demo", False)
@@ -212,6 +214,7 @@ def test_a_plugin_that_is_gone_can_be_switched_off_and_not_on(
     client: TestClient, road: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """CL-854: its folder was taken away or it did not start. Taking access away always works."""
+    roles(client.app.state.chl.db, "false")  # type: ignore[attr-defined]
     app = client.app.state.chl  # type: ignore[attr-defined]
     switch(client, A, "demo", True)
     monkeypatch.delitem(app.services["plugins"].installed, "demo")
