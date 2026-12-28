@@ -7,9 +7,9 @@ then run install-source.sh --dir "$parent/install" --no-start. Run:
 Both modes refuse any existing application state or service. Service mode starts
 its own service; do not run the installer with --service before this test.
 
-Creates an owner, a lead registration, a project and a ticket; stops and restarts
-the installed launcher and checks persistence. Refuses an existing database.
-No agent program is started. Passwords and setup codes stay in process memory.
+Creates an owner, a lead registration, a project and a ticket; checks that the project
+roles are on; stops and restarts the installed launcher and checks persistence.
+Refuses an existing database. No agent program is started. Passwords and setup codes stay in process memory.
 """
 
 import argparse
@@ -394,6 +394,16 @@ def exercise(root: Path, *, service=False):
             lock.rmdir()
 
 
+def require_roles_on(browser: Browser, where: str) -> None:
+    """A new installation starts with the project roles On, and every project has its roles."""
+    state = browser.json("GET", "/api/access/state?missing=true")
+    require(state["position"] == "on", f"the project roles are not on in {where}")
+    require(
+        "first_version" not in [row["id"] for row in state["missing"]],
+        f"a project has no roles yet in {where}",
+    )
+
+
 def exercise_fresh(root: Path, *, service_server=None):
     service = service_server is not None
     config = json.loads((root / "config.json").read_text())
@@ -456,6 +466,7 @@ def exercise_fresh(root: Path, *, service_server=None):
             },
             expected=201,
         )
+        require_roles_on(browser, "a new installation")
         ticket = browser.json(
             "POST",
             "/api/tickets",
@@ -480,7 +491,8 @@ def exercise_fresh(root: Path, *, service_server=None):
         browser.request("GET", "/api/auth/me", expected=401)
         browser.json("POST", "/api/auth/login", {"id": owner, "password": password})
         print(
-            "PASS: built web/assets, setup, owner session, lead, project, ticket and logout/login"
+            "PASS: built web/assets, setup, owner session, lead, project, ticket and logout/login; "
+            "the project roles are on"
         )
     finally:
         server.stop(check=sys.exc_info()[0] is None)
@@ -519,6 +531,7 @@ def exercise_fresh(root: Path, *, service_server=None):
             == ticket["title"],
             "ticket did not survive restart",
         )
+        require_roles_on(browser, "the restarted server")
         browser.cookies.clear()
         browser.json("POST", "/api/auth/login", {"id": owner, "password": password})
         require(
