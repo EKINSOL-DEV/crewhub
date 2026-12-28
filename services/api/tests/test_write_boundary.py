@@ -69,7 +69,8 @@ REASON = {
     "error": {
         "code": "not_a_member",
         "message": "You can read this, but you cannot make this change: you are not a member of the"
-        " project crewhub-loops. Ask its lead to do it, or ask to become a member.",
+        " project crewhub-loops. Ask its lead to do it. Only the owner of crewhub can make you a"
+        " member.",
         "detail": None,
     }
 }

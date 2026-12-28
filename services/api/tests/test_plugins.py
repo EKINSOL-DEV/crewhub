@@ -259,7 +259,11 @@ def test_a_plugin_that_is_gone_can_be_switched_off_and_not_on(
     )
 
 
-NOT_NOW = "A plugin of somebody else cannot be switched on while the project roles are on."
+NOT_NOW = (
+    "A plugin that does not come with crewhub cannot be switched on while the project roles are on."
+    " The owner can turn the roles off in Settings > Features. Then they decide nothing any more,"
+    " in any project, and they cannot go on again while such a plugin is on."
+)
 
 
 def roles(db: Any, value: str) -> None:
