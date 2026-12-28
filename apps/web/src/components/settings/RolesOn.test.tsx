@@ -41,6 +41,12 @@ it("while they are off it names only what holds back Log, and gives no button", 
   expect(screen.queryByRole("button")).toBeNull();
 });
 
+it.each<[RolesReady["position"], number]>([["off", 1], ["log", 0], ["on", 0]])("says only while they are off that a new installation starts with them on (%s)", async (position, n) => {
+  open(position);
+  await screen.findByTestId("roles-on");
+  expect(screen.queryAllByText(/New installations of crewhub start with the project roles on\. Here they are off/)).toHaveLength(n);
+});
+
 it("on Log it names all that On still needs", async () => {
   open("log", [line("filled", "log"), line("boundary", "on"), line("owner", "on", true)]);
   await screen.findByTestId("roles-on");

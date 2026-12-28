@@ -101,6 +101,7 @@ export function RolesOn() {
     <Card as="section" aria-labelledby="roles-on-title" data-testid="roles-on">
       <Card.Header title={t(`rolesOn.${step}.title`)} titleId="roles-on-title" />
       <Card.Body className="stack">
+        {position === "off" ? <p>{t("rolesOn.off.standard")}</p> : null}
         <p>{t(`rolesOn.${step}.what`)}</p>
         {step === "back" ? <DaysHere /> : null}
         {missing.length > 0 ? (

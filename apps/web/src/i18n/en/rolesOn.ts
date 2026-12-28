@@ -1,4 +1,5 @@
 const rolesOn: Record<string, string> = {
+  "rolesOn.off.standard": "New installations of crewhub start with the project roles on. Here they are off, and they stay off until you turn them on.",
   "rolesOn.log.title": "Put the project roles on Log",
   "rolesOn.log.what": "On Log crewhub writes down what the project roles would refuse, and refuses nothing. So you see what would change before you turn them on.",
   "rolesOn.log.go": "Put them on Log",

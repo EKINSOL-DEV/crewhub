@@ -29,6 +29,8 @@ export function Members({ agent }: { agent: AgentDetailOut }) {
   const member = own.member.filter((p) => !lead.has(p.slug));
   const inAny = new Set([...own.lead, ...own.member].map((p) => p.slug));
   const addable = (projects.data?.projects ?? []).filter((p) => !p.archivedAt && !inAny.has(p.slug));
+  const nowhere = own.lead.length + member.length + own.memberArchived.length === 0;
+  const writes = !(agent.reader || agent.viewer || agent.isBuilderReader); // the others only read, in a project too
   const busy = control.isPending;
   const operator = agent.isOperator;
   const [asking, setAsking] = useState<{ value: boolean; revision: number } | null>(null); // the value and revision seen when the owner clicked
@@ -50,8 +52,9 @@ export function Members({ agent }: { agent: AgentDetailOut }) {
               <Button variant="ghost" size="sm" iconOnly icon={<Icon name="x" size="sm" />} aria-label={t("agents.members.remove", { project: p.key })} disabled={busy} onClick={() => control.mutate(removeAgentFromProjectWrite(agent.id, p.slug))} />
             </span>
           ))}
-          {own.lead.length + member.length + own.memberArchived.length === 0 ? <span className="subtle">{t("agents.inventory.noProjects")}</span> : null}
+          {nowhere ? <span className="subtle">{t("agents.inventory.noProjects")}</span> : null}
         </div>
+        {nowhere && writes && !agent.isOperator ? <p className="hint">{t("agents.members.noneYet")}</p> : null}
         {own.memberArchived.length ? <p className="hint">{t("agents.members.archivedHint")}</p> : null}
         {isOwner && addable.length > 0 ? ( // adding a member grants access: the owner's (the server checks it too)
           <Menu

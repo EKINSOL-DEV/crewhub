@@ -56,3 +56,18 @@ it("says that a bot that writes reads the tickets of every project", () => {
   fireEvent.click(screen.getByRole("checkbox", { name: "Read only", hidden: true }));
   expect(screen.queryByText(all)).toBeNull();
 });
+
+it("says what a bot that writes can do without a project, as long as none is chosen", async () => {
+  calls.get.mockResolvedValue({ projects: [{ id: "p1", slug: "web", key: "WEB", name: "Web shop", archivedAt: null }] });
+  render(<QueryClientProvider client={new QueryClient()}><ExternalBotDialog onClose={vi.fn()} /></QueryClientProvider>);
+  const none = /No project is chosen\. While the project roles are on, this bot can then write only where somebody let it in\./;
+  const box = (name: string) => screen.getByRole("checkbox", { name, hidden: true });
+  await screen.findByText("Web shop");
+  expect(screen.getByText(none)).toBeInTheDocument();
+  fireEvent.click(box("Web shop"));
+  expect(screen.queryByText(none)).toBeNull();
+  fireEvent.click(box("Web shop"));
+  expect(screen.getByText(none)).toBeInTheDocument();
+  fireEvent.click(box("Read only"));
+  expect(screen.queryByText(none)).toBeNull();
+});
