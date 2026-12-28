@@ -319,6 +319,8 @@ always say whether they are off.
 It is the way out, so it checks nothing about the projects, the roles or the rules, and it works when
 crewhub cannot read whether the roles are on. After it the write boundary for agents counts again as
 its own setting stands. When that setting says `off` or `log`, agents are no longer refused by it.
+On a new installation that setting says `log`. So after Off agents are refused nothing by it, unless
+somebody changed the setting.
 
 It needs four things: the owner can log in, the table `meta` can be read, the table with the settings
 can be written, and so can the audit log. When the settings cannot be written it answers `unavailable` and nothing has changed.
