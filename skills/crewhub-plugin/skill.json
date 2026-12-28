@@ -1,8 +1,8 @@
 {
   "name": "crewhub-plugin",
-  "version": 11,
+  "version": 12,
   "files": [
     "SKILL.md"
   ],
-  "sha256": "aac704139168574168c01000c88f458e6c86a2df9256ac4a215cf113d3e804fe"
+  "sha256": "7a860ceef495b5e304ef1ef7ccc17a322edbe8ebd712e38ed010247ab3b2bf2b"
 }

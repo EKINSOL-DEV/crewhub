@@ -11,6 +11,8 @@ A crewhub plugin adds a project tab, a ticket card and its own routes and tables
 
 **A plugin is trusted code in the API process.** It is plain Python that runs inside the server with the server's rights, and plain React built into the web app. Nothing walls it in: the rules below are what the loader checks where it can, and what a reviewer holds the plugin to. A plugin is read like a pull request before it is installed, and installing is a deploy.
 
+**A plugin of your own cannot be switched on while the project roles are on, and on a new installation they are on from the start.** Only the owner can turn them off, in Settings > Features, and then they decide nothing any more in any project, and they cannot go on again while your plugin is on. Tell the person who asks you for a plugin this before you begin.
+
 Where an answer here and the code differ, the code wins and this text is wrong: say so in your PR.
 
 ## 1. The shape of a plugin
@@ -129,6 +131,7 @@ Plain React, built into the web app at build time from `plugins/*/web/index.tsx`
 
 - **Installing is a deploy.** The folder is in the release: the API image copies `plugins/` to `/app/plugins`, the web build reads it. Nothing is installed at run time, and there is no upload. (`CHL_PLUGINS_DIR` points the loader at another folder, which is how a test builds a plugin in a temp folder.)
 - **Switching on is per project, by a human admin:** Settings > Plugins, one switch per project (anyone else sees On or Off). Off is the default. The API is `GET /api/plugins?project=<slug>` and `PUT /api/projects/<slug>/plugins/<id>` with `{enabled, revision}` (a compare-and-swap on the revision); it is audited as `plugins.enable` / `plugins.disable`.
+- A plugin that does not come with crewhub is refused while the project roles are on, see part 0.
 - Removing a plugin = delete the folder and deploy. Its tables and rows stay until someone drops them on purpose.
 
 ## 7. Project and network boundaries
@@ -153,10 +156,11 @@ Some facts only exist on THIS COMPUTER, where crewhub's agents run (a CLI with t
 Test it in memory, the way the existing tests do (read them first; they are the model):
 
 - `services/api/tests/test_plugins.py`: builds a plugin folder in `tmp_path`, starts `create_app(Settings(plugins_dir=..., db_path=Path(":memory:"), ...))` inside a `TestClient`, overrides `current_principal` to a person (a `Principal` of kind `user` and role `admin`, as `test_plugins.py` builds it), and checks: it loads; its migration runs once and not again; a table outside the prefix is refused; a route answers where the plugin is on and is 409 where it is off; off and on again keeps the data; a comment is written through `ctx.comment`.
+- **An empty database starts with the project roles on, also in a test.** So turn them off in your test before you switch your plugin on, after the `TestClient` has started: `with app.state.chl.db.write() as conn: conn.execute("UPDATE global_features SET value='false' WHERE key='roles_enforced'")`. Do this only in the database of a test, never in that of a running crewhub: there the owner turns the roles off in Settings > Features.
 - `services/api/tests/test_host_tasks.py` (a fake HOST client with a host key made in the test: read, answer, refusals) and `services/api/tests/test_bitbucket_plugin.py` (the real plugin from the repo, a fake computer that answers the task, each word as its state) are the model for a plugin that asks this computer.
 - Keep each test fast and few, and put no real secret, host or key in a test.
 - `./scripts/check.sh` must be green (lint, typecheck, the web build, the guards, the in-memory API tests); it also lints and format-checks the Python of `plugins/` and runs strict mypy on each `plugin.py`, so run it on your plugin and add your plugin's own test.
-- Look at your plugin in a browser before you hand it in: build the web app, start your own API with `CHL_PLUGINS_DIR`, switch the plugin on in Settings > Plugins and use it. Use your own ports; never the production ones.
+- Look at your plugin in a browser before you hand it in: build the web app, start your own API with `CHL_PLUGINS_DIR`, turn the project roles off in Settings > Features (your new database starts with them on), switch the plugin on in Settings > Plugins and use it. Use your own ports; never the production ones.
 
 ## 9. What review checks
 
