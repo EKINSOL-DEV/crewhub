@@ -15,6 +15,8 @@ A crewhub plugin adds a project tab, a ticket card and its own routes and tables
 
 **A plugin is trusted code in the API process.** It is plain Python that runs inside the server with the server's rights, and plain React built into the web app. Nothing walls it in: the rules below are what the loader checks where it can, and what a reviewer holds the plugin to. A plugin is read like a pull request before it is installed, and installing is a deploy.
 
+**A plugin of your own cannot be switched on while the project roles are on, and on a new installation they are on from the start.** The owner has to turn them off first, in Settings > Features. Then the roles decide nothing any more, in any project: every person with an account can work in every project again, except a restricted person, and agents can write in every project unless the agent write boundary is on. The roles cannot go on again while your plugin is on. Know this before you begin. The plugins that come with crewhub do not have this limit.
+
 Where an answer here and the code differ, the code wins and this text is wrong: say so in your PR.
 
 ## 1. The shape of a plugin
@@ -207,6 +209,7 @@ Plain React, built into the web app at build time from `plugins/*/web/index.tsx`
 - **Installing is a deploy.** The folder is in the release: the API image copies `plugins/` to `/app/plugins`, the web build reads it. Nothing is installed at run time, and there is no upload. (`CHL_PLUGINS_DIR` points the loader at another folder, which is how a test builds a plugin in a temp folder.)
 - **Switch on only plugins you trust,** because their code runs inside the server.
 - **Switching on is per project, by a human admin:** Settings > Plugins, one switch per project (anyone else sees On or Off). Off is the default. The API is `GET /api/plugins?project=<slug>` and `PUT /api/projects/<slug>/plugins/<id>` with `{enabled, revision}` (a compare-and-swap on the revision); it is audited as `plugins.enable` / `plugins.disable`.
+- **First look whether the project roles are on** (Settings > Features). While they are, a plugin that does not come with crewhub is refused, see part 0.
 - **The project's Features table** (Settings > Projects > a project > Features) lists every switch of the project in one place: the built-in features, the plugins, Automations and Scheduled tasks, each with its version, channel, state, default and revision. It reads `GET /api/projects/<slug>/feature-states`; a switch is written through one route, `PUT /api/projects/<slug>/features/<id>` with `{enabled, revision}` (people only), which calls the service that owns the feature, so each keeps its own permission, revision check, audit row and disable guard. The four routes of the systems (`PUT /api/projects/<slug>/features`, `.../plugins/<id>`, `.../automations/settings`, `.../scheduled-tasks-settings`) stay for the CLI and for a lead's delegated write. "On, not working" means the switch is saved as on but something stops it (an archived project, the scheduled-tasks brake, the watchdog not in `nudge` mode, a feature it needs that is off, a package that did not start). The table reports version compatibility for plugin dependencies. It can still show a plugin as on when a required feature or a missing approval blocks its project routes. Check the project's switches and **Plugin permissions** below.
 - Removing a plugin = delete the folder and deploy. Its tables and rows stay until someone drops them on purpose.
 
@@ -354,7 +357,7 @@ Test it in memory, the way the existing tests do (read them first; they are the 
 - `services/api/tests/test_host_tasks.py` (a fake HOST client with a host key made in the test: read, answer, refusals) and `services/api/tests/test_bitbucket_plugin.py` (the real plugin from the repo, a fake computer that answers the task, each word as its state) are the model for a plugin that asks this computer. `services/api/tests/test_plugin_sdk_removed.py` checks the retired project property and the absence of the old machine methods (CL-768).
 - Keep each test fast and few, and put no real secret, host or key in a test.
 - `./scripts/check.sh` must be green (lint, typecheck, the web build, the guards, the in-memory API tests); it also lints and format-checks the Python of `plugins/` and runs strict mypy on each `plugin.py`, so run it on your plugin and add your plugin's own test.
-- Look at your plugin in a browser before you hand it in: build the web app, start your own API with `CHL_PLUGINS_DIR`, switch the plugin on in Settings > Plugins and use it. Use your own ports; never the production ones.
+- Look at your plugin in a browser before you hand it in: build the web app, start your own API with `CHL_PLUGINS_DIR`, turn the project roles off in Settings > Features (your new database starts with them on), switch the plugin on in Settings > Plugins and use it. Use your own ports; never the production ones.
 
 ### Inspect synthetic comparison evidence offline
 

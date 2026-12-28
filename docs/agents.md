@@ -353,7 +353,7 @@ crewhub ticket body-history REF [--id N]           # the previous descriptions: 
   the release and its description is the generated member list. Both leave their history line with who; a description a person edited on the carrier is kept
   as a previous text before the list replaces it.
 
-### Membership and writes: recording only (CL-315, slice 1)
+### Membership and writes
 
 A write an agent key makes on a ticket, a comment, a report, a milestone's tickets or a release is **judged** against one rule: the agent is a
 member of the project (`agent_projects`) or its lead; the operator flag passes anywhere; on one ticket the assignee may write, and an
@@ -362,16 +362,17 @@ comment that an automation posted, gives nobody that right. Nor does what an age
 assigned to itself, a wait it put on itself, or its own name in its own comment or description. Somebody else has to do it. The description of a
 release ticket gives it to nobody: it copies the titles of other tickets. The search for a mention has a limit: the ticket's text and its newest 200 comments, of which
 at most 20 that hold the name (in a comment of at most 20,000 characters, a longer name that begins with it does not count towards those), the first 20,000 characters of each; very large comments share one budget of 1.2 million characters. On a ticket with
-more than that an older mention may not count: mention the agent again. **In the mode `log`
-(today's default) nothing is refused**: a write outside the rule goes through and is recorded (who, which project, which road, which leg; never the
+more than that an older mention may not count: mention the agent again. **While the project
+roles are on, and on a new installation they are, a write outside this rule is refused.** While they are off, the owner's setting decides. In its
+mode `log` nothing is refused: a write outside the rule goes through and is recorded (who, which project, which road, which leg; never the
 content) in a small file of its own, `write-boundary.db` in the data folder, written by a background worker and never inside your
 request; at most 100 rows per agent per clock hour, above that only a count; rows older than 30 days are removed. If the file cannot be
-written the record is dropped and counted, your write is not delayed. The mode is the owner's `agent_write_boundary` feature (`log` by
-default, `off` records nothing, `on` refuses). In `on` a write outside the rule is refused with a 404 and is still
+written the record is dropped and counted, your write is not delayed. The setting is the owner's `agent_write_boundary` feature (`log` when
+nobody changed it, `off` records nothing, `on` refuses). In `on` a write outside the rule is refused with a 404 and is still
 recorded. **When you can read the thing, the answer says why**: `not_a_member`, "You can read this, but you cannot make this change: you are
-not a member of the project ...". Ask the lead of that project to do the work, or ask to become a member; do not try it by another road.
-When you cannot read it, the answer is the one of a missing project, ticket, comment, milestone or release (nothing says that it exists). A person switches `on`, after the leads that
-need it are members; until you are told, keep writing as you do. It goes to `on` only on the page (Settings, Features), from the owner's own web session:
+not a member of the project ...". Ask the lead of that project to do the work. Only the owner can make you a member. Do not try it by another road.
+When you cannot read it, the answer is the one of a missing project, ticket, comment, milestone or release (nothing says that it exists). Where the roles are off, the owner sets it to `on` after the leads that
+need it are members. It goes to `on` only on the page (Settings, Features), from the owner's own web session:
 the page first shows the agents that wrote in 60 days in a project they are not a member of (`POST /api/write-boundary/before-on`, for the owner alone), and the
 server takes `on` only with the mark of that list. `off` and `log` never ask for it. While it is `on` the
 owner sees there what it refused since, per agent and project (`refused` in the same answer). An operator reads the list: `crewhub write-boundary [--days N]`

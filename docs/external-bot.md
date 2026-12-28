@@ -139,9 +139,9 @@ closed thread, the number for this hour or a check of a plugin can still refuse.
 may wake and the project roles limit only what it writes. So whoever has its key can read all those tickets. It cannot read the requests in
 Intake. A read-only bot is different: it reads only the projects it is a member of.
 
-Member projects decide **what is routed to the bot** and what it is shown as a member of. They are a write boundary
-only while the agent write boundary is on: the bot then writes only there, and where somebody let it in. Otherwise an agent key can write
-tickets and comments in any project.
+Member projects decide **what is routed to the bot** and what it is shown as a member of. While the project roles
+or the agent write boundary are on, the bot also writes only there, and where somebody let it in. The roles are on from the start on a new
+installation, so choose its projects when you make it. Otherwise an agent key can write tickets and comments in any project.
 
 ## Whom it may wake, and how much it writes
 
