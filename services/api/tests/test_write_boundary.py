@@ -19,6 +19,7 @@ from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from roles_stand import roles_off, roles_off_during
 
 CONFIG = Path(__file__).resolve().parents[3] / "config"
 PERSON = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
@@ -55,6 +56,13 @@ def client(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
 def own_client(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
     """An app of its own (own database, own record file, own recorder and queue) for a test whose count must be its alone."""
     yield from make_client(tmp_path_factory.mktemp("wb-own"))
+
+
+@pytest.fixture
+def without_roles(client: TestClient) -> Iterator[None]:
+    """For a test of the boundary's OWN setting, that asks for this by name: while the project roles are on, the boundary is on whatever that setting says."""
+    with roles_off_during(client.app.state.chl.db):  # type: ignore[attr-defined]
+        yield
 
 
 REASON = {
@@ -123,6 +131,7 @@ def new_ticket(client: TestClient, who: Principal, **extra: Any) -> str:
     return str(made.json()["ticket"]["key"])
 
 
+@pytest.mark.usefixtures("without_roles")
 def test_the_lead_and_the_operator_pass_and_a_non_member_is_recorded_and_not_refused(
     client: TestClient,
 ) -> None:
@@ -141,6 +150,7 @@ def test_the_lead_and_the_operator_pass_and_a_non_member_is_recorded_and_not_ref
     )
 
 
+@pytest.mark.usefixtures("without_roles")
 def test_patch_move_and_the_assignee_standing(client: TestClient) -> None:
     key = new_ticket(client, LOOP_LEAD)
     before = len(rows(client))
@@ -199,6 +209,7 @@ def test_progress_and_withdraw_are_judged_too(client: TestClient) -> None:
     assert roads == {"/api/tickets/{ref}/progress", "/api/tickets/{ref}/withdraw"}
 
 
+@pytest.mark.usefixtures("without_roles")
 def test_the_mode_off_records_nothing_and_on_refuses(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -510,6 +521,7 @@ def test_while_it_is_on_the_owner_sees_what_it_refused_and_only_that(
     own_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = own_client
+    roles_off(client.app.state.chl.db)  # type: ignore[attr-defined]
 
     def shown() -> dict[str, Any]:
         rows(client)  # the worker handled the queue
@@ -636,6 +648,7 @@ def test_the_cap_writes_a_marker_then_counts_in_the_period(
     assert today["recorder"]["state"] == "ok" and today["recorder"]["workerAlive"]
 
 
+@pytest.mark.usefixtures("without_roles")
 def test_the_list_for_the_lead_and_who_may_read_it(client: TestClient) -> None:
     import time
 
@@ -670,6 +683,7 @@ def test_the_list_says_how_far_back_it_really_looks(client: TestClient) -> None:
         assert iso_after(-back * 86400 - 60) < data["since"] <= iso_after(-back * 86400)
 
 
+@pytest.mark.usefixtures("without_roles")
 def test_a_system_write_never_meets_the_predicate(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -716,6 +730,7 @@ def test_the_record_never_touches_the_main_writer_lock(tmp_path: Path) -> None:
     )
     app = create_app(settings)
     with TestClient(app, base_url="http://localhost", headers={"origin": settings.public_url}) as c:
+        roles_off(app.state.chl.db)
         key = new_ticket(c, LOOP_LEAD)
         state = app.state.chl
         recorder = write_boundary.recorder_of(state)
@@ -778,6 +793,7 @@ def test_a_bounded_mention_search_is_marked(
     assert [(h["leg"], h["note"]) for h in hit] == [("no_standing", "mention_search_bounded")]
 
 
+@pytest.mark.usefixtures("without_roles")
 def test_the_dependency_is_a_plain_def_and_a_failure_is_logged(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -912,6 +928,7 @@ def on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(write_boundary, "_mode", lambda _state: "on")
 
 
+@pytest.mark.usefixtures("without_roles")
 def test_an_agents_own_mention_in_a_comment_gives_it_nothing(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -978,6 +995,7 @@ def test_twenty_comments_with_a_longer_name_leave_the_mention_before_them(
     assert comment(client, REACH_LEAD, key) == 201
 
 
+@pytest.mark.usefixtures("without_roles")
 def test_an_agents_own_mention_in_the_description_gives_it_nothing(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1006,6 +1024,7 @@ def test_an_agents_own_mention_in_the_description_gives_it_nothing(
     assert comment(client, REACH_LEAD, mine) == 404
 
 
+@pytest.mark.usefixtures("without_roles")
 @pytest.mark.parametrize("field", ["assigneeId", "waitingOnId"])
 def test_an_agent_cannot_assign_a_ticket_to_itself_or_put_the_wait_on_itself(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, field: str
