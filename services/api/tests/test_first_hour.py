@@ -117,6 +117,49 @@ def test_the_first_hour_in_the_web(real_door: Any) -> None:
     assert outsider.post("/api/tickets", json=new("web")).status_code == 201
 
 
+@pytest.mark.parametrize("real_door", [{"lead_name": LEAD}], indirect=True)
+def test_after_the_way_back_to_on_a_second_off_keeps_the_write_boundary_on(real_door: Any) -> None:
+    """The way back to On asks for the boundary's own setting On. So the second Off gives an agent from outside nothing back, as the question
+    before Off says, until the owner changes that setting too."""
+    door, web, password = real_door, Web(real_door), secrets.token_urlsafe(18)
+    code, _ = setup_token.issue(door.db, ttl_s=600)
+    account = {"token": code, "id": OWNER_ID, "name": "Owner", "password": password}
+    web("POST", "/api/setup/admin", account, 201)
+    lead_and_project(door, web)
+    outsider, own = an_agent(door, web, "outsider"), "/api/features/global/agent_write_boundary"
+
+    def turn(to: str, status: int = 200, **more: Any) -> None:
+        revision = web("GET", "/api/access/state?missing=true")["revision"]
+        web(
+            "POST",
+            "/api/project-access/enforcing",
+            {"to": to, "revision": revision, **more},
+            status,
+        )
+
+    def boundary(value: str, **more: Any) -> None:
+        revision = web("GET", own)["feature"]["revision"] or 0
+        web("PUT", own, {"value": value, "revision": revision, **more})
+
+    def writes() -> int:
+        got = outsider.post("/api/tickets", json={"project": "web", "title": "a ticket"})
+        return int(got.status_code)
+
+    web("POST", "/api/project-access/enforcing/off")
+    assert (stand(web), web("GET", own)["feature"]["value"], writes()) == ("off", "log", 201)
+    turn("log")
+    no_day = {"withoutWholeDay": True, "reason": "a new crewhub has nothing to count"}
+    turn("on", 409, **no_day)  # the boundary first
+    seen = web("POST", "/api/write-boundary/before-on")
+    boundary("on", list={"since": seen["since"], "mark": seen["mark"]})
+    turn("on", **no_day)
+    assert (stand(web), writes()) == ("on", 404)
+    web("POST", "/api/project-access/enforcing/off")
+    assert (stand(web), web("GET", own)["feature"]["value"], writes()) == ("off", "on", 404)
+    boundary("log")
+    assert writes() == 201
+
+
 class Answer:
     def __init__(self, got: Any) -> None:
         self.status, self._raw = got.status_code, got.content
