@@ -5,6 +5,7 @@ from test_permission_parity import world as world
 from test_permission_parity_roles_on import OTHERS, Case, answers_as_written, rows
 from test_permission_parity_roles_on import as_every_row_starts as as_every_row_starts
 from test_permission_parity_roles_on import roles_on as roles_on
+from test_permission_parity_roles_on import with_the_plugins as with_the_plugins
 
 
 @rows(*OTHERS)

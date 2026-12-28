@@ -8,6 +8,7 @@ unless it stands in `DIFFERENT`, by hand, with what each of its requests then ge
 * the lead of a project is chosen with the owner's click, and an admin key is no click."""
 
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -175,6 +176,15 @@ def _join(world: World, project: dict[str, Any], agent: str) -> None:  # noqa: F
 
 
 @pytest.fixture(scope="module")
+def with_the_plugins() -> Iterator[None]:
+    """Some rows are about a plugin of ours (`no_plugins`: an app has none unless its test says so).
+    `as_every_row_starts` asks for it before the world, which reads the folder when it starts."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("CHL_PLUGINS_DIR", str(Path(__file__).resolve().parents[3] / "plugins"))
+        yield
+
+
+@pytest.fixture(scope="module")
 def roles_on(world: World) -> Iterator[World]:  # noqa: F811
     """The member agent is a member of every project that a row makes, as it is of the one of the other rows. The rows
     about a report have projects of their own, and there the router is one too: else it has no report."""
@@ -203,7 +213,7 @@ def roles_on(world: World) -> Iterator[World]:  # noqa: F811
 
 
 @pytest.fixture(autouse=True)
-def as_every_row_starts(roles_on: World) -> Iterator[None]:
+def as_every_row_starts(with_the_plugins: None, roles_on: World) -> Iterator[None]:
     """A row may take an agent out of the project or put one in, and one turns the roles off. The member agent is
     the only one that is a member at the start of a row, so no row leans on an earlier one."""
     db = roles_on.client.app.state.chl.db
@@ -292,9 +302,7 @@ def test_no_row_is_left_out_without_a_reason() -> None:
     assert {(a, k) for a, k in parity.ROW_CELLS if (a, "", k) not in every} == NOT_MADE
 
 
-@pytest.mark.parametrize(
-    ("row", "who"), sorted({(row, who) for row, who, _ in parity.MODE_CASES}), ids="-".join
-)
+@pytest.mark.parametrize(("row", "who"), sorted({(row, who) for row, who, _ in parity.MODE_CASES}))
 def test_the_boundary_holds_also_when_its_own_setting_is_off(
     world: World,  # noqa: F811
     row: str,
