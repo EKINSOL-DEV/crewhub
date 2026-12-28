@@ -42,6 +42,9 @@ from crewhub_loops.api.routers import tickets
 from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.auth.service import AuthService
+from crewhub_loops.domain import restriction
+from crewhub_loops.domain.tx import write_tx
+from crewhub_loops.domain.write_journal import SETUP
 from crewhub_loops.links.service import get_service as get_links
 from crewhub_loops.settings import Settings
 from owner_id import OWNER_ID
@@ -642,6 +645,14 @@ def make_client(tmp: Path, watch: Watch | None = None) -> Iterator[TestClient]:
                 "INSERT INTO agent_projects (agent_id, project_id, added_by, added_at)"
                 f" SELECT '{MEMBER_AGENT}', id, '{OWNER_ID}', '2026-10-10T00:00:00Z'"
                 f" FROM projects WHERE slug = '{PROJECT}'"
+            )
+        with write_tx(
+            app.state.chl.db
+        ) as tx:  # and what the roles give a new member, when they are there
+            press = tx.query_one("SELECT id FROM projects WHERE slug = ?", (PROJECT,))
+            assert press is not None
+            restriction.roles_given(
+                tx, MEMBER_AGENT, str(press["id"]), actor_id=OWNER_ID, action=SETUP
             )
         from crewhub_loops.domain import features
 

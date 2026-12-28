@@ -1995,6 +1995,7 @@ from crewhub_loops.db.connection import Database as _Database  # noqa: E402
 from crewhub_loops.domain import plugin_answers as _plugin_answers  # noqa: E402
 from crewhub_loops.domain import shadow_tap as _shadow_tap  # noqa: E402
 from crewhub_loops.timeutil import utcnow  # noqa: E402
+from roles_stand import before_the_roles  # noqa: E402
 
 _KEEP_THEIR_OWN = (
     _Database,
@@ -2044,7 +2045,9 @@ _standard_world: list[_DoorWorld] = []
 
 def _takes_the_standard_world(module: Any) -> bool:
     return module.__name__.startswith("test_real_door") and not (
-        hasattr(module, "DOOR_CONFIG") or hasattr(module, "door_settings")
+        hasattr(module, "DOOR_CONFIG")
+        or hasattr(module, "door_settings")
+        or hasattr(module, "BEFORE_THE_ROLES")  # its worlds start as an older installation
     )
 
 
@@ -2121,6 +2124,17 @@ def _standard_world_closes(
         last = _DoorWorlds(request, tmp_path_factory)
         last.worlds["the standard world"] = _standard_world.pop()
         last.close("the end of the run")
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _an_older_installation_when_the_file_asks(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Only for a file that says `BEFORE_THE_ROLES = "why"` (`roles_stand`): every other file gets the roles on, as
+    every new installation."""
+    if not hasattr(request.module, "BEFORE_THE_ROLES"):
+        yield
+        return
+    with before_the_roles(request.module):
+        yield
 
 
 @pytest.fixture(scope="module")
