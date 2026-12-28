@@ -61,7 +61,8 @@ AUDIT = {  # CL-592.1: audit actions of this router's writes, with their evidenc
     restriction.MARK_AUDIT: {"operation", "state", "revisions", "ended", "assigned", "waitingOn"},
     restriction.CONVERT_AUDIT: {"operation", "state", "revisions", "granted"},
     # The owner fills in the roles of every project, once. Its operation id is the audit target.
-    project_access_seed.SEED_AUDIT: {"projects", "granted", "reason", "copy"},
+    # `firstStart`: crewhub itself did, at the very first start of an empty database.
+    project_access_seed.SEED_AUDIT: {"projects", "granted", "reason", "copy", "firstStart"},
     # The owner gives one project its first version. Its operation id is the audit target.
     first_version.AUDIT: {"projectSlug", "granted", "leftOut", "state"},
     # A role given or taken by hand: which one, where, the revision, and whether it was their own

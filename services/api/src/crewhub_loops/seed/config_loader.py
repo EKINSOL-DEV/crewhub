@@ -428,6 +428,24 @@ def _holds_nothing(conn: sqlite3.Connection) -> bool:
     )
 
 
+_ROLES_ON = "The project roles are on: this is the first start of an empty database."
+_ROLES_OFF = (
+    "The project roles stay off: crewhub is not sure that this database is empty ({why})."
+)
+
+
+def _why_not_empty(conn: sqlite3.Connection) -> str | None:
+    """For the project roles, which go on by themselves only in an EMPTY database: None when nothing
+    of an installation is there. What cannot be read is a doubt, and a doubt leaves them off."""
+    try:
+        used = installation_data(conn)
+    except sqlite3.Error as exc:
+        if not conn.in_transaction:
+            raise  # SQLite ended it: nothing can be saved any more
+        return f"whether it is empty could not be read: {type(exc).__name__}"
+    return f"something stands in {', '.join(used)}" if used else None
+
+
 # Names the seed will not give the lead of a fresh database: the system's, the people's
 # (`delegations.PROTECTED_NAMES`), the other seeded agents' and the owner's own id.
 _LEAD_NAME_TAKEN = (
@@ -580,6 +598,9 @@ def seed_all(
     report_backfill(db)  # what the project_repos migration skipped, logged once
     now = now_iso()
     outcome: SeedOutcome
+    from crewhub_loops.domain import project_access_seed  # import cycle through features
+
+    roles: str | None = None  # what the log says about the project roles; None: nothing to say
     # One `BEGIN IMMEDIATE` decides and writes: two starts at once cannot both see "no marker" and
     # "empty" and then both bootstrap, and a start cannot mark a database another one just filled.
     with write_tx(db) as tx:
@@ -596,20 +617,27 @@ def seed_all(
             insert_users(tx, users, now, action=SETUP)
             _write_marker(conn, now)
             outcome = SeedOutcome("adopted")
+            roles = _ROLES_OFF.format(why="it holds projects or agents")
         else:
             config = load_config(config_dir)  # invalid: raises, and nothing is written
+            doubt = _why_not_empty(conn) if pristine else "it holds people, tickets or messages"
             # waits for the owner only when NOTHING of an installation is there (every table)
             deferred = (
                 pristine
                 and not names_given
                 and any(a.crewhub_lead for a in config.agents)
-                and not installation_data(conn)
+                and doubt is None
             )
             config = (
                 defer_lead(config)
                 if deferred
                 else with_chosen_lead(config, chosen_name, chosen_session, fresh=pristine)
             )
+            if doubt is None:  # before the first person, agent and project
+                project_access_seed.first_start(tx, now)
+                roles = _ROLES_ON
+            else:
+                roles = _ROLES_OFF.format(why=doubt)
             insert_users(tx, config.users, now, action=SETUP)
             agents = sum(insert_agent(tx, a, now, action=SETUP) for a in config.agents)
             for project in config.projects:
@@ -645,6 +673,8 @@ def seed_all(
                     (DISPATCH_KEY, now),
                 )
             outcome = SeedOutcome("bootstrapped", projects=len(config.projects), agents=agents)
+    if roles is not None:  # saved: a start that was broken off says nothing
+        log.info(roles)
     if outcome.mode == "adopted":
         _report_adoption(db, config_dir)
     return outcome
