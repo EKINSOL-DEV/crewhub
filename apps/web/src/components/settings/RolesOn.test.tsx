@@ -221,3 +221,12 @@ it("offers it for nothing but the day", async () => {
   await screen.findByTestId("roles-on");
   expect(screen.queryByRole("button")).toBeNull();
 });
+
+it.each([["2026-03-02T08:00:00Z", 1], [null, 0]])("on the way back it points at the days of Log only when they stand on the page (since %s)", async (since, n) => {
+  get.mockImplementation(async (path) => path === "/api/permissions/role-counts" ? { since } : { position: "on", revision: 1, missing: [] });
+  render(<QueryClientProvider client={new QueryClient()}><RolesOn /></QueryClientProvider>);
+  await screen.findByText(/You can turn them on again from there/);
+  await waitFor(() => expect(get).toHaveBeenCalledWith("/api/permissions/role-counts"));
+  await new Promise((done) => setTimeout(done));
+  expect(screen.queryAllByText(/Which days count stands on this page/)).toHaveLength(n);
+});
