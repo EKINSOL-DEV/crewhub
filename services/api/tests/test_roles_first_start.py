@@ -9,6 +9,8 @@ from typing import Any
 
 import pytest
 
+from crewhub_loops import has_run
+from crewhub_loops.auth import users_cli
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import features, project_access, role_count_days, roles_switch
 from crewhub_loops.seed import config_loader
@@ -135,6 +137,25 @@ def test_a_database_that_holds_anything_keeps_them_off_and_the_log_says_why(
     assert stand(db) == (False, "off")
     assert config_loader._ROLES_OFF.format(why=why) in caplog.messages
     assert not db.query("SELECT 1 FROM audit_entries WHERE target_id = 'roles_enforced'")
+
+
+def test_whoever_makes_the_first_account_by_command_reads_why_they_stay_off(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    """The command sets up no log, so Python itself prints what is a warning or worse."""
+    db = empty()
+    _a_setting(db)
+    monkeypatch.setenv("CHL_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("CHL_CONFIG_DIR", str(GENERIC))
+    monkeypatch.setattr(has_run, "open_database", lambda _: db)
+    monkeypatch.setattr(db, "close", lambda: None)
+    monkeypatch.setattr(logging.root, "handlers", [])
+    assert users_cli.main(["create", OWNER, "--role", "admin"]) == 0
+    said = capsys.readouterr()
+    why = "something stands in global_features"
+    assert config_loader._ROLES_OFF.format(why=why) in said.err.splitlines()
+    assert said.out == f"created {OWNER} (admin)\n"
+    assert stand(db) == (False, "off")
 
 
 @pytest.mark.parametrize("lead", ["web-lead", None])

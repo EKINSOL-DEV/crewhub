@@ -673,7 +673,10 @@ def seed_all(
                 )
             outcome = SeedOutcome("bootstrapped", projects=len(config.projects), agents=agents)
     if roles is not None:  # saved: a start that was broken off says nothing
-        log.info(roles)
+        if roles == _ROLES_ON:
+            log.info(roles)
+        else:  # a command shows only what is a warning or worse
+            log.warning(roles)
     if outcome.mode == "adopted":
         _report_adoption(db, config_dir)
     return outcome
