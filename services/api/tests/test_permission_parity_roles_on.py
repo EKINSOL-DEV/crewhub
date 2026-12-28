@@ -116,9 +116,20 @@ router mm ticket.set_wait:creation-person-wait POST /api/tickets
 router mm ticket.subtask
 router mm ticket.subtask:patch-assignee-road PATCH /api/tickets/{ref}
 router mn ticket.park
+router m comment.erase_text:question-and-report-roads POST /api/tickets/{ref}/grill/{position}/erase
+router mm milestone.members:held-creation-detach POST /api/milestones/{ref}/detach
+router mm milestone.members:held-creation-detach POST /api/milestones/{ref}/tickets/new
+router mm milestone.members:held-creation-detach POST /api/tickets
+router mm milestone.members
+router mm milestone.members:transfer-source-check attach-without-target
+router mm milestone.members:transfer-source-check POST /api/milestones/{ref}/attach
+router m project.links:change-and-delete-roads DELETE /api/projects/{slug}/links/{link_id}
+router m project.links:change-and-delete-roads PATCH /api/projects/{slug}/links/{link_id}
+router m project.links
+router m project.reports:comment-road POST /api/projects/{slug}/reports/{number}/comments
+router m project.reports
 """,
     "The router again. The first request has a place for it (it is a member there, or the thing is its own).": """
-router nm milestone.members
 router ym card.ask
 router ym project.reports_export
 router ym ticket.edit_text
@@ -127,6 +138,7 @@ router ym ticket.set_wait:move-road POST /api/tickets/{ref}/move
 router ym ticket.set_wait:replace-person-wait PATCH /api/tickets/{ref}
 router ym ticket.set_wait:replace-person-wait clear-wait
 router ym ticket.withdraw_wait
+router ym comment.edit_own
 """,
     "The last request comes from the same agent after it was taken out of the project.": """
 agent ym automation.propose
@@ -192,10 +204,12 @@ def roles_on(world: World) -> Iterator[World]:  # noqa: F811
 
 @pytest.fixture(autouse=True)
 def as_every_row_starts(roles_on: World) -> Iterator[None]:
-    """A row may take the member agent out of the project, and one turns the roles off."""
+    """A row may take an agent out of the project or put one in, and one turns the roles off. The member agent is
+    the only one that is a member at the start of a row, so no row leans on an earlier one."""
     db = roles_on.client.app.state.chl.db
-    if not parity.member_of(roles_on, MEMBER_AGENT, PROJECT):
-        parity.membership(roles_on, MEMBER_AGENT, True)
+    for agent in (MEMBER_AGENT, ROUTER, WHO["operator"].id, WHO["designated_lead"].id):
+        if parity.member_of(roles_on, agent, PROJECT) != (agent == MEMBER_AGENT):
+            parity.membership(roles_on, agent, agent == MEMBER_AGENT)
     assert project_access.position_or_none(db) == "on"
     yield
     if project_access.position_or_none(db) == "off":
@@ -235,14 +249,30 @@ def _as_before(letter: str, requests: int) -> str:
     return ("y" if letter == "Y" else "n") * requests
 
 
-@pytest.mark.parametrize("case", CASES, ids=lambda c: " ".join(filter(None, (c[0], c[1], c[3]))))
-def test_a_row_answers_as_before_or_as_written(world: World, case: Case) -> None:  # noqa: F811
+def rows(*kinds: str) -> Any:
+    """The rows of these callers. They stand in two files, because one file runs in one worker."""
+    here = [c for c in CASES if c[3] in kinds]
+    return pytest.mark.parametrize(
+        "case", here, ids=lambda c: " ".join(filter(None, (c[0], c[1], c[3])))
+    )
+
+
+AGENTS = ("agent", "designated_lead", "operator", "router")
+OTHERS = ("admin", "admin_key", "member", "service")
+
+
+def answers_as_written(world: World, case: Case) -> None:  # noqa: F811
     name, where, action, kind = case
     ask = _asked(world, name, where)
     requests = parity.requests_of(name.split(":")[0], kind)
     got = "".join(_answer(world, ask(who, state), name, action, kind) for who, state in requests)
     before = _as_before(parity.letter(action, kind), len(requests))
     assert got == DIFFERENT.get((name, where, kind), before), (before, "->", got)
+
+
+@rows(*AGENTS)
+def test_a_row_answers_as_before_or_as_written(world: World, case: Case) -> None:  # noqa: F811
+    answers_as_written(world, case)
 
 
 def test_every_written_row_is_a_row_and_is_different(world: World) -> None:  # noqa: F811
@@ -254,6 +284,7 @@ def test_every_written_row_is_a_row_and_is_different(world: World) -> None:  # n
 
 
 def test_no_row_is_left_out_without_a_reason() -> None:
+    assert {kind for *_, kind in CASES} == {*AGENTS, *OTHERS}  # the two files hold them all
     every = {(name, where, kind) for name, where, _, kind in _cases()}
     asked = {(name, where, kind) for name, where, _, kind in CASES}
     assert {name for name, _, _ in every - asked} == set(NOT_HERE) - {parity.FIRST_FILLING}

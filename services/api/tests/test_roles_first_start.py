@@ -16,6 +16,7 @@ from crewhub_loops.domain import features, project_access, role_count_days, role
 from crewhub_loops.seed import config_loader
 from crewhub_loops.seed.config_loader import LEAD_PENDING_KEY, seed_all
 from crewhub_loops.timeutil import now_iso
+from roles_stand import FILES_FROM_BEFORE
 from world_db import migrated
 
 GENERIC = Path(__file__).resolve().parents[3] / "config" / "generic"
@@ -248,3 +249,13 @@ def test_the_owner_turns_them_off_and_the_boundary_follows_its_own_setting() -> 
     roles_switch.turn_off(db, None, actor_id=OWNER, owner_user_id=OWNER)
     assert stand(db) == (True, "off")
     assert features.write_boundary_mode(db, owner_user_id=OWNER) == "log"
+
+
+def test_every_file_about_an_older_installation_stands_in_the_list() -> None:
+    """A new one is seen here: such a file does not start as a new installation does."""
+    say = {
+        p.stem
+        for p in Path(__file__).parent.glob("*.py")
+        if "\nBEFORE_THE_ROLES = " in p.read_text()
+    }
+    assert say == set(FILES_FROM_BEFORE)

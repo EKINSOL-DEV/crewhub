@@ -17,6 +17,7 @@ NEEDS_PLUGINS: frozenset[str] = frozenset(
         "test_release_report_candidate",  # check the SDK package and the router left after registration is refused
         "test_every_get_route",  # every GET route of the app
         "test_permission_parity_roles_on",  # the same rows as the next one, with the project roles on
+        "test_permission_parity_roles_on_others",  # as the one before
         "test_permission_parity",  # CL-850: the statuses are proved against every route of the built app, a plugin's too
         "test_remotes_removed",  # CL-737: every mounted route of the app, a plugin's too: none is a remote one
         "test_panel_prefs",  # the git plugin's panel
