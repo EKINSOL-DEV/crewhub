@@ -1,6 +1,6 @@
 /* CL-681: the base toast shows the server's sentence for a NEW name that looks like a key (reason `name_key_like`) and for
    nothing else: a report, a DM, an agent label and the audit (reason `key_like`) keep the generic sentence they showed before. */
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
 vi.mock("../i18n", async () => {
@@ -72,4 +72,41 @@ it("says that a change is done but not in the history, only when the server says
   await act(() => http.post("/api/x"));
   expect(screen.getByRole("status")).toHaveTextContent("It is done, but crewhub could not write it in the history.");
   vi.unstubAllGlobals();
+});
+
+/** A page with these notices, given at the same moment, and how many stand there after some seconds more. */
+function notices(...given: [title: string, body?: string][]) {
+  vi.useFakeTimers();
+  let api: ReturnType<typeof useToast> | null = null;
+  function Grab() { api = useToast(); return null; }
+  render(<ToastProvider><Grab /></ToastProvider>);
+  act(() => given.forEach((g) => api!.toast(...g)));
+  return (seconds: number) => { act(() => { vi.advanceTimersByTime(seconds * 1000); }); return [...document.querySelectorAll(".toast")].map((x) => x.querySelector(".toast-title")!.textContent![0]); };
+}
+const LONG = "L" + "o".repeat(199), ENDLESS = "E" + "n".repeat(2000);
+afterEach(() => { vi.useRealTimers(); });
+
+it("a notice stays as long as its text needs, the title and the text under it together, and never longer than 20 seconds", () => {
+  const after = notices(["Saved"], [LONG], ["T", LONG], [ENDLESS]);
+  expect(after(5.9)).toEqual(["S", "L", "T", "E"]);
+  expect(after(0.2)).toEqual(["L", "T", "E"]); // 6.1: a short one goes as before
+  expect(after(9.8)).toEqual(["L", "T", "E"]); // 15.9
+  expect(after(0.12)).toEqual(["T", "E"]); // 16.02: 200 characters
+  expect(after(0.1)).toEqual(["E"]); // one character more
+  expect(after(3.8)).toEqual(["E"]); // 19.92
+  expect(after(0.1)).toEqual([]);
+});
+
+it("the pointer holds only the notice it is on, which then gets its whole time again, and closing by hand stays", () => {
+  const after = notices(["Saved"], [LONG], ["Second"]);
+  const [, long] = document.querySelectorAll(".toast");
+  fireEvent.mouseEnter(long!);
+  expect(after(60)).toEqual(["L"]);
+  fireEvent.mouseLeave(long!);
+  expect(after(15.9)).toEqual(["L"]);
+  expect(after(0.2)).toEqual([]);
+  cleanup();
+  const more = notices([LONG], ["Saved"]);
+  fireEvent.click(document.querySelector(".toast button")!);
+  expect(more(0)).toEqual(["S"]);
 });
