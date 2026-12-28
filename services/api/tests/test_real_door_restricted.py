@@ -103,7 +103,14 @@ def test_a_marking_and_a_conversion_go_through_their_previews_and_a_restricted_p
     person = real_door.session("rosa", role="member")
     preview = admin.post("/api/users/rosa/restriction/preview", headers=origin)
     assert preview.status_code == 200, preview.json()
-    assert preview.json()["state"] == "unseeded" and preview.json()["projects"] == []
+    assert preview.json()["state"] == "active"
+    assert {
+        (p["slug"], e["role"], e["source"]) for p in preview.json()["projects"] for e in p["ending"]
+    } == {  # what rosa has as a person, and loses
+        (p["slug"], role, "standard")
+        for p in real_door.db.query("SELECT slug FROM projects")
+        for role in ("contributor", "planner", "reviewer")
+    }
     stale = admin.post("/api/users/rosa/restriction", json={"hash": "0" * 64}, headers=origin)
     assert (stale.status_code, stale.json()["error"]["code"]) == (409, "stale")
     assert (
@@ -127,9 +134,7 @@ def test_a_marking_and_a_conversion_go_through_their_previews_and_a_restricted_p
     back = admin.post(
         "/api/users/rosa/conversion/preview", json={"roles": []}, headers=origin
     ).json()
-    assert all(
-        p["visible"] and not p["granting"] for p in back["projects"]
-    )  # unseeded: no role written
+    assert all(p["visible"] and not p["granting"] for p in back["projects"])  # none was chosen
     assert (
         admin.post(
             "/api/users/rosa/conversion", json={"roles": [], "hash": back["hash"]}, headers=origin

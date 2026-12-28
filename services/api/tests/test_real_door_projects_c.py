@@ -28,6 +28,7 @@ from door_checks import (
     denied,
     door_cases,
     half_door,
+    join,
 )
 
 HUMAN_ADMINS = ("another admin",)  # the owner is a caller of the successes too
@@ -262,6 +263,8 @@ def test_agents_without_a_door_are_refused_whatever_their_standing(real_door, na
     if name not in RIGHT_HOLDER_ROUTES:
         identities["project admin key"] = EXTRA_KEYS["project admin key"](real_door, owner, origin)
     states = route.make(real_door, owner, origin, len(identities))
+    for agent in ("clead", *(["padmin"] if "project admin key" in identities else [])):
+        join(real_door, agent)  # members, so it is the route itself that refuses them
     codes = {"crewhub lead key": AGENT_SCOPE_OF_THE_LEAD.get(name, "forbidden")}
     for (who, client), state in zip(identities.items(), states, strict=True):
         denied(lambda c, s=state: route.send(c, origin, s), {who: client}, 403, codes, "forbidden")

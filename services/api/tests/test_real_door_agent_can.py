@@ -16,6 +16,7 @@ from crewhub_loops.auth import role_counts, write_boundary
 from crewhub_loops.contracts.plugins import PluginManifest
 from door_checks import PROJECT_LEAD, error_code
 from owner_id import OWNER_ID
+from roles_stand import roles_off
 from test_plugin_permissions import ADMIN, _install
 from test_plugin_permissions import app as app
 from test_plugin_receipts import declared, mount
@@ -81,6 +82,7 @@ def world(real_door: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
 @pytest.mark.parametrize("boundary", ["off", "on"])
 def test_a_card_is_there_exactly_when_the_real_request_is_done(world: Any, boundary: str) -> None:
     door, _, _, who = world
+    roles_off(door.db)
     sent = iter(range(1000))
 
     def look() -> dict[str, list[str]]:
@@ -100,14 +102,18 @@ def test_a_card_is_there_exactly_when_the_real_request_is_done(world: Any, bound
     assert look() == {"lead": BOTH, "member": BOTH, "outside": ["threads.read"]}
     _sql(door, f"INSERT INTO external_agent_wakes VALUES ('some-bot', '{PROJECT_LEAD}')")
     assert look()["outside"] == BOTH
+    _sql(door, "UPDATE global_features SET value = 'true' WHERE key = 'roles_enforced'")
+    assert look()["member"] == BOTH
     _sql(
         door,
-        f"INSERT INTO project_access_seed VALUES (1, 'seed1', '{OWNER_ID}', 't')",
         "INSERT INTO project_access_revisions (project_id, revision, operation_id, plan_kind, saved_by, saved_at)"
-        f" SELECT id, 1, 'seed1', 'seed', '{OWNER_ID}', 't' FROM projects",
-        f"INSERT INTO global_features (key, value, updated_at, updated_by) VALUES ('roles_enforced', 'true', 't', '{OWNER_ID}')",
+        " SELECT project_id, max(revision) + 1, 'op-taken', 'save', 'test', 't' FROM project_access_revisions"
+        f" WHERE project_id = (SELECT id FROM projects WHERE slug = '{HERE}')",
+        "UPDATE project_roles SET to_rev = (SELECT revision FROM project_access_revisions"
+        " WHERE operation_id = 'op-taken') WHERE principal_id = 'web-lead' AND to_rev IS NULL"
+        f" AND project_id = (SELECT id FROM projects WHERE slug = '{HERE}')",
     )
-    assert "threads.write" not in look()["member"]  # nobody gave it a role
+    assert "threads.write" not in look()["member"]  # it has no role any more
     _sql(door, f"UPDATE projects SET archived_at = 't' WHERE slug = '{HERE}'")
     assert _of(who["lead"]) is None
 
@@ -272,12 +278,6 @@ def test_the_question_leaves_nothing_behind(
 
     for client in who.values():
         client.get("/api/threads")  # what the first request of a key writes about it
-    _sql(
-        door,
-        f"INSERT INTO project_access_seed VALUES (1, 'seed1', '{OWNER_ID}', 't')",
-        "INSERT INTO project_access_revisions (project_id, revision, operation_id, plan_kind, saved_by, saved_at)"
-        f" SELECT id, 1, 'seed1', 'seed', '{OWNER_ID}', 't' FROM projects",
-    )
     roles('"log"')
     ask(BOTH)
     with monkeypatch.context() as refused:

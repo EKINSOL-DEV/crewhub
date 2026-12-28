@@ -14,6 +14,7 @@ import pytest
 
 from crewhub_loops.auth.hosts import HostKeys, host_key_digest
 from owner_id import OWNER_ID
+from roles_stand import roles_off
 from starting_point import StartingPoint, same_login
 from test_plugins import make_plugin
 
@@ -124,6 +125,7 @@ class World:
     def prepare(self) -> tuple[Any, Any, str]:
         self.owner = self.door.session(OWNER_ID)
         ada = self.door.session("ada", "member")
+        roles_off(self.door.db)  # a plugin of somebody else goes on only while they are off
         self.switch(True)
         made = self.send(
             self.owner, "/api/tickets", {"project": PROJECT, "title": "T", "kind": "task"}

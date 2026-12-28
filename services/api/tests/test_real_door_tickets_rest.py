@@ -20,6 +20,7 @@ from door_checks import (
     credential_classes,
     denied,
     error_code,
+    member_key,
     new_ticket,
     refetch,
 )
@@ -281,7 +282,7 @@ def test_agents_with_standing_change_a_title_and_an_author_deletes_its_own_comme
     door, o = real_door, {"origin": real_door.origin}
     owner = door.session(OWNER_ID, "admin")
     agent, lead, operator = (
-        door.key("boss", "lead"),
+        member_key(door, "boss"),
         door.key(PROJECT_LEAD, "lead"),
         EXTRA_KEYS["operator key"](door, owner, o),
     )

@@ -16,7 +16,16 @@ that would make an automation run is made; `validate` and `preview` run fully (t
 
 import pytest
 
-from door_checks import EXTRA_KEYS, PROJECT_LEAD, Route, check_route, denied, door_cases, half_door
+from door_checks import (
+    EXTRA_KEYS,
+    OUTSIDE,
+    PROJECT_LEAD,
+    Route,
+    check_route,
+    denied,
+    door_cases,
+    half_door,
+)
 
 HUMAN_ADMINS = ("another admin",)  # the owner is a caller of the successes too
 READERS = (
@@ -146,6 +155,9 @@ ROUTES: dict[str, Route] = {
             "project member lead key",
         ),  # `_may_propose`: an enabled, internal lead agent that is a member of THIS project, with its own key
         people_succeed=False,  # a person does not propose: the owner is refused too
+        outsider=True,
+        codes={"lead key": "not_a_member"},
+        statuses={"lead key": 404},
     ),
     "proposal-open": Route(
         _proposals,
@@ -215,4 +227,6 @@ def test_no_agent_has_a_door_into_the_writes_except_the_project_lead_proposing(
         )
     states = route.make(real_door, owner, origin, len(identities))
     for (who, client), state in zip(identities.items(), states, strict=True):
-        denied(lambda c, s=state: route.send(c, origin, s), {who: client}, 403, "forbidden")
+        outside = name == "propose" and who in OUTSIDE  # asked first whether it is a member
+        status, code = (404, "not_a_member") if outside else (403, "forbidden")
+        denied(lambda c, s=state: route.send(c, origin, s), {who: client}, status, code)

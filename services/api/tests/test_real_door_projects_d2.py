@@ -39,6 +39,7 @@ from crewhub_loops.domain import deliveries, lanes, scheduled_tasks
 from crewhub_loops.timeutil import to_iso, utcnow
 from door_checks import (
     EXTRA_KEYS,
+    OUTSIDE,
     PROJECT_LEAD,
     Route,
     check_route,
@@ -239,6 +240,9 @@ ROUTES: dict[str, Route] = {
             "project member lead key",
         ),  # `_may_propose`: an enabled, internal lead agent that is a member of THIS project, with its own key
         people_succeed=False,  # a person does not propose: the owner is refused too
+        outsider=True,
+        codes={"lead key": "not_a_member"},
+        statuses={"lead key": 404},
         after=lambda owner, s: len(_listed(owner)["proposals"]) >= 1,
     ),
     "proposal-open": Route(
@@ -383,9 +387,9 @@ def test_no_agent_but_the_ones_the_route_names_has_a_door(real_door, name) -> No
             k: v for k, v in runs.items() if k not in ("project lead", "project member lead key")
         }
     for who, state in runs.items():
-        denied(
-            lambda c, s=state: route.send(c, origin, s), {who: identities[who]}, status, want, want
-        )
+        outside = name == "propose" and who in OUTSIDE  # asked first whether it is a member
+        at, code = (404, "not_a_member") if outside else (status, want)
+        denied(lambda c, s=state: route.send(c, origin, s), {who: identities[who]}, at, code, code)
 
 
 @pytest.fixture(autouse=True)

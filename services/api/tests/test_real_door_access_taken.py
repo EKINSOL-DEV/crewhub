@@ -20,9 +20,7 @@ WORDS = (
 def _unknown_value(db: Any) -> None:
     with db.write() as conn:
         conn.execute(
-            "INSERT INTO global_features (key,value,updated_at,updated_by)"
-            " VALUES ('roles_enforced','\"loog\"','t',?)",
-            (OWNER_ID,),
+            "UPDATE global_features SET value='\"loog\"' WHERE key='roles_enforced'",
         )
 
 

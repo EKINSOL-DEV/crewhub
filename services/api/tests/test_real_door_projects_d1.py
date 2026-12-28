@@ -34,6 +34,8 @@ from door_checks import (
     denied,
     door_cases,
     half_door,
+    join,
+    member_key,
 )
 
 HUMAN_ADMINS = ("another admin",)  # the owner is a caller of the successes too
@@ -58,7 +60,7 @@ def _writers(door, owner, n, authors):  # type: ignore[no-untyped-def]
     clients = [owner]
     if n > 1:
         _agent_made_by_the_owner(owner, {"origin": door.origin}, AUTHOR)
-        clients += [door.key(AUTHOR, "lead")] * (n - 1)
+        clients += [member_key(door, AUTHOR)] * (n - 1)
     return clients
 
 
@@ -147,7 +149,8 @@ ROUTES: dict[str, Route] = {
         lambda c, o, s: c.post(f"{P}/export", headers=o),
         open_to=PEOPLE,
         extra_keys=("project lead key", "operator key", "project member lead key"),
-        codes={"lead key": "not_found"},
+        outsider=True,
+        codes={"lead key": "not_a_member"},
         statuses={"lead key": 404},
         check=_zip,
     ),
@@ -264,8 +267,11 @@ def test_agents_the_route_does_not_admit_are_refused(real_door, name) -> None:  
         **{k: (lambda k=k: EXTRA_KEYS[k](real_door, owner, origin)) for k in EXTRA_KEYS},
     }
     identities = {who: makers[who]() for who in NOT_ADMITTED[name]}
+    if name != "export":  # members, so it is the route itself that refuses them
+        for agent in ("clead", "padmin"):
+            join(real_door, agent)
     states = route.make(real_door, owner, origin, len(identities))
-    want = "not_found" if name == "export" else "forbidden"
+    want = "not_a_member" if name == "export" else "forbidden"
     status = 404 if name == "export" else 403
     for (who, client), state in zip(identities.items(), states, strict=True):
         denied(lambda c, s=state: route.send(c, origin, s), {who: client}, status, want, want)

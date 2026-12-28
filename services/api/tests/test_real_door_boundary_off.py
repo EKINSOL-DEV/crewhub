@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from door_checks import PROJECT_LEAD, error_code, half_door
+from roles_stand import roles_off
 from test_boundary_list import _LEAD
 from test_boundary_list import ROADS as JUDGED
 from test_intake_rights import LEAD_ROADS, ROOT
@@ -53,7 +54,8 @@ def test_with_the_setting_off_a_road_that_is_not_counted_refuses_an_outsider(
     real_door: Any, name: str
 ) -> None:
     door = real_door
-    owner, o, _ = half_door(door, "keys", member_exists=True)
+    roles_off(door.db)  # while they are on, the boundary is on, wherever its own setting stands
+    owner, o, _ = half_door(door, "owner", member_exists=True)
     setting = "/api/features/global/agent_write_boundary"
     seen = owner.get(setting).json()["feature"]["revision"]
     assert owner.put(setting, json={"value": "off", "revision": seen}, headers=o).status_code == 200

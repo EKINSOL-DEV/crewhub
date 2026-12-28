@@ -19,6 +19,7 @@ import pytest
 from crewhub_loops.domain import reader_log
 from door_checks import new_ticket
 from owner_id import OWNER_ID
+from roles_stand import roles_off
 
 # what one run makes in the database, and how to count it: (the table, the column and the value that name it)
 MADE = {
@@ -75,6 +76,7 @@ def test_every_door_test_starts_from_the_state_the_app_was_built_with(
     assert (
         door.key("vwr", "viewer").get("/api/auth/me").status_code == 200
     )  # a viewer read: counted in the read log
+    roles_off(door.db)  # then the boundary counts such a write and lets it through
     boss = door.key(
         "boss", "lead"
     )  # not a member of the project: its write is a would-refuse hit of the write boundary (mode `log`)

@@ -51,13 +51,17 @@ ROADS = sorted(_roads(intake.router.routes) - {LIST})
 
 def _roles(real_door: Any, revision: int, *holders: str, **others: str | tuple[str, ...]) -> None:
     kind = "seed" if revision == 1 else "save"
+    start = real_door.db.query_one("SELECT operation_id FROM project_access_seed")["operation_id"]
     with write_tx(real_door.db) as tx:
         tx.execute(
             "INSERT INTO project_access_revisions"
             " (project_id,revision,operation_id,plan_kind,saved_by,saved_at) VALUES (?,?,?,?,?,'t')",
-            (PROJECT, revision, "seed" if revision == 1 else f"op-{revision}", kind, OWNER_ID),
+            (PROJECT, revision, start if revision == 1 else f"op-{revision}", kind, OWNER_ID),
         )
-        tx.execute("UPDATE project_roles SET to_rev=? WHERE to_rev IS NULL", (revision,))
+        tx.execute(
+            "UPDATE project_roles SET to_rev=? WHERE to_rev IS NULL AND project_id=?",
+            (revision, PROJECT),
+        )
         for who, held in (dict.fromkeys(holders, "intake") | others).items():
             for role in (held,) if isinstance(held, str) else held:
                 tx.execute(

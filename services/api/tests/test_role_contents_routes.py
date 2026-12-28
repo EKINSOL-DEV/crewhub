@@ -42,3 +42,7 @@ def test_the_server_itself_refuses_a_choice_made_on_an_older_page(world: World, 
             assert (error["code"], error["detail"]["reason"]) == ("stale", "contents_changed")
         assert call("", **mine, hash=known, **said).status_code == 400  # without the number
         assert world.admin("GET", URL).json() == now
+        # back to the standard, for the next row: this world keeps what was saved
+        at = now["contentsRevision"]
+        back = {"roles": {"reviewer": None}, "rules": {}, "contentsRevision": at}
+        assert call("", **back, hash=call("/preview", **back).json()["hash"], **said).is_success

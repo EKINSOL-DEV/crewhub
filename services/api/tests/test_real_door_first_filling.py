@@ -164,3 +164,19 @@ def test_the_roles_decide_what_the_comparison_shows(compared: Any) -> None:
     keys, shown = compared
     assert shown == ["deny", "same"]
     assert _new_tickets(keys) == [404, 201]  # 404 `not_a_member`: it may read the project
+
+
+def test_a_restriction_and_a_conversion_write_no_role_before_the_filling(
+    real_door: Any, owner: Any
+) -> None:
+    """With the roles on: `test_real_door_restricted`."""
+    real_door.session("rosa", role="member")
+    url = "/api/users/rosa"
+    marking = ok(owner.post(f"{url}/restriction/preview"))
+    assert (marking["state"], marking["projects"]) == ("unseeded", [])
+    ok(owner.post(f"{url}/restriction", json={"hash": marking["hash"]}))
+    back = ok(owner.post(f"{url}/conversion/preview", json={"roles": []}))
+    assert back["state"] == "unseeded"
+    assert back["projects"] and all(p["visible"] and not p["granting"] for p in back["projects"])
+    ok(owner.post(f"{url}/conversion", json={"roles": [], "hash": back["hash"]}))
+    _nothing(real_door, [])
