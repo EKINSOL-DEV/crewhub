@@ -28,6 +28,7 @@ import pytest
 
 from door_checks import (
     EXTRA_KEYS,
+    OUTSIDE,
     Route,
     _agent_made_by_the_owner,
     check_route,
@@ -37,6 +38,7 @@ from door_checks import (
     join,
     member_key,
 )
+from roles_stand import roles_off
 
 HUMAN_ADMINS = ("another admin",)  # the owner is a caller of the successes too
 PEOPLE = ("member", "another admin")  # the export is every signed-in person's
@@ -275,3 +277,17 @@ def test_agents_the_route_does_not_admit_are_refused(real_door, name) -> None:  
     status = 404 if name == "export" else 403
     for (who, client), state in zip(identities.items(), states, strict=True):
         denied(lambda c, s=state: route.send(c, origin, s), {who: client}, status, want, want)
+
+
+def test_with_the_roles_off_the_route_itself_refuses_an_export_by_an_outsider(real_door) -> None:  # type: ignore[no-untyped-def]
+    """The answer of before the project roles: nobody asks first whether the agent is a member."""
+    owner, origin, clients = half_door(real_door, "keys", outsider=True)
+    roles_off(real_door.db)
+    asked = {
+        "lead key": clients["lead key"],
+        **{k: EXTRA_KEYS[k](real_door, owner, origin) for k in OUTSIDE},
+    }
+    route = ROUTES["export"]
+    states = route.make(real_door, owner, origin, len(asked))
+    for (who, client), state in zip(asked.items(), states, strict=True):
+        denied(lambda c, s=state: route.send(c, origin, s), {who: client}, 404, "not_found")
