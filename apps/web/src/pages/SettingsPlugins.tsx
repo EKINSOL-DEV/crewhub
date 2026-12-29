@@ -95,6 +95,21 @@ function LeftOutCard({ plugin, all }: { plugin: LeftOutPlugin; all: readonly Lef
   );
 }
 
+/* Folders with nothing in them: no plugin, so nothing of it is shown elsewhere. The server names them to an admin only. */
+function EmptyFolders({ names }: { names: readonly string[] }) {
+  const { t } = useT();
+  if (names.length === 0) return null;
+  return (
+    <Card as="section" aria-labelledby="plugins-empty-title" data-testid="plugins-empty-folders">
+      <Card.Header title={t("plugins.empty.title")} titleId="plugins-empty-title" />
+      <Card.Body className="stack">
+        <p>{t("plugins.empty.intro")}</p>
+        <ul aria-labelledby="plugins-empty-title">{names.map((name) => <li key={name}>{`plugins/${name}`}</li>)}</ul>
+      </Card.Body>
+    </Card>
+  );
+}
+
 export default function SettingsPluginsPage() {
   const { t } = useT();
   const plugins = usePlugins();
@@ -111,6 +126,7 @@ export default function SettingsPluginsPage() {
       {leftOut.map((plugin) => (
         <LeftOutCard key={plugin.id} plugin={plugin} all={leftOut} />
       ))}
+      <EmptyFolders names={plugins.data?.emptyFolders ?? []} />
       {plugins.isError || projectList.isError ? (
         <div className="cluster">
           <p role="alert">{t("plugins.loadFailed")}</p>

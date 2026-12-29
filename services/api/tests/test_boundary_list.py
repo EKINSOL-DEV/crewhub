@@ -436,8 +436,14 @@ def test_only_one_road_sets_the_write_boundary() -> None:
             ):
                 stores.add(name)
     assert callers == {"api/routers/inventory.py"}
-    # `roles_switch` writes its own setting and never this one: the test below proves it
-    assert stores == {"domain/features.py", "domain/roles_switch.py", "domain/settings_store.py"}
+    # `roles_switch` writes its own setting and never this one: the test below proves it. The first
+    # start of an empty database writes that same one: `test_roles_first_start` proves it
+    assert stores == {
+        "domain/features.py",
+        "domain/project_access_seed.py",
+        "domain/roles_switch.py",
+        "domain/settings_store.py",
+    }
     assert sql == {
         "db/migrations/024_agents_schema.sql",
         "db/migrations/059_bubbles_on_for_a_new_install.sql",

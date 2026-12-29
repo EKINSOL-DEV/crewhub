@@ -28,10 +28,11 @@ function RoleModel({ profile, kind }: { profile: AgentProfileOut; kind: Program 
   const control = useAgentWrite();
   const [open, setOpen] = useState(false);
   const models = useModels(open);
-  /* As the lane form (CL-665): while the model list is unknown no effort chooser is offered and the role's OWN effort is sent; opencode takes none (sent as null). */
-  const unknown = models === null;
+  /* As the lane form (CL-665): while the model list is unknown no effort chooser is offered and the role's OWN effort is sent; opencode takes none (sent as null).
+     CL-968: a role without an effort gets the one the person chose, never one of the list. */
+  const unknown = models === null, own = profile.effort ?? "";
   const choice = useModelChoice({
-    models, programs: [kind], noEffort: unknown ? (profile.effort ?? "") || "medium" : "medium", efforts: (listed) => (unknown ? null : listed),
+    models, programs: [kind], chosenOnly: true, noEffort: unknown && own ? own : "medium", efforts: (listed) => (unknown && own ? null : listed),
     start: { model: profile.model, effort: profile.effort ?? undefined },
   });
   const { modelId, effort, reset } = choice;

@@ -41,6 +41,12 @@ it("while they are off it names only what holds back Log, and gives no button", 
   expect(screen.queryByRole("button")).toBeNull();
 });
 
+it.each<[RolesReady["position"], number]>([["off", 1], ["log", 0], ["on", 0]])("says only while they are off that a new installation starts with them on (%s)", async (position, n) => {
+  open(position);
+  await screen.findByTestId("roles-on");
+  expect(screen.queryAllByText(/New installations of crewhub start with the project roles on\. Here they are off/)).toHaveLength(n);
+});
+
 it("on Log it names all that On still needs", async () => {
   open("log", [line("filled", "log"), line("boundary", "on"), line("owner", "on", true)]);
   await screen.findByTestId("roles-on");
@@ -220,4 +226,13 @@ it("offers it for nothing but the day", async () => {
   early([line("boundary", "on")]);
   await screen.findByTestId("roles-on");
   expect(screen.queryByRole("button")).toBeNull();
+});
+
+it.each([["2026-03-02T08:00:00Z", 1], [null, 0]])("on the way back it points at the days of Log only when they stand on the page (since %s)", async (since, n) => {
+  get.mockImplementation(async (path) => path === "/api/permissions/role-counts" ? { since } : { position: "on", revision: 1, missing: [] });
+  render(<QueryClientProvider client={new QueryClient()}><RolesOn /></QueryClientProvider>);
+  await screen.findByText(/You can turn them on again from there/);
+  await waitFor(() => expect(get).toHaveBeenCalledWith("/api/permissions/role-counts"));
+  await new Promise((done) => setTimeout(done));
+  expect(screen.queryAllByText(/Which days count stands on this page/)).toHaveLength(n);
 });

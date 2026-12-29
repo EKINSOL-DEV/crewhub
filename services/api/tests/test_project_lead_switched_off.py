@@ -5,6 +5,8 @@ from typing import Any
 
 import pytest
 
+from roles_stand import roles_off
+
 SAYS = "The lead must be an enabled lead agent"
 
 
@@ -65,6 +67,12 @@ def test_a_project_does_not_get_a_lead_that_is_off(real_door: Any, owner: Any, r
     assert (refused.status_code, refused.json()["error"]["message"]) == (400, SAYS)
     assert _project(owner)["lead"]["id"] == "first"
     _switch(owner, "second", on=True)  # and the road itself is open
+    if road == "the command line, admin key":  # with the project roles on: the owner's click
+        click = ROADS[road](real_door, owner)
+        assert click.status_code == 403
+        assert click.json()["error"]["detail"] == {"reason": "owner_click"}
+        assert _project(owner)["lead"]["id"] == "first"
+        roles_off(real_door.db)
     assert ROADS[road](real_door, owner).status_code in (200, 201)
 
 

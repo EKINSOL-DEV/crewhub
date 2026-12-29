@@ -51,7 +51,8 @@ class Judged:
 
 def on_log_since(reader: Reader) -> datetime | None:
     """The owner's click, from the audit log. None when the roles are off, when the switch cannot
-    be read, or when its value is not that of the newest click: one written by hand is no proof."""
+    be read, or when its value is not that of the newest click: one written by hand is no proof.
+    The first start of an empty database turned the roles on without Log, so it is no click."""
     if project_access.position_or_none(reader) not in ("log", "on"):
         return None
     now = reader.query_one(
@@ -66,7 +67,7 @@ def on_log_since(reader: Reader) -> datetime | None:
         said = json.loads(row["evidence"])
         if since is None and (now is None or said.get("revision") != now["revision"]):
             return None
-        if said.get("value") not in ("log", True):
+        if said.get("value") not in ("log", True) or said.get("firstStart"):
             break
         since = str(row["ts"])
     return None if since is None else datetime.fromisoformat(since).astimezone(UTC)

@@ -12,7 +12,7 @@ No secret is in an asserted expression."""
 
 import pytest
 
-from door_checks import Route, check_route, door_cases, new_ticket
+from door_checks import Route, check_route, door_cases, join, new_ticket
 
 HUMANS = (
     "member",
@@ -41,6 +41,7 @@ def _milestones(door, owner, o, n):  # type: ignore[no-untyped-def]
 
     _on(owner, o)
     _agent_made_by_the_owner(owner, o, "mowner")
+    join(door, "mowner")
     states = []
     for i in range(n):
         made = owner.post(MILESTONES, json={"title": f"M{i}", "ownerId": "mowner"}, headers=o)

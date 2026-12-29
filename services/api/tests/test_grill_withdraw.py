@@ -17,6 +17,7 @@ from crewhub_loops.api.main import create_app
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.settings import Settings
 from owner_id import OWNER_ID
+from project_place import member
 
 CONFIG = Path(__file__).resolve().parents[3] / "config"
 PERSON = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
@@ -228,6 +229,8 @@ def test_only_the_asker_the_lead_an_operator_or_an_admin_withdraws(client: TestC
         f"/api/tickets/{closed}/move", json={"status": "done", "afterId": None, "version": version}
     )
     assert moved.status_code == 200, moved.text
+    as_(client, PERSON)
+    member(client, "catalog-lead", "acme-press")  # it may ask here, and did not ask this round
     as_(client, CATALOG)  # no right: 403 before the closed ticket's 409, like the other grill roads
     assert client.post(f"/api/tickets/{closed}/grill/rounds/{three}/withdraw").status_code == 403
 
@@ -307,13 +310,8 @@ def test_a_withdraw_send_moves_a_wait_only_for_one_who_may_take_it_back(client: 
     news = Principal(
         id="news-lead", kind="agent", display_name="news-lead", via="key", agent_role="lead"
     )
-    with client.app.state.chl.db.write() as conn:  # type: ignore[attr-defined]
-        conn.execute(
-            "INSERT OR IGNORE INTO agent_projects (agent_id, project_id, added_by, added_at)"
-            " SELECT 'news-lead', id, ?, '2026-01-01T00:00:00.000Z' FROM projects"
-            " WHERE slug = 'acme-press'",
-            (OWNER_ID,),
-        )
+    as_(client, PERSON)
+    member(client, "news-lead", "acme-press")
     key = _press_ticket(client, assignee="news-lead")
     _ask(client, key, PRESS_LEAD, ["The lead's?"])  # the ticket now waits on the owner
     mine = _ask(client, key, news, ["The member's?"])

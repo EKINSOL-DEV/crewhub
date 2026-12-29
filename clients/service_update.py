@@ -1181,6 +1181,8 @@ def _restore(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
         deps.out(f"this is the snapshot taken before the update to {committed[1]['new']['tag']}: the pointer goes back to {manifest['previous']} and that release is started. {rows} audit rows were written since the update was committed; they are in the database that is moved aside")
     if not deps.isatty():
         raise cmd.Refused(f"restore needs a terminal: run it where you can type the word `{RESTORE_WORD}`; nothing was changed")
+    if line := service_restore.files_line(fs, db, lay.xs, source):
+        deps.out(line)
     if deps.typed(f"type {RESTORE_WORD} to go on: ").strip() != RESTORE_WORD:
         raise cmd.Refused("the word typed does not match; nothing was changed")
     lock = deps.take_lock(lay.xs / "state", manifest["install_id"], "updater")  # refused when anyone holds it

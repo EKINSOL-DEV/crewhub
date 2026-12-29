@@ -77,7 +77,7 @@ the same shape as the manual snapshots of the production machine, and keeps the 
 **Copies of another database stay.** Every copy says when its database was made. When crewhub runs with a database that was made anew, the newest two backups of each other database stay (older ones go one by one, as new backups come), and the
 newest two uploads files that were made beside it. `status` and the log say from the first night how many there are and how much room they take. Is your work gone? Then put the backup that is named there back.
 Did you begin anew yourself? Then remove them when you no longer need them: crewhub does not do that. A backup that cannot be read is never removed. When your uploads folder is suddenly less than half as big,
-the newest uploads file from before that stays too.
+the newest uploads file from before that stays too. Of each other database, the newest uploads file that misses the fewest files also stays, and when files are missing, so does the newest one with the most files, also when that makes more than two. Crewhub writes down how many files are missing when it makes such a file. For one made by an earlier version it does not know that, and a damaged one does not count.
 Old daily backups and uploads files are removed only while crewhub answers. While it is stopped, or while an update or a restore runs, nothing is removed; `crewhub service status`
 then says how many more than usual are kept, and the nightly backups after a start clean up step by step, at most two a night.
 If crewhub is always off at 02:30, old backups are never removed at night. When `status` names more than usual, make a backup by hand while crewhub runs, `crewhub service backup`: each one removes up to two old ones.
@@ -285,7 +285,7 @@ After the restore, the database you had is in `~/.local/state/crewhub-loops/back
 `crewhub service restore <file>` accepts the daily snapshot folder (`state-<date>-<time>-daily`, or one of the production machine's manual snapshots), the pre-update archive
 (`crewhub-backup-<version>-<time>.tar`, database and uploads) or an uploads archive. **Stop the service first** (`crewhub service stop`): restore refuses while the service runs or
 anyone holds the owner lock; it never stops anything itself. It checks the file (every component of the path without a link, digests, a database newer than the installed release is
-refused), asks you to type the word `restore` at a terminal, and then makes the new files beside the old ones (copying the very bytes it verified, uploads too: the archive is copied once into a private file while hashed, and that copy is what is extracted), and **moves** the current
+refused), says how many of the uploaded files will be missing, if any, asks you to type the word `restore` at a terminal, and then makes the new files beside the old ones (copying the very bytes it verified, uploads too: the archive is copied once into a private file while hashed, and that copy is what is extracted), and **moves** the current
 `crewhub.db`, `-journal`, `-wal`, `-shm` (and the uploads folder, when the backup has uploads) into `backup/replaced-<time>/`, where they stay until you remove them yourself. Nothing is deleted;
 a run that was cut can simply be run again (a leftover `crewhub.db.restoring` or `uploads.restoring` is moved aside, never trusted). The service stays stopped; `crewhub service start`
 starts it. Is the uploads folder itself a link to another disk, or is a disk mounted on it? Then a restore with uploaded files changes nothing and says what to do; one of only the database goes on. The exception: restoring the snapshot an update just took (after the new release was committed) also switches the pointer back to the previous release, durably, tells how
@@ -336,7 +336,7 @@ This is about the moment that `crewhub.db` was removed, moved or replaced **whil
 within two minutes. It still has the real database open, but only until it stops. An admin sees a notice on every
 page, and the log says `THE FILE OF THE DATABASE IS`.
 
-**Do not restart crewhub yet.** crewhub saves a copy of everything it still has open, in a new folder
+**Do not restart crewhub yet.** crewhub saves a copy of the database, which it still has open, in a new folder
 `crewhub-rescued-<time>` (UTC) in `~/.local/state/crewhub-loops/state`. It writes over nothing. As long as the notice is there, a newer copy
 follows every 15 minutes, and the newest two stay. When the disk is full, crewhub tries your home folder, and otherwise the notice says
 that nothing could be saved: make room, and wait for the next try.
@@ -395,7 +395,7 @@ Never remove a `crewhub.db-wal` or `crewhub.db-journal` that is left: you can ne
 whether** its database is there? Then the database does not have to be gone: a disk is away, or crewhub may not read the
 folder. Solve that first.
 
-**Does crewhub still run while the file is gone? Do not restart it first.** It still has everything open until it stops:
+**Does crewhub still run while the file is gone? Do not restart it first.** It still has the database open until it stops:
 see [when the database file is gone](#when-the-database-file-is-gone).
 
 The log says all this once, and then at most one short line an hour.

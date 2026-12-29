@@ -2,6 +2,7 @@
    tickets it may write in an hour. Every change sends the whole list and the number with the agent's revision. The owner gives, every admin may take
    away: the server checks both, so the page only leaves out what it would refuse. */
 import { useState } from "react";
+import { accessStays } from "../../api/client";
 import { setExternalLimitsWrite, useAgentWrite } from "../../api/agents";
 import { isLiveLead, type AgentDetailOut } from "../../api/types";
 import { useT } from "../../i18n";
@@ -56,7 +57,7 @@ export function ExternalLimits({ agent, agents }: { agent: AgentDetailOut; agent
           </div>
         </div>
         {isOwner ? null : <p className="hint">{t("agents.limits.ownerGives")}</p>}
-        {control.error ? <p role="alert">{t("agents.controls.error")}</p> : null}
+        {control.error ? <p role="alert">{accessStays(control.error) ?? t("agents.controls.error")}</p> : null}
       </Card.Body>
     </Card>
   );

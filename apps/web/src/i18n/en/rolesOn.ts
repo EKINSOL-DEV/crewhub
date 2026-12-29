@@ -1,4 +1,5 @@
 const rolesOn: Record<string, string> = {
+  "rolesOn.off.standard": "New installations of crewhub start with the project roles on. Here they are off, and they stay off until you turn them on.",
   "rolesOn.log.title": "Put the project roles on Log",
   "rolesOn.log.what": "On Log crewhub writes down what the project roles would refuse, and refuses nothing. So you see what would change before you turn them on.",
   "rolesOn.log.go": "Put them on Log",
@@ -25,7 +26,8 @@ const rolesOn: Record<string, string> = {
   "rolesOn.early.reasonHint": "At most 200 characters. It is kept in the audit log, with your name.",
   "rolesOn.early.blocked": "This is not possible now, also not without a whole day:",
   "rolesOn.back.title": "Put the project roles back on Log",
-  "rolesOn.back.what": "On Log the project roles refuse nothing, and crewhub writes down what they would refuse. You can turn them on again from there once nothing is missing for it. Which days count stands on this page, under “What the project roles would have said”.",
+  "rolesOn.back.what": "On Log the project roles refuse nothing, and crewhub writes down what they would refuse. You can turn them on again from there once nothing is missing for it.",
+  "rolesOn.back.days": "Which days count stands on this page, under “What the project roles would have said”.",
   "rolesOn.back.go": "Put them back on Log",
   "rolesOn.back.ask": "Put the project roles back on Log?",
   "rolesOn.back.after": "From then on the project roles refuse nobody anything, in any project. The roles that people have stay stored.",

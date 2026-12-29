@@ -1,11 +1,13 @@
 """A copy of the uploaded files that misses a file its own database knows is never called good. A
 file that was gone before is counted, and the newest older copy that still holds it stays."""
 
+import fcntl
 import json
 import os
 import shutil
 import sqlite3
 import tarfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,7 +18,7 @@ import pytest
 import service_backup as sb
 import service_cmd
 
-from test_copies_of_another_database import WORK, crewhub_home, database
+from test_copies_of_another_database import ANEW, WORK, crewhub_home, database
 from test_service_commands import fake_tools  # noqa: F401  (finds no real tool)
 from test_service_status_probe import linux, run_status
 
@@ -400,3 +402,200 @@ def test_a_start_still_refuses_when_the_database_cannot_be_copied(nights: Nights
     with pytest.raises((sb.BackupFailed, sqlite3.Error)):
         sb.make_archive(nights.xs, version="v2", commit="0" * 40, install_id="i", whole=False)
     assert not list(nights.backup.glob("crewhub-backup-*")) and not hidden(nights)
+
+
+def test_the_whole_copy_of_an_earlier_database_stays_when_nine_of_ten_files_are_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    nights = Nights(tmp_path, monkeypatch, files=10)
+    assert nights.night()["ok"]
+    whole = nights.archives()[0]
+    for path in sorted(nights.uploads.rglob("at_*"))[:9]:
+        path.unlink()
+    for n in range(3):
+        nights.upload(100 + n)
+        assert nights.night()["gone"]["n"] == 9
+    for path in nights.uploads.rglob("at_*"):
+        path.unlink()
+    database(nights.live, ANEW)  # somebody began anew: the database of now knows none of them
+    for n in range(8):
+        (nights.uploads / "new").write_bytes(b"x" * n)
+        assert nights.night()["ok"]
+    names = nights.archives()
+    assert whole in names and len(sb.in_archive(nights.backup / whole)) == 10
+    assert len(names) == 1 + 2 + 3
+
+
+def left(tmp: Path, copies: list[tuple[int | None, int]], ours: str = ANEW) -> list[int]:
+    """Which copies of WORK are left (0 is the oldest) after every clean-up. Each copy: how many
+    files it misses (None: that is not written down) and how many it holds."""
+    folder = tmp / "backup"
+    folder.mkdir(mode=0o700)
+    (tmp / "state").mkdir()
+    (tmp / "uploads").mkdir()
+    database(tmp / "state/crewhub.db", ours)
+    names = [f"uploads-202601{n + 10}-023000.tar" for n in range(len(copies))]
+    later = [f"uploads-202612{n + 10}-023000.tar" for n in range(3)] if ours == ANEW else []
+    for name, (_, files) in zip(names + later, copies + [(0, 1)] * len(later), strict=True):
+        with tarfile.open(folder / name, "w") as tar:
+            for n in range(files):
+                tar.addfile(tarfile.TarInfo(f"at_{n}"))
+    born = dict.fromkeys(names, WORK) | dict.fromkeys(later, ANEW)
+    missing = {n: m for n, (m, _) in zip(names, copies, strict=True) if m is not None}
+    record = {"listing": "x", "name": (names + later)[-1], "born": born, "missing": missing}
+    (folder / sb.LAST_UPLOADS).write_text(json.dumps(record))
+    while sb.prune_uploads(folder):
+        pass
+    assert all((folder / name).is_file() for name in later)
+    return [n for n, name in enumerate(names) if (folder / name).is_file()]
+
+
+@pytest.mark.parametrize(
+    ("copies", "stay"),
+    [
+        ([(0, 10), (0, 10), (9, 1)], [1, 2]),  # the newest whole one, and the newest
+        ([(0, 10), (9, 1), (9, 1)], [0, 1, 2]),
+        ([(0, 100), (12, 88), (100, 0), (100, 0), (100, 0)], [0, 3, 4]),
+        ([(0, 5), (12, 88), (100, 0), (100, 0)], [0, 1, 2, 3]),  # few files, but whole; and most
+        ([(None, 10), (9, 1), (9, 1), (9, 1)], [0, 2, 3]),  # not known: it holds the most
+        ([(0, 10), (None, 1), (9, 1), (9, 1)], [0, 2, 3]),  # not known is not whole
+        ([(0, 10), (0, 11), (0, 12), (0, 3)], [2, 3]),  # nothing is missing: as ever
+        ([(None, 10), (None, 11), (None, 3), (None, 4)], [2, 3]),
+    ],
+)
+def test_the_newest_copy_with_the_fewest_missing_files_stays_and_the_one_with_the_most(
+    tmp_path: Path, copies: list[tuple[int | None, int]], stay: list[int]
+) -> None:
+    assert left(tmp_path, copies) == stay
+
+
+def test_of_the_database_of_now_only_the_newest_three_stay(tmp_path: Path) -> None:
+    """There each file that is gone keeps the newest copy that holds it, and nothing else does."""
+    copies: list[tuple[int | None, int]] = [(0, 9), (0, 10), (9, 1), (9, 2), (9, 3), (9, 4)]
+    assert left(tmp_path, copies, WORK) == [3, 4, 5]
+
+
+def test_a_damaged_copy_does_not_take_the_place_of_a_whole_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real, damaged = sb.in_archive, "uploads-20260111-023000.tar"
+
+    def read(archive: Path) -> set[str]:
+        if archive.name == damaged:
+            raise tarfile.ReadError
+        return real(archive)
+
+    monkeypatch.setattr(sb, "in_archive", read)
+    assert left(tmp_path, [(0, 10), (0, 10), (9, 1), (9, 1)]) == [0, 2, 3]
+
+
+def test_an_unchanged_night_writes_down_what_an_older_copy_misses(nights: Nights) -> None:
+    assert nights.night()["ok"]
+    note = nights.backup / sb.LAST_UPLOADS
+    record = json.loads(note.read_text())
+    name = record["name"]
+    assert record.pop("missing") == {name: 0}
+    note.write_text(json.dumps(record))  # as an older version of this program left it
+    assert nights.night()["ok"] and nights.archives() == [name]
+    assert json.loads(note.read_text()) == record | {"missing": {name: 0}}
+
+
+def test_the_half_copy_of_a_killed_night_goes_and_nothing_else(
+    nights: Nights, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    half, old = nights.backup / ".uploads-0123456789ab.tmp", time.time() - 2 * 3600
+    others = [
+        nights.backup / name
+        for name in (
+            ".uploads-0123456789a.tmp",  # not our name
+            ".uploads-0123456789AB.tmp",
+            ".uploads-0123456789ab.tmp.txt",
+            "uploads-0123456789ab.tmp",
+        )
+    ]
+    for path in (half, *others):
+        path.write_bytes(b"half")
+        os.utime(path, (old, old))
+    fresh = nights.backup / ".uploads-00000000000a.tmp"
+    fresh.write_bytes(b"half")  # written to a moment ago
+    folder, link = (nights.backup / f".uploads-00000000000{n}.tmp" for n in "bc")
+    folder.mkdir()
+    os.utime(folder, (old, old))
+    link.symlink_to(nights.live)
+    os.utime(link, (old, old), follow_symlinks=False)
+    twice = nights.backup / ".uploads-00000000000d.tmp"
+    os.link(others[0], twice)  # the same file has another name too
+    real = crewhub_backup.hold
+
+    def not_to_lock(folder: Path, *, alone: bool = False) -> int | None:
+        return None if alone else real(folder)
+
+    monkeypatch.setattr(crewhub_backup, "hold", not_to_lock)
+    assert nights.night()["ok"] and half.exists()  # perhaps another backup writes it
+    monkeypatch.setattr(crewhub_backup, "hold", real)
+    busy = os.open(nights.backup, os.O_RDONLY)
+    fcntl.flock(busy, fcntl.LOCK_EX)
+    assert crewhub_backup.run(str(nights.home)) == 0 and half.exists()  # another backup runs
+    os.close(busy)
+    update = os.open(nights.home / ".local/share/crewhub-loops/releases", os.O_RDONLY)
+
+    def begins(folder: Path, *, alone: bool = False) -> int | None:
+        if alone:  # an update begins right after this backup waited for the last one
+            fcntl.flock(update, fcntl.LOCK_EX)
+        return real(folder, alone=alone)
+
+    monkeypatch.setattr(crewhub_backup, "hold", begins)
+    assert nights.night()["ok"] and half.exists()
+    os.close(update)
+    monkeypatch.setattr(crewhub_backup, "hold", real)
+    assert nights.night()["ok"] and not half.exists()
+    assert all(os.path.lexists(p) for p in (*others, fresh, folder, link, twice))
+
+
+@pytest.mark.parametrize("intake", [False, True])
+def test_a_file_erased_on_purpose_is_not_missing_and_holds_no_older_copy(
+    nights: Nights, intake: bool
+) -> None:
+    keys = sorted(p.relative_to(nights.uploads).as_posix() for p in nights.uploads.rglob("at_*"))
+    if intake:
+        nights.sql("CREATE TABLE p_intake_files (storage_key TEXT)")
+        nights.sql("CREATE TABLE p_intake_removals (storage_key TEXT)")
+        nights.sql("INSERT INTO p_intake_files SELECT storage_key FROM attachments")
+        nights.sql("DELETE FROM attachments")
+        (nights.uploads / "2026").rename(nights.home / "2026")
+        (nights.uploads / "intake").mkdir()
+        (nights.home / "2026").rename(nights.uploads / "intake/2026")
+    assert nights.night()["ok"]
+    before = nights.archives()[0]
+    for key in keys[:12]:  # the row first, then the file, as crewhub does it
+        if intake:
+            nights.sql("INSERT INTO p_intake_removals VALUES (?)", key)
+            nights.sql("DELETE FROM p_intake_files WHERE storage_key = ?", key)
+        else:
+            nights.sql("UPDATE attachments SET deleted_at = 'x' WHERE storage_key = ?", key)
+        (nights.uploads / ("intake" if intake else "") / key).unlink()
+    for n in range(3):
+        last = nights.night()
+        assert last["ok"] and last["gone"] is None
+        nights.upload(100 + n)
+    assert nights.night()["ok"] and before not in nights.archives()
+    record = json.loads((nights.backup / sb.LAST_UPLOADS).read_text())
+    assert [record["missing"][name] for name in nights.archives()] == [0, 0, 0]
+
+
+@pytest.mark.parametrize("erased", [1, 50])
+def test_a_file_erased_after_another_was_lost_is_in_no_copy_any_more(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, erased: int
+) -> None:
+    nights = Nights(tmp_path, monkeypatch, files=2 * erased + 5)
+    keys = sorted(p.relative_to(nights.uploads).as_posix() for p in nights.uploads.rglob("at_*"))
+    (nights.uploads / keys[0]).unlink()  # lost: crewhub still knows it
+    assert nights.night()["gone"]["n"] == 1
+    for key in keys[1 : 1 + erased]:
+        nights.sql("UPDATE attachments SET deleted_at = 'x' WHERE storage_key = ?", key)
+        (nights.uploads / key).unlink()
+    for n in range(4):
+        os.utime(nights.uploads / "2026", (n, n))  # a new copy, without a file more
+        assert nights.night()["ok"]
+    assert len(nights.archives()) == 3
+    assert not [n for n in nights.archives() if keys[1] in sb.in_archive(nights.backup / n)]

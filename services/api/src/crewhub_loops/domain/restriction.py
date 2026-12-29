@@ -35,13 +35,15 @@ import json
 import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Literal
 
+from crewhub_loops import fault_record
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.write_catalogue import Approval
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit, delegations, held_roles, project_access
+from crewhub_loops.domain import audit, delegations, held_roles, project_access, taking_away
 from crewhub_loops.domain.agent_access import require_human_admin
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.project_access import is_restricted
@@ -86,7 +88,13 @@ class Grant:
 
 
 def write_event(
-    tx: Tx, principal_id: str, event: Literal["set", "cleared"], operation_id: str, actor_id: str
+    tx: Tx,
+    principal_id: str,
+    event: Literal["set", "cleared"],
+    operation_id: str,
+    actor_id: str,
+    *,
+    must_tell: bool = True,
 ) -> int:
     """Append the person's next restriction event (the triggers of migrations 116 and 117 refuse a
     seq out of order, an event that changes nothing, and a `set` for anyone but a member) and emit
@@ -98,11 +106,14 @@ def write_event(
         " recorded_at) VALUES (?, ?, ?, ?, ?, ?)",
         (seq, principal_id, event, operation_id, actor_id, now_iso()),
     )
-    tx.emit(
+    tell = partial(
+        tx.emit,
         "restriction.updated",
         actor_id=actor_id,
         payload={"principalId": principal_id, "event": event, "seq": seq},
     )
+    what = f"restriction of {principal_id}, {event}"
+    taking_away.aside(tx, tell, who=actor_id, what=what, needed=must_tell, history=False)
     return seq
 
 
@@ -392,27 +403,26 @@ def _revise(
                 " VALUES (?, ?, ?, ?, ?)",
                 (project_id, principal_id, role, given_as, revision),
             )
+
     # Not `delegations.emit`: for a confirmed request that also writes the request's audit row when
     # there is none yet, and the change these roles follow writes its own, with what it changed.
-    try:
-        with tx.savepoint():
-            grant = delegations.attribution(tx, actor_id)
-            tx.emit(
-                "project-access.revised",
-                actor_id=actor_id,
-                project_id=project_id,
-                payload={
-                    "projectId": project_id,
-                    "revision": revision,
-                    "planKind": kind,
-                    "operationId": operation_id,
-                    **({"onBehalfOf": grant.user_id, "delegationId": grant.id} if grant else {}),
-                },
-            )
-    except Exception:
-        if must_tell or not tx.conn.in_transaction:
-            raise
-        log.exception("Revision %s of project %s could not be announced", revision, project_id)
+    def announce() -> None:
+        grant = delegations.attribution(tx, actor_id)
+        tx.emit(
+            "project-access.revised",
+            actor_id=actor_id,
+            project_id=project_id,
+            payload={
+                "projectId": project_id,
+                "revision": revision,
+                "planKind": kind,
+                "operationId": operation_id,
+                **({"onBehalfOf": grant.user_id, "delegationId": grant.id} if grant else {}),
+            },
+        )
+
+    what = f"revision {revision} of project {project_id}"
+    taking_away.aside(tx, announce, who=actor_id, what=what, needed=must_tell, history=False)
     return revision
 
 
@@ -654,10 +664,12 @@ def mark(
     the boundary is judged under the state it reads), the preview recomputed and its hash compared.
     `after_commit` closes the person's open streams."""
     operation_id = new_id("op_")
+    fault_record.ends_access()
     with write_tx(db, bus, after_commit=after_commit) as tx:
+        tx.assert_not_frozen(actor_id)  # not left to the events: those may fail apart
         preview = preview_marking(tx, principal_id, actor_id, owner_user_id)
         _confirmed(preview, expected_hash)
-        seq = write_event(tx, principal_id, "set", operation_id, actor_id)
+        seq = write_event(tx, principal_id, "set", operation_id, actor_id, must_tell=False)
         revised = {
             p["slug"]: _revise(
                 tx,
@@ -669,10 +681,12 @@ def mark(
                 [(e["role"], e["source"]) for e in p["ending"]],
                 (),
                 action=USERS,
+                must_tell=False,
             )
             for p in preview["projects"]
         }
-        audit.record(
+        line = partial(
+            audit.record,
             tx,
             actor_id=actor_id,
             action=MARK_AUDIT,
@@ -687,6 +701,8 @@ def mark(
                 "waitingOn": preview["outstanding"]["waitingOn"]["count"],
             },
         )
+        what = f"{MARK_AUDIT} of {principal_id}"
+        taking_away.aside(tx, line, who=actor_id, what=what, needed=False)
     return {
         "principalId": principal_id,
         "seq": seq,

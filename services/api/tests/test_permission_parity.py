@@ -71,6 +71,7 @@ from crewhub_loops.domain import (
     filling_obstacles,
     plugin_answers,
     plugins,
+    project_access,
     role_asks,
     roles_open,
 )
@@ -104,6 +105,8 @@ from test_entity_images import png
 
 # Only the door kinds are checked separately, through the real current_principal. The scoped
 # credentials reach their own guards AFTER the principal override and run every action probe.
+# These rows are asked without the project roles. With the roles on: `test_permission_parity_roles_on`.
+BEFORE_THE_ROLES = "the answers of before the roles, which the first roles are made to give again"
 PROBED = (
     "member",
     "admin",
@@ -1846,6 +1849,9 @@ def first_version(w: World, *, of_the_project: bool = True, filled: bool = True)
         "project_access_revisions",
         "project_access_seed",
     )
+    if filled and project_access.is_seeded(w.client.app.state.chl.db):
+        yield  # an installation with the roles on: every project has its first version already
+        return
     with w.client.app.state.chl.db.write() as conn:
         if filled:
             conn.execute("INSERT INTO project_access_seed VALUES (1,'parity',?,'t')", (OWNER_ID,))
@@ -1893,15 +1899,23 @@ def _manage_access(w: World, who: Any, state: str | None) -> Any:
     person = new_person(w)
     url = f"/api/projects/{PROJECT}/access/{person['id']}/roles"
     body = {"change": "give", "role": "triager"}
+
+    def held() -> set[str]:
+        page = w.admin("GET", f"/api/projects/{PROJECT}/access/roles").json()
+        found = next(a for a in page["accounts"] if a["id"] == person["id"])["roles"]
+        assert len({r["role"] for r in found}) == len(found)
+        return {r["role"] for r in found}
+
     with first_version(w):
+        before = held()
+        assert "triager" not in before
         shown = w.admin("POST", f"{url}/preview", json=body)
         assert shown.status_code == 200, shown.text
         alive_session(w, who)
         sent = {**body, "hash": shown.json()["hash"]}
         got = w.send(who, "POST", url, json=sent, headers={"cookie": f"{SESSION_COOKIE}=parity"})
-        page = w.admin("GET", f"/api/projects/{PROJECT}/access/roles").json()
-        held = next(a for a in page["accounts"] if a["id"] == person["id"])["roles"]
-        assert [r["role"] for r in held] == (["triager"] if got.status_code == 200 else [])
+        # what a new person has by itself: nothing, or the ordinary roles where the roles are on
+        assert held() - before == ({"triager"} if got.status_code == 200 else set())
     return got
 
 
@@ -4054,10 +4068,14 @@ def _restrict_or_convert(w: World, who: Principal, state: str | None, road: Road
     preview = w.send(who if who.is_admin else WHO["admin"], "POST", f"{url}/preview", json=body)
     assert preview.status_code == 200, preview.text
     assert preview.json()["kind"] == ("conversion" if convert else "marking")
-    assert preview.json()["principalId"] == before["id"] and preview.json()["state"] == "unseeded"
-    seq = w.admin("GET", "/api/access/state").json()["lastRestrictionSeq"]
+    stands = w.admin("GET", "/api/access/state").json()
+    has_roles = stands["position"] == "on"
+    loses = has_roles and not convert  # only then is there something to write down
+    assert preview.json()["principalId"] == before["id"]
+    assert preview.json()["state"] == ("active" if has_roles else "unseeded")
+    seq = stands["lastRestrictionSeq"]
     got = w.send(who, "POST", url, json={**body, "hash": preview.json()["hash"]})
-    wrote(got, lambda b: b["principalId"] == before["id"] and b["revisions"] == {})
+    wrote(got, lambda b: b["principalId"] == before["id"] and bool(b["revisions"]) is loses)
     changed = got.status_code == 200
     access = w.admin("GET", "/api/access/state").json()
     assert access["lastRestrictionSeq"] == (got.json()["seq"] if changed else seq)

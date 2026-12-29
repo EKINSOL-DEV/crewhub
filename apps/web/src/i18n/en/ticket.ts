@@ -426,6 +426,11 @@ const ticket = {
   "grill.removedText": "The answer that stood here was removed somewhere else, so yours was not saved. What you filled in is still here: save again if you want it.",
   "grill.removedChoice": "The answer that stood here was removed somewhere else, so your choice was not saved. Choose again if you want it.",
   "grill.sentMeanwhile": "The answers were sent already, so yours was not saved. What you filled in is still here: copy it if you need it.",
+  "grill.withdrawnMeanwhile": "This question was withdrawn, so what you typed cannot be sent. It is still here: copy it before you leave this page.",
+  "grill.erasedMeanwhile": "This question was erased, so what you typed cannot be sent. It is still here: copy it before you leave this page.",
+  "grill.erasedTyped": "This question and its answer were erased. What you filled in began from those words, so it is gone too.",
+  "grill.typed": "What you typed",
+  "grill.copyTyped": "Copy what you typed",
   "grill.savedNow": "Saved now",
   "grill.loadError": "The questions could not be loaded.",
 

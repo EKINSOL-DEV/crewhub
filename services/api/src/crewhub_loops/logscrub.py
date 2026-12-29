@@ -23,6 +23,8 @@ touched here: the root logger stays at WARNING (INFO would let httpx write full 
 it).
 """
 
+from __future__ import annotations
+
 import contextlib
 import io
 import logging

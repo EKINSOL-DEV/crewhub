@@ -121,6 +121,8 @@ def run(home: str | None = None, *, free_bytes: int | None = None, sleep: Callab
     except OSError:
         pass
     try:
+        if alone is not None:  # the lock is ours, so no other backup is writing one now; before the copy, which asks for free space
+            unless_busy(releases, lambda: service_backup.drop_half(backup))
         return _run(xc, xs, releases, late, free_bytes, uploads_once)
     finally:
         if alone is not None:

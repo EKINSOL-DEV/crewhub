@@ -15,6 +15,7 @@ from crewhub_loops.db.connection import Database
 from crewhub_loops.domain.hosts import FOLDERS_ONLY_LABEL
 from crewhub_loops.plugins.context import REMOVED_SENTENCE, ThisMachine
 from crewhub_loops.settings import Settings
+from roles_stand import roles_off
 from sdk2_context import opened_sdk2_context
 from test_plugins import ADMIN, A, app_for, make_plugin, switch
 from world_db import migrated
@@ -45,6 +46,7 @@ def client(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
         ) as c,
     ):
         app.dependency_overrides[current_principal] = lambda: ADMIN
+        roles_off(app.state.chl.db)  # a plugin of somebody else
         switch(c, A, "old", True)  # on for the project, so `enabled_projects` has a row to read
         yield c
 

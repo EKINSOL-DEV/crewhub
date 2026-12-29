@@ -38,6 +38,11 @@ export function intakeRefusal(error: unknown): string | null {
 export const signedOutNotSaved = (error: unknown): boolean =>
   error instanceof ApiError && error.code === "unavailable" && (error.detail as { reason?: unknown } | null)?.reason === "signed_out_not_saved";
 
+/** The server's own sentence when somebody's access should have ended and nothing was saved: it has NOT ended, and what helps now. Else `null`. */
+export function accessStays(error: unknown): string | null {
+  return error instanceof ApiError && (error.code === "disk_full" || error.code === "fault_nothing_saved") && (error.detail as { reason?: unknown } | null)?.reason === "access_stays" ? error.message : null;
+}
+
 /** The server's own sentence for two reasons of a `conflict`, else `null` (every other 409 keeps its toast). `no_claiming_host`
     (CL-731): a lead start that no computer can ever claim; the sentence names the project and what to change. `not_paused`
     (CL-862): "Try again" for a plugin that is asked already, because somebody else was first. */
@@ -92,6 +97,12 @@ export function setSessionLostHandler(fn: (() => void) | null) {
 export function sessionLost() {
   onSessionLost?.();
 }
+/* -- done, but not in the history ------------------------------------------------------------- */
+let onNotInHistory: (() => void) | null = null;
+/** What says it to the person (the toasts): the change is saved, and the server could not write its history line. */
+export function setNotInHistoryHandler(fn: (() => void) | null) {
+  onNotInHistory = fn;
+}
 /** A 401 that means "signed out". bad_credentials is a wrong password typed into a signed-in form; login_ended is the TERMINAL's login that died (Approve on a card of a login that ended): the
     browser session is fine. */
 export function isSessionLost(e: unknown): boolean {
@@ -136,6 +147,7 @@ export async function request<T>(method: string, path: string, body?: unknown, s
     throw Object.assign(new ApiError(0, "network", e instanceof Error ? e.message : "network error"), { method });
   }
   if (!res.ok) throw Object.assign(await toApiError(res), { method });
+  if (res.headers?.get("X-Crewhub-Not-In-History")) onNotInHistory?.();
   if (res.status === 204) return undefined as T;
   const text = await res.text();
   return (text ? JSON.parse(text) : null) as T;

@@ -451,11 +451,9 @@ def test_uploading_over_http(real_door: Any, monkeypatch: pytest.MonkeyPatch) ->
         for sql in (
             "INSERT INTO projects (id,slug,key,name,lead_id,created_at,updated_at)"
             " VALUES ('pr_1','own','OW','Own','kim','t','t'), ('pr_2','off','OF','Off','kim','t','t')",
-            "INSERT INTO project_access_seed VALUES (1,'seed','kim','t')",
-            "INSERT OR REPLACE INTO global_features VALUES ('roles_enforced','true',1,'t','kim')",
             "INSERT INTO project_access_revisions"
             " (project_id,revision,operation_id,plan_kind,saved_by,saved_at)"
-            " VALUES ('pr_1',1,'seed','seed','kim','t')",
+            " SELECT 'pr_1',1,operation_id,'seed','kim','t' FROM project_access_seed",
             "INSERT INTO project_plugins VALUES ('pr_1','intake',1,1,'t','kim')",
             "INSERT INTO project_roles VALUES ('pr_1','kim','intake','admin',1,NULL)",
         ):

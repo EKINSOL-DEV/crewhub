@@ -81,6 +81,7 @@ run "web: unit tests (vitest)" bash -c "cd $WEB && npm run test:unit"
 run "api: sync" bash -c "cd $API && $UV sync --locked --extra dev --quiet"  # --locked: lock must match pyproject
 run "api: lint (ruff)" bash -c "cd $API && $UV run ruff check . ../../plugins && $UV run ruff format --check . ../../plugins"  # plugins/ruff.toml: the API's rules for a plugin's Python (CL-273)
 run "api: typecheck (mypy strict)" bash -c "cd $API && $UV run mypy src"
+run "what an older Python reads uses nothing newer (scripts/check_older_python.py)" bash -c "cd $API && $UV run python ../../scripts/check_older_python.py"
 # CL-273: the Python of every plugin, one file per run (two files called plugin.py clash in one mypy run). Strict, except the decorators: `register(ctx: Any)`
 # is the plugin contract (a plugin imports no server module for it), so `@ctx.router.get(...)` is untyped by design.
 run "plugins: typecheck (mypy strict, untyped decorators allowed)" bash -c "cd $API && UV=$UV bash ../../scripts/typecheck_plugins.sh"  # a package with sibling modules is checked as a package (CL-859 W3d)

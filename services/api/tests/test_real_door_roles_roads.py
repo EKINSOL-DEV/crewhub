@@ -8,16 +8,14 @@ from typing import Any
 
 import pytest
 
-from crewhub_loops.domain import cutover, export, filling_obstacles, project_access, tutorial
+from crewhub_loops.domain import cutover, export, project_access, tutorial
 from crewhub_loops.domain.agent_validation import agent_home
 from crewhub_loops.domain.intake_advice import Evidence, Findings
 from crewhub_loops.domain.intake_lead import EXAMPLES
 from door_checks import _agent_made_by_the_owner
-from first_filling import seed
 from owner_id import OWNER_ID
 from starting_point import StartingPoint, same_login
 from test_entity_images import FakeWorker, png
-from test_permission_parity import WHO
 from test_real_door_intake import ROOT as INTAKE
 from test_real_door_intake import (  # noqa: F401  (two are fixtures)
     _roles,
@@ -33,7 +31,6 @@ from test_real_door_types_templates import TYPES, _type_json
 
 LEAD, HERE = "loop-lead", "crewhub-loops"
 AUTOMATIONS = f"/api/projects/{HERE}/automations"
-OWNER = WHO["admin"]
 
 
 def ok(answer: Any, status: int = 200) -> Any:
@@ -48,24 +45,14 @@ def owner(real_door: Any) -> Any:
     return client
 
 
-def fill(door: Any, version: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The product's own first filling, then on. In this world agents work in projects that are not theirs and lose that, which stops a real filling: not here."""
-    with monkeypatch.context() as here:
-        here.setattr(filling_obstacles, "refuse", lambda _: None)
-        seed(door.state, OWNER, expected_version=version)
-    _switch(door.db, "true")
-    assert project_access.position(door.db) == "on"
-
-
 ON = StartingPoint[Any]()
 
 
 @pytest.fixture
-def on(real_door: Any, owner: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+def on(real_door: Any, owner: Any) -> Any:
     def prepare() -> Any:
         _boundary(real_door.db, '"on"')
-        version = ok(owner.post("/api/permissions/preview", json={}))["version"]
-        fill(real_door, version, monkeypatch)
+        assert project_access.position(real_door.db) == "on"  # as a new installation starts
         return SimpleNamespace(cookies=dict(owner.cookies), password=owner.password)
 
     same_login(ON.reach(real_door.db, prepare, of=real_door.app), owner)
@@ -302,41 +289,6 @@ def test_an_import_does_what_its_preview_shows(on: Any, owner: Any) -> None:
     sent = {"file": file, "fileName": "a.json", "choices": {}, "planDigest": said["planDigest"]}
     done = ok(owner.post(f"{TYPES}/import", json=sent))
     assert (done["added"], done["kept"]) == (["type:theirs"], ["type:ours"])
-
-
-WRITERS = ("catalog-lead", LEAD)  # a lead of another project, and the lead of this one
-
-
-def _new_tickets(keys: list[Any]) -> list[int]:
-    sent = {"project": HERE, "title": "T"}
-    return [key.post("/api/tickets", json=sent).status_code for key in keys]
-
-
-@pytest.fixture
-def compared(real_door: Any, owner: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
-    """What the comparison shows about a new ticket by these two, while both may make one; then the roles are on."""
-    url, shown = "/api/permissions/preview", dict.fromkeys(WRITERS, "")
-    keys = [real_door.key(who) for who in WRITERS]
-    assert _new_tickets(keys) == [201, 201]
-    page = previewed(real_door.db, owner, url, json={})
-    version = page["version"]
-    while not all(shown.values()):
-        for item in page["items"]:
-            if item["project"] == HERE and item["principalId"] in shown:
-                new = {c["id"]: c["proposed"] for c in item["changes"]}
-                shown[item["principalId"]] = new.get("ticket.create", "same")
-        if not all(shown.values()):
-            assert page["nextOffset"] is not None, shown
-            ask = {"offset": page["nextOffset"], "version": version}
-            page = ok(owner.post(url, json=ask))
-    fill(real_door, version, monkeypatch)
-    return keys, list(shown.values())
-
-
-def test_the_roles_decide_what_the_comparison_shows(compared: Any) -> None:
-    keys, shown = compared
-    assert shown == ["deny", "same"]
-    assert _new_tickets(keys) == [404, 201]  # 404 `not_a_member`: it may read the project
 
 
 def test_a_previewed_instruction_is_what_the_lead_gets(

@@ -6,7 +6,11 @@ standing, so a tie never gives a tie; and becoming a member later makes no old n
 
 crewhub keeps no picture of that moment, but it does keep every change with its time. So for each
 fact: the first change AFTER the moment says what it was before; without one it is what it is now.
-What cannot be read is a no."""
+What cannot be read is a no.
+
+So `membership.remove` is more than history: without that line an agent that was taken out would be
+let in again by an old name or assignment (`removed_since`). It is saved with the removal or neither
+is, and never through `taking_away.aside`."""
 
 from __future__ import annotations
 

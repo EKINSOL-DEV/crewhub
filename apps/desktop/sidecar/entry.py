@@ -7,7 +7,9 @@
     crewhub-sidecar claim-data --data-dir DIR                                make the folder the app's own (marker) or refuse it (exit 6)
     crewhub-sidecar backup --data-dir DIR                                    an online, integrity-checked copy of the database
     crewhub-sidecar copy-data --data-dir DIR [--if-migrating] [--parent-pipe] [--parent-pid PID]  the verified copy of the data before an update, into <data>/backup/ (exit 4: no copy was kept;
-                                                                             exit 7: its parent went away or it was told to stop: no copy was kept, nothing left behind; exit 8: not enough free space, stdout `copy-data: no room: need N bytes`)
+                                                                             exit 7: its parent went away or it was told to stop: no copy was kept, nothing left behind; exit 8: not enough free space, stdout `copy-data: no room: need N bytes`;
+                                                                             exit 9: uploaded files are missing, stdout `copy-data: files gone: N of M`; `--without-files N` is the person's yes to go on without that many; exit 10: there is data and no
+                                                                             database, stdout `copy-data: no database`)
     crewhub-sidecar setup-code --data-dir DIR                                the first-run setup code, on stdout ONLY (exit 3: setup is closed)
     crewhub-sidecar provision --data-dir DIR                                 make and register the keys (fixed words only; exit 5: waiting for the account or the lead, 4: attention)
     crewhub-sidecar supervise --data-dir DIR [--owner-id ID] [--parent-pid PID]  the three background jobs, restarted and stopped (exit 3: another supervisor is running)
@@ -46,6 +48,8 @@ from typing import Any
 EXIT_USAGE, EXIT_NEWER, EXIT_UNREADABLE = 2, 3, 4
 EXIT_STOPPED = 7  # copy-data: its parent went away (or it was told to stop): no copy was kept
 EXIT_NO_ROOM = 8  # copy-data: not enough free space: no copy was kept; stdout says `copy-data: no room: need N bytes` (the number is all the shell reads)
+EXIT_NO_DATABASE = 10  # copy-data: data of an earlier database is there, and no database; stdout says `copy-data: no database`
+EXIT_FILES_GONE = 9  # copy-data: uploaded files are missing: no copy was kept; stdout says `copy-data: files gone: N of M` (the numbers are all the shell reads)
 MODES = (
     "serve",
     "cli",
@@ -1095,6 +1099,12 @@ def stop_with_parent(parent_pid: int, pipe: bool, fd: int = 0) -> None:
         watch_parent(parent_pid, stop_myself)
 
 
+def no_database(exc: Exception) -> int:
+    print(f"copy-data: {exc}", file=sys.stderr)
+    print("copy-data: no database")
+    return EXIT_NO_DATABASE
+
+
 def mode_copy_data(args: argparse.Namespace) -> int:
     """S9b: the verified copy of the data before an update, in the Linux backup format, into `<data>/backup/` and nowhere else (copydata.py has the rules).
     The data folder must already be the app's own (rule 7: nothing is claimed or adopted here); no data yet is "nothing to copy", exit 0. Failure: exit 4."""
@@ -1112,6 +1122,8 @@ def mode_copy_data(args: argparse.Namespace) -> int:
         # database (the header can be stale) means COPY; data NEWER than this program is exit 3 and is not copied.
         try:
             seen = mod.stored_schema(data)
+        except mod.NoDatabase as exc:
+            return no_database(exc)
         except mod.Failure as exc:
             print(f"copy-data: {exc}", file=sys.stderr)
             return EXIT_UNREADABLE
@@ -1122,10 +1134,17 @@ def mode_copy_data(args: argparse.Namespace) -> int:
                 print(f"copy-data: NEWER: your data is at schema {found} but this program only knows schema {known}; no copy was made", file=sys.stderr)
                 return EXIT_NEWER
             if found == known and not side:
+                mod.see_who_came_back(data)
                 print(f"copy-data: not needed (schema {found} is current)")
                 return 0
     try:
-        made, gone, warning = mod.copy_data(data, version=__version__)
+        made, gone, warning = mod.copy_data(data, version=__version__, without=int(getattr(args, "without_files", 0) or 0))
+    except mod.FilesGone as exc:
+        print(f"copy-data: {exc}", file=sys.stderr)
+        print(f"copy-data: files gone: {exc.missing} of {exc.known}")
+        return EXIT_FILES_GONE
+    except mod.NoDatabase as exc:
+        return no_database(exc)
     except mod.NoRoom as exc:
         print(f"copy-data: {exc}", file=sys.stderr)
         print(f"copy-data: no room: need {exc.need} bytes")
@@ -1858,6 +1877,7 @@ def parser() -> argparse.ArgumentParser:
         if name == "copy-data":
             one.add_argument("--parent-pipe", action="store_true")  # fd 0 is the shell's pipe: EOF ends the copy
             one.add_argument("--parent-pid", type=int, default=0)
+            one.add_argument("--without-files", type=int, default=0)  # the person's yes: go on without this many uploaded files, not more
             one.add_argument("--if-migrating", action="store_true")  # CL-248 step 2: copy only when this program will migrate older data
     sub.add_parser("selftest", allow_abbrev=False)
     return top

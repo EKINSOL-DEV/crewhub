@@ -457,7 +457,9 @@ def test_an_approval_does_not_put_a_plugin_of_somebody_else_on(
         {KEY: lambda _: True},
         {"pr_1": (Approval(app, ADMIN, request), GuardConsent(app, OWNER, request))},
     )
-    with pytest.raises(ApiError, match="A plugin of somebody else cannot be switched on"):
+    with pytest.raises(
+        ApiError, match="A plugin that does not come with crewhub cannot be switched on"
+    ):
         _switch(app, route, True, 2)
     assert state_of(app.db, "pr_1", "demo") == (False, 2)
     with app.db.write() as conn:

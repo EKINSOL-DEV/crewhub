@@ -16,7 +16,9 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 
+from crewhub_loops import fault_record
 from crewhub_loops.auth.gate_sync import GATE_SYNC_AGENT
 from crewhub_loops.auth.token_shapes import TOKEN_BODY, TOKEN_PREFIXES
 from crewhub_loops.auth.write_catalogue import IDENTITY
@@ -265,7 +267,12 @@ def set_disabled_in_tx(tx: Tx, agent: str, disabled: bool) -> None:
 
 
 def revoke_keys_in_tx(
-    tx: Tx, agent: str, fingerprint: str | None = None, *, actor_id: str
+    tx: Tx,
+    agent: str,
+    fingerprint: str | None = None,
+    *,
+    actor_id: str,
+    history_needed: bool = True,
 ) -> list[str]:
     """`AgentKeys.revoke` in the CALLER's transaction (CL-539: the owner's confirmed remove of an
     agent revokes its live keys and removes it in ONE transaction). The same rules: an unknown
@@ -273,7 +280,8 @@ def revoke_keys_in_tx(
     `revoked_at`, every key revoked NOW leaves one audit row `keys.revoke`, and a revoke during an
     identity migration leaves the set the migration may restore. The audit rows go
     through the caller's `tx`, so they carry the approval context of an owner's request being
-    executed (CL-246)."""
+    executed (CL-246). `history_needed=False`: only for a revoke that is all there is, it is done
+    also when that row cannot be written."""
     if tx.execute("SELECT 1 FROM agents WHERE principal_id = ?", (agent,)).fetchone() is None:
         raise AgentKeyError(f"unknown agent {agent!r}")
     rows = tx.execute(
@@ -285,7 +293,7 @@ def revoke_keys_in_tx(
         raise AgentKeyError(f"agent {agent!r} has no key {fingerprint!r}")
     live = [r["fingerprint"] for r in rows if r["revoked_at"] is None]
     stamp = now_iso()
-    from crewhub_loops.domain import audit
+    from crewhub_loops.domain import audit, taking_away
 
     scopes = {r["fingerprint"]: r["scope"] for r in rows}
     for fp in live:
@@ -293,7 +301,8 @@ def revoke_keys_in_tx(
             tx, IDENTITY, (Entry("agent_keys", UPDATE, agent, fp, frozenset({"revoke"})),)
         ):
             tx.execute("UPDATE agent_keys SET revoked_at = ? WHERE fingerprint = ?", (stamp, fp))
-        audit.record(
+        line = partial(
+            audit.record,
             tx,
             actor_id=actor_id,
             action="keys.revoke",
@@ -301,6 +310,8 @@ def revoke_keys_in_tx(
             evidence={"fingerprint": fp, "scope": scopes[fp]},
             outcome="revoked",
         )
+        what = f"keys.revoke of {agent}"
+        taking_away.aside(tx, line, who=actor_id, what=what, needed=history_needed)
     frozen = tx.execute("SELECT value FROM meta WHERE key = ?", (FREEZE_KEY,)).fetchone()
     if frozen is not None:
         # An explicit revoke during an identity migration is an intent, recorded by a
@@ -533,11 +544,14 @@ class AgentKeys:
 
         Already revoked keys keep their first `revoked_at`. Unknown agent or fingerprint raises.
         Every key revoked NOW leaves an audit row `keys.revoke` (fingerprint, scope) in the same
-        transaction, as a registration does (CL-243); `actor_id` is the caller (`system`: the
-        operator tool on the host).
+        transaction, as a registration does (CL-243); without it the key still ends
+        (`taking_away.aside`). `actor_id` is the caller (`system`: the operator tool on the host).
         """
+        fault_record.ends_access()
         with write_tx(self.db) as tx:
-            return revoke_keys_in_tx(tx, agent, fingerprint, actor_id=actor_id)
+            return revoke_keys_in_tx(
+                tx, agent, fingerprint, actor_id=actor_id, history_needed=False
+            )
 
     def list_agents(self, *, with_keys: bool) -> list[AgentRow]:
         from crewhub_loops.domain.hosts import (

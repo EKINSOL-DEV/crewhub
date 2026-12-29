@@ -376,3 +376,59 @@ it("takes over the browser's hold of the page only while earlier messages load, 
   await act(async () => fail());
   await vi.waitFor(() => expect(hold()).toBe("auto"));
 });
+
+it("takes no height for the keyboard where nothing stands over the messages: an archived project has no field", async () => {
+  vi.stubGlobal("ResizeObserver", class { told: () => void; constructor(told: () => void) { this.told = told; } observe() { this.told(); } disconnect() { /* nothing to stop */ } });
+  const size = vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ height: 76, top: 0, bottom: 76 } as DOMRect);
+  try {
+    get.mockImplementation((path: string) => Promise.resolve(path.startsWith("/api/threads/") ? answer({}) : { agents: [] }));
+    const height = async (archived: boolean) => {
+      const page = render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><ToastProvider><MemoryRouter><BuiltinContext.Provider value="threads"><Messages id="th_1" slug="acme" archived={archived} /></BuiltinContext.Provider></MemoryRouter></ToastProvider></QueryClientProvider>);
+      const list = await screen.findByRole("list", { name: "Messages" });
+      const said = list.style.getPropertyValue("--thread-field");
+      page.unmount();
+      return said;
+    };
+    expect(await height(false)).toBe("76px");
+    expect(await height(true)).toBe("");
+  } finally { size.mockRestore(); vi.unstubAllGlobals(); }
+});
+
+it("lifts links and buttons for the keyboard in a thread only, not in the comments of a ticket", async () => {
+  const { readFileSync } = await vi.importActual<{ readFileSync: (path: string, how: "utf8") => string }>("node:fs"); // an import of the file is empty in a test
+  const css = readFileSync("src/components/threads/threads.css", "utf8");
+  const rules = [...css.replace(/\/\*[^]*?\*\//g, "").matchAll(/([^{}]+)\{[^{}]*--thread-field[^{}]*\}/g)].map((x) => x[1]!.trim());
+  expect(rules).toHaveLength(1);
+  expect(rules[0]).toMatch(/:focus-visible$/); // a click on a button low in the window would move the page
+  const rule = rules[0]!.replace(/:focus-visible$/, "");
+  document.body.innerHTML = '<div class="threads-column"><ol class="thread"><li><a id="in-thread" href="#x">x</a><button id="menu-row" class="menu-item">x</button></li></ol></div><ol class="thread"><li class="comment"><a id="in-comment" href="#x">x</a></li></ol>';
+  expect(document.querySelector("#in-thread")!.matches(rule)).toBe(true);
+  expect(document.querySelector("#menu-row")!.matches(rule)).toBe(false); // it takes the focus at a click too
+  expect(document.querySelector("#in-comment")!.matches(rule)).toBe(false);
+  document.body.innerHTML = "";
+});
+
+it("keeps what the keyboard reaches under the bars at the top, in a thread only, and leaves a click of the mouse alone", async () => {
+  const { readFileSync } = await vi.importActual<{ readFileSync: (path: string, how: "utf8") => string }>("node:fs");
+  const css = readFileSync("src/components/threads/threads.css", "utf8");
+  const rules = [...css.replace(/\/\*[^]*?\*\//g, "").matchAll(/([^{}]+)\{\s*scroll-margin-top:[^{}]*\}/g)].map((x) => x[1]!.trim()).filter((x) => x.includes(":is(a, button)"));
+  expect(rules).toHaveLength(1);
+  expect(rules[0]).toMatch(/:focus-visible$/); // without it a click on a menu high in the window moves the page
+  const where = rules[0]!.replace(/:focus-visible$/, "");
+  document.body.innerHTML = '<div class="threads-column"><ol class="thread"><li><a id="in-thread" href="#x">x</a></li></ol></div><ol class="thread"><li class="comment"><a id="in-comment" href="#x">x</a></li></ol>';
+  expect(document.querySelector("#in-thread")!.matches(where)).toBe(true);
+  expect(document.querySelector("#in-comment")!.matches(where)).toBe(false);
+  document.body.innerHTML = "";
+});
+
+it.each([false, true])("marks what was on the screen as read, in an archived project too (archived: %s)", async (archived) => {
+  const ann = { id: "pp_ann", kind: "person", displayName: "Ann" };
+  const one = answer({ unread: 1, readTo: 0, author: ann, lastAuthor: ann });
+  const size = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) { const top = this.matches(".thread-foot") ? 600 : 100; return { top, bottom: top + 100, height: 100 } as DOMRect; });
+  try {
+    get.mockImplementation((path: string) => Promise.resolve(path.startsWith("/api/threads/") ? { ...one, messages: one.messages.map((x) => ({ ...x, author: ann })) } : { agents: [] }));
+    post.mockResolvedValue({});
+    render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><ToastProvider><MemoryRouter><BuiltinContext.Provider value="threads"><Messages id="th_1" slug="acme" archived={archived} /></BuiltinContext.Provider></MemoryRouter></ToastProvider></QueryClientProvider>);
+    await vi.waitFor(() => expect(post).toHaveBeenCalledWith("/api/threads/th_1/read", { readFrom: 1, readTo: 1 }), { timeout: 900 });
+  } finally { size.mockRestore(); }
+});

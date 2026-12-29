@@ -6,7 +6,8 @@ time, the slowest, and how many took more than half a second. The line comes wit
 of the next day, and at the stop for the day so far (`beside.py`: once an hour too). A start begins
 a new count, so a day with a restart in it has a line for each part. A question that
 failed counts with the time it took. One that still hangs is not in the numbers: who asks says that
-by itself, so read those lines too."""
+by itself, so read those lines too. Who notes the answers in the database can count here how often
+that was busy (`busy`): the line then ends with it."""
 
 import logging
 from array import array
@@ -27,7 +28,7 @@ class AskTimes:
 
     def _none(self) -> None:
         self._kept = array("d")
-        self._asked = self._long = 0
+        self._asked = self._long = self._busy = 0
         self._slowest = 0.0
 
     def add(self, day: str, seconds: float) -> None:
@@ -41,6 +42,9 @@ class AskTimes:
         if len(self._kept) < KEPT:
             self._kept.append(seconds)
 
+    def busy(self) -> None:
+        self._busy += 1
+
     def say(self, *, over: bool = False) -> None:
         kept = sorted(self._kept.tolist())
         if not kept:
@@ -48,7 +52,7 @@ class AskTimes:
         with suppress(Exception):  # a log that is full changes nothing for anybody
             log.info(
                 "%s: times of running along, %s%s: %d asked, middle %.1f ms, slowest %.1f ms,"
-                " %d took more than half a second",
+                " %d took more than half a second%s",
                 self.name,
                 self._day,
                 "" if over else " so far",
@@ -56,4 +60,5 @@ class AskTimes:
                 kept[len(kept) // 2] * 1000,
                 self._slowest * 1000,
                 self._long,
+                f", the database was busy when noting: {self._busy}" if self._busy else "",
             )

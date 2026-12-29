@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 from fastapi import Request
 
+from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.ordinary_read import asked_as
 from crewhub_loops.api.routers.threads import installed as threads_installed
 from crewhub_loops.api.state import AppState
@@ -32,6 +33,9 @@ from crewhub_loops.plugins.loader import switched_on
 
 log = logging.getLogger(__name__)
 
+# The codes of an ordinary no to a card. Everything else, also a code that is new here, is a fault.
+PLAIN_NO = frozenset({"feature_off", "forbidden", "not_a_member", "not_found", "wake_not_allowed"})
+
 
 @dataclass(frozen=True)
 class Card:
@@ -44,6 +48,9 @@ class Card:
     ask: Callable[[ReadTx, Principal, str], None]  # raises the refusal of the real request
 
 
+# Five texts say that this list is about Threads only. Another card changes them too:
+# docs/external-bot.md, docs/integrators/cli.md, docs/integrators/read-model.md,
+# skills/crewhub-project-lead/SKILL.md and the help of `crewhub can` in clients/crewhub.py.
 CARDS = (
     Card(
         "threads.read",
@@ -93,7 +100,10 @@ def _open(
         with state.db.reading() as reader:
             card.ask(reader, principal, project_id)
     except Exception as exc:  # noqa: BLE001 - every no and every fault leaves it out
-        log.info("%s is left out: %s", card.id, type(exc).__name__)
+        if isinstance(exc, ApiError) and exc.code in PLAIN_NO:
+            log.debug("%s is left out: %s", card.id, type(exc).__name__)
+        else:
+            log.info("%s is left out: %s", card.id, type(exc).__name__)
         return False
     return True
 

@@ -768,8 +768,9 @@ def snapshot_folder(
     rows: tuple[str, ...] = ("snap",),
     version: int = 3,
     good_sums: bool = True,
+    files: tuple[str, ...] = (),
 ) -> Path:
-    db = json.dumps({"v": version, "rows": list(rows), "audit": []}).encode()
+    db = json.dumps({"v": version, "rows": list(rows), "audit": [], "files": list(files)}).encode()
     world.fs.put(BK / name / "crewhub.db", db)
     world.fs.put(
         BK / name / "SHA256SUMS",
@@ -1262,9 +1263,11 @@ def test_restore_applies_the_verified_uploads_not_whatever_the_source_became() -
     assert other.fs.read_bytes(XS / "uploads/a.txt") == b"hello"
 
 
-def backup_archive(world: World, uploads: dict[str, bytes] | bytes) -> Path:
+def backup_archive(
+    world: World, uploads: dict[str, bytes] | bytes, files: tuple[str, ...] = ()
+) -> Path:
     """A `crewhub-backup-*.tar` of the real format whose database says rows ["new"] and whose uploads.tar holds `uploads` (a dict of files, or the raw bytes of a hand-made tar)."""
-    db = json.dumps({"v": 3, "rows": ["new"], "audit": []}).encode()
+    db = json.dumps({"v": 3, "rows": ["new"], "audit": [], "files": list(files)}).encode()
     up = uploads if isinstance(uploads, bytes) else uploads_tar(uploads)
     parts = {
         "crewhub.db": {"sha256": hashlib.sha256(db).hexdigest(), "size": len(db)},
@@ -1283,6 +1286,114 @@ def backup_archive(world: World, uploads: dict[str, bytes] | bytes) -> Path:
     world.fs.put(BK / "crewhub-backup-v1-20261026T000000Z.tar", out.getvalue())
     world.fs.sync_all()
     return BK / "crewhub-backup-v1-20261026T000000Z.tar"
+
+
+def said_before_the_word(world: World, path: Path) -> str:
+    """What a restore says about uploaded files before it asks for the word; the word is not given, so nothing may change."""
+    out: list[str] = []
+    before = untouched(world)
+
+    def typed(_question: str) -> str:
+        assert untouched(world) == before
+        out.append("ASKED")
+        return "no"
+
+    assert restore(world, path, out=out.append, typed=typed) == 6
+    lines = out[: out.index("ASKED")]
+    return "\n".join(line for line in lines if "uploaded file" in line)
+
+
+FILE, OTHER = "2026/10/at_A", "intake/2026/10/at_B"
+
+
+@pytest.mark.parametrize(
+    ("held", "says"),
+    [
+        ((FILE, OTHER), ""),
+        (
+            ("./" + FILE, "intake/.aside/2026-10-20/2026/10/at_B"),
+            "",
+        ),  # set aside: comes back itself
+        ((FILE,), "holds 1 of the 2 uploaded files that "),
+        ((), "holds 0 of the 2 uploaded files that "),
+    ],
+)
+def test_a_restore_says_beforehand_which_uploaded_files_would_be_missing(
+    held: tuple[str, ...], says: str
+) -> None:
+    files = dict.fromkeys(held, b"x")
+    world = World()
+    said = said_before_the_word(world, backup_archive(world, files, (FILE, OTHER)))
+    assert said == (says and f"This backup {says}its database knows.")
+
+    world = World()  # only uploads: the database that stays says which there are
+    database = json.dumps({"v": 3, "rows": ["old"], "audit": [], "files": [FILE, OTHER]})
+    world.fs.put(XS / "state/crewhub.db", database)
+    said = said_before_the_word(world, uploads_archive(world, files))
+    assert said == (says and f"This backup {says}the database here knows.")
+
+    world = World()  # only the database: the uploads folder stays, here one on another disk
+    world.fs.unlink(XS / "uploads/a.txt")
+    world.fs.rmdir(XS / "uploads")
+    world.fs.link(XS / "uploads", "/disk/uploads")
+    for name in held:
+        world.fs.put(Path("/disk/uploads") / name, "x")
+    said = said_before_the_word(world, snapshot_folder(world, files=(FILE, OTHER)))
+    assert said == (
+        says
+        and "This backup holds only the database, no uploaded files. The uploads folder here stays as "
+        f"it is: it has {len(held)} of the 2 uploaded files that the database in this backup knows."
+    )
+
+
+def test_a_restore_goes_on_when_the_uploaded_files_cannot_be_counted() -> None:
+    world = World()
+    world.fs.unlink(XS / "state/crewhub.db")  # no database here, so no list to compare with
+    said = said_before_the_word(world, uploads_archive(world, {"a.txt": b"x"}))
+    assert (
+        said == "It could not be checked whether uploaded files will be missing after this restore."
+    )
+    assert restore(world, BK / "uploads-20261026-000000.tar") == 0
+
+
+@pytest.mark.parametrize("there", ["folder", "file", "link", "link to nothing"])
+def test_the_count_before_a_restore_never_removes_what_was_there(
+    there: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The name of its own temporary folder is taken: it is refused, and nothing goes."""
+    world = World()
+    archive = backup_archive(world, {}, (FILE,))
+    monkeypatch.setattr(service_restore.secrets, "token_hex", lambda _n: "taken")
+    taken = XS / "backup/.work-taken"
+    world.fs.put(Path("/mine/crewhub.db"), "mine")
+    if there == "folder":
+        world.fs.put(taken / "crewhub.db", "mine")
+    elif there == "file":
+        world.fs.put(taken, "mine")
+    else:
+        world.fs.link(taken, "/mine" if there == "link" else "/nowhere")
+    world.fs.rmtree = removed = Mock()  # type: ignore[method-assign]
+    before, target = world.fs.tree_files(Path("/")), world.fs.readlink(taken)
+    said = said_before_the_word(world, archive)
+    assert said == service_restore.UNCOUNTED
+    assert not removed.called and world.fs.tree_files(Path("/")) == before
+    assert world.fs.readlink(taken) == target and world.fs.exists(taken)
+
+
+def test_the_count_before_a_restore_removes_only_the_folder_it_just_made() -> None:
+    world = World()
+    sources = [
+        backup_archive(world, {}, (FILE,)),
+        uploads_archive(world, {}),
+        snapshot_folder(world, files=(FILE,)),
+    ]
+    world.fs.mkdir = made = Mock(wraps=world.fs.mkdir)  # type: ignore[method-assign]
+    world.fs.rmtree = removed = Mock(wraps=world.fs.rmtree)  # type: ignore[method-assign]
+    for source in sources:
+        said_before_the_word(world, source)
+    ((work, _mode),) = [call.args for call in made.call_args_list]  # only an archive needs one
+    assert [call.args for call in removed.call_args_list] == [(work,)]
+    assert work.parent == XS / "backup" and work.name.startswith(".work-")
 
 
 def test_a_backup_whose_uploads_hold_a_refused_name_is_refused_before_the_database_moves() -> None:

@@ -51,13 +51,17 @@ ROADS = sorted(_roads(intake.router.routes) - {LIST})
 
 def _roles(real_door: Any, revision: int, *holders: str, **others: str | tuple[str, ...]) -> None:
     kind = "seed" if revision == 1 else "save"
+    start = real_door.db.query_one("SELECT operation_id FROM project_access_seed")["operation_id"]
     with write_tx(real_door.db) as tx:
         tx.execute(
             "INSERT INTO project_access_revisions"
             " (project_id,revision,operation_id,plan_kind,saved_by,saved_at) VALUES (?,?,?,?,?,'t')",
-            (PROJECT, revision, "seed" if revision == 1 else f"op-{revision}", kind, OWNER_ID),
+            (PROJECT, revision, start if revision == 1 else f"op-{revision}", kind, OWNER_ID),
         )
-        tx.execute("UPDATE project_roles SET to_rev=? WHERE to_rev IS NULL", (revision,))
+        tx.execute(
+            "UPDATE project_roles SET to_rev=? WHERE to_rev IS NULL AND project_id=?",
+            (revision, PROJECT),
+        )
         for who, held in (dict.fromkeys(holders, "intake") | others).items():
             for role in (held,) if isinstance(held, str) else held:
                 tx.execute(
@@ -67,12 +71,9 @@ def _roles(real_door: Any, revision: int, *holders: str, **others: str | tuple[s
 
 
 def _project(real_door: Any) -> None:
+    """Without roles for anybody: each test says who has what."""
+    assert project_access.position(real_door.db) == "on"
     with write_tx(real_door.db) as tx:
-        tx.execute("INSERT INTO project_access_seed VALUES (1,'seed',?,'t')", (OWNER_ID,))
-        tx.execute(
-            "INSERT OR REPLACE INTO global_features VALUES ('roles_enforced','true',1,'t',?)",
-            (OWNER_ID,),
-        )
         tx.execute(
             "INSERT INTO projects (id, slug, key, name, lead_id, created_at, updated_at)"
             " SELECT 'pr_1','alpha','AL','Alpha',min(principal_id),'t','t' FROM agents"

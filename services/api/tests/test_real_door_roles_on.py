@@ -32,6 +32,7 @@ from full_schema import full_schema  # noqa: F401  (a fixture)
 from owner_id import OWNER_ID
 from test_real_door_roles_off import _away, _events, _lines, _stored, _switch, _tables_back
 
+BEFORE_THE_ROLES = "the switch is tried from every stand, also from before the first filling"
 pytestmark = pytest.mark.usefixtures("full_schema")  # a 400 answer asks for the schema
 
 __all__ = ["_tables_back"]  # the fixture that puts the tables back, for this module too
@@ -229,7 +230,7 @@ def test_on_is_refused_unless_the_boundary_itself_says_on(
     assert "The agent write boundary is not On" in _refused(ready, turn, "boundary")
 
 
-OTHERS = "A plugin of somebody else is on in a project. Switch it off first."
+OTHERS = "A plugin that does not come with crewhub is on in a project. Switch it off first."
 FIRST = "Switch it off first."
 FROZEN = "Take the project out of the archive, and switch it off there first."
 
@@ -258,7 +259,9 @@ def test_on_is_refused_only_while_a_plugin_of_somebody_else_is_on(
     if archived:
         with ready.db.write() as conn:
             conn.execute("UPDATE projects SET archived_at='t' WHERE id='pr_older'")
-    named = "A plugin of somebody else is on: weather in older. " + (FROZEN if archived else FIRST)
+    named = "A plugin that does not come with crewhub is on: weather in older. " + (
+        FROZEN if archived else FIRST
+    )
     assert _refused(ready, turn, "other_plugins").endswith(named)
     page = ready.session("ann").get(STATE, params={"missing": "true"}).json()["missing"]
     assert page == [{"id": "other_plugins", "sentence": OTHERS, "holds": "on", "people": False}]
@@ -279,12 +282,14 @@ def test_the_owner_reads_the_first_five_plugins_and_the_number_of_the_rest(
     for name in names[:5]:
         _plugin(ready.db, name, True)
     five = ", ".join(f"{name} in newer" for name in names[:5])
-    frozen = f"A plugin of somebody else is on: weather in older. {FROZEN}"
+    frozen = f"A plugin that does not come with crewhub is on: weather in older. {FROZEN}"
     said = _refused(ready, turn, "other_plugins")
-    assert said.endswith(f"A plugin of somebody else is on: {five}. {FIRST} {frozen}")
+    assert said.endswith(
+        f"A plugin that does not come with crewhub is on: {five}. {FIRST} {frozen}"
+    )
     for name in names[5:]:
         _plugin(ready.db, name, True)
-    named = f"A plugin of somebody else is on: {five} and 2 more. {FIRST} {frozen}"
+    named = f"A plugin that does not come with crewhub is on: {five} and 2 more. {FIRST} {frozen}"
     assert _refused(ready, turn, "other_plugins").endswith(named)
     for who, sentence in ((OWNER_ID, named), ("ann", OTHERS)):  # another admin reads no name
         page = ready.session(who).get(STATE, params={"missing": "true"}).json()["missing"]

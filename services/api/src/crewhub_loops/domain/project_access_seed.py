@@ -3,6 +3,10 @@
 Only the owner's click calls seed (`POST /api/access/first-filling`), never a start or a background
 task, and it is shut while `filling_open` holds a line. After a seed, each project creation records
 its own initial mapping. Neither operation certifies individual tickets or authorizes a switch.
+
+One exception: the very first start of an EMPTY database (`first_start`, called by `seed_all`).
+There is nobody yet who can lose or gain anything. For every database that exists already the rule
+stays.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ from crewhub_loops.domain import (
     filling_obstacles,
     project_access,
     project_access_standing,
+    settings_store,
 )
 from crewhub_loops.domain.permission_preview import comparison_version
 from crewhub_loops.domain.tx import Tx, write_tx
@@ -179,6 +184,47 @@ def new_project(tx: Tx, project_id: str, *, actor_id: str, saved: str, action: A
         saved=saved,
         grants=grants,
         action=action,
+    )
+
+
+def first_start(tx: Tx, saved: str) -> None:
+    """The roles of an empty database are on from its first start: the marker, the switch, and a
+    line in the audit log for each. In the transaction that makes the first person, agent and
+    project, and before them: then each project gets its first roles as it is made. The caller has
+    made sure that the database is empty. The write boundary's own setting stays as it is."""
+    operation = new_id("op_")
+    marker = tx.execute(
+        "INSERT INTO project_access_seed (id, operation_id, seeded_by, seeded_at)"
+        " VALUES (1, ?, 'system', ?)",
+        (operation, saved),
+    )
+    _require_insert(marker.rowcount == 1)
+    audit.record(
+        tx,
+        actor_id="system",
+        action=SEED_AUDIT,
+        target_id=operation,
+        outcome="seeded",
+        evidence={"projects": 0, "granted": 0, "firstStart": True},
+    )
+    revision = settings_store.cas_write(
+        tx,
+        "global_features",
+        {"key": project_access.ENFORCED_KEY},
+        "true",
+        expected=0,
+        actor_id="system",
+        now=saved,
+        conflict="The switch of the project roles was there before the first start",
+    )
+    audit.record(
+        tx,
+        actor_id="system",
+        action=audit.GLOBAL_FEATURE_SET,
+        target_id=project_access.ENFORCED_KEY,
+        evidence={"revision": revision, "value": True, "firstStart": True},
+        transition="off -> on",
+        outcome="set",
     )
 
 

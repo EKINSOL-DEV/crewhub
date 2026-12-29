@@ -50,6 +50,7 @@ def test_a_discovery_refusal_names_the_folder_and_a_fixed_reason_word(
     """CL-450: a missing plugin.json and an overlapping table prefix are told by plugin folder, a fixed reason word and the class: the person knows which plugin and what to fix, and no sentence is logged."""
     plugins = tmp_path / "plugins"
     (plugins / "nomanifest").mkdir(parents=True)
+    (plugins / "nomanifest" / "README.md").touch()  # an EMPTY folder is no plugin at all
     with (
         caplog.at_level(logging.ERROR, logger="crewhub_loops.plugins.loader"),
         pytest.raises(PluginError),
@@ -60,6 +61,7 @@ def test_a_discovery_refusal_names_the_folder_and_a_fixed_reason_word(
         "plugin nomanifest: missing_manifest (PluginError)"
     ]
     caplog.clear()
+    (plugins / "nomanifest" / "README.md").unlink()
     (plugins / "nomanifest").rmdir()
     make_plugin(
         plugins, "demo", "CREATE TABLE p_demo_notes (project_id TEXT NOT NULL, text TEXT NOT NULL);"

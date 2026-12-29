@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
 
+from crewhub_loops import fault_record
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.agents import DIGEST_RE, fingerprint_of
@@ -306,6 +307,8 @@ def set_membership(
 
     In an archived project only ending one works (CL-957): it takes access away, and the membership
     would count again as soon as somebody opens the project. Adding one is 409 there."""
+    if not member:
+        fault_record.ends_access(otherwise=fault_record.STILL_IN)
     with write_tx(db, bus) as tx:
         if isinstance(authorization, delegations.PreparedWrite) or tx.query_one(
             "SELECT 1 FROM agents WHERE principal_id = ?", (actor_id,)
@@ -365,6 +368,7 @@ def set_membership(
                     "waitingOnAgent": handoff.waiting_on_agent[:50],
                     "settledDeliveries": handoff.settled_deliveries,
                 }
+        # Saved with the change or not at all: `stood_then.removed_since` decides by this line
         audit.record(
             tx,
             actor_id=actor_id,

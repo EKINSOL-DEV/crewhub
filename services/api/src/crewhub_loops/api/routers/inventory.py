@@ -52,7 +52,7 @@ MOUNT_ORDER = 230  # CL-592.1: where create_app mounts this router (today's orde
 AUDIT = {  # CL-592.1: audit actions of this router's writes, with their evidence keys
     "claude-account.update": {"after", "before", "changed"},
     # the last two: the owner turned the project roles on without a whole day on Log, and why
-    "feature.global.set": {"revision", "value", "withoutWholeDay", "reason"},
+    "feature.global.set": {"revision", "value", "withoutWholeDay", "reason", "firstStart"},
     # CL-68: an override that the import made active ends when the owner switches the flag off
     "inventory.rule_deactivated": {"overrideId", "reason", "role", "why"},
 }

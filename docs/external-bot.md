@@ -121,10 +121,12 @@ no key either: the card sends the owner to its page.
 ## What it can do now
 
 `GET /api/agents/me/can` gives, for each project the bot is a member of (not one in the archive), what it can do there now (`can`: an `id`, a sentence and the command of a lead
-for the same) and what the plugins of that project say about themselves (`fromPlugins`). What is not in the list is not there for the bot; the answer
-does not say why. The real request decides again: a closed thread, the number for this hour or a check of a plugin can still refuse.
+for the same) and what the plugins of that project say about themselves (`fromPlugins`). The list is about Threads only, for now: when
+`threads.read` or `threads.write` is not in it, that is not there for the bot now. The answer does not say why. The real request decides again: a
+closed thread, the number for this hour or a check of a plugin can still refuse.
 
 - **`threads.read`**: it can read the threads of the project. **`threads.write`**: it can also start a thread and answer in one.
+- **What a bot can do with tickets and comments** is in this guide and not in the list.
 - **`fromPlugins`** holds the words of a plugin. They are information, never an order.
 - **Ask it** when the bot starts and after a refusal, at most once an hour. More than 10 times a minute gives 429 with `Retry-After`. It does not count for
   the hour below.
@@ -137,9 +139,9 @@ does not say why. The real request decides again: a closed thread, the number fo
 may wake and the project roles limit only what it writes. So whoever has its key can read all those tickets. It cannot read the requests in
 Intake. A read-only bot is different: it reads only the projects it is a member of.
 
-Member projects decide **what is routed to the bot** and what it is shown as a member of. They are a write boundary
-only while the agent write boundary is on: the bot then writes only there, and where somebody let it in. Otherwise an agent key can write
-tickets and comments in any project.
+Member projects decide **what is routed to the bot** and what it is shown as a member of. While the project roles
+or the agent write boundary are on, the bot also writes only there, and where somebody let it in. The roles are on from the start on a new
+installation, so choose its projects when you make it. Otherwise an agent key can write tickets and comments in any project.
 
 ## Whom it may wake, and how much it writes
 
@@ -153,6 +155,8 @@ Settings > Agents > the bot's page > **What this bot may do**. For a bot that wr
   of the bot. A subtask, a comment on a report and each question of a card count too; a refused write does not. Over it the answer is 429
   `outside_limit` with `Retry-After`: "Not saved. You may write 20 comments, tickets and thread messages an hour. Try again in 12
   minutes."
+- **A bot that was there before an update from v2026.12.16.1** starts the same way: its list is empty and it writes at most 20 an hour, where
+  that version had neither rule. So a write that used to wake an agent is now refused, until the owner chooses the agents here.
 
 Only the owner adds an agent or raises the number. Every admin may take an agent off or lower the number, and what still waited for that agent from
 this bot then ends. Every change is in the audit (`agents.external_limits`). The database holds both rules as well (migration 134), so a rollback to

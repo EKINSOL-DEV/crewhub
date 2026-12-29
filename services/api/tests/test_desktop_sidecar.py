@@ -1284,6 +1284,12 @@ def test_the_build_script_refuses_every_update_option_for_a_release() -> None:
     assert "updater" not in script.split("features=()", 1)[1].split('if [ "$kind" = lab ]', 1)[0]
 
 
+def test_a_release_is_not_built_without_its_tag() -> None:
+    script = (ROOT / "apps" / "desktop" / "scripts" / "build-app.sh").read_text()
+    refusal = '[ "$kind" = lab ] || [ -n "$tag" ] || no "a release needs --tag'
+    assert script.index(refusal) < script.index("# 1. the sidecar")
+
+
 # what starts or signals a process in the shell's source; the second half of the stack-token guard (the Rust twin is guards.rs)
 _PROCESS_SITES = re.compile(
     r"Command::new\(|libc::kill\(|libc::killpg\(|\.kill\(\)|posix_spawn|libc::system\(|libc::exec[a-z]*\(|libc::fork\(|CommandExt"

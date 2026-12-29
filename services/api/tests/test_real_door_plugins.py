@@ -38,6 +38,7 @@ from door_checks import (
     half_door,
     new_ticket,
 )
+from roles_stand import roles_off
 from sdk2_context import seed_secret_owner
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -122,6 +123,16 @@ def _on(plugin):  # type: ignore[no-untyped-def]
     return make
 
 
+def _on_without_roles(plugin):  # type: ignore[no-untyped-def]
+    """`_on`, while the project roles are off."""
+
+    def make(door, owner, o, n):  # type: ignore[no-untyped-def]
+        roles_off(door.db)
+        return _on(plugin)(door, owner, o, n)
+
+    return make
+
+
 def _ticketed(plugin):  # type: ignore[no-untyped-def]
     """The plugin ON and n tickets of the seeded project (made by the product's `POST /api/tickets`)."""
 
@@ -185,8 +196,16 @@ ROUTES: dict[str, Route] = {
         success_code="conflict",
         open_to=ANY_HUMAN,
     ),
-    "hello-greeting": Route(
+    "hello-greeting": Route(  # to configure a project is for an admin
         _on("hello"),
+        lambda c, o, s: c.put(
+            "/api/plugins/hello/projects/crewhub-loops/greeting", json={"text": "Hi"}, headers=o
+        ),
+        open_to=HUMAN_ADMINS,
+        after=_greeting_is("Hi"),
+    ),
+    "hello-greeting, roles off": Route(
+        _on_without_roles("hello"),
         lambda c, o, s: c.put(
             "/api/plugins/hello/projects/crewhub-loops/greeting", json={"text": "Hi"}, headers=o
         ),

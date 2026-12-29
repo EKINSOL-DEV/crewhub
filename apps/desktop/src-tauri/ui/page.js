@@ -13,6 +13,8 @@
     nolock: "Crewhub could not make sure that only one copy of it runs on its data folder, so it did not start and changed nothing. What is wrong and what to do is written below.",
     nocopy: "Crewhub could not make a safe copy of your data before the update, so it did not update it and nothing was changed. Choose Crewhub > Start again. If it keeps failing, the end of the log is below.",
     nospace: "Crewhub needs more free space on this Mac to make a safe copy of your data before the update (about twice the size of your data plus 200 MB; the number is below). Nothing was changed. Free some space, then choose Crewhub > Start again.",
+    nofiles: "Uploaded files are missing, so Crewhub made no safe copy, did not update your data and changed nothing. How many, and where they belong, is written below. Did you move them? Quit Crewhub, put them back and open Crewhub again. Are they gone for good? Then choose Crewhub > Start again, and Crewhub goes on without them.",
+    nodatabase: "Crewhub ran here before, but it cannot find its database now. It did not start and made no new one. Your work may still be in a copy. The user guide says how to put it back, in the part \"Is your work gone?\". Its address is below.",
     noproof: "Crewhub could not confirm that the program on its port is its own engine, so it opened nothing; choose Crewhub > Start again.",
     portbudget: "Crewhub has already held the most ports it may hold in one run, so it did not start on this one. Quit Crewhub and open it again."
   };

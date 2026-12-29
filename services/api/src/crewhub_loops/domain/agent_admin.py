@@ -1,8 +1,11 @@
 """The agent writes of the admin and the crewhub lead: create an agent, patch it, set its project
 lead, set its flags. CL-233 3.1a: moved out of `actions.py`, which goes with the old road."""
 
+from collections.abc import Callable
+from functools import partial
 from typing import Any, Literal
 
+from crewhub_loops import fault_record
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import still
@@ -10,7 +13,7 @@ from crewhub_loops.auth.agents import set_disabled_in_tx, set_session_in_tx
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.store import add_principal, rename_principal
 from crewhub_loops.auth.write_catalogue import IDENTITY
-from crewhub_loops.db.connection import Database
+from crewhub_loops.db.connection import Database, delegated_in_flight
 from crewhub_loops.domain import (
     audit,
     delegations,
@@ -19,6 +22,7 @@ from crewhub_loops.domain import (
     removed_agents,
     request_ends,
     restriction,
+    taking_away,
 )
 from crewhub_loops.domain.agent_access import require_owner
 from crewhub_loops.domain.agent_validation import (
@@ -241,8 +245,11 @@ def patch_agent(
     delegations.payload_hash(changes)
     # Turning an agent off only takes access away: any enabled admin may, without the owner.
     reduce_only = set(changes) == {"disabled"} and changes["disabled"] is True
+    # What an agent asked for keeps its history line, that shows who confirmed it.
+    alone = reduce_only and delegated_in_flight.get() is None
     if reduce_only:
         still.only_takes_away()
+        fault_record.ends_access()
     with write_tx(db, bus) as tx:
         _write_guard(tx, actor_id, owner_user_id, authorization, reduce_only=reduce_only)
         row = tx.query_one("SELECT * FROM agents WHERE principal_id = ?", (name,))
@@ -283,7 +290,8 @@ def patch_agent(
                 _move_lane(tx, name, changes["herdr_session"])
             set_session_in_tx(tx, name, changes["herdr_session"])
         _next_revision(tx, name)
-        audit.record(
+        line = partial(
+            audit.record,
             tx,
             actor_id=actor_id,
             action="agents.patch",
@@ -291,8 +299,19 @@ def patch_agent(
             evidence={"changed": sorted(changes), "revision": revision + 1},
             outcome="changed",
         )
-        delegations.emit(tx, "agent.updated", actor_id=actor_id, payload={"agentId": name})
+        what = f"agents.patch of {name}, {', '.join(sorted(changes))}"
+        _and_tell(tx, line, name, who=actor_id, what=what, needed=not alone)
     return kept
+
+
+def _and_tell(
+    tx: Tx, line: Callable[[], object], name: str, *, who: str, what: str, needed: bool
+) -> None:
+    """The history line of a change of this agent, and the event that refreshes the pages."""
+    tx.assert_not_frozen(who)  # not left to the event: that one may fail apart
+    taking_away.aside(tx, line, who=who, what=what, needed=needed)
+    tell = partial(delegations.emit, tx, "agent.updated", actor_id=who, payload={"agentId": name})
+    taking_away.aside(tx, tell, who=who, what=what, needed=needed, history=False)
 
 
 def _refuse_external(row: Any) -> None:
@@ -495,6 +514,7 @@ def set_external_limits(
     same = now is not None and now["revision"] == revision  # else the write is refused anyway
     if same and per_hour <= had.per_hour and set(wakes) <= set(had.wakes):
         still.only_takes_away()
+        fault_record.ends_access()
     with write_tx(db, bus) as tx:
         require_human_admin(tx, principal.id)
         row = tx.query_one(
@@ -533,7 +553,8 @@ def set_external_limits(
         external_limits.store(tx, name, before, per_hour, added, removed)
         _next_revision(tx, name)
         ended = _end_waiting(tx, name, removed, principal.id)
-        audit.record(
+        line = partial(
+            audit.record,
             tx,
             actor_id=principal.id,
             action="agents.external_limits",
@@ -548,4 +569,6 @@ def set_external_limits(
             },
             outcome="changed",
         )
-        delegations.emit(tx, "agent.updated", actor_id=principal.id, payload={"agentId": name})
+        more = bool(added) or per_hour > before.per_hour
+        what = f"agents.external_limits of {name}"
+        _and_tell(tx, line, name, who=principal.id, what=what, needed=more)

@@ -231,7 +231,8 @@ step 4.
 
 An admin sees a notice on every page when less than 1 GB is left, or less than twice the size of the database. When
 the disk is full, who is signed in can still look, but nobody can sign in and no change is saved. What was saved before
-stays. **Free some space on the computer itself.** crewhub goes on by itself; a restart is not needed. Did it stop, then
+stays. Taking access away can fail then too, and nothing is changed. Stopping crewhub is the sure brake until there is
+room again. **Free some space on the computer itself.** crewhub goes on by itself; a restart is not needed. Did it stop, then
 start it when there is room: a start on a full disk ends with a sentence that names the folder.
 
 - **Never remove** `crewhub.db`, `crewhub.db-wal`, `crewhub.db-shm` or `crewhub.db-journal` in the folder `state` of your `CHL_STATE_HOME`:
@@ -252,7 +253,7 @@ This is about the moment that `crewhub.db` was removed, moved or replaced **whil
 within two minutes. It still has the real database open, but only until it stops. An admin sees a notice on every
 page, and the log says `THE FILE OF THE DATABASE IS`.
 
-**Do not restart crewhub yet.** crewhub saves a copy of everything it still has open, in a new folder
+**Do not restart crewhub yet.** crewhub saves a copy of the database, which it still has open, in a new folder
 `crewhub-rescued-<time>` (UTC) in the folder `state` of your `CHL_STATE_HOME`; the notice names it as the container sees it, `/state/...`. It writes over nothing. As long as the notice is there, a newer copy
 follows every 15 minutes, and the newest two stay. When the disk is full, the notice says
 that nothing could be saved: make room, and wait for the next try. While a copy is made crewhub does not answer. With
@@ -415,7 +416,7 @@ Never remove a `crewhub.db-wal` or `crewhub.db-journal` that is left: you can ne
 whether** its database is there? Then the database does not have to be gone: a disk is away, or crewhub may not read the
 folder. Solve that first.
 
-**Does crewhub still run while the file is gone? Do not restart it first.** It still has everything open until it stops:
+**Does crewhub still run while the file is gone? Do not restart it first.** It still has the database open until it stops:
 see [when the database file is gone](#when-the-database-file-is-gone).
 
 The log says all this once, and then at most one short line an hour. After `down` and `up` the log is new, and says it

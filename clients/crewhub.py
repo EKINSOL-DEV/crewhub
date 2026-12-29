@@ -1286,6 +1286,38 @@ def _key_file_id(path: Path) -> tuple[int, ...] | None:
     return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_uid, info.st_mode
 
 
+def _drop_key_file(made: Path, this: tuple[int, ...] | None) -> None:
+    """Remove the key file that this run made; a file that took its place stays."""
+    if this is not None and _key_file_id(made) == this:
+        with contextlib.suppress(OSError):
+            os.unlink(made)
+
+
+def key_kept(made: Path, name: str, look: str) -> str:
+    return f"the key file {made} was KEPT. {look} in the web (Settings > Agents, {name}, Access keys; not listed = none). No access key there: move that file away and run the same command again. An access key there: just run the same command again"
+
+
+def key_after_failure(exc: BaseException, made: Path, this: tuple[int, ...] | None, registered: Callable[[], bool | None]) -> bool | None:
+    """The write that registers the first key in `made` failed with `exc`. True: the server has the key all the same. False: it has not and cannot get it any more, so the file is gone again. None: nobody
+    knows, so the file STAYS (a key on the server without its file is a lead that cannot start). `registered` looks at the server (None = it cannot tell); it is asked unless the server refused the write."""
+    if isinstance(exc, Answer):  # `admin_request`: every word but `no_api` is a refusal
+        answered = refused = exc.word != "no_api"
+    else:
+        status = exc.status if isinstance(exc, CliError) else None
+        answered, refused = status is not None, status is not None and 400 <= status < 500
+    found: bool | None = False
+    if not refused:
+        try:
+            found = registered()
+        except (Answer, CliError):
+            found = None
+        if found is False and not answered:
+            found = None  # it is not there yet; without an answer it can still be on its way
+    if found is False:
+        _drop_key_file(made, this)
+    return found
+
+
 def _login_ask_with_key(api: LoginApi, operation: str, payload: dict[str, Any], name: str, directory: Path) -> str:
     """lead.new / lead.key: the key file is made here as always (0400, never replacing a file), ONLY its sha256 digest is sent. The file goes again only when no card can use it any more (the server
     refused to make one, or has marked it as declined or expired) and it is still the file this run made. Carried out = it stays and the start goes on. Every other end KEEPS it (also a card that nobody answered: it reads `pending` until the server sweeps): the card may be
@@ -1303,11 +1335,9 @@ def _login_ask_with_key(api: LoginApi, operation: str, payload: dict[str, Any], 
         if outcome == "consumed" and not isinstance(exc, KeyboardInterrupt):
             return str(progress["id"])
         if outcome == "not_executed":
-            if this is not None and _key_file_id(made) == this:
-                with contextlib.suppress(OSError):
-                    os.unlink(made)
+            _drop_key_file(made, this)
             raise
-        kept = f"the key file {made} was KEPT. When the card is no longer open, look in the web (Settings > Agents, {name}, Access keys; not listed = none). No access key there: move that file away and run the same command again. An access key there: just run the same command again"
+        kept = key_kept(made, name, "When the card is no longer open, look")
         if isinstance(exc, KeyboardInterrupt):
             err_line(f"crewhub: {kept}")
             raise
@@ -7566,17 +7596,20 @@ def lead_key_ready(api: "AdminApi", name: str, session: str, directory: Path, *,
     if not directory.is_dir():
         raise Answer("no_key", f"the key directory {directory} does not exist" + secrets_hint(directory, str(directory)))
     made, digest = make_key_file(directory, name)
+    this = _key_file_id(made)
     try:
         admin_request(api, "POST", f"/api/agents/{name}/keys", {"digest": digest})
-    except CliError as exc:
-        with contextlib.suppress(OSError):
-            os.unlink(made)  # the file this run made and could not register
-        if exc.status == 409:
+    except BaseException as exc:
+        there = key_after_failure(exc, made, this, lambda: any(k.get("fingerprint") == digest[:12] for k in admin_request(api, "GET", f"/api/agents/{name}/keys")["keys"]))
+        if there is None:
+            kept = key_kept(made, name, "Look")
+            if isinstance(exc, Exception):
+                raise Answer("no_api", f"could not tell whether the key was registered ({exc.detail if isinstance(exc, Answer) else exc}): {kept}") from None
+            err_line(f"crewhub: {kept}")
+        if there and isinstance(exc, Exception):
+            return {}
+        if isinstance(exc, CliError) and exc.status == 409:
             raise Answer("no_key", "this agent had a key that was revoked: only the owner gives it a new one") from None
-        raise
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(made)
         raise
     return {}
 
@@ -13047,8 +13080,9 @@ class HostApi(Api):
 
 def first_key_for(api: HostApi, request_id: str, agent: str, secrets_dir: str | None = None) -> str | None:
     """CL-421: a request the owner's WIZARD click made carries `firstKey`: the lead has no key yet and this machine may register its FIRST one, once, within ten minutes. The key is made HERE with the same
-    `make_key_file` (0400, in the lead's own secrets folder, never over a file that is there); only its sha256 digest goes to the server, with the host key. Any doubt ends with the file removed and
-    the word `no_key` (docs/cli-user-guide.md, section 3, says how the lead still gets its key). None = the key is registered and its file is in place; `lead start` goes on as always."""
+    `make_key_file` (0400, in the lead's own secrets folder, never over a file that is there); only its sha256 digest goes to the server, with the host key. A refusal ends with the file removed and
+    the word `no_key` (docs/cli-user-guide.md, section 3, says how the lead still gets its key). None = the key is registered and its file is in place; `lead start` goes on as always. When nobody knows whether
+    it is registered the file STAYS and this raises: the request stays open, and the next look goes on with the start when the key is there, else it answers `no_key`."""
     folder = secrets_dir or resolved_secrets_dir()  # CL-530: a computer with a lane.toml makes the key where the runner will look for it
     if folder is None:
         return "no_key"  # CL-491 A2: no folder can be resolved: the same answer as a key that cannot be made, so the start request is answered
@@ -13060,14 +13094,22 @@ def first_key_for(api: HostApi, request_id: str, agent: str, secrets_dir: str | 
         made, digest = make_key_file(directory, agent)
     except OSError:
         return "no_key"
+    this = _key_file_id(made)
+
+    def registered() -> bool | None:
+        """The request is still this machine's and its door for a first key is shut: only this machine could use it. None: the request is not there any more."""
+        rows = (api.request("GET", f"/api/hosts/{api.host_id}/lead-starts") or {}).get("requests", [])
+        return next((r.get("firstKey") is not True for r in rows if r.get("id") == request_id), None)
+
     try:
         api.request("POST", f"/api/hosts/{api.host_id}/lead-starts/{request_id}/first-key", {"digest": digest})
     except BaseException as exc:
-        with contextlib.suppress(OSError):
-            os.unlink(made)  # the file this run made and could not register
-        if isinstance(exc, CliError):
-            return "no_key"
-        raise
+        there = key_after_failure(exc, made, this, registered)
+        if not isinstance(exc, CliError):
+            raise
+        if there is None:
+            raise CliError("no answer about its first key: the key file is kept, and this is looked at again") from None
+        return None if there else "no_key"
     return None
 
 
@@ -15208,7 +15250,7 @@ def build_parser() -> argparse.ArgumentParser:
     queue = sub.add_parser("queue", parents=[common], help="my deliveries and tickets")
     queue.add_argument("--line", type=int, metavar="N", help="only the comments that the line `[ev N]` counted, per ticket")
     queue.set_defaults(run=cmd_queue)
-    can = sub.add_parser("can", parents=[common], help="what I can do in each of my projects now, and what their plugins say about themselves")
+    can = sub.add_parser("can", parents=[common], help="what I can do in each of my projects now, and what their plugins say about themselves (Threads only, for now: tickets and comments are not in it)")
     can.add_argument("--new", action="store_true", help="only what is new or gone since the last time you asked this on this computer")
     can.set_defaults(run=cmd_can)
     boundary = sub.add_parser("write-boundary", parents=[common], help="writes of agents outside the write boundary: refused, or only recorded (operators)")

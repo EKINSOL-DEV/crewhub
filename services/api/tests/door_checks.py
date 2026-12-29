@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from crewhub_loops.domain import agents
 from owner_id import OWNER_ID
 
 
@@ -33,12 +34,29 @@ def denied(
         assert error_code(got) == want, (name, error_code(got))
 
 
-def key_classes(door: Any) -> dict[str, Any]:
-    """The key classes, made through the real door: a lead's agent-scope key, the builder key, an ordinary probe, gate-sync, a reader, a viewer, a HOST
+def join(door: Any, agent: str, project: str = "crewhub-loops") -> None:
+    """The agent is a MEMBER of the project (the domain call of `PUT /api/agents/{name}/projects/{slug}`). With the project roles on, an agent from
+    outside hears that it is no member (404 `not_a_member`) before a route gives its own answer."""
+    owner = door.state.settings.owner_user_id
+    agents.set_membership(
+        door.db, door.state.bus, agent, project, member=True, actor_id=owner, owner_user_id=owner
+    )
+
+
+def member_key(door: Any, agent: str) -> Any:
+    """The agent-scope key of a lead agent that is a member of the seeded project, where that project is there (the `generic` config has none)."""
+    client = door.key(agent, "lead")
+    if door.db.query_one("SELECT 1 FROM projects WHERE slug = 'crewhub-loops'"):
+        join(door, agent)
+    return client
+
+
+def key_classes(door: Any, outsider: bool = False) -> dict[str, Any]:
+    """The key classes, made through the real door: the agent-scope key of a lead agent that is a member of the seeded project, the builder key, an ordinary probe, gate-sync, a reader, a viewer, a HOST
     key and the crewhub lead's admin-scope key (only in a world that HAS that lead: the seeded `loop-lead` of the full config; the `generic` config of a fresh
     install has none)."""
     classes = {
-        "lead key": door.key("boss", "lead"),
+        "lead key": door.key("boss", "lead") if outsider else member_key(door, "boss"),
         "builder key": door.key("bld", "builder"),
         "probe key": door.key("prb", "probe"),
         "gate-sync key": door.gate_sync(),
@@ -117,6 +135,10 @@ def move_to(
 
 # -- the route table: one definition per route, read by one test (tickets, agents, ...) -----------------------------------------------------------------
 
+OUTSIDE = (
+    "crewhub lead key",
+    "project admin key",
+)  # agents of `EXTRA_KEYS` that are no member of `crewhub-loops`
 PROJECT_LEAD = "loop-lead"  # the lead of the seeded project `crewhub-loops`
 HALF_NAMES = ("keys", "refused", "owner", "member", "another admin")
 # `keys`: the key classes refused, and the key that succeeds; `refused`: the people refused; the other three: ONE person who must succeed (a regression that
@@ -152,6 +174,7 @@ class Route:
     )
     boundary: bool = False  # a lead agent key can reach it, so the boundary applies
     needs_member: bool = False  # its state asks for `bob`, the member (a wait is put on Bob)
+    outsider: bool = False  # a member agent may do this, so the lead key that is refused is one from outside the project (404 `not_a_member`)
 
 
 def applies(route: Route, half: str) -> bool:
@@ -169,7 +192,9 @@ def door_cases(routes: dict[str, Route]) -> list[tuple[str, str]]:
     ]
 
 
-def half_door(door: Any, half: str, member_exists: bool = False) -> tuple[Any, dict[str, str], Any]:
+def half_door(
+    door: Any, half: str, member_exists: bool = False, outsider: bool = False
+) -> tuple[Any, dict[str, str], Any]:
     """The owner, the Origin header of a click and what one half judges: the key classes, the refused people, or the one person who must succeed.
     Only what a half judges is made (each login costs): `bob`, the member, exists only where the half judges Bob or a route's state asks for Bob
     (`member_exists`: a wait is put on Bob)."""
@@ -178,7 +203,7 @@ def half_door(door: Any, half: str, member_exists: bool = False) -> tuple[Any, d
     if half == "keys":
         if member_exists:
             door.session("bob", "member")
-        return owner, origin, key_classes(door)
+        return owner, origin, key_classes(door, outsider)
     if half == "refused":
         who = {
             "member": door.session("bob", "member"),
@@ -337,7 +362,7 @@ def _admit(
 def check_route(door: Any, route: Route, half: str) -> None:
     """Refused: nobody (401) and every class the route is not open to (403, its real code). Succeeds: every class it IS open to, the owner too, and the
     extra agent keys of the keys half."""
-    owner, origin, who = half_door(door, half, route.needs_member)
+    owner, origin, who = half_door(door, half, route.needs_member, route.outsider)
     extras = route.extra_keys if half == "keys" else ()
     states = route.make(door, owner, origin, 1 + len(extras))
     send = lambda c: route.send(c, origin, states[0])  # noqa: E731

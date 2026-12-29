@@ -611,7 +611,7 @@ def _not_found(how: str) -> ApiError:
 # answer: the record of the permissions counts a 403 as a guard that is stricter than its catalogue.
 NOT_A_MEMBER = (
     "You can read this, but you cannot make this change: you are not a member of the project"
-    " {project}. Ask its lead to do it, or ask to become a member."
+    " {project}. Ask its lead to do it. Only the owner of crewhub can make you a member."
 )
 
 

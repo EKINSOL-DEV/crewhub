@@ -20,6 +20,7 @@ const common: Record<string, string> = {
   "common.no": "No",
   "common.never": "Never",
   "common.error": "That did not work",
+  "common.notInHistory": "It is done, but crewhub could not write it in the history.",
   "common.loadErrorText": "Nothing was changed. Try again in a moment.",
   "pageError.title": "This page could not be shown",
   "pageError.text": "Something went wrong while showing it. Reload the page, or go to another one.",

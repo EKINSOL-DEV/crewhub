@@ -595,6 +595,24 @@ def _write_last_uploads(backup: Path, record: dict) -> None:
     os.replace(tmp, backup / LAST_UPLOADS)
 
 
+HALF_RE = re.compile(r"\.uploads-[0-9a-f]{12}\.tmp")  # the name that `make_uploads` works under
+
+
+def drop_half(backup: Path, older_than_s: float = 3600.0) -> None:
+    """The half archives of nights that were killed. Only for who holds the lock on the backup folder, so that no other backup is writing one: by exact name, a plain file of this user, not written to for an hour."""
+    try:
+        names = os.listdir(backup)
+    except OSError:
+        return
+    for name in names:
+        try:
+            info = os.lstat(backup / name)
+            if HALF_RE.fullmatch(name) and stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1 and time.time() - info.st_mtime > older_than_s:
+                os.unlink(backup / name)
+        except OSError:
+            pass
+
+
 def _good(archive: Path, database: Path, xs: Path) -> bool:
     """Whether the archive that is there already is a copy to rely on: with its check file, readable to its end, and missing nothing."""
     try:
@@ -620,7 +638,8 @@ def make_uploads(xs: Path, *, now: float | None = None, free_bytes: int | None =
     copied = str((last or {}).get("name", ""))
     of_another = ours and births.get(copied, ours) != ours  # the same files, but `copied` goes with its own database and can be cleaned up with it
     if last is not None and last.get("listing") == listing and not of_another and _good(backup / copied, database, xs):
-        accept_gone(backup, check_whole(database, xs, on_disk(xs / "uploads")))
+        gone = check_whole(database, xs, on_disk(xs / "uploads"))
+        _write_last_uploads(backup, {**(_read_json_file(backup / LAST_UPLOADS) or {}), "gone": {"n": gone, "of": ours}, "missing": _written_missing(backup) | {copied: gone}})
         return None
     free = shutil.disk_usage(backup).free if free_bytes is None else free_bytes
     if free < 2 * total + (1 << 20):
@@ -642,7 +661,8 @@ def make_uploads(xs: Path, *, now: float | None = None, free_bytes: int | None =
         fd = os.open(side, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w") as handle:
             handle.write(f"{digest}  {final.name}\n")
-        _write_last_uploads(backup, {"listing": listing, "name": final.name, "born": births | ({final.name: ours} if ours else {}), "gone": {"n": gone, "of": ours}})
+        _write_last_uploads(backup, {"listing": listing, "name": final.name, "born": births | ({final.name: ours} if ours else {}), "gone": {"n": gone, "of": ours},
+                                      "missing": {n: m for n, m in _written_missing(backup).items() if os.path.lexists(backup / n)} | {final.name: gone}})  # fmt: skip
     except (OSError, tarfile.TarError, BackupFailed) as exc:
         for leftover in (work, final):
             try:
@@ -798,18 +818,43 @@ def later_daily(backup: Path, name: str) -> int:
 
 def old_uploads(backup: Path) -> list[str]:
     """Never the one made last: after the clock went back it has the oldest name. Nor, while the one made last is less than half of the biggest one of this database, the newest
-    that is not so small: an uploads folder that was lost, or that is not put back yet, never pushes out the newest archive with the files in it. Nor one that `holds_gone` names."""
+    that is not so small: an uploads folder that was lost, or that is not put back yet, never pushes out the newest archive with the files in it. Nor one that `_fullest` or `holds_gone` names."""
     made, copies, ours = (_read_json_file(backup / LAST_UPLOADS) or {}).get("name"), _uploads_births(backup), _born_now(backup)
     sizes = {name: _size(backup / name) for name, _ in copies}
     half = max((sizes[name] for name, birth in copies if birth == ours), default=0) / 2
     full = [name for name, birth in copies if birth == ours and sizes[name] >= half]
     stays = {made, *(full[-1:] if sizes.get(str(made), 0) < half else [])}
     old = [name for name in spare(copies, ours, UPLOADS_KEEP) if name not in stays]
+    full_ones = _fullest(backup, copies, ours) if old else set()
+    old = [name for name in old if name not in full_ones]
     try:
         held = holds_gone(backup)[1] if old else []
     except (BackupFailed, OSError):
         return []  # it cannot be told what they hold that is nowhere else
     return [name for name in old if name not in held]
+
+
+def _fullest(backup: Path, copies: list[tuple[str, str | None]], ours: str | None) -> set[str]:
+    """Where an archive of another database misses uploaded files, two of that database stay on top of the count: the newest that misses the fewest, and the newest with the most files. How many one misses
+    is written down when it is made. One without that number is not taken for a whole one, and nothing goes because of it. Where nothing is missing the newest is both, and that one stays anyway.
+    Not for the database of now: there `holds_gone` knows which files are gone, and one more that stays would keep what was erased on purpose."""
+    missing, of, stays = _written_missing(backup), {}, set()
+    for name, birth in reversed(copies):
+        if birth != ours:
+            of.setdefault(birth, []).append(name)
+    for names in of.values():
+        if not any(missing.get(name) for name in names):
+            continue
+        files = {}
+        for name in names:
+            try:
+                files[name] = len(in_archive(backup / name))
+            except (OSError, tarfile.TarError):  # damaged: it does not take the place of one that can be read
+                continue
+        counted = [name for name in files if name in missing]
+        stays |= {min(counted, key=missing.__getitem__)} if counted else set()  # `min` and `max` give the first of equals: the newest
+        stays |= {max(files, key=files.__getitem__)} if files else set()
+    return stays
 
 
 def _size(path: Path) -> int:
@@ -840,6 +885,12 @@ def _uploads_births(backup: Path) -> list[tuple[str, str | None]]:
 def _written_births(backup: Path) -> dict[str, str] | None:
     said = (_read_json_file(backup / LAST_UPLOADS) or {}).get("born")
     return {n: b for n, b in said.items() if isinstance(b, str)} if isinstance(said, dict) else None
+
+
+def _written_missing(backup: Path) -> dict[str, int]:
+    """How many uploaded files that its database knew each archive misses, where that is written down."""
+    said = (_read_json_file(backup / LAST_UPLOADS) or {}).get("missing")
+    return {n: m for n, m in said.items() if type(m) is int and m >= 0} if isinstance(said, dict) else {}
 
 
 def prune_uploads(backup: Path, gone: int = 0) -> list[str]:

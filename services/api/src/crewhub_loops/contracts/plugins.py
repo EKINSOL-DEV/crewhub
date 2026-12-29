@@ -504,6 +504,9 @@ class PluginsResponse(Response):
     kept_secrets: list[KeptSecretOut] | None = None
     # only for an admin; left out of the answer for anybody else, and while there is none
     check_trouble: list[CheckTroubleOut] | None = None
+    # The plugin folders with nothing in them at the last start: everywhere else no plugin.
+    # Only for an admin; left out of the answer for anybody else, and while there is none
+    empty_folders: list[str] | None = None
 
     @model_serializer(mode="wrap")
     def _without_what_is_not_told(self, handler: SerializerFunctionWrapHandler):  # type: ignore[no-untyped-def]  # noqa: ANN202 - a return type would replace the schema
@@ -516,6 +519,9 @@ class PluginsResponse(Response):
         if self.check_trouble is None:
             out.pop("checkTrouble", None)
             out.pop("check_trouble", None)
+        if self.empty_folders is None:
+            out.pop("emptyFolders", None)
+            out.pop("empty_folders", None)
         if self.kept_secrets is None:
             out.pop("keptSecrets", None)
             out.pop("kept_secrets", None)

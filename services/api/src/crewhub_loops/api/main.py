@@ -84,7 +84,7 @@ from crewhub_loops.domain import features as feature_service
 from crewhub_loops.domain.agent_validation import check_agent_home
 from crewhub_loops.domain.event_cleanup import EventCleanup
 from crewhub_loops.domain.intake_standstill import Standstill
-from crewhub_loops.fault_record import recording
+from crewhub_loops.fault_record import recording, telling
 from crewhub_loops.links.service import setup as setup_links
 from crewhub_loops.plugins.loader import PluginLifecycle, start_plugin_timers
 from crewhub_loops.plugins.who_decides import last_lines, log_switches
@@ -336,7 +336,7 @@ class _RequestWorkers:
                 await response(scope, receive, send)
                 return
             with recording(scope):  # inside the sign-in check: that a key was used is no change
-                await self.app(scope, receive, send)
+                await self.app(scope, receive, telling(scope, send))
 
 
 def _finish_database(db: Database, clock: ShutdownClock, *, safe: bool) -> None:

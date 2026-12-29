@@ -3,15 +3,20 @@
 A rule says which right a move asks for, IN PLACE OF the ordinary one. Whoever asks both turns the
 first case red: there the rule opens the move for somebody whose roles do not plan."""
 
+from functools import partial
+from types import SimpleNamespace
+from typing import Any
+
 import pytest
 
 from crewhub_loops.auth.service import SESSION_COOKIE
-from test_permission_parity import PROJECT, WHO, World, alive_session, first_version
+from project_place import role
+from test_permission_parity import PROJECT, WHO, World, alive_session
 from test_permission_parity import world as world
 
 URL = f"/api/projects/{PROJECT}/access/contents"
 PLAN = "move:backlog>planned:open"
-RULE = {"rules": {PLAN: "ticket.close"}}
+RULE = {PLAN: "ticket.close"}
 
 
 @pytest.mark.parametrize(
@@ -29,7 +34,7 @@ def test_the_page_and_the_routes_say_the_same_about_planning(
     standard: bool,
     ruled: bool,
 ) -> None:
-    db, who = world.client.app.state.chl.db, WHO["member"]
+    who = WHO["member"]
     cookie = {"cookie": f"{SESSION_COOKIE}=parity"}
 
     def tries() -> list[bool]:
@@ -39,30 +44,36 @@ def test_the_page_and_the_routes_say_the_same_about_planning(
         assert {moved.status_code, created.status_code} <= {200, 201, 403}, moved.text
         return [moved.status_code != 403, created.status_code != 403]
 
-    with first_version(world):
-        alive_session(world, WHO["admin"])
-        with db.write() as conn:
-            conn.executemany(
-                "INSERT INTO project_roles SELECT id,?,?,'standard',1,NULL FROM projects"
-                " WHERE slug=?",
-                [(who.id, role, PROJECT) for role in held],
-            )
-            conn.execute(
-                "INSERT INTO global_features (key,value,updated_by,updated_at)"
-                " VALUES ('roles_enforced','true',?,'t')",
-                (WHO["admin"].id,),
-            )
-        try:
-            page = {**RULE, "contentsRevision": 0}
-            shown = world.admin("POST", f"{URL}/preview", json=page, headers=cookie).json()
-            mine = [a["transitions"] for a in shown["accounts"] if a["id"] == who.id]
-            row = [c for c in (mine[0] if mine else []) if c["id"] == PLAN]
-            said = [(c["now"] != "deny", c["after"] != "deny") for c in row]
-            assert said == ([] if standard is ruled else [(standard, ruled)])
-            assert tries() == [standard, standard]
-            yes = {**page, "hash": shown["hash"], "reason": "A test", "acceptNobody": True}
-            assert world.admin("POST", URL, json=yes, headers=cookie).status_code == 200
-            assert tries() == [ruled, ruled]
-        finally:
-            with db.write() as conn:
-                conn.execute("DELETE FROM global_features WHERE key='roles_enforced'")
+    alive_session(world, WHO["admin"])
+    owner = partial(world.admin, "POST", headers=cookie)
+    page = SimpleNamespace(post=owner)  # the roles page
+    first = {"contributor", "planner", "reviewer"}  # what a new person has
+
+    def hold(now: set[str], then: set[str]) -> None:
+        for change, names in (("give", then - now), ("take", now - then)):
+            for name in sorted(names):
+                role(page, change, name, who.id, PROJECT)
+
+    def asked(rules: dict[str, str]) -> tuple[dict[str, Any], dict[str, Any]]:
+        """What is sent, and what the page then shows."""
+        saved = world.admin("GET", URL, headers=cookie).json()["contentsRevision"]
+        body = {"rules": rules, "contentsRevision": saved}
+        return body, owner(f"{URL}/preview", json=body).json()
+
+    def save(body: dict[str, Any], shown: dict[str, Any]) -> None:
+        yes = {**body, "hash": shown["hash"], "reason": "A test", "acceptNobody": True}
+        assert owner(URL, json=yes).status_code == 200
+
+    hold(first, set(held))
+    try:
+        body, shown = asked(RULE)
+        mine = [a["transitions"] for a in shown["accounts"] if a["id"] == who.id]
+        row = [c for c in (mine[0] if mine else []) if c["id"] == PLAN]
+        said = [(c["now"] != "deny", c["after"] != "deny") for c in row]
+        assert said == ([] if standard is ruled else [(standard, ruled)])
+        assert tries() == [standard, standard]
+        save(body, shown)
+        assert tries() == [ruled, ruled]
+    finally:  # one world for the file: the next case starts without the rule
+        save(*asked({}))
+        hold(set(held), first)

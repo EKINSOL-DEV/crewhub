@@ -34,6 +34,7 @@ from crewhub_loops.domain import (
 from crewhub_loops.domain.agents import MEMBERS_ADD, MEMBERS_REMOVE
 from crewhub_loops.domain.tx import write_tx
 from owner_id import OWNER_ID
+from roles_stand import roles_off_during
 from test_permission_parity import OUTSIDER, PROJECT, PROJECT_LEAD, WHO, World, give, membership
 from test_permission_parity import world as world
 from test_standing_roles import OWNER as ADA
@@ -73,7 +74,7 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def back(world: World) -> Iterator[None]:  # noqa: F811
     yield
-    membership(world, A.id, True)
+    member(world, A, True)
     membership(world, B.id, False)
 
 
@@ -200,7 +201,8 @@ def test_a_member_that_was_away_gave_nothing_in_between(world: World) -> None:  
     before, between = world.ticket(), world.ticket()
     ok(say(world, before, A, NAME_B))
     member(world, A, False)
-    ok(say(world, between, A, NAME_B))
+    with roles_off_during(state(world).db):  # with the roles on it could not write this
+        ok(say(world, between, A, NAME_B))
     member(world, A, True)
     assert tie(world, B, before)[0] == "mention"
     assert tie(world, B, between) == (None, "outsider")
@@ -733,7 +735,8 @@ def test_an_outsider_with_a_tie_lets_nobody_in_by_any_field(world: World, field:
     for by, counts in ((B, False), (OWNER, True)):
         key = described(world)
         give(world, key, B)
-        who, given = FIELDS[field](world, key, by)
+        with roles_off_during(state(world).db):  # with them on, B could not do it
+            who, given = FIELDS[field](world, key, by)
         assert holds(world, who, given) is counts, by.id
 
 
@@ -1139,7 +1142,8 @@ def test_somebody_restricted_lets_no_agent_in(world: World, by: str) -> None:  #
     who = person(world)
     assert tie(world, B, ROADS[by](world, who))[0] is not None
     limited = person(world, restricted=True)
-    key = ROADS[by](world, limited)
+    with roles_off_during(state(world).db):  # with them on, a restricted person cannot do it
+        key = ROADS[by](world, limited)
     assert tie(world, B, key) == (None, "outsider")
     with write_tx(state(world).db) as tx:
         restriction.write_event(tx, limited.id, "cleared", "op1", OWNER_ID)
@@ -1410,8 +1414,9 @@ def made_by(w: World, who: Any) -> str:
 def test_an_automation_counts_unless_the_agent_or_an_outsider_set_it_off(world: World) -> None:  # noqa: F811
     rule = sends_to_b(world)
     by_person, by_member = made_by(world, OWNER), made_by(world, A)
-    by_itself = made_by(world, B)
-    by_requester = made_by(world, person(world, restricted=True))
+    with roles_off_during(state(world).db):  # neither has a role to make one
+        by_itself = made_by(world, B)
+        by_requester = made_by(world, person(world, restricted=True))
     off_again(world, rule)
     assert all(of(world, k)["assignee"]["id"] == B.id for k in (by_person, by_itself, by_requester))
     assert tie(world, B, by_person) == ("assignee_by_automation", None)
@@ -1431,7 +1436,9 @@ def test_an_automation_counts_unless_the_agent_or_an_outsider_set_it_off(world: 
 def test_a_chain_of_automations_is_followed_to_its_first_cause(world: World, links: int) -> None:  # noqa: F811
     """An automation sets off no other today. Should one ever do, the event it answers says so."""
     rule = sends_to_b(world)
-    by_person, by_itself = made_by(world, OWNER), made_by(world, B)
+    by_person = made_by(world, OWNER)
+    with roles_off_during(state(world).db):  # B has no role to make one
+        by_itself = made_by(world, B)
     off_again(world, rule)
     db = state(world).db
     for key, expected in ((by_person, "assignee_by_automation"), (by_itself, None)):

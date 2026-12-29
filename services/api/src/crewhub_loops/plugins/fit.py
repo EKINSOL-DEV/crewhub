@@ -46,6 +46,26 @@ SHIPPED_PLUGINS = frozenset(
 # (`roles_switch`) and the switch of a plugin (`domain/plugins.py`) both ask this list.
 OURS = SHIPPED_PLUGINS | OUR_PLUGIN_IDS
 
+# Which of OURS may be an EMPTY folder: crewhub then starts as if the folder were not there. Only
+# one that takes no rule away with it, and each says why. Every other one of ours stops the start, a
+# new one too until it is added here. Intake is not: it has a required check, and what a person
+# erased there is finished only while its folder is there.
+STARTS_WITHOUT: Mapping[str, str] = MappingProxyType(
+    {
+        "automations": "core keeps the rules; when the package decides, its events wait",
+        "bitbucket": "it checks nothing outside its own pages, and those go with it",
+        "deploy": "core keeps every refusal; when the package decides, no new deploy starts",
+        "git": "it checks nothing outside its own pages and timer, and those go with it",
+        "hello": "it checks nothing",
+        "milestones": "core keeps every refusal; when the package decides, new work waits",
+        "release-report": "it writes words only; when the package decides, they wait",
+        "releases": "core keeps every refusal; when the package decides, no new release starts",
+        "scheduled-tasks": "core checks every task; when the package decides, no new run starts",
+        "threads": "the rules are core's, and without the package every road of Threads is shut",
+        "watchdog-nudge": "core keeps the rules; when the package decides, no nudge goes out",
+    }
+)
+
 _NONE: Mapping[str, tuple[str, ...]] = MappingProxyType({})
 
 ISSUES = "https://github.com/EKINSOL-DEV/crewhub/issues"

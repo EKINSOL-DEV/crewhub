@@ -703,3 +703,10 @@ def test_every_case_apart_and_every_reason_has_its_sentence_on_the_page() -> Non
     watched = (ROOT / "apps/web/src/i18n/en/watchdog.ts").read_text(encoding="utf-8")
     whys = [*journal_days.WHY, "unreadable", "no_proof"]
     assert [w for w in whys if f'"watchdog.days.why.{w}"' not in watched] == []
+
+
+def test_the_words_before_off_name_the_number_that_a_day_needs() -> None:
+    """The question before Off and the guide write it out: whoever changes it changes them too."""
+    said = f"a day counts only when agents asked crewhub at least {role_count_days.ENOUGH} times."
+    for page in ("apps/web/src/i18n/en/rolesOff.ts", "docs/permissions.md"):
+        assert said in " ".join((ROOT / page).read_text(encoding="utf-8").split()), page

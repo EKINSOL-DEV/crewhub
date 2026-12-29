@@ -427,3 +427,9 @@ class FakeDb:
     def audit_since(self, path: Path, iso: str) -> int:
         data = self._load(path) or {}
         return len([a for a in data.get("audit", []) if a > iso])
+
+    def known_files(self, path: Path) -> set[str]:
+        data = self._load(path)
+        if data is None:
+            raise ValueError("this database cannot be read")
+        return set(data.get("files", []))

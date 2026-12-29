@@ -289,6 +289,17 @@ def create_report(
     return ReportResponse(report=reports_out(state.db, [row], principal)[0])
 
 
+def _may_export(state: StateDep, slug: str, principal: Principal) -> None:
+    """Before the turn is taken, so whoever may not export keeps nobody waiting. The look counts
+    nothing; only without a yes the real question is asked here, which refuses and says why."""
+    with state.db.reading() as reader:
+        project_id = str(get_project(reader, slug)["id"])
+        if role_asks.would_allow(reader, principal.id, "project.reports_export", project_id):
+            return
+    with write_tx(state.db) as tx:
+        role_asks.ask(tx, principal.id, "project.reports_export", project_id)
+
+
 @router.post("/projects/{slug}/reports/export")
 def export_reports(
     slug: str, principal: PrincipalDep, state: StateDep, service: UploadsDep
@@ -301,6 +312,7 @@ def export_reports(
     sweep removes the files of dead exports (never the building one's). A POST because it writes
     its audit row (a GET never writes); audited with the counts only."""
     report_export.require_member(state.db, slug, principal)
+    _may_export(state, slug, principal)
     with still.tidying():
         holder = report_export.acquire(state.db)
     try:
@@ -311,8 +323,8 @@ def export_reports(
             state.db, slug, service.root, principal, holder
         )
         try:
-            # the first save of this request: the right is looked at when the file is ready, and a
-            # refusal removes the file
+            # the first save of this request: the right is looked at again when the file is ready,
+            # and a refusal removes the file
             with write_tx(state.db, state.bus) as tx:
                 project_id = str(get_project(tx, slug)["id"])
                 role_asks.ask(tx, principal.id, "project.reports_export", project_id)

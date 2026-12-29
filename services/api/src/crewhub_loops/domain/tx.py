@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
 
 import crewhub_loops
+from crewhub_loops import fault_record
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.auth import caller, role_counts
 from crewhub_loops.contracts.common import HistoryField
@@ -112,6 +113,8 @@ class Tx:
         self.max_seq = 0
         self.first_seq = 0  # of the events that stay
         self.warnings: list[str] = []  # for the log, once this transaction has committed
+        self.errors: list[str] = []  # the same, for what failed beside the change
+        self.not_in_history = False  # done, but its history line failed (`taking_away.aside`)
         # CL-312 S4: the events of this transaction that automations may react to (the one hook:
         # `write_tx` runs them after the body, before COMMIT). Filled by `emit`.
         self.automation_candidates: list[dict[str, Any]] = []
@@ -723,6 +726,10 @@ def write_tx(
         told.append((tx.first_seq, tx.max_seq))
     for line in tx.warnings:
         logger.warning("%s", line)
+    for line in tx.errors:
+        logger.error("%s", line)
+    if tx.not_in_history:
+        fault_record.not_in_history()
     if tx.renew_mark:
         intake_mark.renew(db)
     if after_commit is not None:

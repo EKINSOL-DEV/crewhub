@@ -6,6 +6,9 @@ route dependencies, domain checks and the agent write boundary decide access. Wh
 they decide too (see "When the roles are on"). The parity tests identify which catalogue entries match
 the actual guards.
 
+A new, empty installation starts with the project roles on. An installation that already existed keeps
+what it had: an update never turns them on or off.
+
 ## What it adds
 
 - **The catalogue** (`auth/permission_catalogue.py`): every write action on tickets, comments, projects, settings and Intake, named in the CL-845
@@ -172,8 +175,15 @@ The rules:
 
 ### The first roles of every project
 
-The owner gives all projects their first roles at once, in their own browser session, under Settings,
-Features. It happens once and never by itself.
+This part is for an installation that exists already and has no roles yet. The owner gives all
+projects their first roles at once, in their own browser session, under Settings, Features. It happens
+once and never by itself.
+
+There is one exception: the very first start of an empty database. There is nobody yet who can gain or
+lose anything, so crewhub itself turns the roles on there, before it makes the first person, agent and
+project. Each project then gets its first roles when it is made. The audit log says that `system` did
+it. When crewhub is not sure that the database is empty, the roles stay off and the log of the server
+says why.
 
 What only people can say stands in `domain/filling_open.py`, one sentence each. While a sentence is
 left, the page shows it, there is no button, and crewhub refuses it.
@@ -189,7 +199,7 @@ left, the page shows it, there is no button, and crewhub refuses it.
 - crewhub first makes a copy of its database and checks it. Without a good copy nothing is written. It
   is called `before-roles-<time>.db` (UTC) and lies in the folder `backup`, beside the database.
   crewhub never removes it. It does not answer while it copies.
-- The roles are not on afterwards. What anybody may do stays the same until the roles are switched on.
+- The roles are not on after this step. What anybody may do stays the same until the owner turns them on.
   From the filling on, every new project, member and lead gets its roles by itself.
 - The comparison looks at the rights of crewhub itself, not at the pages of a plugin. The example plugin
   Hello is such a case: anybody who can log in may change its greeting now. Once the roles are on that
@@ -247,6 +257,11 @@ in that name.
 
 ### Putting the roles on Log, and turning them on
 
+This is for an installation where the roles are off: an older one, or one where the owner turned them
+off. A new installation starts with them on, without Log: there is nothing to count yet. When you turn
+them off there and want them on again, this road counts for it too: put them on Log, turn the agent
+write boundary on, and wait for a whole day on Log or give a reason not to wait.
+
 `POST /api/project-access/enforcing` takes `{"to": "log" | "on", "revision": n}`. Only the owner can
 do it, in their own browser session, and nobody can ask for it with a request that waits for a click.
 `revision` is the one that `GET /api/access/state?missing=true` shows; when the switch was changed since, the
@@ -255,8 +270,8 @@ answer is `version_conflict`. It answers the position and the new revision.
 Log judges and writes down what the roles would refuse, and refuses nothing. It asks that crewhub can
 read where the switch stands, that the roles were filled in, that every project has a first version
 of its roles, and that the roles can be read. On asks all that, and that the roles stand on Log now,
-that the write boundary for agents is on by its own setting, that no plugin of somebody else is on in
-any project (an archived one counts too, and so does a plugin that is on but not loaded), that one
+that the write boundary for agents is on by its own setting, that a plugin that does not come with
+crewhub is on in no project (an archived one counts too, and so does a plugin that is on but not loaded), that one
 whole day was counted on Log, and that the write journal has one good day: with no uncovered write
 on it, since the day counted on Log or today, no action
 that crewhub does not know, and a journal that watches now and has watched today without a gap since
@@ -277,7 +292,9 @@ roles off and putting them on Log again starts a new count. The audit line of th
 `missing` list for this choice, and in `watchedSince` from when the write journal watched without a
 gap.
 
-While the roles are on, a plugin of somebody else cannot be switched on. Switching off always works.
+While the roles are on, a plugin that does not come with crewhub cannot be switched on. That is so from
+the start on a new installation. To use such a plugin, the owner turns the roles off first, and they
+cannot go on again while it is on. Switching a plugin off always works.
 
 From On the owner can also go back to Log, on the same page; that asks only what Log asks, and the
 write boundary for agents then counts again as its own setting stands.
@@ -302,6 +319,12 @@ always say whether they are off.
 It is the way out, so it checks nothing about the projects, the roles or the rules, and it works when
 crewhub cannot read whether the roles are on. After it the write boundary for agents counts again as
 its own setting stands. When that setting says `off` or `log`, agents are no longer refused by it.
+On a new installation that setting says `log`. So after Off agents are refused nothing by it, unless
+somebody changed the setting.
+
+Turning them on again takes a few steps: put them on Log, turn the agent write boundary on, and then
+give a reason not to wait for a whole day on Log. Waiting works too, but a day counts only when agents
+asked crewhub at least 150 times.
 
 It needs four things: the owner can log in, the table `meta` can be read, the table with the settings
 can be written, and so can the audit log. When the settings cannot be written it answers `unavailable` and nothing has changed.
@@ -311,6 +334,13 @@ Then whoever runs the server has to repair the database first.
   logs in again and turns the roles off.
 - `CHL_OWNER_USER_ID` names somebody else: put the right name back and restart. `crewhub-users` does
   not help there.
+- Nobody is the owner. This can happen when the first account did not come from the page that sets up
+  crewhub, but from `users.yaml` or `crewhub-users create`. An admin can then work, but nobody can turn
+  the roles off, make an agent or add one to a project. The log says at every start: "this install has
+  no owner". Whoever runs the server names one:
+  - with the service: stop it, run `crewhub service owner <id>` and start it again ([how](service.md));
+  - with Docker, or another server: set `CHL_OWNER_USER_ID` to the id of an enabled admin and restart.
+  - Is there no admin yet? First run `crewhub-users set-role <id> admin`.
 
 ### What a role contains, and who may change a status
 
@@ -367,7 +397,7 @@ of that step is asked. Whoever takes a right out of a role should look here for 
 - **Prepare a release** (`release.draft`) also makes the ticket of that release and archives the tickets
   in it. Changing the release (`release.edit`) archives and restores the tickets that go in and out, and
   deleting it (`release.delete`) restores them.
-- **Change what a ticket waits on** (`ticket.set_wait`) also empties it, without `ticket.withdraw_wait`.
+- **Change what a ticket waits on** (`ticket.set_wait`) also empties it, without `ticket.withdraw_wait`; a person can do that also when it waits on somebody else. The history of the ticket shows who did it.
 - **Report progress** (`ticket.progress`): an agent that reports a question puts a question card on the
   ticket, and the ticket then waits on that person.
 - **The lead agent takes a ticket that nobody has** when it moves it, comments on it or lets it wait on

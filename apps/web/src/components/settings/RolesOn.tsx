@@ -26,6 +26,12 @@ function BoundaryAfter() {
   return <p>{t(value === "off" || value === "log" || value === "on" ? `rolesOff.after.${value}` : "rolesOff.after")}</p>;
 }
 
+/** Where the days of Log stand. Not when the roles were never on Log, as after the first start of a new crewhub: then that block is not on this page. */
+function DaysHere() {
+  const { t } = useT();
+  return useRoleCounts().data?.since ? <p>{t("rolesOn.back.days")}</p> : null;
+}
+
 /** What Log saw since the click on Log, from what this page asks already. */
 function LogSaw({ watchedSince }: { watchedSince: string | null }) {
   const { t, lang } = useT();
@@ -95,7 +101,9 @@ export function RolesOn() {
     <Card as="section" aria-labelledby="roles-on-title" data-testid="roles-on">
       <Card.Header title={t(`rolesOn.${step}.title`)} titleId="roles-on-title" />
       <Card.Body className="stack">
+        {position === "off" ? <p>{t("rolesOn.off.standard")}</p> : null}
         <p>{t(`rolesOn.${step}.what`)}</p>
+        {step === "back" ? <DaysHere /> : null}
         {missing.length > 0 ? (
           <>
             <p>{t("rolesOn.missing")}</p>

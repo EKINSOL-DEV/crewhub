@@ -32,7 +32,11 @@ from crewhub_loops.plugins import fit, intake_guard
 from crewhub_loops.timeutil import now_iso
 
 SWITCH = approval("plugin.switch")  # for the write journal
-OTHERS_WAIT = "A plugin of somebody else cannot be switched on while the project roles are on."
+OTHERS_WAIT = (
+    "A plugin that does not come with crewhub cannot be switched on while the project roles are on."
+    " The owner can turn the roles off in Settings > Features. Then they decide nothing any more,"
+    " in any project, and they cannot go on again while such a plugin is on."
+)
 LEFT_OUT_TOLD = "plugin_left_out"  # meta key: `plugin_left_out:<id>@<version>`, value "1"
 
 

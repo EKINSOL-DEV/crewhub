@@ -1,8 +1,10 @@
 """Drain committed reports through the existing SDK 2 reader, entirely in memory."""
 
+import logging
 import sqlite3
+import threading
 from collections.abc import Iterator
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -354,6 +356,94 @@ def test_a_failed_flush_retains_one_tainted_batch_without_asking_twice(state, mo
     assert counters(db) == {("full", "equal"): 1}
     (taint,) = db.query("SELECT reason FROM builtin_shadow_taints")
     assert taint["reason"] == "write_failed"
+
+
+@contextmanager
+def held_by_another_thread(observer: shadow_setup._ReportComparison) -> Iterator[None]:
+    """Only while it is noted: the comparison before that reads through the same lock."""
+    flush, lock = observer._flush, observer._db.lock
+
+    def busy(**more: bool) -> bool:
+        held, release = threading.Event(), threading.Event()
+
+        def hold() -> None:
+            with lock:
+                held.set()
+                release.wait(5)
+
+        holder = threading.Thread(target=hold)
+        holder.start()
+        try:
+            assert held.wait(5)
+            return flush(**more)
+        finally:
+            release.set()
+            holder.join(5)
+
+    observer._flush = busy
+    try:
+        yield
+    finally:
+        observer._flush = flush
+
+
+@contextmanager
+def refused_with(code: int) -> Iterator[None]:
+    """Every write ends as SQLite says it, always with the text of a busy database."""
+
+    def refuse(conn: sqlite3.Connection) -> None:
+        error = sqlite3.OperationalError("database is locked")
+        error.sqlite_errorcode = code
+        raise error
+
+    marker = commit_guard.set(refuse)
+    try:
+        yield
+    finally:
+        commit_guard.reset(marker)
+
+
+@pytest.mark.parametrize("stopping", [False, True])
+@pytest.mark.parametrize("busy", ["a thread", sqlite3.SQLITE_BUSY, sqlite3.SQLITE_BUSY_SNAPSHOT])
+def test_a_busy_database_keeps_the_result_for_the_next_round_and_leaves_no_mark(
+    state, monkeypatch, caplog, busy, stopping
+):
+    caplog.set_level(logging.INFO)
+    db = state.db
+    source = ReportInput(db)
+    observer = shadow_setup._ReportComparison(state, source)
+    publish(db, source, monkeypatch)
+    if stopping:  # what cannot be noted at the stop: the run does not count
+        with held_by_another_thread(observer) if busy == "a thread" else refused_with(busy):
+            assert not observer.finish(deadline=float("inf"))
+        assert not counters(db) and not stopped(db)
+        return
+    for _ in range(2):
+        with held_by_another_thread(observer) if busy == "a thread" else refused_with(busy):
+            assert observer.drain() is None
+        assert not counters(db)
+    state.services.clear()  # nobody is asked again
+    assert observer.drain() == 1
+    assert counters(db) == {("full", "equal"): 1}
+    assert not db.query("SELECT reason FROM builtin_shadow_taints")
+    observer.times.say()
+    assert caplog.messages[-1].endswith(
+        ", 0 took more than half a second, the database was busy when noting: 2"
+    )
+    assert observer.finish(deadline=float("inf")) and stopped(db)
+
+
+@pytest.mark.parametrize("code", [sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_IOERR])
+def test_every_other_error_of_the_database_marks_the_run(state, monkeypatch, code):
+    db = state.db
+    source = ReportInput(db)
+    observer = shadow_setup._ReportComparison(state, source)
+    publish(db, source, monkeypatch)
+    with refused_with(code):
+        assert observer.drain() is None
+    assert observer.drain() == 1 and counters(db) == {("full", "equal"): 1}
+    assert not observer.finish(deadline=float("inf"))
+    assert [r[0] for r in db.query("SELECT reason FROM builtin_shadow_taints")] == ["write_failed"]
 
 
 @pytest.mark.parametrize("stopping", [False, True])

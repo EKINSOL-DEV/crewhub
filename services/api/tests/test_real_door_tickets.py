@@ -352,7 +352,7 @@ def test_in_boundary_mode_on_an_agent_writes_only_in_its_own_project(real_door, 
     owner, o, _ = half_door(door, "keys", member_exists=True)
     member, outsider, lead = (
         door.key("mem", "lead"),
-        door.key("boss", "lead"),
+        door.key("outs", "lead"),
         door.key(PROJECT_LEAD, "lead"),
     )
     assert owner.put("/api/agents/mem/projects/crewhub-loops", headers=o).status_code == 200

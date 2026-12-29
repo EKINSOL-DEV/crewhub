@@ -18,7 +18,7 @@ deploys | roles | deploy.manage, when the owner asks for a deploy. Taking and re
 dm_messages | check | An admin writes to an agent, and an agent answers in its own chat. An agent may also say that its terminal waits, in crewhub's fixed words, there or in the chat of its project's lead.
 dm_threads | check | An admin writes to an agent, and an agent answers in its own chat. An agent may also say that its terminal waits, in crewhub's fixed words, there or in the chat of its project's lead.
 export_generations | check | An admin or the crewhub lead.
-global_features | check | The owner alone. No agent.
+global_features | check | The owner alone. No agent. Only at the very first start of an empty database crewhub turns the project roles on itself.
 host_tasks | check | A person asks, from a closed list, and only the computer answers. An agent is refused.
 lane_inputs | check | Only the agent that watches the lanes.
 lead_start_requests | check | The owner asks; the computer answers.
@@ -26,7 +26,7 @@ meta | check | Each key has its own: the owner for the switch of agents and lane
 owner_requests | check | The owner's terminal asks and the owner clicks; what is done then follows its own check.
 plugin_secrets | check | An admin in person.
 policy_overrides | check | The operator's command on the computer.
-project_access_seed | check | The owner, once: the first version of the roles.
+project_access_seed | check | The owner, once: the first version of the roles. Only at the very first start of an empty database crewhub writes it itself.
 project_feature_state | roles | project.features or project.feature_switch, beside an admin or a confirmed request. Switching a plugin and a new project ask no role: an admin decides.
 project_features | roles | project.features or project.feature_switch, beside an admin or a confirmed request. Switching a plugin and a new project ask no role: an admin decides.
 project_plugins | roles | project.features or project.feature_switch, beside an admin or a confirmed request. Switching a plugin asks no role: an admin decides.

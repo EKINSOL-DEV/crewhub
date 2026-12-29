@@ -41,6 +41,7 @@ from door_checks import (
     door_cases,
     error_code,
     half_door,
+    join,
     move_to,
 )
 from lifecycle_world import package_gone, watch_answers
@@ -179,6 +180,8 @@ def _draft(
         201,
     )["release"]
     release = {"id": created["id"], "repo": repo_name, "slug": slug}
+    if door.db.query_one("SELECT 1 FROM agents WHERE principal_id = 'boss'"):
+        join(door, "boss", slug)  # the lead key of `key_classes`: the route itself refuses it
     if notes:
         shown = _json(owner.get(f"{RELEASES}/{release['id']}"), 200)["release"]
         _json(
@@ -423,7 +426,10 @@ def test_only_an_admin_deletes_a_tagged_draft(real_door, who) -> None:  # type: 
     """403 for every other caller; nothing changes (the same revision, still tagged)."""
     owner, o, _ = half_door(real_door, "owner")
     state = _tagged(real_door, owner, o)
-    got = _delete(REFUSED_TAGGED[who](real_door), o, state)
+    caller = REFUSED_TAGGED[who](real_door)
+    if who == "an agent":
+        join(real_door, "some-agent", state["slug"])
+    got = _delete(caller, o, state)
     assert (got.status_code, error_code(got)) == (403, "forbidden")
     shown = _shown(owner, state)
     assert (shown["revision"], shown["tagSha"]) == (state["revision"], SHA)

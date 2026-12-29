@@ -145,7 +145,7 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
       const here = [...(messages.current?.querySelectorAll<HTMLElement>("[data-number]") ?? [])];
       for (const x of here) if (x.dataset.own !== undefined && Number(x.dataset.number) === seen.current + 1) seen.current += 1; // my own need no reading
       if (document.hidden || came.current === 0 || first > seen.current + 1) return;
-      const bottom = Math.min(window.innerHeight, end.current?.previousElementSibling?.getBoundingClientRect().top ?? Infinity);
+      const bottom = Math.min(window.innerHeight, (archived ? null : end.current?.previousElementSibling)?.getBoundingClientRect().top ?? Infinity); // no field in an archived project
       const shown = here.filter((x) => { const at = x.getBoundingClientRect(); return at.bottom > 0 && at.top + 48 <= bottom; }).map((x) => Number(x.dataset.number));
       if (shown[0] !== undefined && shown[0] <= seen.current + 1) seen.current = Math.max(seen.current, shown.at(-1) ?? 0);
       clearTimeout(timer);
@@ -156,11 +156,11 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
     document.addEventListener("visibilitychange", look);
     window.addEventListener("resize", look);
     return () => { clearTimeout(timer); document.removeEventListener("scroll", look, true); document.removeEventListener("visibilitychange", look); window.removeEventListener("resize", look); };
-  }, [before, first, last, readTo, mark]);
+  }, [before, first, last, readTo, mark, archived]);
   /* The field stands over the messages: how high it is tells the links and buttons in them how far they come up for the keyboard (threads.css), and when it grows (more lines, the details) at the end of the thread, the last message stays above it. */
   const there = thread !== undefined;
   useEffect(() => {
-    const foot = end.current?.previousElementSibling;
+    const foot = archived ? null : end.current?.previousElementSibling; // an archived project has no field: there the messages themselves stand before the end
     if (!there || !foot || typeof ResizeObserver === "undefined") return;
     let high = foot.getBoundingClientRect().height;
     const growing = new ResizeObserver(() => {
@@ -171,7 +171,7 @@ export function Messages({ id, slug, archived }: Readonly<{ id: string; slug: st
     });
     growing.observe(foot);
     return () => growing.disconnect();
-  }, [there]);
+  }, [there, archived]);
   const list = `/p/${slug}/threads`;
   /* In the line "New", or at the top when all of it is new. Up to the last one that is here: one that comes in meanwhile stays unread. */
   const readAll = firstNew !== undefined && (thread?.unread ?? 0) > 0 ? <Button size="sm" onClick={() => mark({ readFrom: 1, readTo: last })} data-testid="thread-read-all">{t("read.all")}</Button> : null;

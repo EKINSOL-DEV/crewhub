@@ -69,7 +69,7 @@ button per step; a server never has this page, and stays on the commands above.
 When a start does not end in `ok`, ONE button runs the matching step: `no_session` (**Open it again**) runs the same setup as step 2 on your click and asks again; `start_unproven` is **Check now**; the rest is **Try again**. Nothing is retried by itself.
 **Later** keeps the list in the sidebar under **Getting started** until the first task is done.
 
-**Updating the app (a new file, by hand):** quit Crewhub, drag the new Crewhub over the old one, run `xattr -dr com.apple.quarantine /Applications/Crewhub.app` again (macOS holds back each new download of an unsigned build), open it. When the new build has to change how your data is stored, the app first makes a checked copy of your data itself (the window says so), into `backup/` in its data folder (`~/Library/Application Support/be.ekinsol.crewhub`): the newest five and the last copy made under each older version. It needs free space of about twice the size of your data plus 200 MB; without it, or if the copy fails, the window says `nocopy` or `nospace` (with the space it needs), nothing is changed and the update of your data does not happen: free some space and choose Crewhub > Start again. An app older than your data shows the `newerdata` page and starts nothing. A copy of your own, at any moment, in Terminal: `/Applications/Crewhub.app/Contents/Resources/sidecar/crewhub-sidecar/crewhub-sidecar copy-data --data-dir "$HOME/Library/Application Support/be.ekinsol.crewhub"`.
+**Updating the app (a new file, by hand):** quit Crewhub, drag the new Crewhub over the old one, run `xattr -dr com.apple.quarantine /Applications/Crewhub.app` again (macOS holds back each new download of an unsigned build), open it. When the new build has to change how your data is stored, the app first makes a checked copy of your data itself, the database and the uploaded files (the window says so), into `backup/` in its data folder (`~/Library/Application Support/be.ekinsol.crewhub`): the newest five and the last copy made under each older version. Copies in which all uploaded files, or ten or more, are missing are counted apart, so they never take the place of a whole one. The newest copy that misses the fewest files always stays, and so does the newest one with the most files, also when that makes a few more than five. It needs free space of about twice the size of your data plus 200 MB; without it, or if the copy fails, the window says `nocopy` or `nospace` (with the space it needs), nothing is changed and the update of your data does not happen: free some space and choose Crewhub > Start again. Are uploaded files missing, all of them or ten or more, then the window says `nofiles` and nothing is changed: put them back, or choose Crewhub > Start again to go on without them. An app older than your data shows the `newerdata` page and starts nothing. A copy of your own, at any moment, in Terminal: `/Applications/Crewhub.app/Contents/Resources/sidecar/crewhub-sidecar/crewhub-sidecar copy-data --data-dir "$HOME/Library/Application Support/be.ekinsol.crewhub"`.
 
 **Is your work gone, or does Crewhub not start because its database is not there?** Do not set it up again. First choose **Quit** in the menu of
 Crewhub: closing the window only hides it, and it goes on working. These commands show, in Terminal, the copies that Crewhub made before
@@ -95,7 +95,7 @@ the first line below, in the place of `crewhub-backup-VERSION-TIME.tar`, and run
 ```sh
 COPY=crewhub-backup-VERSION-TIME.tar
 aside="set-aside-$(date +%Y%m%d-%H%M%S)"
-( umask 077; if pgrep -f crewhub-sidecar; then echo "Crewhub still runs: quit it first. Nothing was changed."; exit 1; fi; [ -f "backup/$COPY" ] || { echo "There is no such copy. Nothing was changed."; exit 1; }; mkdir "$aside" "$aside/new" "$aside/new/uploads" && tar -xf "backup/$COPY" -C "$aside/new" && tar -xf "$aside/new/uploads.tar" -C "$aside/new/uploads" && for f in state/crewhub.db-journal state/crewhub.db-shm state/crewhub.db-wal state/crewhub.db uploads; do if [ -e "$f" ]; then mv "$f" "$aside/" || exit 1; fi; done && mv "$aside/new/crewhub.db" state/crewhub.db && mv "$aside/new/uploads" uploads && echo "Done: open Crewhub." )
+( umask 077; if pgrep -f crewhub-sidecar; then echo "Crewhub still runs: quit it first. Nothing was changed."; exit 1; fi; [ -f "backup/$COPY" ] || { echo "There is no such copy. Nothing was changed."; exit 1; }; mkdir "$aside" "$aside/new" "$aside/new/uploads" && tar -xf "backup/$COPY" -C "$aside/new" && tar -xf "$aside/new/uploads.tar" -C "$aside/new/uploads" && for f in state/crewhub.db-journal state/crewhub.db-shm state/crewhub.db-wal state/crewhub.db uploads; do if [ -e "$f" ]; then mv "$f" "$aside/" || exit 1; fi; done && mv "$aside/new/crewhub.db" state/crewhub.db && mv "$aside/new/uploads" uploads && n=$(($(find uploads -type f | wc -l))) && if [ "$n" -gt 0 ]; then echo "Done: open Crewhub. Uploaded files in this copy: $n."; else echo "Done: open Crewhub. This copy had NO uploaded files.$([ ! -d "$aside/uploads" ] || echo " Those that stood here are in $aside/uploads.")"; fi )
 ```
 
 It changes nothing while Crewhub still runs, or when there is no copy with that name. Does it say that Crewhub runs, and did you quit it? Wait
@@ -106,6 +106,25 @@ end with `Done`, then do not open Crewhub yet: first move those files from that 
 A copy knows nothing of what happened after it was made: keys, accounts and roles that you ended since then work again. **Do you use Intake?**
 Then there are steps to do before you open Crewhub. Both stand in [putting a backup back](install-source.md#putting-a-backup-back); the file
 `state/intake-closed` is in the folder of the first command here.
+
+**Going back to an older app.** Quit Crewhub (**Quit** in its menu) and put the older app over the new one, as with an update. Do not open it
+yet: an older app cannot read data that a newer one has changed. First put back the copy that was made at the update. It is the one in
+`backup` with the time (UTC) at which you updated. Both apps can give their copies the same version number, so go by the time. This shows a second
+number for each copy, `user_version`:
+
+```sh
+cd "$HOME/Library/Application Support/be.ekinsol.crewhub"
+for f in backup/*.tar; do echo "$f $(tar -xOf "$f" BACKUP.json | grep user_version)"; done
+```
+
+A copy from before the update has a lower number than one from after it. Is there no copy from that time, then the update did not change how your data is
+stored, and you can open the older app without one. If that is not so, it will not start and changes nothing. Put the copy back with the last command under "Is your work gone" above, and open the older app
+when it says `Done`.
+
+What you did after the update is then no longer in Crewhub. It is kept in the folder `set-aside-<time>`: do not remove that folder.
+
+Did you open the older app first? It says "This Crewhub is older than your data and did not start, so nothing was changed: install the newest
+Crewhub from its disk image." Nothing is lost. Quit it and put the copy back as above, or put the newer app back to go on with all your work.
 
 ## 2. A new lead for a project
 

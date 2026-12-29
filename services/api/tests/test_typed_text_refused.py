@@ -27,6 +27,7 @@ from crewhub_loops.richtext.sanitize import sanitize_doc
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from project_place import member
 from test_consistency import NOW, seeded, switch_comments, ticket
 from test_copied_text_redact import BASE62, JWT, OWN, SHA40
 
@@ -40,7 +41,7 @@ LEAD = Principal(
     id="loop-lead", kind="agent", display_name="loop-lead", via="key", agent_role="lead"
 )
 OTHER = Principal(
-    id="build-reader", kind="agent", display_name="build-reader", via="key", agent_role="worker"
+    id="letters-lead", kind="agent", display_name="letters-lead", via="key", agent_role="lead"
 )
 VENDOR = "xo" + "xb-1234567"  # invented: a vendor shape
 KINDS = {"own_key": OWN[0], "vendor_key": VENDOR, "sign_in_token": JWT, "secret_run": BASE62}
@@ -321,6 +322,10 @@ def test_every_answer_of_today_comes_first(client: TestClient, world: dict[str, 
             client.post("/api/tickets", json={**new, "ruleOverrides": {"no_such_rule": True}}),
         ),  # an unknown rule
     ]
+    as_(client, OWNER)
+    member(
+        client, OTHER.id
+    )  # its roles allow each of these: the refusals are about the thing itself
     as_(client, OTHER)
     rows += [
         (
