@@ -16,7 +16,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit
+from crewhub_loops.domain import audit, role_asks
 from crewhub_loops.domain.automations import get_project
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.projects import require_active_project
@@ -112,6 +112,7 @@ def put_layout(
                 "The layout changed since it was loaded",
                 {"currentRevision": current["version"]},
             )
+        role_asks.ask(tx, principal.id, "project.automations", project_id)
         now = now_iso()
         if version == 0:
             tx.execute(

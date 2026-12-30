@@ -8,8 +8,11 @@ const shortcuts: Record<string, string> = {
   "shortcuts.close": "Close",
   /* CL-423: the Help section on crewhub mcp; its text is read from docs/mcp.md (help/mcpDoc.ts), only these titles and labels live here. */
   "help.mcp.title": "Use crewhub from Claude Code or Codex (MCP)",
-  "help.mcp.claude": "Claude Code: add it once",
-  "help.mcp.codex": "Codex: in its MCP config",
+  "help.mcp.local": "Local setup",
+  "help.mcp.claude": "Claude Code command",
+  "help.mcp.codex": "Codex configuration",
+  "help.mcp.shared": "Mac with a shared crewhub instance",
+  "help.mcp.template": "Codex template for the shared instance",
   "help.mcp.key": "Which access key:",
   "help.mcp.never": "What it can never do:",
   "help.mcp.copy": "Copy",

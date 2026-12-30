@@ -9,6 +9,7 @@ import type {
   AutomationLayoutPoint,
   DeployState,
   Kind,
+  PendingRequestsResponse,
   PrincipalRef,
   Priority,
   ProjectStartWord,
@@ -137,8 +138,17 @@ export interface PendingRequest {
   expiresAt: string
   text: string
   /** the plain lines of the exact body the request is bound to (a few actions), e.g. the running lead of a project to archive */
-  facts?: { name: string; value: string }[] | null
+  facts?: { name: string; value: string; full?: string | null }[] | null
+  /** CL-947: why the server refuses a confirm, so the owner can only decline */
+  onlyDecline?: "no_lines" | "unclear" | "changed" | null
+  /** CL-958: the short name of the project it is about, "all projects", or none */
+  project?: string | null
+  /** when the owner wrote the message it is bound to */
+  messageAt?: string | null
 }
+
+/** CL-949: a request that the owner confirmed and nobody used yet. */
+export type ConfirmedRequest = PendingRequestsResponse["confirmed"][number]
 
 /* AG4b: no host execution in these contracts. Rehearsal evidence is the owner's attestation. */
 export type CutoverFiles = Record<'agents.tsv' | 'MODELS.md' | 'nameplates.toml', string>;

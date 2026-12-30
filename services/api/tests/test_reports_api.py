@@ -16,7 +16,6 @@ from crewhub_loops.api.routers.reports import comments_out
 from crewhub_loops.auth.agents import key_digest
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import agent_admin, reports
 from crewhub_loops.domain.tx import Tx
 from crewhub_loops.settings import Settings
@@ -24,6 +23,7 @@ from crewhub_loops.timeutil import now_iso
 from crewhub_loops.uploads import bind_report
 from crewhub_loops.uploads.service import UploadService
 from owner_id import OWNER_ID
+from world_db import migrated
 
 OWNER = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
 CONFIG = Path(__file__).resolve().parents[3] / "config"
@@ -156,7 +156,7 @@ def test_report_text_and_files_are_held_to_the_rules_of_their_object(tmp_path: P
     """Outside review r1/r2 on #956: a key-looking text is refused, the file caps hold over the object's whole life, a deleted report's or
     comment's file is gone (read, list) and locked (delete) like the report. In memory: a database, no app, no worker."""
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     uploads = UploadService(db, tmp_path / "uploads", janitor=False)
     slug = "crewhub-loops"
     with db.write() as conn:  # a person and a project (the app's seed is not run here)

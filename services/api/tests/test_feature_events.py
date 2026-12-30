@@ -14,7 +14,7 @@ from crewhub_loops.timeutil import now_iso
 def _events(db: Database) -> list[tuple[str | None, dict[str, Any]]]:
     return [
         (r["project_id"], json.loads(r["payload"]))
-        for r in db.conn.execute(
+        for r in db.query(
             "SELECT project_id, payload FROM events WHERE type = 'feature.updated' ORDER BY seq"
         )
     ]

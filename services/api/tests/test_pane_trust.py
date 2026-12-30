@@ -15,6 +15,7 @@ from test_pane_channel import (  # noqa: F401 (the fixture is used by name)
     SendApi,
     SendWorld,
     World,
+    app,
     fake_host,
     send_item,
     world,

@@ -11,11 +11,13 @@ import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Literal, get_args
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, version_conflict
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import table_sort
+from crewhub_loops.domain import role_asks, table_sort
+from crewhub_loops.domain.agent_access import is_human_admin
 from crewhub_loops.domain.board import DONE_WINDOW_DAYS
 from crewhub_loops.domain.common import (
     Reader,
@@ -27,7 +29,7 @@ from crewhub_loops.domain.common import (
 from crewhub_loops.domain.projects import get_project, require_active_project
 from crewhub_loops.domain.relations import releasing
 from crewhub_loops.domain.subtasks import is_subtask
-from crewhub_loops.domain.ticket_write import change_ticket
+from crewhub_loops.domain.ticket_write import TicketChange, change_ticket
 from crewhub_loops.domain.tickets import (
     TicketFilter,
     filter_clauses,
@@ -35,6 +37,7 @@ from crewhub_loops.domain.tickets import (
     top_position,
 )
 from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import Entry, names
 from crewhub_loops.ids import new_id
 from crewhub_loops.timeutil import now_iso, to_iso, utcnow
 
@@ -106,6 +109,85 @@ def archive_preview(
     return Preview(rows, older)
 
 
+ReleaseArchiveAction = Literal["release.draft", "release.edit", "release.delete"]
+ReleaseRestoreAction = Literal["release.edit", "release.delete"]
+
+
+class TutorialRemoval:
+    """Journal only. One transaction, one active run and one update per ticket or subtask."""
+
+    def __init__(self, tx: Tx, actor_id: str, run_id: str, project_id: str) -> None:
+        self._identity = tx.write_identity
+        self._actor_id = actor_id
+        self._project_id = project_id
+        self._members: set[str] = set()
+        if not tx.write_journal_on:
+            return
+        self._members = names(
+            tx, "tutorial removal", lambda: self._of(tx, actor_id, run_id, project_id), set()
+        )
+
+    @staticmethod
+    def _of(tx: Tx, actor_id: str, run_id: str, project_id: str) -> set[str]:
+        if not is_human_admin(tx, actor_id):
+            return set()
+        rows = tx.query(
+            "SELECT t.id FROM tutorial_runs r"
+            " JOIN projects p ON p.id = r.project_id AND p.tutorial_run_id = r.id"
+            " JOIN tutorial_run_tickets rt ON rt.run_id = r.id"
+            " JOIN tickets t ON t.id = rt.ticket_id AND t.project_id = p.id"
+            " WHERE r.id = ? AND p.id = ? AND r.archived_at IS NULL AND t.archived_at IS NULL",
+            (run_id, project_id),
+        )
+        return {str(row["id"]) for row in rows}
+
+    def take(self, tx: Tx, ticket: sqlite3.Row, actor_id: str) -> bool:
+        if (
+            tx.write_identity is not self._identity
+            or actor_id != self._actor_id
+            or ticket["project_id"] != self._project_id
+            or ticket["archived_at"] is not None
+            or ticket["id"] not in self._members
+        ):
+            return False
+        self._members.remove(ticket["id"])
+        return True
+
+
+def _restore_intent(
+    tx: Tx,
+    ticket_id: str,
+    position: float,
+    now: str,
+    *,
+    release_id: str | None = None,
+    release_action: ReleaseRestoreAction | None = None,
+) -> TicketChange | None:
+    """One ticket, including each subtask in turn. Restoration sets its column position."""
+    if not tx.write_journal_on:
+        return None
+    if release_id is None and release_action is None:
+        action = "ticket.unarchive"
+    elif (
+        release_id
+        and release_action is not None
+        and release_action in get_args(ReleaseRestoreAction)
+    ):
+        action = release_action
+    else:
+        return None
+    entry = Entry(
+        "tickets",
+        "update",
+        ticket_id,
+        columns=frozenset({"bookkeeping", "structure", "position"}),
+        actions=(action,),
+    )
+    return TicketChange(
+        tx.write_identity, entry, {"archived_at": None, "position": position}, now=now
+    )
+
+
 def archive_ticket_tx(
     tx: Tx,
     ticket: sqlite3.Row,
@@ -115,6 +197,8 @@ def archive_ticket_tx(
     batch_id: str | None = None,
     batch_size: int | None = None,
     release_id: str | None = None,
+    release_action: ReleaseArchiveAction | None = None,
+    tutorial_removal: TutorialRemoval | None = None,
 ) -> None:
     """Archive one ticket in the caller's transaction: column, history, one `ticket.archived`.
 
@@ -122,9 +206,47 @@ def archive_ticket_tx(
     `batch_size` is the whole batch, so a client with part of it can still say how big it is."""
     ticket_id = str(ticket["id"])
     now = now_iso()
+    # Release and tutorial operations share this helper but have their own authority.
+    fields = {"archived_at": now, "waiting_on_id": None}
+    clears_wait = ticket["waiting_on_id"] is not None
+    intent = None
+    if tx.write_journal_on:
+        groups = {"structure", "bookkeeping"}
+        if clears_wait:
+            groups.add("wait")  # also covers migration 046 clearing the asker
+        columns = frozenset(groups)
+        if reason == "tutorial_removed" or tutorial_removal is not None:
+            # A reason alone proves nothing. Only the active run can identify its own rows.
+            if (
+                reason == "tutorial_removed"
+                and release_id is None
+                and release_action is None
+                and isinstance(tutorial_removal, TutorialRemoval)
+                and tutorial_removal.take(tx, ticket, actor_id)
+            ):
+                entry = Entry(
+                    "tickets", "update", ticket_id, columns=columns, value=str(ticket["status"])
+                )
+                intent = TicketChange(tx.write_identity, entry, fields, now=now, own_state=True)
+        else:
+            actions: tuple[str, ...] = ()
+            if release_id and release_action is not None:
+                if (
+                    reason == "release" and release_action in ("release.draft", "release.edit")
+                ) or (reason == "release_deleted" and release_action == "release.delete"):
+                    actions = (release_action,)
+            elif (
+                release_id is None
+                and release_action is None
+                and reason in ("single", "archive_all")
+            ):
+                actions = ("ticket.archive",)
+            if actions:
+                entry = Entry("tickets", "update", ticket_id, columns=columns, actions=actions)
+                intent = TicketChange(tx.write_identity, entry, fields, now=now)
     with releasing(tx, ticket, actor_id):  # an archived blocker counts as Done (T64)
-        change_ticket(tx, ticket_id, {"archived_at": now, "waiting_on_id": None}, now=now)
-    if ticket["waiting_on_id"] is not None:
+        change_ticket(tx, ticket_id, fields, now=now, intent=intent)
+    if clears_wait:
         tx.add_history(ticket_id, actor_id, "waiting_on", ticket["waiting_on_id"], None)
     tx.add_history(ticket_id, actor_id, "archived", False, True)
     tx.emit(
@@ -151,6 +273,8 @@ def archive_ticket_tx(
                 batch_id=batch_id,
                 batch_size=batch_size,
                 release_id=release_id,
+                release_action=release_action,
+                tutorial_removal=tutorial_removal,
             )
 
 
@@ -191,6 +315,7 @@ def archive_done(
                 "The done tickets changed since you looked",
                 {"changed": changed, "count": current.count, "olderCount": current.older_count},
             )
+        role_asks.ask(tx, actor_id, "ticket.archive", str(project["id"]))
         batch_id = new_batch_id()
         for tid, _ in snapshot:
             archive_ticket_tx(
@@ -220,6 +345,7 @@ def archive_one(
         )
         if eligible is None:
             raise ApiError("conflict", "Only a Done ticket that is not archived can be archived")
+        role_asks.ask(tx, actor_id, "ticket.archive", str(ticket["project_id"]))
         archive_ticket_tx(tx, ticket, actor_id, reason="single")
         return get_ticket(tx, str(ticket["id"]))
 
@@ -249,11 +375,15 @@ def unarchive(
                     f"{parent['key']} is archived: unarchive it first",
                     {"parentKey": parent["key"]},
                 )
+        role_asks.ask(tx, actor_id, "ticket.unarchive", str(ticket["project_id"]))
         ticket_id = str(ticket["id"])
         _detach_from_draft(tx, ticket_id, actor_id)
         now = now_iso()
         position = top_position(tx, str(ticket["project_id"]), str(ticket["status"]))
-        change_ticket(tx, ticket_id, {"archived_at": None, "position": position}, now=now)
+        intent = _restore_intent(tx, ticket_id, position, now)
+        change_ticket(
+            tx, ticket_id, {"archived_at": None, "position": position}, now=now, intent=intent
+        )
         tx.add_history(ticket_id, actor_id, "archived", True, False)
         tx.emit(
             "ticket.unarchived",
@@ -274,6 +404,7 @@ def restore_subtasks(
     now: str,
     *,
     release_id: str | None = None,
+    release_action: ReleaseRestoreAction | None = None,
 ) -> None:
     """A parent that comes back from the archive (a person's unarchive, a release member removed or
     its draft deleted: every restore route) brings its archived subtasks with it, in the same
@@ -287,7 +418,12 @@ def restore_subtasks(
     ):
         child_id = str(child["id"])
         position = top_position(tx, str(child["project_id"]), str(child["status"]), parent_id)
-        change_ticket(tx, child_id, {"archived_at": None, "position": position}, now=now)
+        intent = _restore_intent(
+            tx, child_id, position, now, release_id=release_id, release_action=release_action
+        )
+        change_ticket(
+            tx, child_id, {"archived_at": None, "position": position}, now=now, intent=intent
+        )
         tx.add_history(child_id, actor_id, "archived", True, False)
         tx.emit(
             "ticket.unarchived",

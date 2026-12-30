@@ -1,8 +1,6 @@
 """Login, logout and the caller's own account (PLAN §2, §7)."""
 
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
-from functools import partial
 from pathlib import Path
 from typing import Annotated
 
@@ -11,7 +9,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
-from crewhub_loops.api.errors import ApiError
+from crewhub_loops.api.errors import ApiError, error_body
 from crewhub_loops.api.state import AppState, get_state
 from crewhub_loops.auth.deps import Principal, require_human, require_user
 from crewhub_loops.auth.device import DEVICE_COOKIE_NAME, DEVICE_COOKIE_PATH, DEVICE_TTL_S
@@ -33,6 +31,8 @@ from crewhub_loops.contracts.auth import (
 )
 from crewhub_loops.domain import activity_seen, desktop_sharing
 from crewhub_loops.domain.agent_access import is_owner
+from crewhub_loops.domain.project_access import is_restricted
+from crewhub_loops.shutdown import process_pool
 
 MOUNT_ORDER = 10  # CL-592.1: where create_app mounts this router (today's order)
 ACCESS = {  # CL-592.1: routes this router opens to a key class (api/declare.py ACCESS_KINDS)
@@ -48,6 +48,12 @@ ACCESS = {  # CL-592.1: routes this router opens to a key class (api/declare.py 
     "viewer_read": [
         ("GET", "/api/auth/me"),
     ],
+    # CL-853 S3: a restricted person reads who they are and signs out; nothing else here (the
+    # password change stays out, a choice the owner may widen)
+    "restricted": [
+        ("GET", "/api/auth/me"),
+        ("POST", "/api/auth/logout"),
+    ],
 }
 router = APIRouter(prefix="/api")
 
@@ -58,12 +64,8 @@ MAX_LOGIN_BODY_BYTES = 8 * 1024
 # untrusted attempts and one for attempts on a valid device cookie, so strangers cannot queue
 # ahead of a known device. Together they run at most MAX_CONCURRENT_VERIFIES verifies.
 TRUSTED_LOGIN_WORKERS = 1
-_LOGIN_POOL = ThreadPoolExecutor(
-    max_workers=MAX_CONCURRENT_VERIFIES - TRUSTED_LOGIN_WORKERS, thread_name_prefix="login"
-)
-_TRUSTED_POOL = ThreadPoolExecutor(
-    max_workers=TRUSTED_LOGIN_WORKERS, thread_name_prefix="login-device"
-)
+_LOGIN_POOL = process_pool(MAX_CONCURRENT_VERIFIES - TRUSTED_LOGIN_WORKERS, "login")
+_TRUSTED_POOL = process_pool(TRUSTED_LOGIN_WORKERS, "login-device")
 
 
 def auth_of(state: Annotated[AppState, Depends(get_state)]) -> AuthService:
@@ -126,6 +128,7 @@ def _user_out(user: UserRow, state: AppState) -> PrincipalOut:
             "themeDefault": state.settings.default_theme,
             "activitySeenSeq": activity_seen.get_seen(state.db, user.id),
             "isOwner": _owner(state, user.id),
+            "restricted": is_restricted(state.db, user.id),
         }
     )
 
@@ -161,19 +164,22 @@ async def login(
             for err in exc.errors(include_url=False, include_context=False, include_input=False)
         ]
         raise RequestValidationError(errors) from None
+    user_agent = request.headers.get("user-agent")
     # 429 here, before any Argon2 work
     ticket = service.admit_login(body.id, device_token=request.cookies.get(DEVICE_COOKIE_NAME))
+
+    def verify() -> tuple[PrincipalOut, str]:
+        user, token = service.login(
+            body.id,
+            body.password,
+            user_agent=user_agent,
+            ticket=ticket,
+        )
+        return _user_out(user, state), token  # the account view also reads the database
+
     try:
         pool = _TRUSTED_POOL if ticket.trusted else _LOGIN_POOL
-        future = pool.submit(
-            partial(
-                service.login,
-                body.id,
-                body.password,
-                user_agent=request.headers.get("user-agent"),
-                ticket=ticket,
-            )
-        )
+        future = state.db.workers.submit(pool, verify)
     except BaseException:
         service.release_login(ticket)
         raise
@@ -182,7 +188,7 @@ async def login(
     future.add_done_callback(lambda _f: service.release_login(ticket))
     user, token = await asyncio.wrap_future(future)
     secure = cookie_secure(request, state.settings.cookie_secure)
-    response = JSONResponse(LoginResponse(user=_user_out(user, state)).dump())
+    response = JSONResponse(LoginResponse(user=user).dump())
     response.set_cookie(
         SESSION_COOKIE,
         token,
@@ -205,6 +211,13 @@ async def login(
     return response
 
 
+# The cookie goes in any case. The page says this sentence too (`login.notSaved`).
+SIGNED_OUT_NOT_SAVED = (
+    "You are signed out in this browser, but crewhub could not save that now. Do others use this"
+    " computer too? Then change your password later: that ends all your other sessions."
+)
+
+
 @router.post("/auth/logout", status_code=204)
 def logout(
     request: Request,
@@ -212,8 +225,15 @@ def logout(
     state: Annotated[AppState, Depends(get_state)],
     _: Annotated[Principal, Depends(require_human)],
 ) -> Response:
-    service.logout(request.cookies.get(SESSION_COOKIE))
-    response = Response(status_code=204)
+    saved = service.logout(request.cookies.get(SESSION_COOKIE))
+    response = (
+        Response(status_code=204)
+        if saved
+        else JSONResponse(
+            error_body("unavailable", SIGNED_OUT_NOT_SAVED, {"reason": "signed_out_not_saved"}),
+            status_code=503,
+        )
+    )
     response.delete_cookie(
         SESSION_COOKIE,
         path="/",
@@ -235,9 +255,11 @@ def me(
     if principal.kind == "user":
         body["principal"]["activitySeenSeq"] = activity_seen.get_seen(state.db, principal.id)
         body["principal"]["isOwner"] = _owner(state, principal.id)
+        body["principal"]["restricted"] = principal.restricted
     else:
         del body["principal"]["activitySeenSeq"]
         del body["principal"]["isOwner"]
+        del body["principal"]["restricted"]
     return body
 
 

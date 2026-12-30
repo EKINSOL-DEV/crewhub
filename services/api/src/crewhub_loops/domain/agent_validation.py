@@ -324,6 +324,14 @@ NAME_KEY_LIKE_RUN = (
 )
 
 
+DISPLAY_NAME_KEY_LIKE_VENDOR = (
+    "A part of this name starts like a key of another service, so it is refused: choose another"
+    " name."
+)
+DISPLAY_NAME_KEY_LIKE_RUN = (
+    "This name has 32 or more characters in a row without a space and with a digit, which looks"
+    " like a secret: put a space in it, leave the digit out, or choose a shorter name."
+)
 NAME_KEY_LIKE = (
     "name_key_like"  # the detail's reason: a word of its own for names (the web matches it alone)
 )
@@ -352,6 +360,15 @@ def validate_new_name(name: str, *, field: str = "name") -> str:
         vendor = has_key(name) or _VENDOR_KEY_RE.search(name) is not None
         raise _invalid(field, NAME_KEY_LIKE_VENDOR if vendor else NAME_KEY_LIKE_RUN, NAME_KEY_LIKE)
     return name
+
+
+def validate_display_name(name: str) -> None:
+    """The name that people read, of an agent that is made or changed: the same rule as above, and
+    here a space helps, so the sentence says so."""
+    if key_like(name):
+        vendor = has_key(name) or _VENDOR_KEY_RE.search(name) is not None
+        sentence = DISPLAY_NAME_KEY_LIKE_VENDOR if vendor else DISPLAY_NAME_KEY_LIKE_RUN
+        raise _invalid("displayName", sentence, NAME_KEY_LIKE)
 
 
 # The sessions that are the operator's or the unnamed server's, never made by a create (CL-79).

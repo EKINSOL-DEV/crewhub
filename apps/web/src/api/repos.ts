@@ -24,6 +24,9 @@ export function useRepos(slug: string, includeRetired: boolean) {
 /** A draft release of the project is tagged: its release target cannot move now. */
 export const isTargetLocked = (e: unknown): boolean => e instanceof ApiError && e.code === "release_target_locked";
 
+/** The repository or its branch is not what this page showed. */
+export const isTargetChanged = (e: unknown): boolean => e instanceof ApiError && e.code === "target_changed";
+
 /** Add, edit, retire and unretire the project's repos, and choose its release target. A write that was refused because
     something changed (a lost compare-and-swap, a locked target, a repo that exists) reloads the list. */
 export function useRepoMutations(slug: string, includeRetired: boolean) {

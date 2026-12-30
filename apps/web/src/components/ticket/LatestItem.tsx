@@ -8,12 +8,12 @@ import { type LatestActivity } from "./latest";
 import { ProgressLine } from "./Progress";
 import { Time } from "../Time";
 
-export function LatestItem({ latest, ticketKey }: { latest: LatestActivity; ticketKey: string }) {
+export function LatestItem({ latest, ticketKey, short }: { latest: LatestActivity; ticketKey: string; short?: boolean }) {
   const { t } = useT();
   return (
     <ol className="thread" data-testid="latest-item" data-kind={latest.kind}>
       {latest.kind === "progress" ? <ProgressLine item={latest.item} ticketKey={ticketKey} testId="latest-progress" /> : null}
-      {latest.kind === "history" ? <HistoryLine item={latest.item} testId="latest-history" /> : null}
+      {latest.kind === "history" ? <HistoryLine item={latest.item} testId="latest-history" short={short} /> : null}
       {latest.kind === "comment" ? (
         <li className="event-line">
           <Avatar kind={latest.comment.author.kind} name={latest.comment.author.displayName} size="xs" />

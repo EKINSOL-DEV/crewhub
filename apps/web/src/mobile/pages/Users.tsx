@@ -6,7 +6,8 @@ import type { UserOut, UserRole } from "../../api/types";
 import { LoadError } from "../../components/LoadError";
 import { Avatar } from "../../components/Avatar";
 import { Icon } from "../../components/Icon";
-import { Button, Field } from "../../components/primitives";
+import { Button, Chip, Field } from "../../components/primitives";
+import { RestrictionDialog, type RestrictionKind } from "../../components/settings/RestrictionDialog";
 import AdminOnly from "../../components/settings/AdminOnly";
 import { ConfirmRow, useConfirm } from "../../components/settings/confirm";
 import { useToast } from "../../components/Toast";
@@ -46,7 +47,7 @@ export default function UsersPhone() {
               <button type="button" className="row-stack" aria-haspopup="dialog" onClick={(e) => setOpen({ id: u.id, opener: e.currentTarget })}>
                 <span className="lead"><Avatar kind="user" name={u.displayName} /></span>
                 <span className="row-stack-title">{u.displayName}</span>
-                <span className="row-stack-meta">{[u.id, t(`role.${u.role}`), t(u.disabled ? "users.disabled" : "users.active")].join(" · ")}</span>
+                <span className="row-stack-meta">{[u.id, t(`role.${u.role}`), t(u.disabled ? "users.disabled" : "users.active"), ...(u.restricted ? [t("users.restricted")] : [])].join(" · ")}</span>
                 <span className="trail"><Icon name="chevron-right" /></span>
               </button>
             </li>
@@ -65,11 +66,12 @@ function UserSheet({ user, opener, onClose }: { user: UserOut; opener: HTMLEleme
   // the desktop row's rules (domain/user_access.py, CL-91; the server enforces them): the owner's account and every admin are the owner's, an ordinary admin
   // manages members, nobody changes their own role here, and an account's own password changes in its profile
   const self = principal?.id === user.id;
-  const canRole = isOwner && !self;
+  const canRole = isOwner && !self && !user.restricted; // CL-853 S3: a restricted person is converted back first
   const canManage = !self && (isOwner || user.role !== "admin");
   const { toast, toastError } = useToast();
   const patch = usePatchUser();
   const [pw, setPw] = useState<string | null>(null);
+  const [access, setAccess] = useState<RestrictionKind | null>(null);
   const confirm = useConfirm();
   const update = (body: Parameters<typeof patch.mutate>[0], done?: () => void) =>
     patch.mutate(body, { onSuccess: () => { toast(t("users.updated", { name: user.displayName })); done?.(); }, onError: toastError });
@@ -80,7 +82,7 @@ function UserSheet({ user, opener, onClose }: { user: UserOut; opener: HTMLEleme
           <div><dt>{t("users.colId")}</dt><dd className="cell-mono">{user.id}</dd></div>
           <div><dt>{t("users.colRole")}</dt><dd>{t(`role.${user.role}`)}</dd></div>
           <div><dt>{t("users.colPassword")}</dt><dd>{user.hasPassword ? t("users.hasPassword") : t("users.noPassword")}</dd></div>
-          <div><dt>{t("users.colStatus")}</dt><dd>{user.disabled ? t("users.disabled") : t("users.active")}</dd></div>
+          <div><dt>{t("users.colStatus")}</dt><dd>{user.disabled ? t("users.disabled") : t("users.active")}{user.restricted ? <> <Chip tone="warn" data-testid={`restricted-${user.id}`}>{t("users.restricted")}</Chip></> : null}</dd></div>
         </dl>
         {canRole ? (
           <Field control="select" label={t("users.roleFor", { name: user.displayName })} value={user.role} onChange={(e) => update({ id: user.id, role: e.target.value as UserRole })}>
@@ -92,6 +94,11 @@ function UserSheet({ user, opener, onClose }: { user: UserOut; opener: HTMLEleme
         ) : pw === null ? (
           <div className="settings-sheet-actions">
             <Button onClick={() => setPw("")}>{t("users.setPassword")}</Button>
+            {user.role === "member" ? (
+              <Button variant={user.restricted ? "default" : "danger"} onClick={() => setAccess(user.restricted ? "conversion" : "marking")} data-testid={`access-${user.id}`}>
+                {t(user.restricted ? "users.convert" : "users.restrict")}
+              </Button>
+            ) : null}
             {confirm.open ? (
               <ConfirmRow confirm={confirm} question={t("users.disableConfirm", { name: user.displayName })} onConfirm={() => update({ id: user.id, disabled: true })} />
             ) : (
@@ -108,6 +115,7 @@ function UserSheet({ user, opener, onClose }: { user: UserOut; opener: HTMLEleme
           </form>
         )}
       </div>
+      {access ? <RestrictionDialog user={user} kind={access} onClose={() => setAccess(null)} /> : null}
     </CardSheet>
   );
 }
@@ -120,9 +128,11 @@ function AddUserSheet({ opener, onClose }: { opener: HTMLElement; onClose: () =>
   const [id, setId] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [role, setRole] = useState<UserRole>("member");
+  const [restricted, setRestricted] = useState(false);
+  const member = !isOwner || role === "member";
   function submit(e: FormEvent) {
     e.preventDefault();
-    create.mutate({ id: id.trim(), displayName: displayName.trim(), role: isOwner ? role : "member" }, {
+    create.mutate({ id: id.trim(), displayName: displayName.trim(), role: isOwner ? role : "member", restricted: member && restricted }, {
       onSuccess: () => { toast(t("users.created", { name: displayName.trim() })); onClose(); },
       onError: toastError,
     });
@@ -145,6 +155,7 @@ function AddUserSheet({ opener, onClose }: { opener: HTMLElement; onClose: () =>
             {USER_ROLES.map((r) => <option key={r} value={r}>{t(`role.${r}`)}</option>)}
           </Field>
         ) : <span className="subtle" data-testid="add-member-only">{t("users.addMemberOnly")}</span>}
+        {member ? <Field control="checkbox" label={t("users.addRestricted")} hint={t("users.addRestricted.hint")} checked={restricted} onChange={(e) => setRestricted(e.target.checked)} /> : null}
       </form>
     </CardSheet>
   );

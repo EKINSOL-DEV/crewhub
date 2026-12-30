@@ -1,37 +1,45 @@
 """CL-649 step A: migration 106 is ADD-ONLY (two tables of names, nothing that exists changes), and three lists are the same for each
 column: the code's list (contracts/common.py), the rows of the new table, and the words of the CHECK the column has today (until 107 and
-108 rebuild the tables onto these rows). In memory: the schema at 105 is built ONCE when this module is collected (the real runner on the
-real files, about 70 ms, the named exception of the migration tests, as in test_migration_073.py); every test reads it or the template."""
+108 rebuild the tables onto these rows). Migration 106 runs on a private copy of the clean in-memory schema at 105."""
 
+import functools
 import re
 import sqlite3
 from typing import get_args
 
+import pytest
+
 from conftest import template
 from crewhub_loops.contracts.common import HISTORY_FIELDS, DeliveryReason
 from crewhub_loops.db.migrate import MIGRATIONS_DIR, _apply, discover
+from migration_snapshot import restore_prefix
 
 NEW_TABLES = {"ticket_history_fields", "delivery_reasons"}
 
 
-def _at(version: int) -> sqlite3.Connection:
-    """The database the real migration files make up to `version` (in memory; the files are only read)."""
+@functools.cache
+def _before() -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:", isolation_level=None)
+    restore_prefix(conn, 105)
+    return conn
+
+
+@functools.cache
+def _at_106() -> sqlite3.Connection:
+    """CL-649 step B: the database right after 106 (107 and 108 rebuild the two tables at the head, so 106 is judged at its own version)."""
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    _before().backup(conn)
     conn.execute("BEGIN")
-    for number, path in discover(MIGRATIONS_DIR):
-        if number <= version:
-            _apply(conn, number, path)
+    _apply(conn, 106, dict(discover(MIGRATIONS_DIR))[106])
     conn.execute("COMMIT")
     return conn
 
 
-_BEFORE = _at(105)
-# CL-649 step B: the database right after 106 (107 and 108 rebuild the two tables at the head, so 106 is judged at its own version)
-_AT_106 = sqlite3.connect(":memory:", isolation_level=None)
-_BEFORE.backup(_AT_106)
-_AT_106.execute("BEGIN")
-_apply(_AT_106, 106, dict(discover(MIGRATIONS_DIR))[106])
-_AT_106.execute("COMMIT")
+@pytest.fixture(scope="module", autouse=True)
+def _databases() -> None:
+    """CL-875: the databases above are built in the setup of this module's first test, in the worker that runs the module (no longer at import, on every worker), so no
+    test carries the build in its own time (CL-425). Cached per worker process; a test only reads them or copies them with `backup`, never hands them to an app."""
+    _before(), _at_106()
 
 
 def _schema(conn: sqlite3.Connection) -> list[tuple[object, ...]]:
@@ -45,9 +53,9 @@ def _schema(conn: sqlite3.Connection) -> list[tuple[object, ...]]:
 
 def _check_words(table: str, column: str) -> list[str]:
     sql = (  # the CHECK as the tables had it before 107/108 (unchanged since 050 and 087)
-        _BEFORE.execute(
-            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
-        ).fetchone()[0]
+        _before()
+        .execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table,))
+        .fetchone()[0]
     )
     found = re.search(rf"{column}\s+TEXT NOT NULL\s+CHECK \({column} IN \(([^)]*)\)\)", sql)
     assert found is not None, sql
@@ -59,18 +67,24 @@ def _rows(table: str) -> list[str]:
 
 
 def test_106_adds_two_tables_and_changes_nothing_that_exists() -> None:
-    after = [row for row in _schema(_AT_106) if row[2] not in NEW_TABLES]
-    assert after == _schema(_BEFORE), (
+    after = [row for row in _schema(_at_106()) if row[2] not in NEW_TABLES]
+    assert after == _schema(_before()), (
         "every table, index and trigger of 105 is unchanged, text for text"
     )
-    added = {row[1] for row in _schema(_AT_106) if row[2] in NEW_TABLES and row[0] == "table"}
+    added = {row[1] for row in _schema(_at_106()) if row[2] in NEW_TABLES and row[0] == "table"}
     assert added == NEW_TABLES
 
 
 def test_the_history_fields_are_the_same_in_the_code_the_table_and_the_check() -> None:
+    later = {
+        "attachment.removed",
+        "comment.erased",
+        "plugin_status",
+    }  # the names migrations after 106 added
     rows, check = _rows("ticket_history_fields"), _check_words("ticket_history", "field")
-    assert len(rows) == len(set(rows)) == len(check) == len(set(check)) == len(HISTORY_FIELDS) == 23
-    assert set(rows) == set(check) == set(HISTORY_FIELDS)
+    assert len(rows) == len(set(rows)) == len(HISTORY_FIELDS) == 23 + len(later)
+    assert len(check) == len(set(check)) == 23
+    assert set(rows) - later == set(check) == set(HISTORY_FIELDS) - later
 
 
 def test_the_delivery_reasons_are_the_same_in_the_code_the_table_and_the_check() -> None:

@@ -16,7 +16,6 @@ from crewhub_loops.auth.deps import Principal, _owner_in_force
 from crewhub_loops.auth.service import HOST, AuthService
 from crewhub_loops.auth.setup import SetupService
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain.agent_admin import create_agent_rows
 from crewhub_loops.domain.agent_validation import owner_problem
 from crewhub_loops.domain.tx import write_tx
@@ -26,13 +25,14 @@ from test_setup_lead import (  # noqa: F401  (`waiting`: the fixture of a fresh 
     choose,
     waiting,
 )
+from world_db import migrated, on_conn
 
 PASSWORD = "a-long-enough-password-cl752"
 
 
 def _fresh() -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     return db
 
 
@@ -59,10 +59,10 @@ def test_the_terminal_login_and_the_owner_session_never_take_an_admin_who_carrie
     db = _fresh()
     _admin(db, OWNER_UNSET)
     _admin(db, "ada")
-    assert not _owner_ok(
-        db.conn, OWNER_UNSET, OWNER_UNSET
+    assert not on_conn(
+        db, _owner_ok, OWNER_UNSET, OWNER_UNSET
     )  # the login code, its redeeming, the owner requests (decide, execute)
-    assert _owner_ok(db.conn, "ada", "ada")
+    assert on_conn(db, _owner_ok, "ada", "ada")
     state = SimpleNamespace(db=db, settings=SimpleNamespace(owner_user_id=OWNER_UNSET))
     held = Principal(id=OWNER_UNSET, kind="user", display_name="x", via="session", role="admin")
     with pytest.raises(ApiError) as refused:
@@ -98,12 +98,7 @@ def test_the_setup_refuses_the_reserved_id_last_and_every_earlier_answer_is_as_b
             token, OWNER_UNSET, "X", PASSWORD, user_agent=None
         )
     assert _code(refused)[:2] == ("validation_error", 400)  # LAST: the word of the id check
-    assert (
-        open_db.conn.execute(
-            "SELECT count(*) FROM principals WHERE id = ?", (OWNER_UNSET,)
-        ).fetchone()[0]
-        == 0
-    )
+    assert open_db.query_one("SELECT count(*) FROM principals WHERE id = ?", (OWNER_UNSET,))[0] == 0
     server = _fresh()
     token, _ = st.issue(server)
     with pytest.raises(
@@ -128,12 +123,7 @@ def test_the_users_road_refuses_only_the_reserved_id_and_last() -> None:
     assert (
         service.create_user("cutover", "X", "member", None, acting=HOST).id == "cutover"
     )  # a valid user id, as before
-    assert (
-        db.conn.execute("SELECT count(*) FROM principals WHERE id = ?", (OWNER_UNSET,)).fetchone()[
-            0
-        ]
-        == 0
-    )
+    assert db.query_one("SELECT count(*) FROM principals WHERE id = ?", (OWNER_UNSET,))[0] == 0
 
 
 def test_an_agent_principal_refuses_the_reserved_id_after_exists() -> None:
@@ -173,12 +163,7 @@ def test_the_lead_name_refuses_the_reserved_id_with_another_owner_configured(
     with pytest.raises(ApiError) as refused:
         choose(waiting, lead=OWNER_UNSET)
     assert _code(refused)[:2] == ("validation_error", 400)
-    assert (
-        waiting.conn.execute(
-            "SELECT count(*) FROM principals WHERE id = ?", (OWNER_UNSET,)
-        ).fetchone()[0]
-        == 0
-    )
+    assert waiting.query_one("SELECT count(*) FROM principals WHERE id = ?", (OWNER_UNSET,))[0] == 0
 
 
 def test_piece_b_refuses_an_id_that_can_never_be_the_owner_before_anything_is_written(
@@ -190,7 +175,7 @@ def test_piece_b_refuses_an_id_that_can_never_be_the_owner_before_anything_is_wr
         conn.execute(
             "UPDATE users SET password_hash = ? WHERE principal_id = ?", (hashed, OWNER_UNSET)
         )
-    before = project_db.conn.execute("SELECT count(*) FROM meta").fetchone()[0]
+    before = project_db.query_one("SELECT count(*) FROM meta")[0]
     shown: list[str] = []
     code = owner_name.name_owner(
         project_db,
@@ -205,9 +190,7 @@ def test_piece_b_refuses_an_id_that_can_never_be_the_owner_before_anything_is_wr
         ),
     )
     assert code == owner_name.REFUSED and shown == [owner_name.NEVER_OWNER]
-    assert (
-        project_db.conn.execute("SELECT count(*) FROM meta").fetchone()[0] == before
-    )  # nothing written
+    assert project_db.query_one("SELECT count(*) FROM meta")[0] == before  # nothing written
     assert owner.named(project_db) is None
 
 
@@ -289,12 +272,7 @@ def test_a_server_naming_no_owner_with_the_value_typed_reaches_the_stores_last_r
         400,
         None,
     )  # the id check's word, not the server-road sentence
-    assert (
-        db.conn.execute("SELECT count(*) FROM principals WHERE id = ?", (OWNER_UNSET,)).fetchone()[
-            0
-        ]
-        == 0
-    )
+    assert db.query_one("SELECT count(*) FROM principals WHERE id = ?", (OWNER_UNSET,))[0] == 0
 
 
 # -- The coordinator's invariant (ii), #1632 round 3: an input or a caller that CARRIES the reserved value is always REFUSED, never accepted and
@@ -303,12 +281,7 @@ def test_a_server_naming_no_owner_with_the_value_typed_reaches_the_stores_last_r
 
 
 def _nothing_made_and_no_owner(db: Database) -> None:
-    assert (
-        db.conn.execute("SELECT count(*) FROM principals WHERE id = ?", (OWNER_UNSET,)).fetchone()[
-            0
-        ]
-        == 0
-    )
+    assert db.query_one("SELECT count(*) FROM principals WHERE id = ?", (OWNER_UNSET,))[0] == 0
     assert owner_problem(db, OWNER_UNSET) is not None  # nobody is the owner under this id
 
 

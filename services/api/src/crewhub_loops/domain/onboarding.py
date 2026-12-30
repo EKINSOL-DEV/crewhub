@@ -19,7 +19,6 @@ and `dismiss` touch only
 """
 
 import json
-import re
 import sqlite3
 from collections.abc import Callable
 from typing import Any
@@ -39,9 +38,6 @@ STEPS = ("tools", "lead", "tailscale", "project", "tutorial", "inbox")
 COMPLETED = "onboarding_completed_at"
 DISMISSED = "onboarding_dismissed_at"
 NOT_AVAILABLE = ["not_available"]
-DATA_MAX = 2048
-_DATA_KEY = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
-_DATA_VALUE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")  # an id, never text
 
 
 # -- the facts: pure reads, codes only
@@ -201,7 +197,7 @@ def _meta(reader: Reader, key: str) -> str | None:
 
 
 def _data(row: sqlite3.Row) -> dict[str, str]:
-    """The ids a step refers to (`set_step_data`); damaged data reads as nothing."""
+    """The ids a step refers to; damaged data reads as nothing."""
     try:
         found = json.loads(row["data"]) if row["data"] else {}
     except ValueError:
@@ -329,22 +325,6 @@ def settle_after_seed(db: Database) -> bool:
             (COMPLETED, now, now),
         )
         return True
-
-
-def set_step_data(tx: Tx, step: str, ids: dict[str, str]) -> None:
-    """For the code that builds a step (the lead action, the first project, the tutorial): the ids
-    that step refers to. Keys are
-    short words, values are ids, the JSON at most 2 KiB. Never called from a request body. A value
-    that names an agent is NOT rewritten by an agent rename (`identity_migration` knows only
-    `updated_by`): store the id of the action or the project, which survive a rename."""
-    if step not in FACTS:
-        raise ValueError(f"unknown step {step!r}")
-    if not all(_DATA_KEY.match(k) and _DATA_VALUE.match(v) for k, v in ids.items()):
-        raise ValueError("onboarding data is ids only")
-    text = json.dumps(ids, separators=(",", ":"), sort_keys=True)
-    if len(text) > DATA_MAX:
-        raise ValueError("onboarding data too large")
-    tx.execute("UPDATE onboarding_steps SET data = ? WHERE step = ?", (text, step))
 
 
 # -- the lead step's act (O6c) ------------------------------------------------------------------

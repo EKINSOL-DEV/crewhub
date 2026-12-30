@@ -2,40 +2,37 @@
    around a Card), so no drawer scrim, no Help dialog and no scrolling of the page can cover it, and it has no close button and no Escape: it leaves only by Approve, Decline, the request's
    expiry or the server saying it ended. Owner only: for anyone else nothing is asked and nothing is rendered.
    One request at a time, the OLDEST; the dialog is keyed by the request and the click carries that request's id, so "N more waiting" (text only) never lets Approve act on another one.
-   WHAT IS SHOWN is the server's STORED card, whole: `Stored` renders the object recursively, every named property and array item as text, in the ORDER RECEIVED (`v` included, a field's
-   extra properties, unknown keys where the server put them). The web only ADDS a readable date next to a stored date and the "unverified name" note next to the stored label and its flag;
-   it writes no summary of what is asked. Every value is a React text node: no HTML, no markdown, no link made of a value. The Approve click is the owner's confirmation: no second click. */
+   WHAT IS SHOWN is the card's `lines`: the server writes them in the words of the card in the chat (`domain/request_cards.py`), and this page adds the moments of the login and of the request,
+   in the reader's own time. Every value is a React text node: no HTML, no markdown, no link made of a value. A card without lines can only be declined. Approve works
+   only after the whole card was in view, by the same part as the card in the chat (`useReadToEnd`). The Approve click is the owner's
+   confirmation: no second click. */
 import { useEffect, useId, useState } from "react";
 import { ApiError } from "../../api/client";
-import { useDecideOwnerRequest, usePendingOwnerRequests, type OwnerRequestOut } from "../../api/ownerLogin";
+import { useDecideOwnerRequest, usePendingOwnerRequests, type OwnerCard, type OwnerRequestOut } from "../../api/ownerLogin";
+import type { PendingRequest } from "../../api/types";
 import { useT } from "../../i18n";
 import { useSession } from "../../state/session";
 import { formatMoment } from "../../lib/time";
 import { useToast } from "../Toast";
+import { ReadFirst } from "../bubbles/ReadFirst";
+import { Said } from "../bubbles/RequestCard";
+import { useReadToEnd } from "../bubbles/useReadToEnd";
 import { Button, Card, useCardDialog } from "../primitives";
 import "./ownerlogin.css";
 
-const ISO = /^\d{4}-\d\d-\d\dT\d\d:\d\d/;
+type Line = NonNullable<PendingRequest["facts"]>[number];
+const text = (value: unknown) => (typeof value === "string" ? value : "");
 
-/** One stored value as text, recursively, in the order received. `path` names where it sits (for the two notes). */
-export function Stored({ value, path = [] }: { value: unknown; path?: string[] }) {
+function Lines({ card, lines, isOpen, onToggle }: { card: OwnerCard; lines: Line[]; isOpen: (name: string) => boolean; onToggle: (name: string) => void }) {
   const { t, lang } = useT();
-  if (Array.isArray(value)) {
-    return value.length === 0 ? <span>[]</span> : <ol className="owner-card-list">{value.map((v, i) => <li key={i}><Stored value={v} path={[...path, String(i)]} /></li>)}</ol>;
-  }
-  if (value !== null && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>);
-    return entries.length === 0 ? <span>{"{}"}</span> : (
-      <dl className="owner-card-facts">
-        {entries.map(([k, v]) => {
-          const here = [...path, k].join(".");
-          return <div key={k}><dt>{k}</dt><dd><Stored value={v} path={[...path, k]} />{here === "terminal.label" || here === "terminal.labelUnverified" ? <span className="subtle"> ({t("owner.card.unverified")})</span> : null}</dd></div>;
-        })}
-      </dl>
-    );
-  }
-  const text = typeof value === "string" ? value : String(value); // null, a number, a boolean: as stored
-  return <>{text}{typeof value === "string" && ISO.test(value) && !Number.isNaN(Date.parse(value)) ? <span className="subtle"> ({formatMoment(value, { lang, day: "always" })})</span> : null}</>;
+  const terminal = (card.terminal ?? {}) as Record<string, unknown>;
+  const moments = [["owner.card.signedIn", terminal.enrolledAt], ["owner.card.loginEnds", terminal.loginExpiresAt], ["owner.card.before", card.expiresAt]] as const;
+  return (
+    <dl className="owner-card-facts">
+      {lines.map((line) => <div key={line.name} data-fact={line.name}><dt>{line.name}</dt><dd><Said fact={line} open={isOpen(line.name)} onToggle={() => onToggle(line.name)} /></dd></div>)}
+      {moments.map(([key, at]) => <div key={key}><dt>{t(key)}</dt><dd>{formatMoment(text(at), { lang, day: "always" })}</dd></div>)}
+    </dl>
+  );
 }
 
 function useNow(on: boolean) {
@@ -82,8 +79,13 @@ function OwnerDialog({ request, more, onNote }: { request: OwnerRequestOut; more
   const decide = useDecideOwnerRequest();
   const titleId = useId();
   const busy = decide.isPending;
+  const lines = Array.isArray(request.card.lines) ? (request.card.lines as Line[]) : [];
+  const reading = useReadToEnd(request.id, JSON.stringify([request.id, lines]), lines, false);
   /* The dialog itself takes the focus, never a button: a key typed meanwhile cannot decide anything. Escape does nothing: it leaves only by Approve, Decline, the expiry or the server ending it. */
   const dialog = useCardDialog({ onClose: () => undefined, dismiss: false, initialFocus: "dialog" });
+  /* Opening scrolls to the first control; the card starts at its title. */
+  const { ref: box } = dialog;
+  useEffect(() => { if (box.current) box.current.scrollTop = 0; }, [box]);
   function act(decision: "approve" | "decline") {
     if (busy) return;
     decide.mutate({ id: request.id, decision }, {
@@ -101,12 +103,16 @@ function OwnerDialog({ request, more, onNote }: { request: OwnerRequestOut; more
       <Card variant="notice" data-state="request" className="request-card request-card-owner">
         <Card.Header title={t("owner.title")} titleId={titleId} />
         <Card.Body>
-          <p className="hint">{t("owner.text")}</p>
-          <div className="owner-card-stored" role="group" aria-label={t("owner.card.stored")} data-testid="owner-card-stored"><Stored value={request.card} /></div>
-          <p className="hint">{t("owner.card.after.hint")}</p>
-          <div className="notice-actions">
+          <div className="notice-text owner-card-text" ref={reading.card} tabIndex={-1}>
+            <p className="hint">{t(lines.length ? "owner.text" : "owner.card.noLines")}</p>
+            {lines.length ? <div className="owner-card-lines" role="group" aria-label={t("owner.card.lines")} data-testid="owner-card-lines"><Lines card={request.card} lines={lines} isOpen={reading.isOpen} onToggle={reading.toggle} /></div> : null}
+            {lines.length ? <p className="hint">{t("owner.card.after.hint")}</p> : null}
+            <span ref={reading.end} aria-hidden="true" />
+          </div>
+          <div className="notice-actions" data-loose={reading.loose ? "" : undefined} ref={reading.actions}>
             <Button size="sm" disabled={busy} onClick={() => act("decline")}>{t("owner.decline")}</Button>
-            <Button size="sm" variant="primary" disabled={busy} onClick={() => act("approve")}>{t("owner.approve")}</Button>
+            <Button size="sm" variant="primary" disabled={busy || !reading.ready || lines.length === 0} onClick={() => { if (reading.begunHere()) act("approve"); }}>{t("owner.approve")}</Button>
+            <ReadFirst reading={reading} shown={lines.length > 0} done="owner.readDone" />
           </div>
           {more > 0 ? <p className="hint" data-testid="owner-more">{t("owner.more", { n: more })}</p> : null}
         </Card.Body>

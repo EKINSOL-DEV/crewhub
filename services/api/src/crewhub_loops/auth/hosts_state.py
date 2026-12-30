@@ -17,6 +17,7 @@ from pathlib import Path
 
 from crewhub_loops.auth.hosts import NOT_LOCAL_COUNT
 from crewhub_loops.db.connection import Database
+from crewhub_loops.fault_record import outside
 from crewhub_loops.settings import Settings
 
 log = logging.getLogger(__name__)
@@ -32,6 +33,7 @@ def write_state_file(folder: Path, others: int) -> None:
     wait and never someone else's file."""
     temp = folder / f".{STATE_FILE}.{os.getpid()}.tmp"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    outside()
     fd = os.open(temp, flags, 0o600)  # from here on the file at `temp` is THIS run's own
     try:
         try:
@@ -49,6 +51,7 @@ def write_state_file(folder: Path, others: int) -> None:
 
 def remove_state_file(folder: Path) -> bool:
     """True when no state file is left (removed, or there was none). Never raises."""
+    outside()
     try:
         os.unlink(folder / STATE_FILE)
     except FileNotFoundError:

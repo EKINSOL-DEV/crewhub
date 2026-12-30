@@ -12,9 +12,9 @@ from pathlib import Path
 import pytest
 
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.seed.config_loader import ADOPTED_KEY, ConfigError, seed_all
 from crewhub_loops.timeutil import now_iso
+from world_db import migrated
 
 CONFIG = Path(__file__).resolve().parents[3] / "config"
 GENERIC = CONFIG / "generic"
@@ -39,7 +39,7 @@ def _counts(db: Database) -> tuple[int, int, int]:
 def _existing() -> Database:
     """A database that is already in use: seeded once (generic), plus a person the owner made."""
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     seed_all(db, GENERIC, lead_name="atlas", lead_session="main")
     with db.write() as conn:
         conn.execute(
@@ -78,7 +78,7 @@ def test_a_database_from_before_the_marker_is_adopted_unchanged(root_copy: Path)
 
 def test_a_fresh_database_is_not_bootstrapped_from_it(root_copy: Path) -> None:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     with pytest.raises(ConfigError, match="agents.yaml: not in the seed folder"):
         seed_all(db, root_copy, lead_name="atlas", lead_session="main")
     assert _counts(db) == (0, 0, 0)

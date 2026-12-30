@@ -19,6 +19,7 @@ from typing import Any, Literal
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import lifecycle, role_asks
 from crewhub_loops.domain.common import CheckTyped, Reader, get_principal, judged_last
 from crewhub_loops.domain.features import MILESTONES, require_feature
 from crewhub_loops.domain.milestones import (
@@ -30,8 +31,9 @@ from crewhub_loops.domain.milestones import (
     require_open,
 )
 from crewhub_loops.domain.projects import get_project_by_id, require_active_project
-from crewhub_loops.domain.ticket_write import change_ticket
+from crewhub_loops.domain.ticket_write import TicketChange, change_ticket
 from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import Entry
 from crewhub_loops.timeutil import now_iso
 
 MAX_BATCH = 100
@@ -188,15 +190,32 @@ def write_change(tx: Tx, ticket: sqlite3.Row, ops: Sequence[Op], actor_id: str) 
     """One ticket of a bulk call: the column, the version, the history, the log and
     `ticket.updated`."""
     now = now_iso()
-    change_ticket(tx, str(ticket["id"]), {"milestone_id": final_milestone(ticket, ops)}, now=now)
-    record(tx, str(ticket["id"]), actor_id, ops)
+    ticket_id = str(ticket["id"])
+    new_id = final_milestone(ticket, ops)
+    actions = ("milestone.members",)
+    entry = Entry(
+        "tickets",
+        "update",
+        ticket_id,
+        columns=frozenset({"structure", "bookkeeping"}),
+        actions=actions,
+    )
+    fields = {"milestone_id": new_id}
+    change_ticket(
+        tx,
+        ticket_id,
+        fields,
+        now=now,
+        intent=TicketChange(tx.write_identity, entry, fields, now=now),
+    )
+    record(tx, ticket_id, actor_id, ops)
     tx.emit(
         "ticket.updated",
         actor_id=actor_id,
-        ticket_id=str(ticket["id"]),
+        ticket_id=ticket_id,
         payload={
             "changed": ["milestone"],
-            "milestone": {"old": ticket["milestone_id"], "new": final_milestone(ticket, ops)},
+            "milestone": {"old": ticket["milestone_id"], "new": new_id},
         },
     )
 
@@ -261,6 +280,15 @@ def attach_tickets(
         check_revision(target, revision)
         require_organiser(tx, actor_id, target)
         rows = _snapshot(tx, target, tickets, attaching=True)
+        if any(row["milestone_id"] != target["id"] for row in rows):
+            role_asks.ask(
+                tx,
+                actor_id,
+                "milestone.members",
+                str(target["project_id"]),
+                on=("milestone", str(target["id"])),
+            )
+            lifecycle.require_started(db, "milestones")
         ops_by_ticket: dict[str, list[Op]] = {}
         moved_from: dict[str, sqlite3.Row] = {}
         for row in rows:
@@ -317,6 +345,7 @@ def detach_tickets(
             ops = plan(tx, row, None, actor_id, detach_reason=reason)
             write_change(tx, row, ops, actor_id)
             ops_by_ticket[str(row["id"])] = ops
+        role_asks.ask(tx, actor_id, "milestone.members", str(target["project_id"]))
         emit_changes(tx, actor_id, ops_by_ticket)
         fresh = [tx.query_one("SELECT * FROM tickets WHERE id = ?", (i,)) for i in ops_by_ticket]
     return [r for r in fresh if r is not None]
@@ -390,6 +419,7 @@ def create_held_ticket(
     kind: str = "task",
     priority: str = "normal",
     label_ids: Sequence[str] = (),
+    deploy_unavailable: lifecycle.Blocked = False,
     extra: Any = None,
     check_typed: CheckTyped | None = None,
 ) -> sqlite3.Row:
@@ -398,13 +428,16 @@ def create_held_ticket(
     `check_typed` (CL-624 step 3): only a route that takes TYPED text passes it, an automatic
     writer never. It runs LAST in this transaction (`judged_last`): every answer of today comes
     first, and a refusal rolls the whole transaction back."""
-    from crewhub_loops.domain.tickets import create_ticket_in_tx  # noqa: PLC0415 - import cycle
+    from crewhub_loops.domain.tickets import (  # noqa: PLC0415 - import cycle
+        create_ticket_in_tx,
+        note_ready_at_creation,
+    )
 
     with write_tx(db, bus) as tx, judged_last(check_typed):
         milestone = get_active_milestone(tx, milestone_id)
         require_active_project(tx, str(milestone["project_id"]))
         project = get_project_by_id(tx, str(milestone["project_id"]))
-        return create_ticket_in_tx(
+        ticket = create_ticket_in_tx(
             tx,
             actor_id=actor_id,
             project=str(project["slug"]),
@@ -417,8 +450,13 @@ def create_held_ticket(
             status="backlog",
             milestone_id=milestone_id,
             held=True,
+            creation_road="milestone.members",
             extra=extra,
         )
+        role_asks.ask(tx, actor_id, "milestone.members", str(milestone["project_id"]))
+        note_ready_at_creation(tx, actor_id, ticket, label_ids, deploy_unavailable)
+        lifecycle.require_started(db, "milestones")  # last, and nothing is committed yet
+        return ticket
 
 
 def release_allowed(reader: Reader, actor_id: str) -> bool:

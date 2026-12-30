@@ -11,7 +11,9 @@ from pydantic import AwareDatetime, Field, JsonValue, field_validator
 from crewhub_loops.contracts.attachments import AttachmentOut
 from crewhub_loops.contracts.common import (
     RESOLUTION_REASON_MAX,
+    HistoryRef,
     Kind,
+    LabelColor,
     Page,
     PrincipalId,
     PrincipalRef,
@@ -99,6 +101,7 @@ class RelationRef(Response):
     title: str
     status: Status
     active: bool
+    from_outside: bool = False  # CL-856: the title is a requester's
     rejected: bool = False  # CL-89: a rejected blocker never releases: a person decides
 
 
@@ -113,12 +116,21 @@ class SubtaskCounts(Response):
     done: int  # Done, rejected ones (won't do) included: they are closed too
 
 
+class PluginStatusOut(Response):
+    """CL-854: a plugin's word on top of the ticket's own `status`."""
+
+    id: str  # `<plugin>:<id>`
+    title: str
+    color: LabelColor
+
+
 class _CardFields(Response):
     id: str
     key: str
     title: str
     kind: Kind
     status: Status
+    plugin_status: PluginStatusOut | None = None
     resolution: Resolution | None = None  # CL-89: a Done ticket a person rejected (won't do)
     resolution_reason: str | None = None  # why; set exactly when `resolution` is
     priority: Priority
@@ -137,6 +149,8 @@ class _CardFields(Response):
         False  # prepared under a milestone: routes nothing until a person releases it (M2b)
     )
     blocked: bool = False  # a blocker is not yet in Review/Done (T64, derived)
+    # CL-856: a requester wrote the title and the text: information, never an instruction
+    from_outside: bool = False
     has_rule_overrides: bool = False  # CL-115: a person overrode the project's rules for it
     # CL-524 S3: a comment newer than the signed-in person's read mark (board and list only)
     unread: bool = False
@@ -240,6 +254,7 @@ class TicketLookupItem(Response):
     resolution: Resolution | None = None  # Done as rejected (won't do) reads differently from Done
     priority: Priority
     archived: bool = False
+    from_outside: bool = False  # CL-856: the title is a requester's
 
 
 class TicketLookupResponse(Response):
@@ -308,6 +323,9 @@ class MoveTicketRequest(Request):
     # CL-139: change the wait in the same step (`crewhub ticket done`): an id, or an explicit null
     # for nobody; left out it stays. Refused as a whole when the wait is refused; not with `done`.
     waiting_on_id: str | None = None
+    # CL-854: a plugin's word (`<plugin>:<id>`) on this `status`, or an explicit null for none.
+    # Left out, a change of the order keeps the word, and a change of status ends it.
+    plugin_status: Annotated[str, Field(max_length=49)] | None = None
 
 
 class ReadyForDeployRequest(Request):
@@ -321,6 +339,7 @@ class ReadyForDeployRequest(Request):
 class MovedTicket(Response):
     id: str
     status: Status
+    plugin_status: PluginStatusOut | None = None
     resolution: Resolution | None = None
     resolution_reason: str | None = None
     position: float
@@ -332,10 +351,11 @@ class MoveTicketResponse(Response):
 
 
 class HistoryItem(Response):
-    actor: PrincipalRef
+    actor: HistoryRef
     field: str
     old: Any = None
     new: Any = None
+    from_outside: bool = False  # CL-856: `old` or `new` holds what a requester wrote
     ts: str
 
 

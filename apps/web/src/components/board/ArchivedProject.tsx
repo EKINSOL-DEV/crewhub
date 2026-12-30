@@ -50,6 +50,7 @@ export function ArchivedBanner({ project }: { project: ProjectOut }) {
           <span className="notice-hint">
             {project.archivedBy ? t("project.banner.by", { date: when, name: project.archivedBy.displayName }) : t("project.banner.on", { date: when })}{" "}
             {t(isAdmin ? "project.banner.admin" : "project.banner.member")}
+            {project.leadOff ? <> {t("project.lead.off", { name: project.lead.displayName })}</> : null}
           </span>
         </p>
         {isAdmin ? (

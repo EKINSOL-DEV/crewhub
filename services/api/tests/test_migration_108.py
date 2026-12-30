@@ -6,8 +6,7 @@ trigger are the same TEXT FOR TEXT, every foreign key of every other table is th
 after. The fixture covers every state, a non-NULL value in every one of the 23 columns, and one row in each of the six tables that point at
 deliveries(id); those rows are equal after. An unknown reason is refused, a tutorial delivery is still dropped by the trigger, and a row
 whose reason the table does not know makes the WHOLE batch roll back. Three failures injected into 108's own statements under the real
-runner (a lost row, a row put back at another rowid, the trigger made BEFORE the copy back) each roll the whole batch back. In memory: the database at 107 is built ONCE when this module is collected (the real files, about
-70 ms; the named exception of the migration tests, as in test_migration_073.py), and each test takes a copy."""
+runner (a lost row, a row put back at another rowid, the trigger made BEFORE the copy back) each roll the whole batch back. Each test uses the real migration on a copy of the clean in-memory schema at 107."""
 
 import sqlite3
 from collections.abc import Callable
@@ -18,13 +17,11 @@ import pytest
 from crewhub_loops.contracts.common import DeliveryReason
 from crewhub_loops.db import migrate as runner
 from crewhub_loops.db.migrate import (
-    MIGRATIONS_DIR,
     ForeignKeyViolation,
-    _apply,
-    discover,
     migrate,
     statements,
 )
+from migration_snapshot import restore_prefix
 
 TS = "2026-11-15T12:00:00.000Z"
 REASONS: tuple[str, ...] = get_args(DeliveryReason)
@@ -45,19 +42,6 @@ CHILDREN = (
     "lane_alerts",
 )
 COPY_BACK = "INSERT INTO deliveries (rowid,"
-
-
-def _at(version: int) -> sqlite3.Connection:
-    conn = sqlite3.connect(":memory:", isolation_level=None)
-    conn.execute("BEGIN")
-    for number, path in discover(MIGRATIONS_DIR):
-        if number <= version:
-            _apply(conn, number, path)
-    conn.execute("COMMIT")
-    return conn
-
-
-_AT_107 = _at(107)
 
 
 def _pointer(reason: str, lane: str) -> dict[str, Any]:
@@ -109,7 +93,7 @@ def _deliver(
 
 def _world() -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:", isolation_level=None)
-    _AT_107.backup(conn)
+    restore_prefix(conn, 107)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("BEGIN")
@@ -265,7 +249,8 @@ def _objects(conn: sqlite3.Connection) -> list[tuple[Any, ...]]:
     return [
         tuple(r)
         for r in conn.execute(
-            "SELECT type, name, sql FROM sqlite_master WHERE tbl_name = 'deliveries' AND type != 'table' ORDER BY type, name"
+            "SELECT type, name, sql FROM sqlite_master WHERE tbl_name = 'deliveries' AND type != 'table'"
+            " AND name != 'trg_external_agent_wakes' ORDER BY type, name"  # 134 adds that one later
         )
     ]
 

@@ -8,8 +8,6 @@ one an ASCII marker of its own length (`[***]`). In memory; every shaped value i
 from base64 import urlsafe_b64encode
 from pathlib import Path
 
-from fastapi import APIRouter
-
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.auth.token_shapes import TOKEN_PREFIXES
 from crewhub_loops.domain import automation_run, grill, releases
@@ -25,12 +23,12 @@ from crewhub_loops.domain.features import RELEASES
 from crewhub_loops.domain.projects import create_project
 from crewhub_loops.domain.tickets import create_ticket
 from crewhub_loops.domain.tx import write_tx
-from crewhub_loops.plugins.context import PluginContext
 from crewhub_loops.plugins.loader import read_manifest
 from crewhub_loops.richtext.profiles import TICKET
 from crewhub_loops.richtext.sanitize import _json_bytes
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from sdk2_context import clicked, opened_sdk2_context
 from test_report_system import _world
 
 HEX = "0123456789abcdef"
@@ -239,6 +237,7 @@ def _carrier(slug: str, public_url: str):  # type: ignore[no-untyped-def]
     """A release made by the product's `create_release` (two Done members: a key-shaped title and a sha), in a project of `slug`, with an
     invented key-shaped version and title: the carrier ticket's row."""
     db = _world()
+    _person(db)  # Only a person can draft a release. The lead receives its ticket.
     if slug != "demo":
         create_project(db, slug=slug, key="LS", name="Long", lead_id="lead")
     project = db.query_one("SELECT id FROM projects WHERE slug = ?", (slug,))
@@ -257,7 +256,7 @@ def _carrier(slug: str, public_url: str):  # type: ignore[no-untyped-def]
                 (f"tk_{number}", f"X-{number}", project["id"], number, title, now, now, now),
             )
     made = releases.create_release(
-        db, None, slug, actor_id="lead", snapshot=[("tk_2", 1), ("tk_3", 1)],
+        db, None, slug, actor_id=OWNER_ID, snapshot=[("tk_2", 1), ("tk_3", 1)],
         title=f"Ship {VENDOR[1]}", version="xY7" * 12, public_url=public_url,
     )  # fmt: skip
     return db.query_one(
@@ -340,11 +339,13 @@ def test_a_plugin_comment_that_copies_a_key_shaped_greeting_is_written_redacted(
     db = _world()
     _person(db)
     key, _ = _open_ticket(db, 5)
+    project = db.query_one("SELECT project_id FROM tickets WHERE key = ?", (key,))["project_id"]
     folder = Path(__file__).resolve().parents[3] / "plugins" / "hello"
-    ctx = PluginContext(read_manifest(folder), db, Bus(), APIRouter(), lambda _name: None)
-    row = ctx.comment(
-        key, actor_id="lead", text=f"Hello from the hello plugin: {VENDOR[4]} {SHA40}"
-    )
+    ctx = opened_sdk2_context(read_manifest(folder), db, Bus())
+    with clicked("hello", "lead", project):
+        row = ctx.comment(
+            key, actor_id="lead", text=f"Hello from the hello plugin: {VENDOR[4]} {SHA40}"
+        )
     text = str(row["body_text"])
     assert "[******]" in text and VENDOR[4] not in text and SHA40 in text
 
@@ -361,7 +362,8 @@ def test_a_plugin_comment_that_copies_a_key_shaped_greeting_is_written_redacted(
     accents = TICKET.max_bytes - doc_bytes(head) - (TICKET.max_text - len(head))
     at_limit = head + "é" * accents + "a" * (TICKET.max_text - len(head) - accents)
     assert len(at_limit) == TICKET.max_text and doc_bytes(at_limit) == TICKET.max_bytes
-    row = ctx.comment(key, actor_id="lead", text=at_limit)
+    with clicked("hello", "lead", project):
+        row = ctx.comment(key, actor_id="lead", text=at_limit)
     stored = str(row["body_text"])
     assert (
         stored.startswith(" ".join(_marker(x) for x in SHORT * 50) + " é")

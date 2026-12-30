@@ -5,16 +5,16 @@ In memory: the real `delegations.system_line`, then the real reader; and a row s
 import json
 
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import delegations, dm
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from world_db import migrated
 
 
 def test_the_thread_is_readable_after_a_consumed_delegation_and_with_an_old_bare_line() -> None:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     now = now_iso()
     with db.write() as conn:
         for pid, kind in ((OWNER_ID, "user"), ("ops-lead", "agent")):

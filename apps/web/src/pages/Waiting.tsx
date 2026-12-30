@@ -1,4 +1,5 @@
-/* Waiting on you (/waiting): open tickets with waitingOn = me, filterable by project and priority (URL-synced). */
+/* Waiting on you (/waiting): the owner's requests from agents (CL-958), then the open tickets with waitingOn = me, filterable by project and priority (URL-synced). */
+import { OwnerRequests } from "../components/waiting/OwnerRequests";
 import { WaitingTable } from "../components/waiting/WaitingTable";
 import { useT } from "../i18n";
 import { useMedia, MOBILE } from "../state/media";
@@ -22,6 +23,7 @@ function DesktopWaiting() {
             <p className="page-sub">{t("waitingPage.subtitle")}</p>
           </div>
         </header>
+        <OwnerRequests />
         <WaitingTable />
       </div>
     </main>

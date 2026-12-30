@@ -60,7 +60,7 @@ async def post_claude_install(
     await _owner(principal, state)
     if "origin" not in request.headers:
         raise ApiError("origin_forbidden", "An Origin is required", status=403)
-    run = await anyio.to_thread.run_sync(
+    run = await state.db.workers.run_sync(
         install.start, state.settings, state.db, state.bus, principal.id, body.digest
     )
     return await anyio.to_thread.run_sync(_out, state, run)
@@ -74,7 +74,7 @@ async def post_claude_install_retry(
     await _owner(principal, state)
     if "origin" not in request.headers:
         raise ApiError("origin_forbidden", "An Origin is required", status=403)
-    run = await anyio.to_thread.run_sync(
+    run = await state.db.workers.run_sync(
         install.retry, state.settings, state.db, state.bus, principal.id
     )
     return await anyio.to_thread.run_sync(_out, state, run)

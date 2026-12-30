@@ -43,14 +43,14 @@ def world(tmp_path, monkeypatch):
 
 def run_hook(root, seen, answer):
     seen["api"] = answer
-    crewhub._project_lead_hook("claude", str(root), None, "web", "cw-lead")()
+    crewhub._project_lead_hook("claude", str(root), None, "web", "web-lead")()
 
 
 def test_skill_waits_for_the_clone(world, monkeypatch):
     root, seen = world
     # (a) a pending start and the folder is the root: no skill, the line said
     run_hook(root, seen, {"start": {"state": "pending", "root_folder": str(root)}})
-    assert seen["installed"] == [] and any("installed after the clone: run crewhub lead start cw-lead once the project is cloned" in line for line in seen["lines"])
+    assert seen["installed"] == [] and any("installed after the clone: run crewhub lead start web-lead once the project is cloned" in line for line in seen["lines"])
     # (b) a cloned start: installed as today
     run_hook(root, seen, {"start": {"state": "cloned", "root_folder": str(root)}})
     assert seen["installed"] == [str(root)]
@@ -61,14 +61,14 @@ def test_skill_waits_for_the_clone(world, monkeypatch):
     # (e) no --project: the server says which project has this folder as its root (one match or none)
     seen["lines"].clear()
     seen["api"] = {"match": {"slug": "web", "startState": "pending"}}
-    crewhub._project_lead_hook("claude", str(root), None, None, "cw-lead")()
+    crewhub._project_lead_hook("claude", str(root), None, None, "web-lead")()
     assert seen["installed"] == [str(root)] and any("web is not cloned yet" in line for line in seen["lines"])
     for answer in ({"match": None}, {"match": {"slug": "web", "startState": "cloned"}}):
         seen["api"] = answer
-        crewhub._project_lead_hook("claude", str(root), None, None, "cw-lead")()
+        crewhub._project_lead_hook("claude", str(root), None, None, "web-lead")()
     assert seen["installed"] == [str(root)] * 3
     seen["api"] = crewhub.CliError("ambiguous_root", crewhub.EXIT_ERROR)  # fail closed: no login, a refusal, an ambiguous root
-    crewhub._project_lead_hook("claude", str(root), None, None, "cw-lead")()
+    crewhub._project_lead_hook("claude", str(root), None, None, "web-lead")()
     assert seen["installed"] == [str(root)] * 3 and any("cannot be read which project" in line for line in seen["lines"])
     # (g) any other shape is "not understood": held back, never installed, never raises
     seen["installed"].clear()
@@ -77,15 +77,15 @@ def test_skill_waits_for_the_clone(world, monkeypatch):
     odd_root = [{}, [], {"match": []}, {"match": {}}, {"match": {"slug": "web"}}, {"match": {"slug": "web", "startState": "bogus"}}, {"match": {"slug": 3, "startState": None}}, {"match": None, "x": 1}]
     for answer in odd_start:
         seen["api"] = answer
-        crewhub._project_lead_hook("claude", str(root), None, "web", "cw-lead")()
+        crewhub._project_lead_hook("claude", str(root), None, "web", "web-lead")()
     for answer in odd_root:
         seen["api"] = answer
-        crewhub._project_lead_hook("claude", str(root), None, None, "cw-lead")()
+        crewhub._project_lead_hook("claude", str(root), None, None, "web-lead")()
     assert seen["installed"] == [] and sum("not understood" in line for line in seen["lines"]) == len(odd_start) + len(odd_root)
     seen["api"] = {"start": None}
-    crewhub._project_lead_hook("claude", str(root), None, "web", "cw-lead")()
+    crewhub._project_lead_hook("claude", str(root), None, "web", "web-lead")()
     seen["api"] = {"start": {"state": "pending", "root_folder": "/elsewhere"}}
-    crewhub._project_lead_hook("claude", str(root), None, "web", "cw-lead")()
+    crewhub._project_lead_hook("claude", str(root), None, "web", "web-lead")()
     assert seen["installed"] == [str(root)] * 2
     seen["installed"].clear()
     # (f) no login: the read cannot be made and the folder decides, read-only: empty = held, a .git or other files = installed
@@ -95,13 +95,13 @@ def test_skill_waits_for_the_clone(world, monkeypatch):
     monkeypatch.setattr(crewhub, "login_api", no_login)
     seen["installed"].clear()
     seen["lines"].clear()
-    crewhub._project_lead_hook("claude", str(root), None, None, "cw-lead")()
+    crewhub._project_lead_hook("claude", str(root), None, None, "web-lead")()
     assert seen["installed"] == [] and any("a clone may still come" in line for line in seen["lines"])
     (root / ".git").mkdir()
-    crewhub._project_lead_hook("claude", str(root), None, None, "cw-lead")()
+    crewhub._project_lead_hook("claude", str(root), None, None, "web-lead")()
     (root / ".git").rmdir()
     (root / "notes.txt").write_text("mine")
-    crewhub._project_lead_hook("claude", str(root), None, None, "cw-lead")()
+    crewhub._project_lead_hook("claude", str(root), None, None, "web-lead")()
     assert seen["installed"] == [str(root)] * 2
     (root / "notes.txt").unlink()
     # (d) the not_empty sentence for a root with only our skill; any other content: today's sentence

@@ -13,6 +13,9 @@ What it does, in this order, and what it never does:
      after the link is inside the block that removes the copy again on any failure;
   5. keep the newest KEEP (5) VERIFIED copies OF THIS INSTALL, and the newest copy of each schema version (BACKUP.json user_version) outside that count (CL-434): only a verified copy whose
      BACKUP.json install_id is this install's is counted or removed;
+     a copy that misses uploaded files its own database knows (all, or GONE_AT_ONCE) is counted apart, so it never takes the place of a whole one; and of each kind the newest copy
+     that misses the fewest of them always stays, on top of the count, and where any are missing also the newest with the most;
+     all that for the database of now: of each other one (a database that was made anew) the newest 2 stay, and the caller says so;
      never the one just made, never a damaged file, a copy of another install, or a file that is not a copy.
 Nothing outside `<data>/backup/` (0700: the copies, the work folder `.work`, `install-id`) is made, changed or removed, and the database and the uploads are only READ.
 The database is read in one of two ways, chosen by what is on the disk. With NO `crewhub.db-wal` and NO `crewhub.db-shm` beside it nobody has it open and no committed frame
@@ -54,6 +57,8 @@ from pathlib import Path
 from typing import Any
 
 KEEP = 5
+OTHERS_KEEP = 2  # of each other database
+GONE_AT_ONCE = 10  # so many uploaded files missing at once, or all of them: the number of clients/service_backup.py
 BACKUP_SCHEMA = 1
 DB, UPLOADS, META, OUT = "crewhub.db", "uploads.tar", "BACKUP.json", "out.tar"
 MEMBERS = frozenset({DB, UPLOADS, META})
@@ -62,6 +67,8 @@ NAME_RE = re.compile(
     r"^crewhub-backup-([A-Za-z0-9][A-Za-z0-9._+-]{0,63})-(\d{8}T\d{6}Z)(?:-(\d{1,3}))?\.tar$"
 )
 ID_RE = re.compile(r"^[0-9a-f]{32}$")
+FILES_GONE_FILE = "files-gone"  # which missing files a person went on without, and of which database
+MAX_GONE = 16 << 20
 INSTALL_ID_FILE = "install-id"
 MAX_PART = 64 << 30
 MAX_META = 64 * 1024
@@ -85,6 +92,18 @@ class NoRoom(Failure):
     def __init__(self, message: str, need: int) -> None:
         super().__init__(message)
         self.need = need
+
+
+class NoDatabase(Failure):
+    """There is data of an earlier database, and no database. Exit 10."""
+
+
+class FilesGone(Failure):
+    """All uploaded files that the database knows are missing, or many more than before: only a person can say that they are gone. The numbers are all the shell reads. Exit 9."""
+
+    def __init__(self, missing: int, known: int) -> None:
+        super().__init__(f"{missing} of the {known} uploaded files that the database knows are not there: no copy was made")
+        self.missing, self.known = missing, known
 
 
 # -- folders, by descriptor ---------------------------------------------------------------------------------------------------------------------------
@@ -149,7 +168,7 @@ def require_fresh(data: Path) -> None:
             finally:
                 os.close(fd)
             if held:
-                raise Failure(f"the data folder holds data ({sub}/) but no database file: no copy was kept, nothing was touched")
+                raise NoDatabase(f"the data folder holds data ({sub}/) but no database file: no copy was kept, nothing was touched")
     finally:
         os.close(data_fd)
 
@@ -269,6 +288,60 @@ def check_database(name: str) -> int:
         raise Failure(f"the copy of the database cannot be read ({type(exc).__name__})") from None
 
 
+def born(name: str) -> str | None:
+    """When the database was made: its first migration wrote that, and it says WHICH database it is, also after a copy is put back. None: it cannot be read."""
+    try:
+        conn = sqlite3.connect(f"file:{name}?mode=ro", uri=True, timeout=10)
+        try:
+            row = conn.execute("SELECT created_at FROM principals WHERE id = 'system'").fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    return str(row[0]) if row and row[0] else None
+
+
+def known_files(name: str) -> set[str]:
+    """The uploaded files that the database `name` knows, by their name in the uploads folder (as `known_files` in clients/service_backup.py)."""
+    conn = sqlite3.connect(f"file:{name}?mode=ro", uri=True, timeout=10)
+    try:
+        tables = {n for (n,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        files: set[str] = set()
+        if "attachments" in tables:
+            rows = conn.execute("SELECT storage_key FROM attachments WHERE deleted_at IS NULL")
+            files |= {key for (key,) in rows}
+        if "p_intake_files" in tables:
+            rows = conn.execute("SELECT storage_key FROM p_intake_files")
+            files |= {f"intake/{key}" for (key,) in rows}
+        return files
+    finally:
+        conn.close()
+
+
+def many_missing(missing: int, known: int) -> bool:
+    """A few that are gone are counted, no more: that is not a folder that is empty or away."""
+    return missing > 0 and (missing == known or missing >= GONE_AT_ONCE)
+
+
+def missing_files(database: str, uploads_tar: str) -> tuple[set[str], int]:
+    """(the uploaded files that this database knows and that are not in the tar, how many it knows; -1: that cannot be read). A file that crewhub set aside (`.aside/<day>/`) is there: it puts that back itself."""
+    try:
+        known = known_files(database)
+    except sqlite3.Error:  # an older shape that does not say it: nothing is known, nobody is stopped
+        return set(), -1
+    if not known:
+        return set(), 0
+    with tarfile.open(uploads_tar, "r:") as tar:
+        have = {re.sub(r"^(intake/)?\.aside/[^/]+/", r"\1", m.name) for m in tar if m.isreg()}
+    return known - have, len(known)
+
+
+def files_in_copy() -> tuple[tuple[int, int] | None, bool]:
+    """Of the copy unpacked in the current folder: (how many uploaded files that its own database knows are not in it, how many are), None when that cannot be read; and whether many are not."""
+    missing, known = missing_files(DB, UPLOADS)
+    return ((len(missing), known - len(missing)) if known >= 0 else None), many_missing(len(missing), known)
+
+
 def check_uploads_tar(name: str) -> int:
     """A tar of the uploads: plain files and folders only, no absolute name, no `..`, bounded. Returns the number of entries."""
     count = 0
@@ -333,7 +406,8 @@ def read_copy(handle: Any) -> dict[str, Any]:
     if version != meta.get("user_version"):
         raise Failure("the database in the copy is not the schema BACKUP.json says")
     check_uploads_tar(UPLOADS)
-    return {"meta": meta, "schema": version}
+    files, lacks = files_in_copy()
+    return {"meta": meta, "schema": version, "born": born(DB), "lacks": lacks, "files": files}
 
 
 def verify_named(folder_fd: int, name: str, work_fd: int) -> dict[str, Any]:
@@ -398,6 +472,55 @@ def install_id(folder_fd: int) -> str:
         return _read_id(folder_fd)
     except FileNotFoundError:
         raise Failure("the install id was not made: no copy was kept") from None
+
+
+def gone_before(folder_fd: int, birth: str | None) -> set[str]:
+    """The missing files that a person went on without, for this database; empty when nobody said so, or it cannot be read (then it is asked again)."""
+    try:
+        with os.fdopen(os.open(FILES_GONE_FILE, OPEN_RO | os.O_NONBLOCK, dir_fd=folder_fd)) as handle:
+            said = json.loads(handle.read(MAX_GONE))
+        return {str(name) for name in said["files"]} if birth and said["of"] == birth else set()
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
+
+
+def remember_gone(folder_fd: int, birth: str | None, files: set[str]) -> None:
+    """Under a temporary name first, so a killed run leaves no half answer. It cannot be written: a person is asked again, no more."""
+    temp = f".{FILES_GONE_FILE}.{secrets.token_hex(6)}"
+    try:
+        with os.fdopen(os.open(temp, OPEN_NEW, 0o600, dir_fd=folder_fd), "w") as handle:
+            handle.write(json.dumps({"of": birth, "files": sorted(files)}))
+        os.rename(temp, FILES_GONE_FILE, src_dir_fd=folder_fd, dst_dir_fd=folder_fd)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(temp, dir_fd=folder_fd)
+
+
+def see_who_came_back(data: Path) -> None:
+    """At a start that copies nothing: a file that a person went on without and that is there again is no longer in that yes, so when it goes once more a person is asked again."""
+    try:
+        folder_fd = os.open(data / "backup", OPEN_DIR)
+    except OSError:
+        return
+    try:
+        with os.fdopen(os.open(FILES_GONE_FILE, OPEN_RO | os.O_NONBLOCK, dir_fd=folder_fd)) as handle:
+            said = json.loads(handle.read(MAX_GONE))
+        files = {str(name) for name in said["files"]}
+        still = {name for name in files if not os.path.lexists(data / "uploads" / name)}
+        if still != files:
+            remember_gone(folder_fd, said["of"], still)
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    finally:
+        os.close(folder_fd)
+
+
+def ask_first(missing: set[str], known: int, before: set[str], without: int) -> bool:
+    """Whether a person must say first that the files are gone. `before`: what they went on without earlier; `without`: the number they chose to go on without now. A yes holds for that,
+    not for more."""
+    if missing <= before or len(missing) <= without:
+        return False
+    return bool(before) or without > 0 or many_missing(len(missing), known)
 
 
 TEMP_ID_RE = re.compile(r"^\.install-id\.[0-9a-f]{12}$")
@@ -733,11 +856,12 @@ def copy_data(
     *,
     version: str,
     keep: int = KEEP,
+    without: int = 0,
     now: Callable[[], float] = time.time,
     free_bytes: Callable[[Path], int] = lambda p: shutil.disk_usage(p).free,
 ) -> tuple[Path | None, list[str], str]:
     """Returns (the new copy, the names removed, a warning); (None, [], "") when there is no database to copy. A warning is a failure to remove an older
-    copy AFTER the new one verified: the copy is there."""
+    copy AFTER the new one verified: the copy is there. `without`: a person chose to go on without this many uploaded files."""
     db_path = data / "state" / DB
     if not db_path.is_file():
         require_fresh(data)  # only a truly fresh folder has nothing to copy; data that lost its database is a failure
@@ -746,7 +870,7 @@ def copy_data(
     clear_old_work(data)  # a killed run's leftovers (exact names only) FIRST: a big one must not make the space check say "no room" for a copy that would fit
     need = disk_check(database_size(db_path), uploads_stats(up_dir), free_bytes(data))
     try:
-        return _make_copy(data, db_path, up_dir, version, keep, now)
+        return _make_copy(data, db_path, up_dir, version, keep, without, now)
     except NoRoom as exc:
         if exc.need:
             raise
@@ -772,6 +896,7 @@ def _make_copy(
     up_dir: Path,
     version: str,
     keep: int,
+    without: int,
     now: Callable[[], float],
 ) -> tuple[Path | None, list[str], str]:
     try:
@@ -794,6 +919,11 @@ def _make_copy(
             user_version = check_database(DB)
             pack_uploads(up_dir)
             check_uploads_tar(UPLOADS)
+            missing, known = missing_files(DB, UPLOADS)
+            birth = born(DB)
+            before = gone_before(folder_fd, birth)
+            if ask_first(missing, known, before, without):
+                raise FilesGone(len(missing), known)
             parts = {}
             for name in (DB, UPLOADS):
                 digest, size = sha256_of(name)
@@ -844,7 +974,12 @@ def _make_copy(
                     f"{final} is NOT verified and could not be removed: remove it by hand"
                 ) from None
             raise
+        if before or without:
+            remember_gone(folder_fd, birth, missing)
         gone, warning = _prune(folder_fd, final, keep, work_fd, install)
+        if missing:
+            said = f"{len(missing)} of the {known} uploaded files that the database knows are not there any more, so they are not in this copy"
+            warning = f"{said}. {warning}" if warning else said
         return data / "backup" / final, gone, warning
     finally:
         if work_fd >= 0:
@@ -857,13 +992,17 @@ def _make_copy(
             os.close(folder_fd)
 
 
-def _schema_of_mine(folder_fd: int, name: str, work_fd: int, install: str) -> tuple[bool, Any]:
-    """(True, the schema `user_version` its BACKUP.json says) when the copy verifies AND is this install's; else (False, None)."""
+def _schema_of_mine(
+    folder_fd: int, name: str, work_fd: int, install: str
+) -> tuple[bool, Any, str | None, bool, tuple[int, int] | None]:
+    """(True, the schema `user_version` its BACKUP.json says, `born`, `files_in_copy`) when the copy verifies AND is this install's; else (False, None, None, False, None)."""
     try:
-        meta = verify_named(folder_fd, name, work_fd)["meta"]
-        return bool(meta.get("install_id") == install), meta.get("user_version")
+        copy = verify_named(folder_fd, name, work_fd)
+        meta = copy["meta"]
+        mine = bool(meta.get("install_id") == install)
+        return mine, meta.get("user_version"), copy["born"], copy["lacks"], copy["files"]
     except (Failure, OSError):
-        return False, None
+        return False, None, None, False, None
 
 
 def _prune(
@@ -871,24 +1010,88 @@ def _prune(
 ) -> tuple[list[str], str]:
     """Keep the newest `keep` VERIFIED copies of THIS install, always the one just made, and (CL-434) the NEWEST copy of EACH schema version (`user_version` in its BACKUP.json) outside
     that count: a crash loop after a migration makes one copy per start at the NEW schema (a side file means "copy"), and must never push out the last copy made BEFORE the migration. Only a
-    verified copy of this install is ever counted or removed. A failure here is a warning: the new copy is already verified and in place."""
+    verified copy of this install is ever counted or removed. All that counts for ONE database: beside one that was made anew, the newest two copies of each other one stay (older ones
+    go one by one, only where new copies need the place), and the warning says so; and a copy that lacks its uploaded files is counted with its like only, in all of this. Of each such kind the newest copy that misses the fewest files, and where any are missing the newest with the most files, are spared at the end, when all else is decided, so sparing them costs no other; a copy that does not say which database it is stays too. A failure here is a warning: the new copy is already verified and in place."""
     gone: list[str] = []
-    good = 0
-    newest_of: set[Any] = set()  # the schemas whose newest copy has been seen (we walk newest first)
+    good: dict[tuple[str | None, bool], int] = {}
+    others: list[tuple[str, str | None]] = []
+    extra: list[tuple[str, bool]] = []
+    newest_of: set[Any] = set()  # the schemas whose newest copy has been seen (we walk newest first), whole or not
+    going: list[tuple[str, bool]] = []
+    counted: dict[tuple[str | None, bool], list[tuple[int, int, str]]] = {}  # of each kind, newest first: how many files are missing, how many are there
     try:
+        ours = _schema_of_mine(folder_fd, just_made, work_fd, install)[2]
         for _stamp, _counter, name in reversed(listed(folder_fd)):
-            mine, schema = _schema_of_mine(folder_fd, name, work_fd, install)
+            mine, schema, birth, lacks, files = _schema_of_mine(folder_fd, name, work_fd, install)
             if name != just_made and not mine:
                 continue
-            good += 1
-            newest_for_its_schema = schema not in newest_of
-            newest_of.add(schema)
-            if good > keep and name != just_made and not newest_for_its_schema:
+            if files is not None:
+                counted.setdefault((birth, lacks), []).append((*files, name))
+            nth = good[birth, lacks] = good.get((birth, lacks), 0) + 1
+            if name != just_made and (birth is None or birth != ours):
+                others.append((name, birth))
+                if birth and ours and nth > OTHERS_KEEP:
+                    extra.append((name, lacks))
+                continue
+            newest_for_its_schema = (schema, lacks) not in newest_of
+            newest_of.add((schema, lacks))
+            if nth > keep and name != just_made and not newest_for_its_schema:
+                going.append((name, lacks))
+        for kind in (False, True):
+            less = sum(lacks == kind for _, lacks in going)
+            too_many = sum(n for (birth, k), n in good.items() if birth and k == kind) - less - keep
+            older_ones = [name for name, lacks in extra[::-1] if lacks == kind]
+            going += [(name, kind) for name in older_ones[: max(0, too_many)]]
+        spared = set()
+        for alike in counted.values():  # `min` and `max` give the first of equals: the newest
+            spared.add(min(alike, key=lambda copy: copy[0])[2])
+            if any(missing for missing, _, _ in alike):
+                spared.add(max(alike, key=lambda copy: copy[1])[2])
+        for name, _ in going:
+            if name not in spared:
                 os.unlink(name, dir_fd=folder_fd)
                 gone.append(name)
+        others = [(name, birth) for name, birth in others if name not in gone]
+        room = sum(
+            os.stat(name, dir_fd=folder_fd, follow_symlinks=False).st_size for name, _ in others
+        )
     except (OSError, Failure) as exc:
         return (
             gone,
             f"an older copy could not be removed ({type(exc).__name__}); the new copy is kept",
         )
-    return gone, ""
+    older = [name for name, birth in others if birth and ours and birth < ours]
+    unknown = all(birth is None for _, birth in others)
+    return gone, _about_others(len(others), room, older[0] if older else "", ours, unknown=unknown)
+
+
+def _of_one(said: str) -> str:
+    """The same sentence about one."""
+    for many, one in (
+        ("copies", "copy"),
+        ("do not say", "does not say"),
+        ("they are of", "it is of"),
+        ("are kept", "is kept"),
+        ("emove them", "emove it"),
+        ("need them", "need it"),
+    ):
+        said = said.replace(many, one)
+    return said
+
+
+def _about_others(
+    others: int, room: int, older: str, ours: str | None, *, unknown: bool = False
+) -> str:
+    """One sentence on the copies of other databases, or nothing."""
+    if not others:
+        return ""
+    if unknown:
+        said = f"{others} copies do not say which database they are of and are kept ({room / 1e6:.1f} MB). Remove them yourself when you no longer need them."
+    elif not older:
+        said = f"{others} copies of another database are kept ({room / 1e6:.1f} MB). Remove them yourself when you no longer need them."
+    else:
+        said = (
+            f"{others} copies of another, older database are kept ({room / 1e6:.1f} MB), the newest is {older}. The database of now was made on {str(ours)[:10]}. Is your work gone? Then put"
+            " that copy back. Did you begin anew yourself? Then remove them when you no longer need them."
+        )
+    return _of_one(said) if others == 1 else said

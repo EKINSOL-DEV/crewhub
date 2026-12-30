@@ -22,6 +22,7 @@ from typing import Any
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.contracts.lanes import (
     UNWATCHED_MAX,
     AlertOut,
@@ -39,6 +40,7 @@ from crewhub_loops.domain.hosts import working_host
 from crewhub_loops.domain.lane_lines import wake_line  # noqa: F401  (K2a's name for it)
 from crewhub_loops.domain.project_rules import SESSION_RE as SESSION_NAME_RE
 from crewhub_loops.domain.tx import Tx, dumps, write_tx
+from crewhub_loops.domain.write_journal import UPDATE, authorize, one_row
 from crewhub_loops.ids import PRINCIPAL_ID_RE, TICKET_KEY_RE, new_id
 from crewhub_loops.timeutil import parse_iso, to_iso, utcnow
 
@@ -181,10 +183,11 @@ def _bind_host(tx: Tx, principal_id: str, host: str) -> None:
     if row is None:
         raise ApiError("forbidden", "Not a registered agent")
     if row["host_label"] is None:
-        tx.execute(
-            "UPDATE agents SET host_label = ? WHERE principal_id = ? AND host_label IS NULL",
-            (host, principal_id),
-        )
+        with authorize(tx, IDENTITY, one_row("agents", UPDATE, principal_id, "host_label")):
+            tx.execute(
+                "UPDATE agents SET host_label = ? WHERE principal_id = ? AND host_label IS NULL",
+                (host, principal_id),
+            )
     elif row["host_label"] != host:
         raise ApiError("host_mismatch", "This key reports for another host", status=403)
 

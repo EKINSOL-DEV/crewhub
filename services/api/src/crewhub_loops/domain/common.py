@@ -11,7 +11,7 @@ from typing import Any, Protocol
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.domain.routing import SMOKE_LABEL, Party, Route
-from crewhub_loops.domain.ticket_write import change_assignee
+from crewhub_loops.domain.ticket_write import Assignment, change_assignee
 from crewhub_loops.domain.tx import Tx
 
 # CL-624 step 3: the type of the `check_typed` callback a route that takes TYPED text hands to the
@@ -50,7 +50,8 @@ SNIPPET_LEN = 500
 
 
 class Reader(Protocol):
-    """Anything that can run a read: `Database` (own lock) or `Tx` (inside a write transaction)."""
+    """Anything that can run a read: `Database` (own lock), `ReadTx` (a `db.reading()` window) or
+    `Tx` (inside a write transaction)."""
 
     def query(
         self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
@@ -59,6 +60,17 @@ class Reader(Protocol):
     def query_one(
         self, sql: str, params: tuple[object, ...] | dict[str, object] = ()
     ) -> sqlite3.Row | None: ...
+
+
+def principal_ref(reader: Reader, pid: str | None) -> Any:
+    if pid is None:
+        return None
+    row = reader.query_one("SELECT id, kind, display_name FROM principals WHERE id = ?", (pid,))
+    return (
+        None
+        if row is None
+        else {"id": row["id"], "kind": row["kind"], "display_name": row["display_name"]}
+    )
 
 
 def clip(text: str, limit: int) -> str:
@@ -108,6 +120,21 @@ def get_principal(reader: Reader, principal_id: str) -> sqlite3.Row | None:
         " LEFT JOIN agents a ON a.principal_id = p.id"
         " WHERE p.id = ?",
         (principal_id,),
+    )
+
+
+def is_off(reader: Reader, principal_id: str) -> bool:
+    """The account of this person or agent is switched off, or the agent was removed: nobody
+    answers there (CL-959)."""
+    return (
+        reader.query_one(
+            "SELECT 1 FROM principals p LEFT JOIN agents a ON a.principal_id = p.id"
+            " LEFT JOIN users u ON u.principal_id = p.id WHERE p.id = ?"
+            " AND ((p.kind = 'agent' AND COALESCE(a.disabled, 1) = 1)"
+            " OR (p.kind = 'user' AND COALESCE(u.disabled, 1) = 1))",
+            (principal_id,),
+        )
+        is not None
     )
 
 
@@ -259,12 +286,18 @@ def has_subtasks(reader: Reader) -> bool:
 
 
 def create_deliveries(
-    tx: Tx, event_seq: int, ticket_id: str, routes: Sequence[Route], comment_id: str | None = None
+    tx: Tx,
+    event_seq: int,
+    ticket_id: str,
+    routes: Sequence[Route],
+    comment_id: str | None = None,
+    *,
+    addressed: bool = True,
 ) -> list[str]:
     """One delivery (and its `delivery.created` event) per route, in the caller's transaction.
     A ticket labelled `smoke` (routing.SMOKE_LABEL) gets none: smoke data never wakes a lane, and
     nor does a subtask of a held parent (it is held with it, CL-111 S3). While dispatch is gated
-    (`Tx.add_delivery`) none is made either."""
+    (`Tx.add_delivery`, which `addressed` is for) none is made either."""
     if routes and tx.query_one(
         "SELECT 1 FROM ticket_labels tl JOIN labels l ON l.id = tl.label_id"
         " WHERE tl.ticket_id = ? AND l.name = ?",
@@ -284,7 +317,14 @@ def create_deliveries(
     ):
         return []
     made = (
-        tx.add_delivery(event_seq, route.recipient_id, ticket_id, route.reason, comment_id)
+        tx.add_delivery(
+            event_seq,
+            route.recipient_id,
+            ticket_id,
+            route.reason,
+            comment_id,
+            addressed=addressed,
+        )
         for route in routes
     )
     return [delivery_id for delivery_id in made if delivery_id is not None]
@@ -309,7 +349,14 @@ def is_project_lead(reader: Reader, ticket: sqlite3.Row, actor_id: str) -> bool:
     )
 
 
-def auto_assign_lead(tx: Tx, ticket: sqlite3.Row, actor_id: str, *, bump_version: bool) -> bool:
+def auto_assign_lead(
+    tx: Tx,
+    ticket: sqlite3.Row,
+    actor_id: str,
+    *,
+    bump_version: bool,
+    assignment: Assignment | None = None,
+) -> bool:
     """An agent that is the project lead acts on a ticket nobody holds: it takes the ticket.
 
     Same transaction as the caller's change: assignee column, `assignee` history row and a
@@ -322,7 +369,7 @@ def auto_assign_lead(tx: Tx, ticket: sqlite3.Row, actor_id: str, *, bump_version
     if not is_project_lead(tx, ticket, actor_id):
         return False
     ticket_id = str(ticket["id"])
-    change_assignee(tx, ticket_id, actor_id, actor_id, bump=bump_version)  # CL-616: kept note
+    change_assignee(tx, ticket_id, actor_id, actor_id, bump=bump_version, assignment=assignment)
     tx.emit(
         "ticket.updated",
         actor_id=actor_id,

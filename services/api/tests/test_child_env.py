@@ -1,6 +1,6 @@
-"""CL-639: the safe defaults of `child_env.py` hold for a CHILD process, and no default path of the settings is a live one. In memory, with ONE started process: a bare Python
-(`-S`: no site import) that imports the stdlib-only client module and reports every variable and the paths the client resolves. That child is the one exception to 'nothing
-starts' in this module (the coordinator decides); nothing else here starts a process."""
+"""CL-639: the safe defaults of `child_env.py` hold for a CHILD process, and no default path of the settings is a live one. In memory, with a started process: a bare Python
+(`-S`: no site import) that imports the stdlib-only client module and reports every variable and the paths the client resolves. That child, and the one of the
+CL-836 test below, are the exceptions to 'nothing starts' in this module (the coordinator decides); nothing else here starts a process."""
 
 import json
 import os
@@ -31,6 +31,121 @@ ASK = (
 )
 
 
+CHILD_WRITES = (
+    "import json, os, sys\n"
+    "try:\n"
+    "    os.mkdir(os.environ['HOME'])\n"
+    "    made = 'made'\n"
+    "except OSError as refused:\n"
+    "    made = type(refused).__name__\n"
+    "print(json.dumps({'env': {n: os.environ.get(n) for n in sys.argv[1:]}, 'mkdir': made}))\n"
+)
+
+
+def test_an_ordinary_test_and_its_child_get_paths_under_the_never_made_folder_and_cannot_write_there(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    """CL-836 (review): what EVERY test that does not ask for `private_home` gets from the autouse fixture. HOME, every `SAFE_PATHS` variable and the host config folder are
+    under the worker's read-only `no-home` folder and do not exist; a write there is refused, in this process and in a child that inherits the environment; and a write the
+    code swallows is still recorded (the recorder fails the test that made it at its teardown; this test takes its own record out)."""
+    import conftest
+
+    no_home = tmp_path_factory.getbasetemp() / "no-home"
+    names = [*sorted(child_env.SAFE_PATHS), "HOME", "CHL_HOST_CONFIG_DIR"]
+    for name in names:
+        value = Path(os.environ[name])
+        assert value.is_relative_to(no_home), (name, value)
+        assert not value.exists(), name
+    home = Path(os.environ["HOME"])
+    assert Path.home() == home
+    with pytest.raises(
+        OSError
+    ):  # EACCES or EPERM, or EROFS on a read-only disk (all three are what the probe accepts)
+        home.mkdir()  # refused, and recorded although this test catches it
+    assert conftest._stray_writes == [f"os.mkdir {home}"]
+    conftest._stray_writes.clear()
+    # the mode it has: a change of the folder ITSELF is recorded too (a chmod, rmdir or rename of it would open it)
+    no_home.chmod(0o555)
+    assert conftest._stray_writes == [f"os.chmod {no_home}"]
+    conftest._stray_writes.clear()
+    done = subprocess.run(  # noqa: S603 - the test's own interpreter, a fixed program
+        [sys.executable, "-S", "-c", CHILD_WRITES, *names],
+        capture_output=True, text=True, timeout=30, check=False,
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr[-300:]
+    seen = json.loads(done.stdout)
+    assert seen["env"] == {name: os.environ[name] for name in names}
+    assert seen["mkdir"] in ("PermissionError", "OSError") and not home.exists()
+
+
+@pytest.mark.parametrize(
+    "form", ["dir_fd", "rename_from", "rename_to", "relative", "uri", "socket"]
+)
+def test_swallowed_writes_under_no_home_fail_the_test(form: str) -> None:
+    """Send real audit events without writing a file, opening SQLite or binding a socket."""
+    import conftest
+
+    home = Path.home()
+    if form in ("dir_fd", "rename_from", "rename_to"):
+        fd = os.open(home.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            if form == "dir_fd":
+                sys.audit("os.mkdir", home.name, 0o700, fd)
+            elif form == "rename_from":
+                sys.audit("os.rename", home.name, "new", fd, -1)
+            else:
+                sys.audit("os.rename", "old", home.name, -1, fd)
+        finally:
+            os.close(fd)
+    elif form == "relative":
+        sys.audit("open", os.path.relpath(home), "w", os.O_WRONLY)
+    elif form == "uri":
+        sys.audit(
+            "sqlite3.connect", home.as_uri().replace("never-made", "%6Eever-made") + "?mode=rwc"
+        )
+    else:
+        sys.audit("socket.bind", None, os.fsencode(home))
+    assert len(conftest._stray_writes) == 1
+    with pytest.raises(pytest.fail.Exception, match="tried to write under"):
+        conftest._fail_stray_writes()
+
+
+def test_dir_fd_without_getpath_still_records_writes_when_simulating_darwin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import conftest
+
+    home = Path.home()
+
+    def readlink(path: str) -> str:
+        assert path == "/proc/self/fd/42"
+        return str(home.parent)
+
+    def unsupported(*args: object) -> typing.NoReturn:
+        pytest.fail("the host has no F_GETPATH")
+
+    with monkeypatch.context() as fake:
+        fake.setattr(sys, "platform", "darwin")
+        fake.setattr(conftest, "fcntl", types.SimpleNamespace(fcntl=unsupported))
+        fake.setattr(os, "readlink", readlink)
+        conftest._record_stray_write("os.mkdir", (home.name, 0o700, 42))
+    assert conftest._stray_writes == [f"os.mkdir {home}"]
+    with pytest.raises(pytest.fail.Exception, match="tried to write under"):
+        conftest._fail_stray_writes()
+
+
+def test_the_write_recorder_ignores_reads_and_non_file_addresses() -> None:
+    import conftest
+
+    home = Path.home()
+    sys.audit("open", str(home), "r", os.O_RDONLY)
+    sys.audit("socket.bind", None, ("127.0.0.1", 0))
+    sys.audit("socket.bind", None, b"\0" + os.fsencode(home))
+    sys.audit("sqlite3.connect", home.parent.as_uri() + "-other/data")
+    assert not conftest._stray_writes
+
+
+@pytest.mark.usefixtures("private_home")  # CL-836: these check the private home's paths themselves
 def test_a_child_python_that_inherits_the_environment_uses_paths_under_the_tests_temp_folder(
     tmp_path: Path,
 ) -> None:
@@ -58,6 +173,7 @@ def test_a_child_python_that_inherits_the_environment_uses_paths_under_the_tests
         assert not Path(path).exists()  # nothing is made: a connect is refused, a folder is absent
 
 
+@pytest.mark.usefixtures("private_home")  # CL-836: these check the private home's paths themselves
 def test_every_variable_names_a_path_under_the_temp_folder_and_makes_none(tmp_path: Path) -> None:
     for name in child_env.SAFE_PATHS:
         value = Path(os.environ[name])
@@ -65,6 +181,7 @@ def test_every_variable_names_a_path_under_the_temp_folder_and_makes_none(tmp_pa
         assert not value.exists(), name
 
 
+@pytest.mark.usefixtures("private_home")  # CL-836: these check the private home's paths themselves
 def test_the_home_is_private_empty_beside_the_temp_folder_and_a_mode_switch_is_removed(
     tmp_path: Path,
 ) -> None:
@@ -82,6 +199,7 @@ def test_the_home_is_private_empty_beside_the_temp_folder_and_a_mode_switch_is_r
         assert "CHL_APP_DATA" not in os.environ
 
 
+@pytest.mark.usefixtures("private_home")  # CL-836: these check the private home's paths themselves
 def test_no_default_path_of_the_settings_is_absolute_outside_the_temp_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -184,6 +302,7 @@ def test_the_unset_variables_name_real_settings_once_each_with_its_reason() -> N
     assert all(child_env.UNSET.values()) and all(child_env.UNSET_FOR_THE_RUN_ONLY.values())
 
 
+@pytest.mark.usefixtures("private_home")  # CL-836: these check the private home's paths themselves
 def test_a_shell_that_exports_the_unset_paths_reaches_no_test(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -3,7 +3,7 @@
    (ModelChangeForm) through the one write road, PUT /api/agent-profiles/<id>/model, which carries the revision the page read (a change meanwhile is refused as stale). A role whose program is
    none has nothing to change. The page says what a role is for: NEW starts only; a running lane keeps its own model. Primitives only (Card, Chip, Button, Field). */
 import { useState } from "react";
-import { ApiError } from "../../api/client";
+import { ApiError, failureKey } from "../../api/client";
 import { setProfileModelWrite, useAgentProfiles, useAgentWrite } from "../../api/agents";
 import { startRefusal } from "../../api/desktopAssistant";
 import { useModels } from "../../api/models";
@@ -28,10 +28,11 @@ function RoleModel({ profile, kind }: { profile: AgentProfileOut; kind: Program 
   const control = useAgentWrite();
   const [open, setOpen] = useState(false);
   const models = useModels(open);
-  /* As the lane form (CL-665): while the model list is unknown no effort chooser is offered and the role's OWN effort is sent; opencode takes none (sent as null). */
-  const unknown = models === null;
+  /* As the lane form (CL-665): while the model list is unknown no effort chooser is offered and the role's OWN effort is sent; opencode takes none (sent as null).
+     CL-968: a role without an effort gets the one the person chose, never one of the list. */
+  const unknown = models === null, own = profile.effort ?? "";
   const choice = useModelChoice({
-    models, programs: [kind], noEffort: unknown ? (profile.effort ?? "") || "medium" : "medium", efforts: (listed) => (unknown ? null : listed),
+    models, programs: [kind], chosenOnly: true, noEffort: unknown && own ? own : "medium", efforts: (listed) => (unknown && own ? null : listed),
     start: { model: profile.model, effort: profile.effort ?? undefined },
   });
   const { modelId, effort, reset } = choice;
@@ -40,7 +41,7 @@ function RoleModel({ profile, kind }: { profile: AgentProfileOut; kind: Program 
   const refusal = error ? startRefusal(error) : null;
   const sentence = refusal !== null && "sentence" in refusal ? refusal.sentence
     : error instanceof ApiError && error.code === "request_stale" ? t("agents.roles.stale")
-    : error ? t("agents.roles.error") : null;
+    : error ? t(failureKey(error, "agents.roles.error")) : null;
   return <>
     <Button size="sm" icon={<Icon name="bot" size="sm" />} aria-expanded={open} onClick={() => (open ? close() : setOpen(true))} data-testid="role-model-change">{t("agents.model.change")}</Button>
     {open ? (

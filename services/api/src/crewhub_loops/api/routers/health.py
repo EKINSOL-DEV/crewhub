@@ -8,6 +8,7 @@ came with the request (the AuthGuard resolved it); an anonymous caller gets no p
 import os
 import socket
 import stat
+from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated
 
@@ -16,16 +17,30 @@ from fastapi import APIRouter, Depends, Request
 from crewhub_loops import __version__
 from crewhub_loops.api.state import AppState, get_state
 from crewhub_loops.contracts.auth import (
+    DatabaseFileLost,
+    DiskLow,
     HealthChecks,
     HealthResponse,
     LaneWakesHealth,
     LaneWatchHealth,
+    NamedProject,
+    NoFirstVersion,
+    RolesUnreadable,
     WatchdogHealth,
+    WriteJournalDays,
+    WriteJournalHealth,
 )
 from crewhub_loops.contracts.common import PrincipalRef
-from crewhub_loops.domain import features, lane_health
+from crewhub_loops.domain import (
+    features,
+    journal_days,
+    lane_health,
+    project_access,
+    write_journal,
+)
 from crewhub_loops.domain.agent_access import is_owner
 from crewhub_loops.domain.deliveries import LEAD_AGENT_SQL
+from crewhub_loops.domain.held_roles import RoleWatch
 from crewhub_loops.domain.lanes import nudge_lanes, nudge_leads
 from crewhub_loops.domain.watchdog import WatchdogConfig
 from crewhub_loops.domain.watchdog import health as watchdog_health
@@ -35,6 +50,10 @@ from crewhub_loops.timeutil import utcnow
 MOUNT_ORDER = 620  # CL-592.1: where create_app mounts this router (today's order)
 ACCESS = {  # CL-592.1: routes this router opens to a key class (api/declare.py ACCESS_KINDS)
     "public": [
+        ("GET", "/api/health"),
+    ],
+    # CL-853 S3: the web reads the signed-in state here; a restricted person gets the cut body
+    "restricted": [
         ("GET", "/api/health"),
     ],
 }
@@ -116,6 +135,52 @@ def _lane_wakes(state: AppState, principal: object) -> LaneWakesHealth | None:
         return None
 
 
+def _roles_unreadable(state: AppState) -> RolesUnreadable | None:
+    """Informational: whatever goes wrong here must not fail the healthcheck."""
+    watch: RoleWatch | None = state.services.get("role_watch")
+    try:
+        found = None if watch is None else watch.unreadable()
+        return None if found is None else RolesUnreadable.model_validate(found)
+    except Exception:
+        return None
+
+
+def _journal_days(state: AppState) -> WriteJournalDays | None:
+    """They are there for the switch of the roles, so not once it is on. Informational: whatever
+    goes wrong here must not fail the healthcheck."""
+    try:
+        if project_access.surely_on(state.db):
+            return None
+        return WriteJournalDays.model_validate(asdict(journal_days.judged(state.db)))
+    except Exception:
+        return None
+
+
+NAMED = 5
+
+
+def _no_first_version(state: AppState) -> NoFirstVersion | None:
+    """Informational: whatever goes wrong here must not fail the healthcheck."""
+    try:
+        with state.db.reading() as reader:
+            if not project_access.surely_on(reader):
+                return None
+            missing = project_access.without_history(reader)
+            found = [
+                NamedProject(slug=str(row["slug"]), name=str(row["name"]))
+                for row in reader.query(
+                    "SELECT id, slug, name FROM projects WHERE archived_at IS NULL"
+                    " ORDER BY name COLLATE NOCASE, slug"
+                )
+                if row["id"] in missing
+            ]
+        if not found:
+            return None
+        return NoFirstVersion(projects=found[:NAMED], more=len(found[NAMED:]))
+    except Exception:
+        return None
+
+
 def identity_body(settings: Settings) -> dict[str, str]:
     """The two keys the service's host side reads (`health_view` in clients/service_cmd.py): which
     release and which install answer. Empty on the container road. One function, so that a test can
@@ -139,6 +204,18 @@ def health(request: Request, state: Annotated[AppState, Depends(get_state)]) -> 
         lane_watch=_lane_watch(state),
     )
     principal = getattr(request.state, "principal", None)
+    if principal is not None and principal.restricted:
+        # CL-853 S3 (§2.5): a restricted person reads the signed-in state here and nothing more:
+        # `ok`, `version`, `checks` and their own ref; no watchdog, no lane wakes, no brakes and
+        # no release or install identity
+        return {
+            "ok": checks.db,
+            "version": __version__,
+            "checks": checks.dump(),
+            "principal": PrincipalRef(
+                id=principal.id, kind=principal.kind, display_name=principal.display_name
+            ).dump(),
+        }
     wakes = _lane_wakes(state, principal)
     body = HealthResponse(
         watchdog=None if principal is None else _watchdog_health(state),
@@ -156,9 +233,49 @@ def health(request: Request, state: Annotated[AppState, Depends(get_state)]) -> 
             )
         ),
     ).dump()
+    if principal is not None and principal.is_human and principal.is_admin:
+        journal = WriteJournalHealth.model_validate(
+            {
+                **write_journal.status(),
+                "unwatched": write_journal.unwatched(),
+                "unknown": write_journal.unknown_words(),
+            }
+        )
+        journal.days = _journal_days(state)
+        body["writeJournal"] = journal.dump()
+        lost = getattr(state.services.get("database_file"), "lost", None)
+        low = getattr(state.services.get("disk_room"), "low", None)
+        roles = _roles_unreadable(state)
+        unversioned = _no_first_version(state) if principal.via == "session" else None
+    else:
+        body.pop("writeJournal", None)
+        roles = unversioned = lost = low = None
+    body.pop("databaseFile", None)
+    if lost is not None:
+        body["databaseFile"] = DatabaseFileLost.model_validate(asdict(lost)).dump()
+    body.pop("diskLow", None)
+    if low is not None:
+        body["diskLow"] = DiskLow.model_validate(asdict(low)).dump()
+    body.pop("rolesUnreadable", None)
+    body.pop("noFirstVersion", None)
+    if unversioned is not None:
+        body["noFirstVersion"] = unversioned.dump()
+    if roles is not None:
+        body["rolesUnreadable"] = roles.dump()
     if wakes is None:  # not given: the key is left out, so everybody else's body is unchanged
         body.pop("laneWakes", None)
     # CL-536 slice 1: which release and install answer. ADDED only when the service profile sets
     # them; every field above is unchanged and the container road's body gets no new key.
     body.update(identity_body(settings))
+    # CL-859 R1a: the state of the bundled built-ins (ok, removed with who and when, unavailable
+    # with the loader's reason word). Additive, for a signed-in caller only, and only when the
+    # program carries or an admin removed one: the body of every other start has no new key.
+    builtins = getattr(state.services.get("plugins"), "builtins", None)
+    if principal is not None and builtins:
+        body["builtins"] = [b.as_body() for b in builtins]
+    # CL-915: the installed plugins this server started without. The same rule: a signed-in caller,
+    # and no key when there is none. A release check reads it (or counts the log lines).
+    left_out = getattr(state.services.get("plugins"), "left_out", None)
+    if principal is not None and left_out:
+        body["leftOut"] = [{"id": p.id, "reason": p.reason} for p in left_out]
     return body

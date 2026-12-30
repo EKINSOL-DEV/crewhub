@@ -1,6 +1,6 @@
 """CL-601: an admin call, the host report and the folders fetch wait for an API socket that a deploy is recreating, like an agent call does (CL-205). In memory: a fake connection and a
 fake clock (no socket, no sleep). THREAT MODEL: an honest timing (a call that lands in a deploy's gap, 0.5 to 2.2 s). THE INVARIANT: only "no socket file" and "connection refused" wait, with a
-fixed bound (an admin call a person typed: at most ADMIN_SOCKET_WAIT_S, 6 s; the timers' report and folders: the full 20 s; `CREWHUB_SOCKET_WAIT_S=0` turns it off for all); an ANSWER, an error
+fixed bound (an admin call a person typed: at most ADMIN_SOCKET_WAIT_S, 20 s; the timers' report and folders: the full 20 s; `CREWHUB_SOCKET_WAIT_S=0` turns it off for all); an ANSWER, an error
 too, is immediate and keeps its exit code."""
 
 import json
@@ -60,7 +60,7 @@ class World:
         monkeypatch.delenv("CREWHUB_SOCKET_WAIT_S", raising=False)
 
 
-def test_an_admin_call_waits_through_a_gap_and_at_most_six_seconds_when_there_is_no_api(
+def test_an_admin_call_waits_through_a_gap_and_at_most_twenty_seconds_when_there_is_no_api(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     gap = World(
@@ -76,11 +76,11 @@ def test_an_admin_call_waits_through_a_gap_and_at_most_six_seconds_when_there_is
     with pytest.raises(crewhub.CliError, match="cannot reach the API at .*FileNotFoundError"):
         crewhub.AdminApi("lead").request("GET", "/api/auth/me")
     assert (
-        crewhub.ADMIN_SOCKET_WAIT_S == 6.0 and down.now == 6.0
-    )  # 1 + 2 + 3 (the last sleep is cut at the deadline): six seconds, not twenty
+        crewhub.ADMIN_SOCKET_WAIT_S == 20.0 and down.now == 20.0
+    )  # longer than the slowest stop and start of the server (15 s and about 2)
     err = capsys.readouterr().err
     assert (
-        err.count("the API socket is not ready") == 1 and "retrying for up to 6 s" in err
+        err.count("the API socket is not ready") == 1 and "retrying for up to 20 s" in err
     )  # the one stderr line, with the admin bound
 
 

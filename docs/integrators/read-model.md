@@ -42,14 +42,14 @@ the lead).
 | `GET /api/labels` | `scope` | `LabelsResponse` | yes | The global labels (`scope=global`, the only value and the default). |
 | `GET /api/projects/{slug}/repos` | `includeRetired` | `ReposResponse` | yes | The repositories of the project and which one is the release target. |
 | `GET /api/links/types` | none | `LinkTypesResponse` | yes | The link types a ticket can carry. |
-| `GET /api/tickets` | `project`, `limit`, `cursor`, `status`, `assignee`, `label`, `priority`, `kind`, `waitingOn`, `state`, `milestone`, `subtasks`, `parent`, `resolution`, `q`, `closedSince`, `updatedSince` | `TicketsResponse` | yes | Ticket summaries, most recently updated first, 50 per page (max 200). `assignee=me` and `waitingOn=me` mean the caller. `state` filters on watchdog state. `resolution` is `rejected` and/or `none` (done as planned; any of). Archived tickets are left out. Subtasks (a ticket with a `parentKey`, key `CL-111.2`) are left out unless `subtasks=include` (with the tickets) or `subtasks=only`; `parent=<key or id>` lists the subtasks of one ticket. |
+| `GET /api/tickets` | `project`, `limit`, `cursor`, `status`, `assignee`, `label`, `priority`, `kind`, `waitingOn`, `state`, `milestone`, `subtasks`, `parent`, `resolution`, `pluginStatus`, `q`, `closedSince`, `updatedSince` | `TicketsResponse` | yes | Ticket summaries, most recently updated first, 50 per page (max 200). `assignee=me` and `waitingOn=me` mean the caller. `state` filters on watchdog state. `resolution` is `rejected` and/or `none` (done as planned; any of). `pluginStatus` is a plugin's word on the status (`demo:parts`; any of). Archived tickets are left out. Subtasks (a ticket with a `parentKey`, key `CL-111.2`) are left out unless `subtasks=include` (with the tickets) or `subtasks=only`; `parent=<key or id>` lists the subtasks of one ticket. |
 | `GET /api/tickets/lookup` | `keys` | `TicketLookupResponse` | yes | The title and state behind ticket keys (a comma list of at most 1150 characters: fifty maximal keys), for the link and card of a key in a text. The first 50 distinct valid keys are answered and the rest left out (never an error). EXACTLY these fields per ticket: `key`, `title`, `status`, `resolution` (rejected or null), `priority`, `archived`: never a body, comments, links, a person or a project. A key that does not exist, is not a key or cannot be read is absent, so a caller cannot tell the two apart. A read: it changes nothing and refreshes nothing. |
-| `GET /api/tickets/{ref}` | none | `TicketResponse` | yes | One ticket: body (rich and Markdown), links, attachments, relations, stall detail. `ref` is the key (`CL-85`) or the id (`tk_…`). |
+| `GET /api/tickets/{ref}` | none | `TicketResponse` | yes | One ticket: body (rich and Markdown), links, attachments, relations, stall detail. `ref` is the key (`CL-85`) or the id (`tk_…`). A ticket, a comment or a history line with text from outside needs a header, or the answer is 409 `client_too_old`: "Text from outside" in `../external-bot.md`. |
 | `GET /api/tickets/{ref}/grill` | | `GrillResponse` | yes | CL-245: the questions of a `grill` ticket in order, each with its answer (a reply comment) and whether it was sent. |
 | `GET /api/tickets/{ref}/comments` | `limit`, `cursor` | `CommentsResponse` | yes | Comments, oldest first (50, max 100). |
-| `GET /api/tickets/{ref}/history` | `limit`, `cursor` | `HistoryResponse` | yes | Field changes of the ticket. |
+| `GET /api/tickets/{ref}/history` | `limit`, `cursor` | `HistoryResponse` | yes | Field changes of the ticket. The `displayName` of an agent is the one it had at that moment, or its `id` when that is not known; `now` is its id of today when it was given another one. |
 | `GET /api/tickets/{ref}/progress` | `limit`, `cursor` | `ProgressResponse` | yes | The `ticket.progress` lines of the ticket (see `agents-and-states.md`). |
-| `GET /api/board/{slug}` | `status`, `assignee`, `label`, `priority`, `kind`, `waitingOn`, `state`, `milestone`, `subtasks`, `resolution`, `q`, `closedSince`, `updatedSince` | `BoardResponse` | yes | The five columns of a project, each with its tickets in board order. Not paged; the filters are those of `GET /api/tickets`. The Done column holds the last 30 days unless `closedSince` says otherwise. |
+| `GET /api/board/{slug}` | `status`, `assignee`, `label`, `priority`, `kind`, `waitingOn`, `state`, `milestone`, `subtasks`, `resolution`, `pluginStatus`, `q`, `closedSince`, `updatedSince` | `BoardResponse` | yes | The five columns of a project, each with its tickets in board order. Not paged; the filters are those of `GET /api/tickets`. The Done column holds the last 30 days unless `closedSince` says otherwise. |
 | `GET /api/activity` | `limit`, `cursor`, `project`, `types`, `actorKind`, `excludeSystem` | `ActivityFeed` | yes | A readable feed of what happened, for people. Prefer events for machines. |
 | `GET /api/projects/{slug}/milestones` | `state`, `archived`, `limit`, `cursor` | `MilestonesResponse` | yes | Milestones of a project. 409 `feature_off` unless the project has `milestones` on. |
 | `GET /api/projects/{slug}/milestones/progress` | `archived` | `MilestonesProgressResponse` | yes | Counts per milestone. Same flag. |
@@ -65,8 +65,9 @@ the lead).
 | `GET /api/agents` | none | dict | yes | `{agents: [{id, displayName, role, herdrSession, disabled, lastSeenAt, keys}], lanesAuthority}` (`files` until the agents cutover, then `db`; a new agent can be added only with `db`): every agent principal; `keys` is null unless the caller is a human admin. Each agent also carries `isCrewhubLead`, `isCoordinator`, `isOperator`, `isLauncher`, `isBuilderReader`, `successorId`, `projects`, `lane`, `rights` and `revision`. |
 | `GET /api/principals` | none | dict | yes | `{principals: [{id, kind, displayName}]}`: every **enabled** person and agent; `system` and disabled principals are not listed, so an actor id in an old event may not resolve. The only list of people a non-admin can read. |
 | `GET /api/team` | none | `TeamSnapshot` | yes | The last snapshot the probe uploaded: sessions, lanes, workers, status. See `team-and-projects.md`. |
+| `GET /api/agents/me/can` | none | `AgentCanResponse` | no | What the caller can do in each of its own projects now. About Threads only, for now: tickets and comments are not in it. Agents only. |
 | `GET /api/agents/me/queue` | none | `QueueResponse` | yes | The caller's own open deliveries and tickets. Agents only. |
-| `GET /api/deliveries` | `state`, `due`, `limit`, `reason` | `DeliveriesResponse` | router | Deliveries (messages for lead lanes). A plain agent key gets 403. |
+| `GET /api/deliveries` | `state`, `due`, `limit`, `reason`, `newest` | `DeliveriesResponse` | router | Deliveries (messages for lead lanes), oldest first; `newest=1`: newest first. A plain agent key gets 403. |
 | `GET /api/deliveries/{delivery_id}` | none | `DeliveryOut` | router | One delivery. |
 | `GET /api/dm/threads` | none | `DmThreadsResponse` | yes | The chat threads the caller takes part in. An agent sees its own thread only. 409 `feature_off` while the global flag `bubbles` is off. |
 | `GET /api/dm/threads/{agent}/messages` | `before`, `limit` | `DmMessagesResponse` | yes | Messages of one thread; 403 for someone who is not in it. |
@@ -95,7 +96,7 @@ These routes serve other purposes or require different access.
 | `/api/events/stream` | The stream, in `events.md`. |
 | `/api/onboarding` | Admin only: the first-start onboarding steps with their live facts (the wizard's state). |
 | `/api/tutorial` | Admin only: the onboarding tutorial's run and checklist (a sample project that reaches no agent). |
-| `/api/setup/status` | Public first-start setup: `{needsSetup}` and nothing else. |
+| `/api/setup/status` | Public first-start setup: `needsSetup`, `leadChosen` and, only while there is no account at all, `earlierCopy`: the day of the newest copy from before this database, or `null`. |
 | `/api/instance/brand` | Public (the login page shows it before sign-in): the instance's `{subtitle, markColour}` and nothing else (CL-582). `PUT` is the owner's own session only. |
 | `/api/users` | Admin only (people with their roles). Use `/api/principals`. |
 | `/api/projects/key-check` | Admin only, used by the project form. |
@@ -112,6 +113,7 @@ These routes serve other purposes or require different access.
 | `/api/me/bubbles` | Admin only, chat bubbles of a person. |
 | `/api/notifications` | Router lane only. |
 | `/api/deliveries/dm-due` | Router lane only. |
+| `/api/deliveries/late` | Operators only: per agent how much has been due for longer than 30 minutes, since when, when a ticket notice last reached it, what is in its way and why; apart from that what stands still on purpose, whether the coordinator was told, and since when the service that delivers has not asked for work, once that is 15 minutes (`{late: [{agent, count, since, delivered, inTheWay, why}], apart: [{agent, count, since, why}], coordinator, watcherSilentSince}`). |
 | `/api/lane-watch/state` | Operators and leads (a lead: its own workers and itself); the lane-watch probe: its own host. No screen text. |
 | `/api/lane-watch/alerts` | Operators and leads (a lead: its own alerts). Newest first, with evidence, decision and delivery. |
 | `/api/lane-watch/alerts/{ident}` | The same, one alert by `lv_…` id or by the number of `[lv N]`; another lead's is `404`. |
@@ -408,6 +410,7 @@ key: string
 title: string
 kind: "task" | "feature" | "bug" | "question"
 status: "backlog" | "planned" | "in_progress" | "review" | "done"
+pluginStatus?: { id: string, title: string, color: "coral" | "tangerine" | "circle" | "mist" | "ink" } | null
 resolution?: "rejected" | null
 resolutionReason?: string | null
 priority: "urgent" | "high" | "normal" | "low"
@@ -520,6 +523,7 @@ key: string
 title: string
 kind: "task" | "feature" | "bug" | "question"
 status: "backlog" | "planned" | "in_progress" | "review" | "done"
+pluginStatus?: { id: string, title: string, color: "coral" | "tangerine" | "circle" | "mist" | "ink" } | null
 resolution?: "rejected" | null
 resolutionReason?: string | null
 priority: "urgent" | "high" | "normal" | "low"
@@ -742,6 +746,7 @@ key: string
 title: string
 kind: "task" | "feature" | "bug" | "question"
 status: "backlog" | "planned" | "in_progress" | "review" | "done"
+pluginStatus?: { id: string, title: string, color: "coral" | "tangerine" | "circle" | "mist" | "ink" } | null
 resolution?: "rejected" | null
 resolutionReason?: string | null
 priority: "urgent" | "high" | "normal" | "low"

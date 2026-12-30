@@ -7,6 +7,7 @@ from typing import Annotated
 from pydantic import Field, StringConstraints, model_validator
 from pydantic_core import PydanticCustomError
 
+from crewhub_loops.contracts.comments import Erased
 from crewhub_loops.contracts.common import Request, Response
 from crewhub_loops.contracts.richtext import BodyInput, RichBody
 
@@ -36,13 +37,23 @@ class GrillQuestionOut(Response):
         None  # the labels the person chose (a LIST: a label may contain "; ")
     )
     recommended: str | None = None  # the suggested answer (one of the options, or free text)
+    # CL-813: the round was withdrawn before this question was sent: no buttons, no answer, never
+    # sent. Who withdrew it (id and name) and when; all null for a question that still counts.
+    withdrawn_at: str | None = None
+    withdrawn_by: str | None = None
+    withdrawn_by_name: str | None = None
+    # CL-967: the question and its answer were erased for good: the texts above are empty
+    erased: Erased | None = None
+    can_erase: bool = False  # the caller may erase it now
+    answer_edited_at: str | None = None  # what an erase sends back, so it erases what was read
 
 
 class GrillOut(Response):
     questions: list[GrillQuestionOut]
-    total: int
+    total: int  # the questions that still count (a withdrawn one does not)
     answered: int
     unsent: int  # answered, not yet sent to the agent
+    withdrawn: int = 0  # CL-813: the questions of withdrawn rounds (in `questions`, not in `total`)
 
 
 class GrillResponse(Response):
@@ -92,6 +103,14 @@ class PostGrillRequest(Request):
     addressee: str | None = None
 
 
+class AnswerSeen(Request):
+    """Which saved answer a person had before them: the `answerCommentId` and `answerEditedAt` of
+    the question."""
+
+    answer_comment_id: str
+    edited_at: str | None = None
+
+
 class AnswerGrillRequest(BodyInput):
     """CL-253: ONE of `text` (plain, as before), `body` (the comment editor's envelope, profile
     ticket) or `bodyMarkdown`. The stored answer comment is rich when a body came; the agent's
@@ -105,6 +124,9 @@ class AnswerGrillRequest(BodyInput):
 
     text: Answer | None = None
     chosen: Annotated[list[Option], Field(min_length=1, max_length=MAX_OPTIONS)] | None = None
+    # The saved answer this one began from, null = there was none. When another one stands there
+    # now, nothing is saved (`answer_changed`). Not sent: not asked.
+    started_from: AnswerSeen | None = None
 
     @model_validator(mode="after")
     def _one_answer(self) -> "AnswerGrillRequest":

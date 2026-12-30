@@ -47,6 +47,27 @@ export function effortsOf(models: ModelOut[] | null, kind: string, model: string
   return union.length > 0 ? union : DEFAULT_EFFORTS;
 }
 
+/** CL-968: what the program's list says about this model id. `case` = the list holds it, but written with other capitals; `noList` = there is no list to look in. `null` = nothing to say: it is
+    listed, no usable id yet, or the list is still being read. It never refuses: the list is a help, and a new model can exist before it does. */
+export type ModelRemark = { why: "case"; known: string } | { why: "unlisted" } | { why: "noList" };
+export function modelRemark(models: ModelOut[] | null, failed: boolean, kind: string, model: string): ModelRemark | null {
+  if (kind === "" || !MODEL_ID.test(model)) return null;
+  if (models === null && !failed) return null;
+  const mine = modelsOf(models, kind);
+  if (mine.length === 0) return { why: "noList" };
+  if (listHas(mine, model)) return null;
+  const known = mine.find((m) => m.model.toLowerCase() === model.toLowerCase())?.model ?? (listHas(mine, model.toLowerCase()) ? model.toLowerCase() : undefined);
+  return known ? { why: "case", known } : { why: "unlisted" };
+}
+/** The list names Claude's models by their family (`opus`); a full name of a listed family (`claude-opus-5-6`) is known too, and either with `[1m]` behind it. `model_remark` in clients/crewhub.py
+    does the same: `modelRemark.cases.json` holds both to one table. */
+const CLAUDE_FULL = /^claude-(?:\d+-)*([a-z]+)(?:-\d+)+$/;
+function listHas(mine: ModelOut[], model: string): boolean {
+  const claude = mine[0].kind === "claude", plain = claude ? model.replace(/\[1m\]$/, "") : model;
+  const family = claude ? CLAUDE_FULL.exec(plain)?.[1] : undefined;
+  return mine.some((m) => m.model === model || m.model === plain || m.model === family);
+}
+
 export type FolderProblem = "bad" | "outside";
 export const folderProblem = (folder: string, home: string | null | undefined): FolderProblem | null =>
   folder === "" ? null : !folderOk(folder) ? "bad" : outsideHome(folder, home) ? "outside" : null;

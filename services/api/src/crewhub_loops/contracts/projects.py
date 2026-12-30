@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from pydantic import Field, JsonValue, model_validator
 
 from crewhub_loops.contracts.common import (
+    HistoryRef,
     LabelColor,
     PrincipalId,
     PrincipalRef,
@@ -45,6 +46,7 @@ class ProjectOut(Response):
     key: str
     name: str
     lead: PrincipalRef
+    lead_off: bool = False  # CL-959: the lead is switched off, so nobody leads the project now
     herdr_session: str | None = None  # the fallback session; normally unused (Q3)
     counts: dict[Status, int]  # open + done tickets per status
     # Unarchived tickets per assignee (principal id -> n >= 1): what the assignee filter lists.
@@ -220,7 +222,8 @@ class ArchiveProjectRequest(Request):
 
 class ReorderProjectsRequest(Request):
     order_revision: Annotated[int, Field(ge=1)]
-    slugs: Annotated[list[ProjectSlug], Field(min_length=1, max_length=200)]
+    # The transaction checks the exact length against the active project set.
+    slugs: Annotated[list[ProjectSlug], Field(min_length=1)]
 
 
 class ReorderProjectsResponse(Response):
@@ -248,11 +251,12 @@ class LeadImpactResponse(Response):
 class ProjectHistoryItem(Response):
     seq: int
     ts: str
-    actor: PrincipalRef
+    actor: HistoryRef
     type: str
     changed: list[str] = []
     old: dict[str, JsonValue] = {}
     new: dict[str, JsonValue] = {}
+    leads: dict[str, HistoryRef] = {}  # the agents that `old` and `new` name as lead
 
 
 class ProjectHistoryResponse(Response):

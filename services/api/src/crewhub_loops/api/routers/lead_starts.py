@@ -11,7 +11,6 @@ signed-in principal, H the machine's host key (`api/security.py` lists the two r
 
 from typing import Annotated
 
-import anyio
 from fastapi import APIRouter, Depends, Response
 from starlette.concurrency import run_in_threadpool
 
@@ -58,7 +57,9 @@ async def request_start(name: str, person: HumanDep, state: StateDep) -> LeadSta
     owner = await run_in_threadpool(is_owner, state.db, person.id, state.settings.owner_user_id)
     if not owner:
         raise ApiError("owner_only", "Only the owner may do this")
-    made = await run_in_threadpool(lead_starts.request_start, state.db, name, person.id)
+    made = await state.db.workers.run_in_threadpool(
+        lead_starts.request_start, state.db, name, person.id
+    )
     return LeadStartResponse(request=LeadStartOut.model_validate(made))
 
 
@@ -73,7 +74,7 @@ async def get_start_request(name: str, _: UserDep, state: StateDep) -> LeadStart
 
 @router.get("/hosts/{host_id}/lead-starts")
 async def host_lead_starts(host_id: str, host: HostDep, state: StateDep) -> HostLeadStartsResponse:
-    rows = await anyio.to_thread.run_sync(lead_starts.open_for_host, state.db, host.id)
+    rows = await state.db.workers.run_sync(lead_starts.open_for_host, state.db, host.id)
     return HostLeadStartsResponse(requests=[HostLeadStart.model_validate(r) for r in rows])
 
 
@@ -81,7 +82,7 @@ async def host_lead_starts(host_id: str, host: HostDep, state: StateDep) -> Host
 async def host_lead_start_answer(
     host_id: str, request_id: str, body: LeadStartAnswerIn, host: HostDep, state: StateDep
 ) -> Response:
-    await anyio.to_thread.run_sync(
+    await state.db.workers.run_sync(
         lead_starts.answer, state.db, state.bus, host.id, request_id, body.answer, body.pane
     )
     return Response(status_code=204)
@@ -93,7 +94,7 @@ async def host_lead_first_key(
 ) -> Response:
     """CL-421: the machine that claimed a request the owner's wizard click made registers the digest
     of that lead's first key: once, within ten minutes, only for a lead that never had a key."""
-    await anyio.to_thread.run_sync(
+    await state.db.workers.run_sync(
         lead_starts.register_first_key, state.db, state.bus, host.id, request_id, body.digest
     )
     return Response(status_code=204)

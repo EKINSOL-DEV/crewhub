@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -76,6 +77,10 @@ class Child:
         self._write = write if (hangs or not close) else None
         self.stdout = os.fdopen(read, "rb", buffering=0)
         self.code, self.hangs, self.returncode, self.events = code, hangs, None, []
+        self.dies = threading.Event()  # a stuck child dies only when the test says so
+        self.maker = (
+            threading.current_thread()
+        )  # the test's own thread: an unbounded wait there is a bug
 
     def poll(self) -> int | None:
         return (
@@ -89,7 +94,20 @@ class Child:
 
     def wait(self, timeout: float | None = None) -> int:
         if self.hangs and ("kill" not in self.events or self.unkillable):
-            raise subprocess.TimeoutExpired("fake", timeout or 0)
+            if timeout is not None:
+                raise subprocess.TimeoutExpired("fake", timeout)
+            # a wait with no limit is only right on the daemon reaper of a child left running: on the calling thread it would hang the
+            # updater for good. The reaper's wait blocks, as a real one does, until the test lets the child die (bounded, so a test never hangs).
+            if threading.current_thread() is self.maker:
+                raise AssertionError(
+                    "an unbounded wait on the calling thread: a stuck child would hang it for good"
+                )
+            if not self.dies.wait(timeout=5):
+                raise AssertionError(
+                    "the stuck child was never let die: the reaper's wait gave up after 5 s"
+                )
+            self.returncode = -9
+            return self.returncode
         self.returncode = self.code if not self.hangs else -9
         return self.returncode
 
@@ -490,14 +508,26 @@ def test_a_child_that_cannot_be_killed_is_left_and_the_read_never_passes_the_roo
 ) -> None:
     """F9: the wait after kill is bounded: the answer is `timeout` and the pipe is closed. And at most cap + 1 bytes are ever read."""
     stuck = Child(hangs=True, unkillable=True)
-    assert crewhub.run_bounded(
-        ["/x/twg"],
-        spawn=spawner(stuck, []),
-        wait_readable=lambda fd, t: False,
-        clock=Clock(),
-        timeout=0.0,
-    ) == ("timeout", b"")
-    assert stuck.events == ["terminate", "kill"] and stuck.stdout.closed
+    before = set(threading.enumerate())
+    reapers: list[threading.Thread] = []
+    try:
+        assert crewhub.run_bounded(
+            ["/x/twg"],
+            spawn=spawner(stuck, []),
+            wait_readable=lambda fd, t: False,
+            clock=Clock(),
+            timeout=0.0,
+        ) == ("timeout", b"")
+        assert stuck.events == ["terminate", "kill"] and stuck.stdout.closed
+        reapers = [t for t in threading.enumerate() if t not in before]
+        assert (
+            len(reapers) == 1 and reapers[0].daemon and stuck.returncode is None
+        )  # left to a reaper, not waited for
+    finally:  # the child dies at last, whatever was asserted: the reaper collects it and ends (no thread is left to the next test)
+        stuck.dies.set()
+        for reaper in reapers:
+            reaper.join(timeout=5)
+    assert not any(reaper.is_alive() for reaper in reapers) and stuck.returncode == -9
     asked: list[int] = []
     real = os.read
 

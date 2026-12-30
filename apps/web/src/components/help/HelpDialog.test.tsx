@@ -10,8 +10,22 @@ vi.mock("../../i18n", async () => {
 });
 
 import { HelpDialog } from "./HelpDialog";
+import { McpHelp } from "./McpHelp";
+import { parseMcpDoc } from "./mcpDoc";
 
 afterEach(cleanup);
+
+it("keeps local commands separate from the shared Mac template and its verification steps", () => {
+  render(<McpHelp />);
+  const doc = parseMcpDoc();
+  expect(screen.getByLabelText("Claude Code command")).toHaveValue(doc?.claude);
+  expect(screen.getByLabelText("Codex configuration")).toHaveValue(doc?.codex);
+  expect(screen.getByLabelText("Codex template for the shared instance")).toHaveValue(doc?.template);
+  const help = screen.getByTestId("help-mcp");
+  expect(help).toHaveTextContent("only when crewhub runs on the same machine");
+  expect(help).toHaveTextContent("Replace the placeholder");
+  expect(help).toHaveTextContent("Check the agent with me and a known shared ticket with show_ticket");
+});
 
 function dialog(target: Parameters<typeof HelpDialog>[0]["target"]) {
   render(<MemoryRouter><HelpDialog open={false} onClose={() => {}} target={target} /></MemoryRouter>);

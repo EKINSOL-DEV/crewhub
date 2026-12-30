@@ -19,6 +19,7 @@ from typing import Literal
 
 from crewhub_loops.auth import setup_token as st
 from crewhub_loops.db.connection import Database
+from crewhub_loops.fault_record import outside
 from crewhub_loops.ids import (
     NOT_OWNERS as NOT_OWNERS,  # re-exported: piece B and the tests read owner.NOT_OWNERS
 )
@@ -126,6 +127,7 @@ def write_state_file(folder: Path, word: OwnerState) -> None:
     is an `OSError` here, never a wait and never someone else's file."""
     temp = folder / f".{STATE_FILE}.{os.getpid()}.tmp"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    outside()
     fd = os.open(temp, flags, 0o600)  # from here on the file at `temp` is THIS run's own
     try:
         try:
@@ -145,6 +147,7 @@ def remove_state_file(folder: Path) -> bool:
     """Fail quiet: no state file, so `crewhub service status` prints nothing new. True when no
     state file is left (removed, or there was none); False when it could not be removed (a run
     folder without write permission). Never raises."""
+    outside()
     try:
         os.unlink(folder / STATE_FILE)
     except FileNotFoundError:

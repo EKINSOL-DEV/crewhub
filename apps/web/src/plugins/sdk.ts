@@ -1,4 +1,4 @@
-/* The plugin SDK (CL-259, sdk 1): the ONE module a plugin's web part imports (`@crewhub/plugin-sdk`). It carries the five
+/* The plugin SDK (CL-259): the ONE module a plugin's web part imports (`@crewhub/plugin-sdk`). It carries the five
    primitives, React and the query hooks (so a plugin never resolves its own copy), and the types of what a plugin contributes.
    A plugin's component gets `sdk` in its props: its words (`sdk.t`, keys relative to the plugin's own i18n/en.json) and the api
    helper bound to /api/plugins/<id>. A new need is a version of the SDK, never a reach into the app. */

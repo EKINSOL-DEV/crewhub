@@ -1,0 +1,25 @@
+"""CL-853: what only people can say about the project roles, and is not done yet.
+
+The server cannot see whether something was reviewed, chosen or tried. So it stands here, one
+sentence each, and `roles_switch` refuses while a line is left. `log` holds back Log, and On with
+it; `on` holds back only On. A line leaves in a commit of its own, when somebody has shown that it
+is done. The owner's own line leaves only after the owner answered it themselves. The text above a
+line says what else has to be right before it leaves.
+
+A commit that only takes lines away, here, in the test of this list and in the one sentence of the
+guide about it, does not count as another version. What was tried on the version before it still
+holds. Adding or changing a line does count.
+The guide says what cannot be reached yet, and a test holds that sentence to this list."""
+
+from dataclasses import dataclass
+from typing import Literal
+
+
+@dataclass(frozen=True)
+class Line:
+    id: str
+    holds: Literal["log", "on"]
+    sentence: str
+
+
+OPEN: tuple[Line, ...] = ()

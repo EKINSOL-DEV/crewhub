@@ -3,6 +3,8 @@
 import os
 import stat
 
+import pytest
+
 from test_start_proof import Harness, load_crewhub
 
 
@@ -99,6 +101,9 @@ def test_the_start_waits_for_the_marker_of_the_cd_and_a_failed_cd_never_starts_t
     assert cli._in_folder("s", "p", "cdok-ab12-2") is False
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_pane_passed_in_is_taken_into_the_folder_by_the_same_chain_and_marker_or_nothing_starts(
     tmp_path, monkeypatch
 ) -> None:

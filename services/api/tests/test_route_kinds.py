@@ -30,6 +30,7 @@ from crewhub_loops.api.security import (
     freeze_routes,
     route_kind_problems,
 )
+from crewhub_loops.plugins import bundled
 from crewhub_loops.settings import Settings
 from test_automations import CONFIG
 from test_real_door_desktop import SETTINGS as DOOR_SETTINGS
@@ -236,6 +237,7 @@ def settings_of(setting: str, tmp_path: Path) -> Settings:
         "state_dir": tmp_path / "state",
         "db_path": Path(":memory:"),
         "uploads_dir": tmp_path / "uploads",
+        "has_run_file": Path(),  # off
         "config_dir": CONFIG,  # the repository's config: read only
         "plugin_secrets_key_file": tmp_path / "secrets" / "plugin-secrets-key",
         "plugins_dir": REPO
@@ -277,7 +279,10 @@ def test_todays_app_starts_and_freezes_every_routing_collection(
     with TestClient(
         app, base_url="http://localhost"
     ) as client:  # the lifespan: plugins, final checks, freeze
-        assert len(app.state.chl.services["plugins"].installed) == 3
+        installed = app.state.chl.services["plugins"].installed
+        # the built-ins are not plugins; Intake is ours and stands in core (CL-856)
+        assert "intake" in installed
+        assert len(set(installed) - bundled.BUNDLED_BUILT_INS - {"intake"}) == 4
         routers = security._routers(app)  # noqa: SLF001
         assert len(routers) > 70
         for router in routers:  # BOTH collections at EVERY level, the empty ones too
@@ -337,7 +342,7 @@ def test_an_unclassified_write_registered_after_create_app_is_refused_at_the_fin
     with pytest.raises(
         sqlite3.ProgrammingError
     ):  # and the lifespan's cleanup ran: its database is closed
-        app.state.chl.db.conn.execute("SELECT 1")
+        app.state.chl.db.query("SELECT 1")
 
 
 def test_the_kind_check_and_the_boot_checks_read_the_same_paths() -> None:

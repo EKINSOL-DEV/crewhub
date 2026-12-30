@@ -21,7 +21,6 @@ The secrets are generated here (`secrets.token_urlsafe`), never printed and neve
 
 # ruff: noqa: E731  (a one-line `send` per route reads better than a def each)
 
-import json
 import os
 import secrets
 import shutil
@@ -39,6 +38,8 @@ from door_checks import (
     half_door,
     new_ticket,
 )
+from roles_stand import roles_off
+from sdk2_context import seed_secret_owner
 
 ROOT = Path(__file__).resolve().parents[3]
 PROJECT = "/api/projects/crewhub-loops"
@@ -48,10 +49,10 @@ ANY_HUMAN = ("member", "another admin")
 
 # Every function the plugin routes could use to leave the process, replaced by a fake that fails the test when it is called (`_no_outside_work`).
 NEVER_CALLED = (
-    "crewhub_loops.plugins.context.PluginContext.host_task",  # asks an enrolled machine for a task (the only way `git` and `bitbucket` reach one)
+    "crewhub_loops.plugins.context.ContextBase.host_task",  # asks an enrolled machine for a task (the only way `git` and `bitbucket` reach one)
     "crewhub_loops.domain.host_tasks.ask",  # what `host_task` calls: the row a machine would pick up
     "crewhub_loops.domain.host_tasks.ask_tx",  # the same, inside a transaction
-    "crewhub_loops.plugins.context.PluginContext.http",  # a plugin's HTTP client
+    "crewhub_loops.plugins.context.ContextBase.http",  # a plugin's HTTP client
     "crewhub_loops.plugins.http.plugin_client",  # the client itself
     "crewhub_loops.plugins.context.plugin_client",  # the SAME function, as `plugins/context.py` captured it by name (`from ... import plugin_client`)
     "socket.socket.connect",  # every outgoing connection (git, ssh, http, a machine)
@@ -88,25 +89,12 @@ def _nothing_was_called():  # type: ignore[no-untyped-def]
 
 
 def door_settings(tmp_path):  # type: ignore[no-untyped-def]
-    """The plugins of this repository (hello, git, bitbucket: copied, so the app loads exactly their code), and one plugin `vault` that declares one secret
-    (what the secrets routes need), with a key file made here."""
+    """Load the shipped plugins and prepare the test store for retained inventory."""
     plugins = tmp_path / "plugins"
     for name in ("hello", "git", "bitbucket"):
         shutil.copytree(
             ROOT / "plugins" / name, plugins / name, ignore=shutil.ignore_patterns("__pycache__")
         )
-    folder = plugins / "vault"
-    folder.mkdir(parents=True)
-    manifest = {
-        "id": "vault",
-        "version": "0.1.0",
-        "title": "vault",
-        "sdk": 1,
-        "secrets": ["token"],
-        "hosts": ["api.example.test"],
-    }  # a host it declares and never calls
-    (folder / "plugin.json").write_text(json.dumps(manifest))
-    (folder / "plugin.py").write_text("def register(ctx):\n    pass\n")
     key = tmp_path / "plugin-secrets.key"
     key.write_bytes(os.urandom(32))
     key.chmod(0o400)
@@ -131,6 +119,16 @@ def _on(plugin):  # type: ignore[no-untyped-def]
     def make(door, owner, o, n):  # type: ignore[no-untyped-def]
         _switch(owner, o, plugin)
         return [{} for _ in range(n)]
+
+    return make
+
+
+def _on_without_roles(plugin):  # type: ignore[no-untyped-def]
+    """`_on`, while the project roles are off."""
+
+    def make(door, owner, o, n):  # type: ignore[no-untyped-def]
+        roles_off(door.db)
+        return _on(plugin)(door, owner, o, n)
 
     return make
 
@@ -198,8 +196,16 @@ ROUTES: dict[str, Route] = {
         success_code="conflict",
         open_to=ANY_HUMAN,
     ),
-    "hello-greeting": Route(
+    "hello-greeting": Route(  # to configure a project is for an admin
         _on("hello"),
+        lambda c, o, s: c.put(
+            "/api/plugins/hello/projects/crewhub-loops/greeting", json={"text": "Hi"}, headers=o
+        ),
+        open_to=HUMAN_ADMINS,
+        after=_greeting_is("Hi"),
+    ),
+    "hello-greeting, roles off": Route(
+        _on_without_roles("hello"),
         lambda c, o, s: c.put(
             "/api/plugins/hello/projects/crewhub-loops/greeting", json={"text": "Hi"}, headers=o
         ),
@@ -240,6 +246,7 @@ CASES = door_cases(ROUTES)
 
 @pytest.mark.parametrize(("name", "half"), CASES, ids=[f"{n}-{h}" for n, h in CASES])
 def test_the_door_of_a_plugin_write_route(real_door, name, half) -> None:  # type: ignore[no-untyped-def]
+    seed_secret_owner(real_door.state)
     check_route(real_door, ROUTES[name], half)
 
 
@@ -248,6 +255,7 @@ def test_no_agent_has_a_door_into_a_plugin(real_door, name) -> None:  # type: ig
     """A plugin's route is a person's: the project's own lead, the crewhub lead's ordinary key, an operator and an agent holding the project-administration
     right are refused with 403 `forbidden`, whatever the plugin."""
     route = ROUTES[name]
+    seed_secret_owner(real_door.state)
     owner, origin, _ = half_door(real_door, "owner")
     identities = {
         "project lead": real_door.key(PROJECT_LEAD, "lead"),
@@ -274,6 +282,7 @@ def test_no_agent_has_a_door_into_a_plugin(real_door, name) -> None:  # type: ig
 def test_a_plugin_that_is_off_for_the_project_answers_409_to_a_person(real_door, name) -> None:  # type: ignore[no-untyped-def]
     """The loader's guard: the same route, the plugin OFF for the project (the product's own switch turns it off), is 409 `plugin_off` for the owner."""
     route = ROUTES[name]
+    seed_secret_owner(real_door.state)
     owner, origin, _ = half_door(real_door, "owner")
     state = route.make(real_door, owner, origin, 1)[0]
     plugin = name.split("-")[0]

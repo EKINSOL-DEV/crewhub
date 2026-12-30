@@ -4,13 +4,26 @@ Later modules expose `setup(state)`; the integration owner calls them from `main
 """
 
 from dataclasses import dataclass, field
-from typing import Annotated, Any
+from datetime import datetime
+from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import Depends, Request
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.db.connection import Database
 from crewhub_loops.settings import Settings
+from crewhub_loops.timeutil import utcnow
+
+if TYPE_CHECKING:
+    from crewhub_loops.domain.feature_states import FeatureStateStore
+
+
+def _new_feature_states() -> "FeatureStateStore":
+    from crewhub_loops.domain.feature_states import (
+        FeatureStateStore,
+    )  # the domain imports this module
+
+    return FeatureStateStore()
 
 
 @dataclass
@@ -20,6 +33,12 @@ class AppState:
     bus: Bus
     # Services registered by `setup(state)` hooks, by name (e.g. "auth", "links").
     services: dict[str, Any] = field(default_factory=dict)
+    # CL-851: the one interface to a project's feature state (and its per-project clean flag)
+    feature_states: "FeatureStateStore" = field(default_factory=_new_feature_states)
+
+    # CL-928: when the delivery watcher last asked whether something is due (it does so every few
+    # seconds). Not stored: a server that just started gives it the same time as one that just asked
+    watcher_asked_at: datetime = field(default_factory=utcnow)
 
     def public_url(self) -> str:
         """The base of every link crewhub writes into messages and notices. CL-347: in

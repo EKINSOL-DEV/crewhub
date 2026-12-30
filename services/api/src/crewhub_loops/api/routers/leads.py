@@ -72,7 +72,7 @@ async def post_server_lead(
         require_owner, state.db, principal.id, state.settings.owner_user_id
     )
     known_types, reserved = await anyio.to_thread.run_sync(_lists, state)
-    made = await anyio.to_thread.run_sync(
+    made = await state.db.workers.run_sync(
         lambda: desktop_lead.create(
             state.db,
             state.bus,

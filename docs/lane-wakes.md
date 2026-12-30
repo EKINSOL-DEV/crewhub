@@ -174,6 +174,8 @@ systemctl --user enable --now crewhub-lane-watch
     and stays fixed after the first PUT. The server uses the installation's working host to decide which
     lanes a gone pane clears.
   - `CHL_LANE_SPOOL` defaults to `~/.local/state/crewhub/lane-spool.jsonl`, mode 0600 in a 0700 directory.
+    The watcher locks that directory itself (and the spool's `.lock` file), so one directory holds one watcher's spool:
+    give a second watcher on the same machine a spool in a directory of its own.
 - **The checkout** the unit runs is `~/Work/crewhub-loops`. If the deploy checkout is elsewhere, do not edit the unit: use a drop-in
   (`systemctl --user edit crewhub-lane-watch`) that sets `WorkingDirectory=` and a cleared-then-new `ExecStart=`. A drop-in is also the
   place for `Nice=10` and `CPUQuota=20%`.

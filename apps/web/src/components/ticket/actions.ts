@@ -10,7 +10,7 @@ import { api, ApiError } from "../../api/client";
 import { keys, ticketKeys, ticketListKeys, boardKeys, projectKeys, activityKeys, waitingKeys } from "../../api/keys";
 import type {
   BoardResponse, CommentResponse, LabelOut, MoveTicketRequest, MoveTicketResponse, PatchTicketRequest, PrincipalRef, Priority,
-  ProjectsResponse, Resolution, Status, Ticket, TicketResponse, TicketsResponse,
+  PluginStatusOut, ProjectsResponse, Resolution, Status, Ticket, TicketResponse, TicketsResponse,
 } from "../../api/types";
 import { useT } from "../../i18n";
 import { useSession } from "../../state/session";
@@ -27,6 +27,8 @@ export interface ActionTarget {
   status: Status;
   /** `rejected`: a Done ticket closed as won't do (CL-89). */
   resolution?: Resolution | null;
+  /** A plugin's word on the status (CL-854). */
+  pluginStatus?: PluginStatusOut | null;
   priority: Priority;
   assignee: PrincipalRef | null;
   waitingOn: PrincipalRef | null;
@@ -80,7 +82,7 @@ export function latestVersion(qc: QueryClient, target: Pick<ActionTarget, "id" |
 }
 
 /* The fields a board card and a list row show and a move or patch answer carries. Only these go into those caches. */
-const SHOWN = ["status", "resolution", "resolutionReason", "priority", "position", "version", "assignee", "waitingOn", "labels", "updatedAt"] as const;
+const SHOWN = ["status", "pluginStatus", "resolution", "resolutionReason", "priority", "position", "version", "assignee", "waitingOn", "labels", "updatedAt"] as const;
 type Shown = Pick<Ticket, (typeof SHOWN)[number]>;
 function shownOf(answer: { id: string } & Partial<Shown>): Partial<Shown> {
   const out: Record<string, unknown> = {};
@@ -256,12 +258,12 @@ export function createTicketActions(deps: ActionDeps) {
   };
 
   /* Done on a rejected ticket says `resolution: null` out loud: a reorder inside Done would keep the rejection (CL-89). */
-  const setStatus = (target: ActionTarget, status: Status) =>
-    exclusive(target.id, () => move(target, status, status === "done" && target.resolution === "rejected" ? { resolution: null } : {}));
+  const setStatus = (target: ActionTarget, status: Status, word?: string | null) =>
+    exclusive(target.id, () => move(target, status, { ...(status === "done" && target.resolution === "rejected" ? { resolution: null } : {}), ...(word === undefined ? {} : { pluginStatus: word }) }));
   /** Closes the ticket as rejected (won't do) with a required reason; a person's act, the server refuses an agent. */
   const reject = (target: ActionTarget, reason: string) =>
     exclusive(target.id, () => move(target, "done", { resolution: "rejected", reason: reason.trim() }, t("actions.rejected", { key: target.key })));
-  async function move(target: ActionTarget, status: Status, extra: Pick<MoveTicketRequest, "resolution" | "reason"> = {}, saved?: string): Promise<boolean> {
+  async function move(target: ActionTarget, status: Status, extra: Pick<MoveTicketRequest, "resolution" | "reason" | "pluginStatus"> = {}, saved?: string): Promise<boolean> {
     const afterId = null;
     const body: MoveTicketRequest = { version: latestVersion(qc, target), status, afterId, ...extra };
     try {

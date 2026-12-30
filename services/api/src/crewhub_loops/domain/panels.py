@@ -23,10 +23,7 @@ def check_panel(panel: str, plugin_cards: set[tuple[str, str]]) -> None:
 
 
 def get_prefs(db: Database, user_id: str) -> PanelPrefs:
-    with db.lock:
-        rows = db.conn.execute(
-            "SELECT panel, folded FROM user_panel_prefs WHERE user_id = ?", (user_id,)
-        ).fetchall()
+    rows = db.query("SELECT panel, folded FROM user_panel_prefs WHERE user_id = ?", (user_id,))
     return PanelPrefs(panels={str(r["panel"]): bool(r["folded"]) for r in rows})
 
 

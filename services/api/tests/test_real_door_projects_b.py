@@ -16,7 +16,17 @@ that would make an automation run is made; `validate` and `preview` run fully (t
 
 import pytest
 
-from door_checks import EXTRA_KEYS, PROJECT_LEAD, Route, check_route, denied, door_cases, half_door
+from door_checks import (
+    EXTRA_KEYS,
+    OUTSIDE,
+    PROJECT_LEAD,
+    Route,
+    check_route,
+    denied,
+    door_cases,
+    half_door,
+)
+from roles_stand import roles_off
 
 HUMAN_ADMINS = ("another admin",)  # the owner is a caller of the successes too
 READERS = (
@@ -146,6 +156,9 @@ ROUTES: dict[str, Route] = {
             "project member lead key",
         ),  # `_may_propose`: an enabled, internal lead agent that is a member of THIS project, with its own key
         people_succeed=False,  # a person does not propose: the owner is refused too
+        outsider=True,
+        codes={"lead key": "not_a_member"},
+        statuses={"lead key": 404},
     ),
     "proposal-open": Route(
         _proposals,
@@ -215,4 +228,20 @@ def test_no_agent_has_a_door_into_the_writes_except_the_project_lead_proposing(
         )
     states = route.make(real_door, owner, origin, len(identities))
     for (who, client), state in zip(identities.items(), states, strict=True):
+        outside = name == "propose" and who in OUTSIDE  # asked first whether it is a member
+        status, code = (404, "not_a_member") if outside else (403, "forbidden")
+        denied(lambda c, s=state: route.send(c, origin, s), {who: client}, status, code)
+
+
+def test_with_the_roles_off_the_route_itself_refuses_a_proposal_of_an_outsider(real_door) -> None:  # type: ignore[no-untyped-def]
+    """The answer of before the project roles: nobody asks first whether the agent is a member."""
+    owner, origin, clients = half_door(real_door, "keys", outsider=True)
+    roles_off(real_door.db)
+    asked = {
+        "lead key": clients["lead key"],
+        **{k: EXTRA_KEYS[k](real_door, owner, origin) for k in OUTSIDE},
+    }
+    route = ROUTES["propose"]
+    states = route.make(real_door, owner, origin, len(asked))
+    for (who, client), state in zip(asked.items(), states, strict=True):
         denied(lambda c, s=state: route.send(c, origin, s), {who: client}, 403, "forbidden")

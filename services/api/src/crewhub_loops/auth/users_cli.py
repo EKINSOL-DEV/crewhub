@@ -11,12 +11,15 @@ owner-only rules (CL-91) and is the recovery path when an account needs repair (
 """
 
 import argparse
+import sqlite3
 import sys
 from collections.abc import Sequence
 
+from crewhub_loops import has_run
 from crewhub_loops.api.errors import ApiError
-from crewhub_loops.auth.cli_common import open_db, read_secret
+from crewhub_loops.auth.cli_common import close_db, full_disk, open_db, read_secret
 from crewhub_loops.auth.service import HOST, AuthService
+from crewhub_loops.settings import Settings
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -44,7 +47,7 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def _run(argv: Sequence[str] | None) -> int:
     args = _parser().parse_args(argv)
     db = open_db()
     service = AuthService(db)
@@ -70,6 +73,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             user = service.create_user(
                 args.id, args.name or args.id, args.role, password, acting=HOST
             )
+            has_run.remember(Settings(), db)  # CL-962
             print(f"created {user.id} ({user.role})")
     except ApiError as exc:
         print(f"error: {exc.code}: {exc.message}", file=sys.stderr)
@@ -78,8 +82,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"error: {exc.strerror or exc}", file=sys.stderr)
         return 1
     finally:
-        db.close()
+        close_db(db)
     return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    try:
+        return _run(argv)
+    except (sqlite3.Error, OSError) as exc:
+        return full_disk(exc)
 
 
 if __name__ == "__main__":

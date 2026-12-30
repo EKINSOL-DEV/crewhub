@@ -10,16 +10,16 @@ import pytest
 
 import crewhub_loops.domain
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import delegations
 from crewhub_loops.domain.tx import Tx
 from crewhub_loops.timeutil import now_iso
+from world_db import migrated
 
 
 @pytest.fixture
 def db() -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     now = now_iso()
     with db.write() as conn:
         for who, kind in (("ada", "user"), ("lead-a", "agent")):
@@ -49,9 +49,9 @@ def line_for(db: Database, target: str) -> tuple[str, str]:
     grant = delegations.VerifiedDelegation("dg_1", "lead-a", "ada", "dm_1", "0" * 64, None)
     with db.write() as conn:
         delegations.system_line(Tx(conn), grant, "projects.archive", target)
-    row = db.conn.execute(
+    row = db.query_one(
         "SELECT body, body_text FROM dm_messages WHERE author_id = 'system' ORDER BY rowid DESC LIMIT 1"
-    ).fetchone()
+    )
     return row["body"], row["body_text"]
 
 

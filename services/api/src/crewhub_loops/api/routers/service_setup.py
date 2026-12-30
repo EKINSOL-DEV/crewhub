@@ -13,7 +13,6 @@ folder is the proof. The code is never logged (`setup_token.issue` logs that one
 nothing else) and the answer is `no-store`.
 """
 
-import anyio
 from fastapi import APIRouter, Request
 
 from crewhub_loops.api.errors import ApiError
@@ -47,7 +46,7 @@ async def post_setup_code(request: Request, state: StateDep) -> SetupCodeOut:
     if not state.settings.service_profile or not on_unix_socket(request):
         raise ApiError("not_found", "No such route", status=404)
     try:
-        token, expires = await anyio.to_thread.run_sync(
+        token, expires = await state.db.workers.run_sync(
             lambda: setup_token.issue(state.db, ttl_s=setup_token.DESKTOP_TTL_S)
         )
     except SetupClosedError:

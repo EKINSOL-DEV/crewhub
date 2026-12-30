@@ -10,6 +10,7 @@ import { Chip, Menu, type MenuItem } from "../primitives";
 import { isOverdue, milestonePagePath, progressText } from "./format";
 import { formatDay } from "../../lib/time";
 import { Time } from "../Time";
+import { nameOrOff } from "../leadName";
 
 /** The one `role="progressbar"`: the bar and the number beside it ("80% of 5"; an empty scope reads "0% of 0"). */
 export function ProgressMeter({ counts, done, label, showText = true }: { counts: Pick<MilestoneCounts, "percent" | "scope">; done: boolean; label: string; showText?: boolean }) {
@@ -18,9 +19,10 @@ export function ProgressMeter({ counts, done, label, showText = true }: { counts
   return <Meter percent={counts.percent} label={label} text={text} done={done} showText={showText} />;
 }
 
-export function OwnerChip({ owner }: { owner: PrincipalRef }) {
+export function OwnerChip({ owner, off }: { owner: PrincipalRef; off?: boolean }) {
+  const { t } = useT();
   return (
-    <Chip.Person person={owner} />
+    <Chip.Person person={owner}>{nameOrOff(t, owner.displayName, off)}</Chip.Person>
   );
 }
 
@@ -60,7 +62,7 @@ export function MilestoneRow({ m, counts, items, slug }: { m: MilestoneSummary; 
           <span className="row-hide-sm" />
         )}
         <ProgressMeter counts={counts} done={m.state === "done"} label={t("milestones.progress.label", { key: m.key })} />
-        <span className="row-hide-sm">{m.owner ? <OwnerChip owner={m.owner} /> : null}</span>
+        <span className="row-hide-sm">{m.owner ? <OwnerChip owner={m.owner} off={m.ownerOff} /> : null}</span>
       </Link>
       <Menu
         trigger="more"

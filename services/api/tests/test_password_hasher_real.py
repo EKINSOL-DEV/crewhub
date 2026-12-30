@@ -11,7 +11,7 @@ import crewhub_loops.auth.service as auth_service
 from conftest import RealPasswordHasher
 from crewhub_loops.auth.service import AuthService
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
+from world_db import migrated
 
 
 def test_production_builds_argon2id_with_the_real_cost_and_it_verifies(
@@ -21,7 +21,7 @@ def test_production_builds_argon2id_with_the_real_cost_and_it_verifies(
         auth_service, "PasswordHasher", RealPasswordHasher
     )  # undo the tests' cheap hasher for this one test
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     hasher = AuthService(db).hasher  # no `hasher=`: the same line of src the app runs
     made = hasher.hash("correct horse battery staple")
     parameters = re.match(r"\$argon2id\$v=19\$m=(\d+),t=(\d+),p=(\d+)\$", made)

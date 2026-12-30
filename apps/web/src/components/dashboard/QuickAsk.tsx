@@ -215,7 +215,7 @@ export function QuickAsk() {
             <Icon name="arrow-right" size="sm" />
             <Avatar kind={lead.kind} name={lead.displayName} size="xs" />
             <span>
-              <strong className="actor-name">{lead.displayName}</strong> <span className="subtle">{role}</span>
+              <strong className="actor-name">{lead.displayName}</strong> <span className="subtle">{(project ?? inbox)?.leadOff ? t("project.lead.off", { name: lead.displayName }) : role}</span>
             </span>
           </span>
           <Button variant="accent" size="sm" className="quickask-send" type="submit" disabled={off || ask.isPending || uploading} icon={<Icon name="send" size="sm" />}>

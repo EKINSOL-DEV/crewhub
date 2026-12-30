@@ -20,13 +20,17 @@ COPY --chown=crewhub:crewhub plugins /app/plugins
 RUN .venv/bin/python -c "import crewhub_loops.serve; print('import ok')"
 # The slim image has no system zoneinfo: the burn-up's Brussels days come from the `tzdata` package.
 RUN .venv/bin/python -c "import zoneinfo; zoneinfo.reset_tzpath(to=[]); zoneinfo.ZoneInfo('Europe/Brussels'); print('tz ok')"
-# /state, /data/uploads and the socket dir are mounts; pre-own them so SQLite (WAL) can write
-# and the API never runs as root.
-RUN mkdir -p /state /data/uploads /run/crewhub-loops && chown -R crewhub:crewhub /app /state /data/uploads /run/crewhub-loops
+# /state, /data/uploads, /known (CL-962: one small note, compose.local.yaml) and the socket dir are mounts; pre-own them so
+# SQLite (WAL) can write and the API never runs as root: a new volume takes the owner of the folder in the image.
+RUN mkdir -p /state /data/uploads /known /run/crewhub-loops && chown -R crewhub:crewhub /app /state /data/uploads /known /run/crewhub-loops
 USER crewhub
 ENV PATH="/app/services/api/.venv/bin:${PATH}"
 # nginx reaches the API over the Compose network.
 ENV CHL_HOST=0.0.0.0
+# CL-859 W3c: no bytecode is ever written at run time (the venv and src were compiled above). A bundled built-in's package is
+# pinned by a hash of EVERY file in its folder, so a stray `__pycache__` under /app/plugins would make it not genuine at the next start.
+# Set after the compile steps (they must write bytecode); the image's own default, so it holds for every way the image runs.
+ENV PYTHONDONTWRITEBYTECODE=1
 EXPOSE 8000
 # The venv's python directly, not `uv run`: `uv run` re-syncs on start, which a read-only rootfs refuses.
 CMD ["python", "-m", "crewhub_loops.serve"]

@@ -6,35 +6,28 @@ import json
 import time
 from collections.abc import Iterator
 from datetime import datetime, timedelta
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
+from comment_notices import has_mention
 from crewhub_loops.api.errors import ApiError
-from crewhub_loops.api.main import create_app
 from crewhub_loops.domain import automation_quiet, automation_run, deliveries, waits
 from crewhub_loops.domain.tx import write_tx
-from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import parse_iso, to_iso, utcnow
 from owner_id import OWNER_ID
-from test_automations import ADMIN, AGENT, CONFIG, P, as_, codes, rule
+from shared_app import served, shared_app
+from test_automations import ADMIN, AGENT, P, as_, codes, rule
 
 
 @pytest.fixture
-def client(tmp_path: Path) -> Iterator[TestClient]:
-    settings = Settings(
-        state_dir=tmp_path,
-        db_path=Path(":memory:"),
-        uploads_dir=tmp_path / "uploads",
-        config_dir=CONFIG,
-        watchdog_mode="off",
-    )
-    with TestClient(
-        create_app(settings), base_url="http://localhost", headers={"origin": settings.public_url}
-    ) as c:
-        yield c
+def client(real_door: object, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    """One app for the module (tests/shared_app.py): before every test its database and what a test may leave on it are put back."""
+    for app in shared_app(real_door, monkeypatch):
+        origin = app.state.chl.settings.public_url  # type: ignore[attr-defined]
+        with served(app, headers={"origin": origin}) as c:
+            yield c
 
 
 def switch_on(client: TestClient) -> None:
@@ -214,6 +207,57 @@ def test_send_to_gives_one_assigned_delivery_and_ask_sets_the_wait_without_reass
     )
     # what an automation did starts no automation: the runs are exactly the two
     assert len(runs(client)) == 2
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        rule(
+            actions=[
+                {
+                    "type": "ask",
+                    "agent": "@lead",
+                    "instruction": "Refer to `@member-a` and @outsider-a",
+                }
+            ]
+        ),
+        rule(
+            actions=[
+                {
+                    "type": "ask_person",
+                    "person": "@creator",
+                    "question": "Use `@member-a` and @outsider-a?",
+                }
+            ]
+        ),
+        rule(name="Check `@member-a` and @outsider-a"),
+    ],
+)
+def test_an_automation_copying_a_handle_does_not_send_a_mention(
+    client: TestClient, spec: dict[str, object]
+) -> None:
+    from crewhub_loops.auth.deps import Principal
+    from crewhub_loops.auth.write_boundary import judge
+    from crewhub_loops.domain.tickets import get_ticket
+
+    switch_on(client)
+    made = client.post(P, json={**spec, "state": "on"})
+    assert made.status_code == 201, made.text
+    key = new_ticket(client)
+    db = client.app.state.chl.db  # type: ignore[attr-defined]
+    (comment,) = db.query(
+        "SELECT c.id, c.body_text FROM comments c JOIN tickets t ON t.id = c.ticket_id"
+        " WHERE t.key = ? AND c.body_text LIKE ?",
+        (key, "%@member-a%"),
+    )
+    assert not has_mention(db, comment["id"], "member-a")
+    assert "@outsider-a" in comment["body_text"]
+    ticket = get_ticket(db, key)
+    outsider = Principal(
+        id="outsider-a", kind="agent", display_name="A", via="key", agent_role="lead"
+    )
+    verdict = judge(db, outsider, str(ticket["project_id"]), ticket, comment_only=True)
+    assert not verdict.allowed and verdict.leg == "no_standing"
 
 
 def test_a_write_answers_with_the_committed_ticket_and_its_version_is_usable(

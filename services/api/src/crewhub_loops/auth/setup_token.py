@@ -108,7 +108,7 @@ def revoke(db: Database) -> bool:
 def main(argv: list[str] | None = None) -> int:
     """`crewhub-setup-token`: issue or rotate the token and print it once on stdout (the host CLI
     reads it from there). Closed setup: exit 3, naming the recovery path."""
-    from crewhub_loops.auth.cli_common import open_db
+    from crewhub_loops.auth.cli_common import close_db, open_db
 
     db = open_db()
     try:
@@ -120,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return EXIT_CLOSED
     finally:
-        db.close()
+        close_db(db)
     print(token)
     print(f"expires {expires}", file=sys.stderr)
     return 0

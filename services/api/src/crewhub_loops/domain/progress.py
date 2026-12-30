@@ -36,7 +36,7 @@ from typing import Any
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.progress import PROGRESS_TEXT_MAX
-from crewhub_loops.domain import waits
+from crewhub_loops.domain import role_asks, waits
 from crewhub_loops.domain.common import Reader, clip, decode_cursor, encode_cursor
 from crewhub_loops.domain.projects import require_active_project
 from crewhub_loops.domain.subtasks import open_children
@@ -353,11 +353,19 @@ def record_explicit(
         kind=kind,
         now=now,
     )
+    if person is not None or result.row is not None:
+        role_asks.ask(
+            tx,
+            agent_id,
+            "ticket.progress",
+            str(ticket["project_id"]),
+            on=("ticket", str(ticket["id"])),
+        )
     if person is not None:
         # the ask stands even when the status line is rate limited (an agent's `start` a few
         # seconds before its question must not lose the question): the caller commits it and
         # then answers `progress_rate` itself (`rate_limited`)
-        changed = waits.park_on(tx, ticket, agent_id, person)
+        changed = waits.park_for_progress(tx, ticket, agent_id, person)
         held = tx.query_one("SELECT waiting_on_id FROM tickets WHERE id = ?", (ticket["id"],))
         return replace(
             result,
@@ -369,15 +377,23 @@ def record_explicit(
     return result
 
 
-def rate_limited(wait: int, *, asked: str | None = None) -> ApiError:
-    """429 `progress_rate`; `asked` (a question card) names the person the ticket now waits on: the
-    line was not stored, the question was asked."""
-    note = f"; the question was asked: the ticket waits on {asked}" if asked else ""
+def rate_limited(
+    wait: int, *, waiting_on: str | None = None, wait_changed: bool = False
+) -> ApiError:
+    """The line was not stored. Only a new wait confirms an ask, even for the same recipient."""
+    detail: dict[str, Any] = {"retryAfter": wait}
+    note = ""
+    if waiting_on is not None:
+        detail.update(asked=wait_changed, waitingOn=waiting_on)
+        if wait_changed:
+            note = f"; the question was asked: the ticket waits on {waiting_on}"
+        else:
+            note = f". No new question was recorded. The ticket still waits on {waiting_on}."
     return ApiError(
         "progress_rate",
         f"One progress update per ticket every {RATE_SECONDS // 60} minutes "
         f"(a done or question of a new kind: every minute){note}",
-        {"retryAfter": wait, **({"asked": True, "waitingOn": asked} if asked else {})},
+        detail,
         headers={"Retry-After": str(wait)},
     )
 

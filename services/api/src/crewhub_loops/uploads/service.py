@@ -1,6 +1,5 @@
 """The uploads service: intake result → sniff → decode → files + row; reads, deletes, rate."""
 
-import asyncio
 import logging
 import os
 import sqlite3
@@ -8,22 +7,26 @@ import threading
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable
+from concurrent.futures import Future
+from contextvars import copy_context
 from dataclasses import dataclass
 from pathlib import Path
 
 import anyio
 
+from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
 from crewhub_loops.auth.deps import Principal
-from crewhub_loops.db.connection import Database
+from crewhub_loops.db.connection import Database, still_holds
+from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.timeutil import now_iso, utcnow
-from crewhub_loops.uploads import limits, store
+from crewhub_loops.uploads import limits, removal, store
 from crewhub_loops.uploads.decode_worker import DecodeRefusedError, DecodeWorker
 from crewhub_loops.uploads.intake import Received, receive_upload
 from crewhub_loops.uploads.janitor import Janitor
-from crewhub_loops.uploads.sniff import IMAGE_MIMES, clean_filename, sniff_file
+from crewhub_loops.uploads.sniff import IMAGE_MIMES, INTAKE_MIMES, clean_filename, sniff_file
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +47,7 @@ class AttachmentRow:
     dm_message_id: str | None = None  # CL-179: bound to a chat message
     dm_agent_id: str | None = None  # the agent of that message's thread
     report_id: str | None = None  # CL-498: bound to a report (its body, or one of its comments)
+    intake: bool = False  # CL-856: a file of an Intake request, in its own folder
 
     @property
     def url(self) -> str:
@@ -103,20 +107,30 @@ class UploadService:
         self.root = root
         self.worker = worker or DecodeWorker()
         self.rate = RateLimiter(limits.RATE_PER_HOUR)
+        self.intake_rate = RateLimiter(limits.INTAKE_RATE_PER_HOUR)
         store.ensure_root(root)
         self.janitor = Janitor(db, root) if janitor else None
         if self.janitor is not None:
             self.janitor.start()
 
-    def close(self) -> None:
-        if self.janitor is not None:
-            self.janitor.close()
-        self.worker.close()
+    def close(self, deadline: float | None = None) -> bool:
+        """Stop both upload workers within one monotonic deadline, even if a sweep runs late."""
+        options = {} if deadline is None else {"deadline": deadline}
+        try:
+            stopped = self.janitor is None or self.janitor.close(**options) is not False
+        finally:
+            # The decoder still needs its kill signal when the janitor used the whole budget.
+            reaped = self.worker.close(**options) is not False
+        return stopped and reaped
 
     # -- upload --------------------------------------------------------------------------------
-    def charge_attempt(self, principal: Principal) -> None:
-        """200 upload attempts per hour and principal, counted before the body is read."""
-        if not self.rate.charge(principal.id):
+    def count_attempt(self, principal: Principal, *, intake: bool = False) -> bool:
+        """200 upload attempts per hour and principal; for Intake 30, counted apart."""
+        return (self.intake_rate if intake else self.rate).charge(principal.id)
+
+    def charge_attempt(self, principal: Principal, *, intake: bool = False) -> None:
+        """`count_attempt` for a route, before the body is read."""
+        if not self.count_attempt(principal, intake=intake):
             raise ApiError(
                 "upload_rate", "Too many uploads this hour", headers={"Retry-After": "60"}
             )
@@ -124,22 +138,91 @@ class UploadService:
     async def receive(self, stream: AsyncIterator[bytes], boundary: bytes) -> Received:
         return await receive_upload(stream, boundary, self.root)
 
+    async def receive_intake(self, stream: AsyncIterator[bytes], boundary: bytes) -> Received:
+        """CL-856: the same streaming intake, one file of at most 10 MB."""
+        return await receive_upload(
+            stream, boundary, self.root, max_file_bytes=limits.INTAKE_MAX_FILE_BYTES
+        )
+
     async def receive_image(self, stream: AsyncIterator[bytes], boundary: bytes) -> Received:
         """CL-583/584: the same streaming intake, one file of at most 1 MB."""
         return await receive_upload(
             stream, boundary, self.root, max_file_bytes=limits.MAX_IMAGE_BYTES
         )
 
+    def _root(self, row: AttachmentRow) -> Path:
+        return store.intake_root(self.root) if row.intake else self.root
+
+    async def store_intake(
+        self,
+        received: Received,
+        add: Callable[[AttachmentRow], None],
+        uploader: str,
+        known: Callable[[], dict[str, int] | None],
+    ) -> AttachmentRow:
+        """CL-856: the same bytes on the same disk, for a file of an Intake request. `add` writes
+        its row (`domain/intake_files.py`) or refuses; then no file is left. Only the first
+        file ever (`known` is None) makes the folder and its mark: never a new one in the place of
+        a disk that is not connected."""
+        try:
+            filename, mime, width, height = await self._inspect(received)
+            if mime not in INTAKE_MIMES:
+                raise ApiError("unsupported_media_type", "Send a picture, a PDF or a text file")
+        except BaseException:
+            store.discard(received.tmp)
+            raise
+        at_id, now = new_id(PREFIXES["attachment"]), utcnow()
+        row = AttachmentRow(
+            at_id,
+            None,
+            uploader,
+            filename,
+            mime,
+            received.size,
+            width,
+            height,
+            store.storage_key(at_id, now),
+            intake=True,
+        )
+
+        def write() -> AttachmentRow:
+            root = self._root(row)
+            if (kept := known()) is None:
+                store.ensure_root(root)
+            elif not store.is_intake_root(root, kept):
+                raise ApiError("unavailable", "The folder of the files is not there")
+            if why := store.mark_intake(root):
+                log.warning("Intake takes no file: its folder cannot be written (%s)", why)
+                raise ApiError("unavailable", "The folder of the files cannot be written")
+            final = store.commit(root, received.tmp, row.storage_key)
+            try:
+                add(row)
+            except BaseException:
+                store.discard(final)
+                raise
+            return row
+
+        return await self.commit_file(received.tmp, write)
+
     async def store(self, principal: Principal, received: Received) -> AttachmentRow:
         """Sniff, decode (images), move into place and insert the row. Always consumes the temp
         file: on success it becomes the stored file, on any failure it is removed."""
         try:
-            return await self._store(principal, received)
+            write = await self._prepare(principal, received)
         except BaseException:
             store.discard(received.tmp)
             raise
+        return await self.commit_file(received.tmp, write, undo=self._forget)
 
-    async def _store(self, principal: Principal, received: Received) -> AttachmentRow:
+    async def _prepare(
+        self, principal: Principal, received: Received
+    ) -> Callable[[], AttachmentRow]:
+        filename, mime, width, height = await self._inspect(received)
+        at_id = new_id(PREFIXES["attachment"])
+        return lambda: self._finalize(principal, received, at_id, filename, mime, width, height)
+
+    async def _inspect(self, received: Received) -> tuple[str, str, int | None, int | None]:
+        """Its clean name, what it really is, and for a picture its size."""
         if received.size == 0:
             raise ApiError("validation_error", "The file is empty")
         filename = clean_filename(received.filename)
@@ -163,28 +246,63 @@ class UploadService:
                     {"reason": exc.reason},
                 ) from None
             width, height = result.width, result.height
-        at_id = new_id(PREFIXES["attachment"])
-        # Rename and row insert are ONE unit of work in a worker thread. A cancellation (client
-        # gone, shutdown) does not interrupt it: we wait for the thread, and only then, if the
-        # request was cancelled meanwhile, remove what it made (nobody can learn the id). Either
-        # both file and row exist, or neither does; a file without a row is never left behind.
-        unit = asyncio.ensure_future(
-            anyio.to_thread.run_sync(
-                self._finalize, principal, received, at_id, filename, mime, width, height
-            )
-        )
-        cancelled = False
-        while not unit.done():
+        return filename, mime, width, height
+
+    async def commit_file[T](
+        self, tmp: Path, write: Callable[[], T], *, undo: Callable[[T], None] | None = None
+    ) -> T:
+        """One worker owns the rename and row. A disconnected request must not race it
+        to unlink the temporary file, or let shutdown close the database before cleanup.
+        For an attachment, undo a successful commit whose id the caller never received.
+        """
+        unit: Future[T] = Future()
+        try:
+            finish = self.db.workers.reserve()
+        except BaseException:
+            store.discard(tmp)
+            raise
+
+        def commit() -> None:
+            if not unit.set_running_or_notify_cancel():
+                return
             try:
-                await asyncio.shield(unit)
-            except asyncio.CancelledError:
-                cancelled = True
-            except Exception:
-                break  # the unit failed (and cleaned up after itself); `unit.result()` re-raises
-        if cancelled:
-            if unit.exception() is None:
-                self._forget(unit.result())
-            raise asyncio.CancelledError
+                unit.set_result(write())
+            except BaseException as exc:
+                try:
+                    store.discard(tmp)
+                finally:
+                    unit.set_exception(exc)
+
+        def abandoned(job: Future[T]) -> None:
+            try:
+                if undo is not None and job.exception() is None:
+                    # The callback can run on the event loop if the worker has already
+                    # finished. Transfer the reservation before releasing our own.
+                    context = copy_context()
+                    context.run(still_holds.set, None)  # the server's own clean-up
+                    try:
+                        self.db.workers.start_daemon(
+                            "upload-cleanup", lambda: context.run(undo, job.result())
+                        )
+                    except (RuntimeError, OSError):
+                        # Do not retry SQLite on the event loop. The draft stays unbound
+                        # and the existing janitor removes it after the usual expiry.
+                        log.warning(
+                            "Upload cleanup worker could not start, leaving draft to janitor"
+                        )
+            finally:
+                finish()
+
+        try:
+            await anyio.to_thread.run_sync(commit)
+        except BaseException:
+            if unit.cancel():
+                finish()
+                store.discard(tmp)
+            else:
+                unit.add_done_callback(abandoned)
+            raise
+        finish()
         return unit.result()
 
     def _forget(self, row: AttachmentRow) -> None:
@@ -271,43 +389,50 @@ class UploadService:
             raise ApiError("not_found", "Attachment not found")
         return row
 
-    def delete(self, attachment_id: str, principal: Principal) -> None:
-        row = self.get_visible(attachment_id, principal)
-        if row.uploader_id != principal.id and not principal.is_admin:
-            raise ApiError("forbidden", "Only the uploader or an admin can delete this")
-        with self.db.write() as conn:
-            if row.ticket_id is not None:  # a bound attachment is ticket content
-                archived = conn.execute(
-                    "SELECT 1 FROM tickets t JOIN projects p ON p.id = t.project_id"
-                    " WHERE t.id = ? AND p.archived_at IS NOT NULL",
-                    (row.ticket_id,),
-                ).fetchone()
-                if archived is not None:  # checked in the write transaction, like every guard
-                    raise ApiError("project_archived", "This project is archived")
-            if row.report_id is not None:  # CL-498: a report's (or its comment's) file, same lock
-                archived = conn.execute(
-                    "SELECT 1 FROM reports r JOIN projects p ON p.id = r.project_id"
-                    " WHERE r.id = ? AND p.archived_at IS NOT NULL",
-                    (row.report_id,),
-                ).fetchone()
-                if archived is not None:
-                    raise ApiError("project_archived", "This project is archived")
-            conn.execute(
-                "UPDATE attachments SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL",
-                (now_iso(), attachment_id),
-            )
-        store.remove(self.root, row.storage_key)
+    def delete(self, attachment_id: str, principal: Principal, bus: Bus | None = None) -> None:
+        """Remove one file. A ticket's or a report's file: the open pages load again, and nobody
+        is told (`changed` holds nothing that tells anybody)."""
+        self.get_visible(attachment_id, principal)
+        with write_tx(self.db, bus) as tx:
+            rows = tx.query("SELECT * FROM attachments WHERE id = ?", (attachment_id,))
+            keys = removal.remove_in_tx(tx, rows, removal.Who(principal.id, principal.is_admin))
+            for row in rows:
+                if row["ticket_id"] is not None:
+                    tx.emit(
+                        "ticket.updated",
+                        actor_id=principal.id,
+                        ticket_id=str(row["ticket_id"]),
+                        payload={"changed": ["attachments"]},
+                    )
+                elif row["report_id"] is not None:
+                    self._report_changed(tx, str(row["report_id"]), principal.id)
+        removal.drop(self.root, keys)
+
+    @staticmethod
+    def _report_changed(tx: Tx, report_id: str, actor_id: str) -> None:
+        report = tx.query_one("SELECT project_id, number FROM reports WHERE id = ?", (report_id,))
+        assert report is not None  # a foreign key
+        tx.emit(
+            "report.updated",
+            actor_id=actor_id,
+            project_id=str(report["project_id"]),
+            payload={
+                "reportId": report_id,
+                "number": report["number"],
+                "changed": ["attachments"],
+            },
+        )
 
     def ensure_readable(self, row: AttachmentRow) -> None:
         """404 before any header goes out when the file is gone from disk."""
-        opened = store.open_read(self.root, row.storage_key)
+        opened = store.open_read(self._root(row), row.storage_key)
         if opened is None:
             log.error("uploads: file of %s is missing on disk", row.id)
             raise ApiError("not_found", "Attachment not found")
         os.close(opened[0])
 
     async def read_chunks(self, row: AttachmentRow) -> AsyncIterator[bytes]:
-        opened = store.open_read(self.root, row.storage_key)
+        opened = store.open_read(self._root(row), row.storage_key)
         if opened is None:
             raise ApiError("not_found", "Attachment not found")
         fd, _ = opened

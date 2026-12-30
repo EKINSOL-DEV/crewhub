@@ -15,6 +15,7 @@ import pytest
 
 from crewhub_loops.domain import export
 from door_checks import Route, check_route, door_cases
+from owner_id import OWNER_ID
 
 OWNER_ONLY = {
     "another admin": "owner_only"
@@ -42,6 +43,17 @@ def _agents(door, owner, o, n):  # type: ignore[no-untyped-def]
     return states
 
 
+def _bots(door, owner, o, n):  # type: ignore[no-untyped-def]
+    """n external bots that write, made by the product's `POST /api/agents` (the owner's session)."""
+    states = []
+    for i in range(n):
+        bot = {"name": f"b{i}", "displayName": f"B{i}", "external": True}
+        made = owner.post("/api/agents", json=bot, headers=o)
+        assert made.status_code == 201, made.text
+        states.append({"name": f"b{i}", "revision": made.json()["agent"]["revision"]})
+    return states
+
+
 def _lanes(door, owner, o, n):  # type: ignore[no-untyped-def]
     """n agents with a claude lane, made by the product's `PUT /api/agents/{name}/lane` (what `crewhub agent start` writes)."""
     states = _agents(door, owner, o, n)
@@ -55,7 +67,9 @@ def _lanes(door, owner, o, n):  # type: ignore[no-untyped-def]
             "cwd": f"{os.environ['CHL_AGENT_HOME']}/{state['name']}",
             "accountId": 1,
         }
-        assert owner.put(_url(state, "/lane"), json=lane, headers=o).status_code == 200
+        made = owner.put(_url(state, "/lane"), json=lane, headers=o)
+        assert made.status_code == 200
+        state["lane"] = made.json()["revision"]
     return states
 
 
@@ -197,6 +211,15 @@ ROUTES: dict[str, Route] = {
         ),
         codes=OWNER_ONLY,
     ),
+    "external-limits": Route(  # less than it had, which every admin may set; more is the owner's (`test_external_limits.py`)
+        _bots,
+        lambda c, o, s: c.put(
+            _url(s, "/external-limits"),
+            json={"perHour": 5, "wakes": [], "revision": s["revision"]},
+            headers=o,
+        ),
+        open_to=("another admin",),
+    ),
     "image-put": Route(  # a picture is decoded by a worker (a process): only as far as the route's first refusal (415 "Send multipart/form-data with a boundary")
         _agents,
         lambda c, o, s: c.put(
@@ -214,7 +237,9 @@ ROUTES: dict[str, Route] = {
     ),
     "lane-account": Route(  # a lane with the same account: the route's own no-op (`unchanged`)
         _lanes,
-        lambda c, o, s: c.put(_url(s, "/lane/account"), json={"accountId": 1}, headers=o),
+        lambda c, o, s: c.put(
+            _url(s, "/lane/account"), json={"accountId": 1, "revision": s["lane"]}, headers=o
+        ),
         check=lambda r: r.json()["outcome"] == "unchanged",
         open_to=("another admin",),
         extra_keys=(
@@ -225,7 +250,9 @@ ROUTES: dict[str, Route] = {
     "lane-model": Route(
         _lanes,
         lambda c, o, s: c.put(
-            _url(s, "/lane/model"), json={"model": "sonnet", "effort": "low"}, headers=o
+            _url(s, "/lane/model"),
+            json={"model": "sonnet", "effort": "low", "revision": s["lane"]},
+            headers=o,
         ),
         check=lambda r: r.json()["outcome"] == "changed",
         open_to=("another admin",),
@@ -238,7 +265,7 @@ ROUTES: dict[str, Route] = {
         _lanes,
         lambda c, o, s: c.put(
             _url(s, "/lane/permission-mode"),
-            json={"permissionMode": "bypassPermissions"},
+            json={"permissionMode": "bypassPermissions", "revision": s["lane"]},
             headers=o,
         ),
         check=lambda r: r.json()["outcome"] == "changed",
@@ -268,3 +295,21 @@ CASES = door_cases(ROUTES)
 @pytest.mark.parametrize(("name", "half"), CASES, ids=[f"{n}-{h}" for n, h in CASES])
 def test_the_door_of_an_agent_write_route(real_door, name, half) -> None:  # type: ignore[no-untyped-def]
     check_route(real_door, ROUTES[name], half)
+
+
+def test_only_the_owner_gives_an_external_bot_more(real_door) -> None:  # type: ignore[no-untyped-def]
+    owner, o = real_door.session(OWNER_ID), {"origin": real_door.state.settings.public_url}
+    (bot,), (lead,) = _bots(real_door, owner, o, 1), _agents(real_door, owner, o, 1)
+
+    def give(who, wakes, per_hour):  # type: ignore[no-untyped-def]
+        body = {"perHour": per_hour, "wakes": wakes, "revision": bot["revision"]}
+        return who.put(_url(bot, "/external-limits"), json=body, headers=o)
+
+    admin = real_door.session("another-admin", "admin")
+    for wakes, per_hour in (([lead["name"]], 20), ([], 21), ([lead["name"]], 5)):
+        refused = give(admin, wakes, per_hour)
+        assert (refused.status_code, refused.json()["error"]["code"]) == (403, "owner_only")
+    assert give(real_door.key(bot["name"]), [lead["name"]], 20).status_code == 403
+    assert give(owner, [lead["name"]], 60).status_code == 200
+    shown = next(a for a in owner.get("/api/agents").json()["agents"] if a["id"] == bot["name"])
+    assert shown["externalLimits"] == {"perHour": 60, "wakes": [lead["name"]]}

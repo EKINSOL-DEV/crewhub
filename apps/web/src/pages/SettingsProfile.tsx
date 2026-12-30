@@ -42,7 +42,7 @@ export function SettingsProfilePage() {
       <Card as="section" aria-labelledby="signout-title">
         <Card.Header title={t("nav.signOut")} titleId="signout-title" />
         <Card.Body className="stack">
-          <div><Button size="sm" icon={<Icon name="log-out" />} data-testid="sign-out" onClick={() => void logout()}>{t("nav.signOut")}</Button></div>
+          <div><Button size="sm" icon={<Icon name="log-out" />} data-testid="sign-out" onClick={() => void logout().catch(toastError)}>{t("nav.signOut")}</Button></div>
         </Card.Body>
       </Card>
     </section>

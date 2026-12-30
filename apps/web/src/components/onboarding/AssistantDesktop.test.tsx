@@ -18,7 +18,7 @@ vi.mock("../../api/desktopAssistant", async (original) => ({
   useTrustCard: () => ({ data: { v: 1, agent: "crewhub-lead", program: "claude", digest: "b".repeat(64), line: "cd '/Users/me/crewhub-assistant' && claude" } }),
   useOpenTrustTerminal: () => ({ mutate: openTrust, isPending: false, isSuccess: opened.data !== undefined, isError: false, data: opened.data }),
 }));
-vi.mock("../../api/models", () => ({ useModels: () => [{ kind: "claude", model: "opus", label: "Opus", efforts: ["low", "medium", "high"] }] }));
+vi.mock("../../api/models", () => ({ useModelsFailed: () => false, useModels: () => [{ kind: "claude", model: "opus", label: "Opus", efforts: ["low", "medium", "high"] }] }));
 vi.mock("../../api/tools", () => ({ useTools: () => ({ data: undefined }) }));
 
 import { AssistantDesktop } from "./AssistantDesktop";

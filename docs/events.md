@@ -106,7 +106,7 @@ crewhub me | queue
 crewhub ticket new --project SLUG --title T [--body MD | --body-file F|-] [--kind K] [--priority P] [--assignee A] [--status S]
 crewhub ticket show REF
 crewhub ticket comment REF (--body MD | --body-file F|-) [--parent COMMENT_ID]
-crewhub ticket move REF STATUS [--after TICKET_ID]
+crewhub ticket move REF STATUS [--after TICKET_ID] [--plugin-status PLUGIN:ID|none]
 crewhub ticket assign REF (AGENT|none)
 crewhub link add REF (TEXT | --type T --ref R)
 crewhub release show|tickets|notes|tagged|app-note|publish REF   crewhub release list --project SLUG   (docs/agents.md § Releases)

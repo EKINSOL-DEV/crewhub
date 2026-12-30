@@ -9,6 +9,7 @@ import { useProjectsAuthed } from "../../components/board/queries";
 import { MiniIcon } from "../../components/board/icons";
 import { useTicketContext, useWaiting } from "../../api/dashboard";
 import { Button } from "../../components/primitives";
+import { OwnerRequests } from "../../components/waiting/OwnerRequests";
 import { filterWaiting, hasWaitingFilters, knownProjects, useWaitingFilters } from "../../components/waiting/filters";
 import { useAppBar } from "../appbar";
 import { CardSheet, ChoiceList } from "../CardSheet";
@@ -47,6 +48,7 @@ export default function WaitingPhone() {
   return (
     <main data-testid="page-waiting">
       <div className="phone-page">
+        <OwnerRequests />
         {slugs.length > 1 ? (
           <div className="segmented-scroll" role="group" aria-label={t("waitingPage.filter.project")}>
             <Button variant="segmented" pressed={filters.project.length === 0} onClick={() => pickProject(null)}>{t("mobile.all")} <span className="n">{byPriority.length}</span></Button>

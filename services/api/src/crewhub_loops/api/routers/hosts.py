@@ -58,7 +58,7 @@ async def put_report(request: Request, host: HostDep, state: StateDep) -> Respon
     assert host.key_fingerprint is not None
     if await anyio.to_thread.run_sync(host_service.is_folders_only, state.db, host.id):
         host_service.require_folders_only_report(report)  # CL-183: folders only
-    await anyio.to_thread.run_sync(
+    await state.db.workers.run_sync(
         host_service.store_report, state.db, state.bus, host.id, host.key_fingerprint, report
     )
     return Response(status_code=204)

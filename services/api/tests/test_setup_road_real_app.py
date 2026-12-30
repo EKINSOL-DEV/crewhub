@@ -92,6 +92,9 @@ def test_the_requests_setup_makes_with_the_leads_admin_key(
     }, seen
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_setups_whole_road_against_the_real_app(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

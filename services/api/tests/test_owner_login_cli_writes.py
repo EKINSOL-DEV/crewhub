@@ -29,6 +29,8 @@ class FakeOwner:
         self.poll_consumed = (
             False  # another call of this login carried it out: a poll finds it consumed
         )
+        self.submit_error: Any = None  # raised before there is a card
+        self.lost_card = False  # it was made, and is not found any more
         self.events: list[str] = []
         self.panes: list[tuple[str, str]] = []
         self.key_digests: dict[str, str] = {}
@@ -68,6 +70,8 @@ class FakeOwner:
                 "liveKeys": 1 if self.agents.get(name, {}).get("everKeyed") else 0,
             }
         if (method, route) == ("POST", "/api/owner-requests"):
+            if self.submit_error is not None:
+                raise self.submit_error
             if (
                 "keyDigest" in body["payload"]
             ):  # the digest of the key FILE that is there at submit time, and only the digest
@@ -84,7 +88,7 @@ class FakeOwner:
                 }
             }
         found = [r for r in self.requests if route.startswith(f"/api/owner-requests/{r['id']}")]
-        if not found:
+        if not found or self.lost_card:
             raise self.err(404, "not_found")
         record = found[0]
         if route.endswith("/pane"):
@@ -107,6 +111,8 @@ class FakeOwner:
             if self.execute_error is not None:
                 if self.committed:
                     record["state"] = "consumed"
+                elif str(self.execute_error).startswith("request_stale"):
+                    record["state"] = "expired"  # as the server does with such a card
                 raise self.execute_error
             if op == "agent.remove":
                 self.agents.pop(payload["name"], None)
@@ -127,11 +133,14 @@ class FakeOwner:
                 "everKeyed": True,
                 "lane": None,
             }
-        consumed = record.get("state") == "consumed"
         return {
             "request": {
                 "id": record["id"],
-                "state": "consumed" if consumed else "declined" if self.decline else "approved",
+                "state": record["state"]
+                if record.get("state") in ("consumed", "expired")
+                else "declined"
+                if self.decline
+                else "approved",
                 "card": {"title": "t"},
             }
         }
@@ -151,6 +160,9 @@ def wire(monkeypatch: pytest.MonkeyPatch, cli: Any, owner: FakeOwner) -> None:
     )
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_new_lead_is_a_request_with_only_its_digest_the_pane_is_recorded_once_and_a_decline_leaves_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -194,6 +206,9 @@ def test_a_new_lead_is_a_request_with_only_its_digest_the_pane_is_recorded_once_
     )  # the key file of a declined lead.new is gone; no pane, no typing
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_an_existing_lead_gets_its_key_and_lane_by_request_and_a_declined_lane_writes_and_starts_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -236,6 +251,9 @@ def test_an_existing_lead_gets_its_key_and_lane_by_request_and_a_declined_lane_w
     )  # nothing was started
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_the_pane_that_cannot_be_recorded_and_the_contract_errors_are_one_sentence_each(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -256,7 +274,6 @@ def test_the_pane_that_cannot_be_recorded_and_the_contract_errors_are_one_senten
     for code, status, words in (
         ("not_your_team", 403, "only do this for a plain lead"),
         ("exists", 409, "already exists"),
-        ("conflict", 409, "already has a key"),
         ("authority_files", 409, "belong to its files"),
         ("request_stale", 409, "something changed while you waited"),
         ("too_many_attempts", 429, "too many tries on this request"),
@@ -264,6 +281,9 @@ def test_the_pane_that_cannot_be_recorded_and_the_contract_errors_are_one_senten
         assert words in str(cli.owner_error(cli.CliError(f"{code}: x", 1, None, status)))
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_agent_remove_is_a_request_after_the_herdr_look_and_setup_reads_through_the_contexts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -338,8 +358,25 @@ def test_agent_remove_is_a_request_after_the_herdr_look_and_setup_reads_through_
         and owner.requests[-1]["operation"] == "agent.remove"
     )
     assert "gone" not in owner.agents and sys.modules.get("crewhub") is cli
+    # CL-945: the agent is gone. Whether something of its removal is left, only the server knows
+    asked = len(owner.requests)
+    word, detail, _ = cli.agent_remove(SimpleNamespace(name="gone"))
+    assert (word, len(owner.requests)) == ("ok", asked + 1) and "gone removed" in detail
+    owner.submit_error = owner.err(404, "not_found")
+    word, detail, _ = cli.agent_remove(SimpleNamespace(name="gone"))
+    assert word == "ok" and "knows no removal of it to finish: nothing to remove" in detail
+    owner.submit_error = owner.err(429, "too_many_requests")
+    with pytest.raises(cli.CliError, match="is unfinished is not known, and nothing was changed"):
+        cli.agent_remove(SimpleNamespace(name="gone"))
+    owner.submit_error = None
+    owner.lost_card = True  # that is no "nothing to remove"
+    with pytest.raises(cli.CliError, match="not_found"):
+        cli.agent_remove(SimpleNamespace(name="gone"))
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_an_execute_whose_answer_is_lost_keeps_the_key_until_the_request_is_looked_at(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -391,6 +428,9 @@ def test_an_execute_whose_answer_is_lost_keeps_the_key_until_the_request_is_look
     )  # a definitive refusal: removed
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_setup_with_a_login_touches_nothing_before_the_login_is_valid_and_installs_the_skill_after_the_request(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

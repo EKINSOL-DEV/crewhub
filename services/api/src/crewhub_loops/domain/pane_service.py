@@ -17,6 +17,7 @@ from typing import Any
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState
+from crewhub_loops.auth import ended_sessions
 from crewhub_loops.domain import audit, lane_host
 from crewhub_loops.domain.hosts import working_host
 from crewhub_loops.domain.pane_channel import READ_TTL_S, SEND_TTL_S, Lease, PaneChannel
@@ -52,7 +53,8 @@ def channel(state: AppState) -> PaneChannel:
     if found.session_alive is None:
         db = state.db
         found.session_alive = lambda th: (
-            db.query_one(
+            not ended_sessions.is_ended(th)
+            and db.query_one(
                 "SELECT 1 FROM sessions WHERE token_hash = ? AND expires_at > ?", (th, now_iso())
             )
             is not None

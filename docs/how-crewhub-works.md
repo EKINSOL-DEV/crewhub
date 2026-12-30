@@ -56,7 +56,10 @@ flowchart LR
 4. **Keys.** Every agent has its own key and reads only its own file; workers share the read-only builder key; the
    crewhub lead also has an admin key for starting leads. The owner sees and revokes keys in Settings > Agents.
 5. **What an agent asks for you waits for your click.** A card in the chat says who asks, what, on whom:
-   Confirm or Decline.
+   Confirm or Decline. It also says what is so now and what will change. A name or text that somebody chose stands
+   on a line of its own; a long one is cut short and can be opened.
+   What you confirmed counts for one hour and only as long as nothing changes about it. Until it is used it
+   stays in the chat, and you can withdraw it there.
 6. **A lead that is gone** is started again with `crewhub lead start` (by hand, or by `crewhub host watch` after the
    owner's request).
 7. **Watching.** lane-watch and the team probe tell the API what really runs in herdr; the web shows it.

@@ -17,6 +17,7 @@ def pane_ids(calls: list[list[str]], verb: str) -> list[str]:
     return [c[2] for c in calls if c[:2] == ["agent", verb]]
 
 
+@pytest.mark.usefixtures("private_home")  # CL-836: the lead's folder is the home, which must exist
 def test_every_call_after_the_pane_exists_addresses_the_pane_id_and_a_seat_that_is_not_the_agent_gets_no_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -111,6 +112,7 @@ def refusal(cli: Any, code: str, text: str) -> Exception:
     return cli.Answer("no_herdr", "herdr refused: agent start", code=code, text=text)
 
 
+@pytest.mark.usefixtures("private_home")  # CL-836: the lead's folder is the home, which must exist
 def test_a_refusal_of_agent_start_is_kept_judged_and_never_swallowed_unless_it_is_a_readiness_refusal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

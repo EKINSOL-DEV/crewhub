@@ -50,9 +50,10 @@ def calls(path: str) -> set[Any]:
     return found
 
 
-def test_a_session_without_an_origin_is_refused_on_both_lane_routes() -> None:
+def test_a_session_without_an_origin_is_refused_on_every_lane_route() -> None:
     assert deps.require_owner_session in calls("/api/agents/{name}/lane/permission-mode")
-    assert deps.session_needs_origin in calls("/api/agents/{name}/lane/account")
+    for lane_route in ("", "/account", "/model", "/program-dir"):  # CL-954: every one of them
+        assert deps.session_needs_origin in calls("/api/agents/{name}/lane" + lane_route)
     assert code(lambda: deps.session_needs_origin(request(None), person())) == "origin_required"
     assert deps.session_needs_origin(request("https://crewhub.example"), person()).id == OWNER
     assert (

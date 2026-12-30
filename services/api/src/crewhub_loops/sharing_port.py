@@ -24,11 +24,14 @@ import socket
 import time
 import weakref
 from collections.abc import Callable, Iterator
+from contextvars import Context
 
 import uvicorn
 from starlette.types import ASGIApp
 
+from crewhub_loops.fault_record import outside
 from crewhub_loops.serve import AbortingHttpProtocol, bind_tcp
+from crewhub_loops.shutdown import DatabaseWorkers, run_daemon
 
 log = logging.getLogger(__name__)
 LIMIT_CONCURRENCY = 64
@@ -63,9 +66,11 @@ class SharingPort:
         *,
         bind: Callable[[str, int], socket.socket] = bind_tcp,
         make_server: Callable[[uvicorn.Config], uvicorn.Server] = SharingServer,
+        workers: DatabaseWorkers | None = None,
     ) -> None:
         self.app, self.host, self.port = app, host, port
         self._bind, self._make_server = bind, make_server
+        self._workers = workers
         self._server: uvicorn.Server | None = None
         self._task: asyncio.Task[None] | None = None
         self._sock: socket.socket | None = None
@@ -84,7 +89,10 @@ class SharingPort:
             if self._closing:
                 await self._close()
                 return
-            wanted = await asyncio.to_thread(want)
+            if self._workers is None:
+                wanted = await run_daemon(want)
+            else:
+                wanted = await self._workers.run_sync(want)
             if self._closing:  # the engine began to stop while the database was read
                 await self._close()
                 return
@@ -112,6 +120,7 @@ class SharingPort:
             return
         if self._closing:
             return
+        outside()
         sock = self._bind(self.host, self.port)
         if self._closing:  # stopped while binding: nothing is left open
             sock.close()
@@ -131,7 +140,10 @@ class SharingPort:
         )
         server = self._make_server(config)
         self._server, self._sock = server, sock
-        task = asyncio.get_running_loop().create_task(server.serve(sockets=[sock]))
+        # An empty context: the port serves every later request, so it carries nothing of this one
+        task = asyncio.get_running_loop().create_task(
+            server.serve(sockets=[sock]), context=Context()
+        )
         self._task = task
         _OPEN.add(self)  # from here on `close_all` can reach it, started or not
         deadline = time.monotonic() + START_WAIT_S
@@ -170,6 +182,7 @@ class SharingPort:
             running.cancel()
 
     async def _close(self) -> None:
+        outside()
         _OPEN.discard(self)
         server, task, sock = self._server, self._task, self._sock
         self._server = self._task = self._sock = None

@@ -15,3 +15,4 @@
 .phone-automations [data-testid="archived-banner"], .phone-scheduled [data-testid="archived-banner"] { margin: var(--space-3) var(--space-4) 0; }
 .phone-sheet-text { margin: 0; padding: var(--space-2) var(--space-4); overflow-wrap: anywhere; }
 .phone-sheet-text + .phone-sheet-text { color: var(--text-muted); font-size: var(--text-sm); }
+.phone-row > .automation-confirm, .phone-row > .scheduled-confirm { padding: var(--space-3) var(--space-4); } /* the question before it goes on, as wide as the row */

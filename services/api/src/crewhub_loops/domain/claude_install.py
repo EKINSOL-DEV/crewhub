@@ -59,11 +59,13 @@ from typing import Any, get_args
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth import still
 from crewhub_loops.contracts.desktop import ClaudeInstallAnswerWord
 from crewhub_loops.db.connection import Database
 from crewhub_loops.domain import audit, openpgp_verify
 from crewhub_loops.domain.claude_release_key import RELEASE_KEY_ASC, RELEASE_KEY_FINGERPRINT
 from crewhub_loops.domain.tx import write_tx
+from crewhub_loops.fault_record import outside
 from crewhub_loops.settings import Settings
 
 # Windows only (CL-457): Windows has no fcntl (no flock) and no effective uid. This module is
@@ -225,6 +227,7 @@ def _open(url: str, seconds: float, dog: _Watchdog) -> http.client.HTTPResponse:
     redirect (a 3xx is an answer, never followed), no proxy from the environment (`http.client`
     reads none), the connection under the watchdog from before it is made."""
     parts = urllib.parse.urlsplit(url)
+    outside()
     if parts.scheme == "https" and parts.hostname == BASE_HOST:
         conn: http.client.HTTPConnection = http.client.HTTPSConnection(
             parts.hostname or "", parts.port, timeout=min(REQUEST_SECONDS, seconds),
@@ -279,6 +282,7 @@ def default_fetch_file(base: str, url: str, target: Path, expected: int, seconds
     TOTAL deadline of `seconds` that the watchdog enforces on the socket itself."""
     if not base_allowed(base) or not _within(base, url):
         raise AnswerError("unknown")
+    outside()
     fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     total = 0
     try:
@@ -320,6 +324,7 @@ def default_run(argv: list[str], timeout: float, env: dict[str, str], cwd: Path)
     group (setsid, setpgid) is outside what macOS lets us contain, and survives a time-out. A
     time-out of the vendor's step is therefore reported as its own word (`timeout_vendor_may_run`)
     and the numbers of what WAS killed are logged (pid and pgid, nothing else)."""
+    outside()
     proc = subprocess.Popen(  # noqa: S603
         argv,
         env=env,
@@ -451,6 +456,7 @@ def _environment(env: Env) -> dict[str, str]:
 def _work_folder(data: Path) -> Path:
     """A new folder (0700, exclusive) under `<data>/runtime/claude-install/`; old ones are swept."""
     root = data / "runtime" / WORK_DIR
+    outside()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     if (
         root.is_symlink()
@@ -482,6 +488,7 @@ def _remove_work(work: Path) -> bool:
     """Take the execute permission off everything in the staging folder, then remove it. False when
     something is left, or when the cleanup itself fails (it is then reported, never ignored, and
     never raises: the answer of the run must survive it)."""
+    outside()
     try:
         for entry in work.rglob("*"):
             if not entry.is_symlink() and entry.is_file():
@@ -659,6 +666,7 @@ def _open_lock(settings: Settings, create: bool = False) -> int:
     path = data_dir(settings) / "runtime" / LOCK_NAME
     flags = os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC
     if create:
+        outside()
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         flags |= os.O_CREAT
     return os.open(path, flags, 0o600)
@@ -693,6 +701,7 @@ def write_state(path: Path, state: str, started: int, answer: str | None = None)
     body = json.dumps(
         {"v": 1, "state": state, "startedAt": started, "answer": answer}, separators=(",", ":")
     ).encode()
+    outside()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
@@ -831,6 +840,7 @@ def start(
         # clear it) until the owner chooses `retry`
         if _MEMORY_HOLD[0] or read_state(status_path(settings), False)["answer"] == VENDOR_WORD:
             raise ApiError(VENDOR_WORD, "The vendor's installer may still be running", status=409)
+        still.last_look(db)  # before the file: refused after it, it would say `running` for ever
         started = int(time.time())
         write_state(status_path(settings), "running", started)
         with write_tx(db, bus) as tx:
@@ -842,13 +852,10 @@ def start(
                 evidence={},
                 outcome="started",
             )
-        thread = threading.Thread(
-            target=_run,
-            args=(settings, db, bus, owner, started, lock_fd, env),
-            name="claude-install",
-            daemon=True,
+        db.workers.start_daemon(
+            "claude-install", lambda: _run(settings, db, bus, owner, started, lock_fd, env)
         )
-        thread.start()  # the descriptor now belongs to the thread
+        # The descriptor now belongs to the thread, which closes it after the final audit.
     except BaseException:
         os.close(lock_fd)
         raise
@@ -864,6 +871,8 @@ def retry(settings: Settings, db: Database, bus: Bus | None, owner: str) -> dict
     try:
         held = read_state(status_path(settings), False)
         if _MEMORY_HOLD[0] or held["answer"] == VENDOR_WORD:
+            still.last_look(db)
+            outside()
             with contextlib.suppress(FileNotFoundError):
                 status_path(settings).unlink()
             _MEMORY_HOLD[0] = False

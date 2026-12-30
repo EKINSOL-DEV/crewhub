@@ -13,14 +13,13 @@ from types import ModuleType
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
+from fastapi import FastAPI
 
-from crewhub_loops.api.main import create_app
 from crewhub_loops.auth.agents import AgentKeys
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.domain.team import SnapshotIn
-from crewhub_loops.settings import Settings
 from owner_id import OWNER_ID
+from shared_app import served, shared_app
 
 ROOT = Path(__file__).resolve().parents[3]
 KEY = "chl_" + "P" * 43  # made here: never a real key
@@ -119,18 +118,17 @@ def test_the_reduction_keeps_blocked_and_leaves_no_secret_escape_or_control_char
 
 
 @pytest.fixture
+def app(real_door: object, monkeypatch: pytest.MonkeyPatch) -> Iterator[FastAPI]:
+    """One app for the module (tests/shared_app.py): before every test its database is put back."""
+    yield from shared_app(real_door, monkeypatch)
+
+
+@pytest.fixture
 def world(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> Iterator[dict[str, Any]]:
     probe, client = load_probe()
-    settings = Settings(
-        state_dir=tmp_path,
-        db_path=Path(":memory:"),
-        uploads_dir=tmp_path / "u",
-        config_dir=ROOT / "config",
-        watchdog_mode="off",
-    )
-    app = create_app(settings)
+    settings = app.state.chl.settings
     for name in ("CREWHUB_AGENT", "CHL_TEAM_SESSIONS"):
         monkeypatch.delenv(name, raising=False)
     for name in ("CHL_PROBE_INPUTS", "CHL_PROBE_RUNTIME"):
@@ -167,7 +165,7 @@ def world(
         client, "check_herdr_program", lambda: "/usr/bin/herdr"
     )  # CL-651: the real check looks at this machine's herdr; the rule has its own tests
     puts: list[dict[str, Any]] = []
-    with TestClient(app, base_url="http://localhost") as web:
+    with served(app) as web:
         AgentKeys(app.state.chl.db).register("team-probe", KEY, scope="agent")
 
         class BridgeApi:

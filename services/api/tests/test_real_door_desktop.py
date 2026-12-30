@@ -1,4 +1,4 @@
-"""CL-610.9 batches 2 and 3 (desktop, service and server settings): the /api/desktop routes (and POST /api/desktop/proof) through the REAL door (`real_door`: nothing overridden). The fixture
+"""CL-610.9 batches 2 and 3 (desktop, service and server settings): the /api/desktop routes (and POST /api/desktop/proof) through the REAL door (`real_door`: all access checks run). The fixture
 is parametrized indirectly, one app setting per case, as route-access.txt's `settings` column names them: `desktop` (the sidecar: the desktop-only
 flag, plus the link to its own program that makes the assistant route exist), `service` (`service_profile=True`) and `server` (neither: these routes
 are not mounted there, except the assistant setup, which answers its own `not_desktop`). This file is the one test file that scripts/check_owner_id.py

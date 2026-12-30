@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 from crewhub_loops.api.errors import ApiError
-from crewhub_loops.domain import approval_context
+from crewhub_loops.domain import approval_context, intake_mark
 from crewhub_loops.domain.agent_validation import key_like
 from crewhub_loops.domain.tx import Tx, dumps
 from crewhub_loops.textsafe import BAD_CHARS
@@ -235,6 +235,8 @@ def record(
         ),
     )
     assert cur.lastrowid is not None
+    if intake_mark.closes(action, target_id, evidence):
+        intake_mark.closing(tx)
     return cur.lastrowid
 
 
@@ -251,7 +253,8 @@ def agent_changes(reader: Any, name: str, limit: int = 20) -> list[dict[str, Any
     (never more than CHANGES_CAP)."""
     marks = ",".join("?" * len(CHANGE_ACTIONS))
     rows = reader.query(
-        "SELECT a.id, a.ts, a.actor_id, p.display_name AS actor_name, a.action, a.outcome,"  # noqa: S608
+        "SELECT a.id, a.ts, a.actor_id, p.display_name AS actor_name,"  # noqa: S608
+        " p.kind AS actor_kind, a.action, a.outcome,"
         " a.evidence FROM audit_entries a JOIN principals p ON p.id = a.actor_id"
         f" WHERE a.target_id = ? AND a.action IN ({marks})"
         " ORDER BY a.id DESC LIMIT ?",
@@ -270,6 +273,8 @@ def agent_changes(reader: Any, name: str, limit: int = 20) -> list[dict[str, Any
                 "at": row["ts"],
                 "actorId": row["actor_id"],
                 "actorName": row["actor_name"],
+                "actorKind": row["actor_kind"],
+                "actorNow": None,
                 "action": row["action"],
                 "outcome": row["outcome"],
                 "project": slug if isinstance(slug, str) else None,

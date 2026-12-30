@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build the macOS .app and .dmg of the desktop shell with the frozen sidecar inside, the standard Tauri road (CL-297, D1): `tauri build` in the shell's own folder.
 #   /usr/bin/env -i HOME="$HOME" [BUILD_APP_KEY_PASSWORD=...] /bin/bash --noprofile --norc apps/desktop/scripts/build-app.sh      (the ONE entry, CL-323 b: the only protected road)
-#                                     --kind lab|release --out DIR [--cache DIR] [--cargo-home DIR] [--tool-dir DIR]... [--sidecar DIR] [--cli DIR] [--version V]
+#                                     --kind lab|release --out DIR [--cache DIR] [--cargo-home DIR] [--tool-dir DIR]... [--sidecar DIR] [--cli DIR] [--version V] [--tag vV]
 #                                     [--update-pubkey FILE --update-key FILE --update-endpoint URL [--update-endpoint URL]]   (a lab update build; the passphrase: BUILD_APP_KEY_PASSWORD)
 #                                     [--with-updater]                                                 (lab only: the cargo feature `updater` without an update build)
 #                                     [--sign-update --update-key FILE]                                (REFUSED in TASK-4 step A: a release has no updater yet)
@@ -11,6 +11,7 @@
 # --out      everything is written under it (required). Result: <out>/app/<kind>/<name>.app and <out>/app/<kind>/<name>.dmg
 # --sidecar  an existing `build-sidecar.sh --out DIR` folder to reuse; default: build one under <out>/sidecar (that needs apps/web/dist: never built here).
 # --cli      the Tauri CLI's npm prefix (node_modules/.bin/tauri); default <out>/cli, installed there with npm when absent.
+# --tag      the public release this app belongs to (v2026.12.16): the app then names the user guide of that release. Needed for the release kind; a lab build without it names the guide of `main`, which is always there.
 # --cargo-home  CARGO_HOME for the build (default <cache>/cargo-home); never inherited.   --tool-dir  an absolute folder to find uv, python3.13, node, npm, cargo in, before the fixed ones.
 # --version  merged over tauri.conf.json's version (the update proof needs two versions of the same app).
 # --update-* an update build (createUpdaterArtifacts): the updater's public key and endpoint are merged through --config, the archive is signed by Tauri's signer
@@ -55,7 +56,7 @@ tools=$here/bundle_tools.py
 # (an older --cli folder, a moved npm tag) refuses the build below: nothing is built with a tool nobody chose. A change of the pin is a deliberate commit.
 tauri_cli_pin=2.12.3
 py=$BUILD_PY3
-kind=; out=; cache=; cargo_home=; tool_dirs=(); sidecar_dir=; cli=; version=; pubkey=; keyfile=; endpoints=(); sign=0; with_updater=0
+kind=; out=; cache=; cargo_home=; tool_dirs=(); sidecar_dir=; cli=; version=; tag=; pubkey=; keyfile=; endpoints=(); sign=0; with_updater=0
 no() { echo "APP BUILD: NO ($1)"; exit "${2:-1}"; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -67,6 +68,7 @@ while [ $# -gt 0 ]; do
     --sidecar) sidecar_dir=${2:-}; shift 2 ;;
     --cli) cli=${2:-}; shift 2 ;;
     --version) version=${2:-}; shift 2 ;;
+    --tag) tag=${2:-}; [ -n "$tag" ] || no "--tag is empty" 2; shift 2 ;;
     --update-pubkey) pubkey=${2:-}; shift 2 ;;
     --update-key) keyfile=${2:-}; shift 2 ;;
     --update-endpoint) endpoints+=("${2:-}"); shift 2 ;;
@@ -79,6 +81,7 @@ build_env_setup ${tool_dirs[@]+"${tool_dirs[@]}"}
 case "$kind" in lab|release) ;; *) no "--kind must be lab or release" 2 ;; esac
 [ -n "$out" ] || no "--out is required" 2
 case "$version" in ""|[0-9]*.[0-9]*.[0-9]*) ;; *) no "--version must look like 1.2.3" 2 ;; esac
+[ -z "$tag" ] || [[ $tag =~ ^v[0-9]+(\.[0-9]+)+$ ]] || no "--tag must look like v2026.12.16" 2
 # CL-323 (a): a private temp folder of our own (build-tmp.sh), made before any tool runs; an inherited TMPDIR is never used or deleted
 . "$here/build-tmp.sh"
 build_tmp_make || no "no private temp folder" 2
@@ -129,6 +132,7 @@ done
 for f in "$CARGO_HOME/config.toml" "$CARGO_HOME/config"; do
   [ -f "$f" ] && grep -Eq "$shaping" "$f" && no "cargo configuration with build-shaping keys: $f (nothing was built)" 2
 done
+[ "$kind" = lab ] || [ -n "$tag" ] || no "a release needs --tag: give the tag of the public release this app is for, like --tag v2026.12.16; the app names the user guide of that release (nothing was built)" 2
 
 # 1. the sidecar (build-sidecar.sh, proven), with the web app frozen into it
 if [ -z "$sidecar_dir" ]; then
@@ -200,6 +204,7 @@ start=$(date +%s)
 # the crates' source paths under CARGO_HOME end up in the binary (panic locations): remapped, so the bundle names no folder of whoever built it. Set HERE, by
 # this script, for this one build (an inherited RUSTFLAGS family is refused above).
 export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$CARGO_HOME=/cargo-home"
+export CREWHUB_RELEASE_TAG=$tag  # sidecar.rs, `guide_address`; empty without --tag, never inherited
 # what `tauri build` hands to cargo after `--`, written down for the proof (m10b lock-is-honoured reads it)
 cargo_args=(--locked)
 printf '%s\n' "${cargo_args[@]}" >"$out/cargo-args-$kind.txt" || no "cannot write $out/cargo-args-$kind.txt"

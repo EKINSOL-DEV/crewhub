@@ -9,6 +9,8 @@ THE RULES (the three outside review verdicts on #1057 are the reason for each):
 2. NO PATTERNS, NO PARENT OWNERSHIP. Only entries the inventory names are deleted: files by path and sha256 (units, launcher files, the wrapper, the key), the
    release the install staged (the release's own folder is walked; it is accepted only when its tree hash AND its environment hash are the ones the inventory
    recorded, and then every file, link and folder of it is an entry of the plan), the few data files the install named (the database), the manifest and the inventory.
+   One addition, by fixed name: where the install recorded that it made the state folder and named the database, a purge also takes the other files of DATABASES and INTAKE_MARK in it
+   (an older inventory does not name them).
    A folder goes only when it is EMPTY after its listed contents went (rmdir, never a tree). Uploads, backups, logs and everything else in the data folder are not
    in the inventory: they are left and named.
 3. THE SHUTDOWN PROOF CANNOT BE FAKED BY A LINK. The units this install wrote (marked) are disabled and stopped, that must succeed, and then the owner lock is TAKEN
@@ -37,6 +39,9 @@ TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,127}")
 MAX_ENTRIES = 400_000
 MAX_DEPTH = 64
 SHOWN = 12
+DATABASES = ("crewhub.db", "write-boundary.db", "permission-observer.db", "role-counts.db")  # every database file the server makes in `XS/state` (a test holds it to that)
+INTAKE_MARK = "intake-closed"  # the empty file the server keeps beside its database (`domain/intake_mark.py`)
+REMOVED = "removed-on-purpose"  # the empty file a removal of the database leaves beside it (CL-962): the uploaded files that stay do not stop the next installation
 NOT_GONE = "your data is NOT gone:"  # the exact heading (the coordinator 26/10): what a purge leaves in the data folder is listed under it, one path per line
 
 
@@ -340,7 +345,23 @@ def build_plan(cmd, deps, lay, manifest: dict, inv: dict, purge: bool) -> Plan: 
     lock_st = stat_of(plan.lock)
     plan.lock_stat = lock_st  # the plan records the lock file in EVERY mode: the lock taken must be this one
     if purge:
-        for rel in inv.get("data", []):
+        away = service_release.database_away(fs, lay.xc, lay.xs)
+        if away is not None:
+            raise PlanRefused(away)
+        # CL-962: the note that crewhub ran here goes BEFORE the database: cut off in between, the next start writes it again; the other way round nothing would start
+        path = lay.xc / service_release.HAS_RUN
+        st = stat_of(path)
+        if st is not None:
+            if st.kind == "file" and not linked(st):
+                plan.items.append(Item("file", path, st, digest=fs.digest(path), label="note"))
+                plan.summary.append(f"file {path} (the note that crewhub ran here: without it an empty database may be made)")
+            else:
+                plan.stays.append(f"{path} (not a plain file with one link)")
+        names = list(inv.get("data", []))
+        if str(state) in inv["dirs"] and f"state/{DATABASES[0]}" in names:  # only in a state folder THIS install made; never a pattern
+            more = [f"state/{base}{tail}" for base in DATABASES[1:] for tail in ("-journal", "-wal", "-shm", "")] + [f"state/{DATABASES[0]}-journal"] + [f"state/{INTAKE_MARK}"]
+            names += [name for name in more if name not in names]
+        for rel in names:
             path = _under(
                 str(lay.xs / rel) if not rel.startswith("/") else rel, [state], "a data file"
             )
@@ -352,10 +373,11 @@ def build_plan(cmd, deps, lay, manifest: dict, inv: dict, purge: bool) -> Plan: 
                 continue
             plan.items.append(Item("file", path, st, digest=fs.digest(path), label="data"))
             plan.summary.append(
-                f"data {path} (the database: its sha256 is taken again once the service is stopped, and checked right before it is deleted)"
+                f"data {path} (the running service writes it: its sha256 is taken again once the service is stopped, and checked right before it is deleted)"
             )
         marker = inv.get("marker")
-        if marker:
+        takes_it = any(item.label == "data" and item.path == state / DATABASES[0] for item in plan.items)
+        if marker and (takes_it or not database_there(fs, lay)):  # CL-962: without the marker no server opens the database that stays
             path = _under(marker, [state], "the owner-lock marker")
             st = stat_of(path)
             if st is not None:
@@ -539,6 +561,55 @@ def keys_left_line(fs, secrets: Path, planned: set[Path]) -> str | None:  # noqa
     )
 
 
+def leave_mark(fs, lay) -> bool:  # noqa: ANN001
+    """CL-962: written only after the typed install id, with the lock held, before the first delete: cut off anywhere, it says that the database went on purpose. It excuses
+    uploaded files alone (`has_run.py`), so it is written only when there are any. Not written (a full disk): the next start stops, as without it."""
+    path = lay.xs / "state" / REMOVED
+    try:
+        if not fs.names(lay.xs / "uploads"):
+            return False
+        if fs.lstat(path) is None:
+            service_fs.d_create(fs, path, b"")
+        return True
+    except (OSError, service_fs.UnsafePath):
+        return False
+
+
+def drop_mark(fs, lay) -> bool:  # noqa: ANN001
+    """After the deletes: it goes when the database stayed after all, or when no uploaded file did. True: it is still there."""
+    path = lay.xs / "state" / REMOVED
+    try:
+        st = fs.lstat(path)
+        if st is None:
+            return False
+        try:
+            uploads = fs.names(lay.xs / "uploads")
+        except FileNotFoundError:
+            uploads = []
+        if fs.lstat(lay.xs / "state" / DATABASES[0]) is None and uploads:
+            return True
+        return fs.remove_if(path, st, fs.digest(path), None, True) != "deleted"
+    except (OSError, service_fs.UnsafePath):
+        return True
+
+
+def database_there(fs, lay) -> bool:  # noqa: ANN001
+    """CL-962: whether the database stands there. What cannot be seen counts as there: nobody is told that it is gone on a guess."""
+    try:
+        return fs.lstat(lay.xs / "state" / DATABASES[0]) is not None
+    except (OSError, service_fs.UnsafePath):
+        return True
+
+
+def purge_takes_it(fs, lay) -> bool:  # noqa: ANN001
+    """Whether `purge-my-data` would remove the database: it leaves a link and a file with a second name too, so for those the command is not named."""
+    try:
+        st = fs.lstat(lay.xs / "state" / DATABASES[0])
+    except (OSError, service_fs.UnsafePath):
+        return False
+    return st is not None and st.kind == "file" and st.nlink == 1
+
+
 def unlisted_under(fs, root: Path, planned: set[Path]) -> list[str]:  # noqa: ANN001
     """CL-548: what a purge does NOT delete under the data folder, found by LISTING it (not by the folders the install recorded): every entry that is not in the plan, a folder
     as its own path with the number of entries in it, a file by its path. A folder the plan removes is looked into."""
@@ -623,6 +694,10 @@ def cmd_uninstall(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
         deps.out(NOT_GONE)
         for line in plan.data_left:
             deps.out(f"  {line}")
+    if purge and plan.key_db is None and database_there(fs, lay):
+        deps.out(f"The database is NOT in this list, it stays: {lay.xs / 'state' / DATABASES[0]}")
+        if purge_takes_it(fs, lay):
+            deps.out("crewhub service purge-my-data removes it, and also ALL your uploads and backups. To do that, stop here and run it first.")
     if not deps.isatty():
         deps.out(
             "DRY RUN: nothing was deleted. To delete, run the same command at a terminal and type the full install id when asked."
@@ -658,6 +733,13 @@ def cmd_uninstall(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
     deleted: dict[str, list[Path]] = {}
     left: list[str] = []
     try:
+        if purge:  # CL-962: again, with the lock held: the database may have been moved while the question waited
+            try:
+                away = service_release.database_away(fs, lay.xc, lay.xs)
+            except (OSError, service_fs.UnsafePath):
+                away = "it cannot be told whether the database is still there: nothing was removed"
+            if away is not None:
+                raise refused(away + (" (the units were stopped and disabled)" if ours else ""))
         if plan.key_db is not None:
             # CL-762: the service is stopped and the lock is held, so its record can no longer change: the keys it names join the plan HERE, before any
             # delete and before the database's own sha256 is taken again (the read opens it immutable: nothing is written next to it)
@@ -669,11 +751,16 @@ def cmd_uninstall(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
         planned = {item.path for item in plan.items}
         # the database is quiet now (stopped, lock held): its sha256 is taken again HERE, for the same file (same device and inode), and that is what is checked right before it goes
         for item in plan.items:
-            if item.label == "data":
+            if item.label in ("data", "note"):
                 now = fs.lstat(item.path)
                 if now is not None and now.kind == "file" and (now.dev, now.inode) == (item.want.dev, item.want.inode):
                     item.want, item.digest = now, fs.digest(item.path)
+        marked = plan.key_db is not None and leave_mark(fs, lay)
         for item in plan.items:
+            if marked and item.path == lay.xs / "state":
+                continue  # it holds the mark
+            if item.path.name == ".owner-lock-v1" and database_there(fs, lay):
+                continue  # the database was left after all, so its marker stays with it
             try:
                 result = fs.remove_if(item.path, item.want, item.digest, item.target, item.single)
             except (OSError, service_fs.UnsafePath):
@@ -696,11 +783,15 @@ def cmd_uninstall(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
                         left.append(f"{item.path}: {len(extra) - SHOWN} more entries not in the plan")
                 else:
                     left.append(f"{item.path} (a folder that still holds entries of the plan that were left)")
+        if marked and drop_mark(fs, lay):
+            planned.add(lay.xs / "state" / REMOVED)  # not data
+            plan.stays.append(str(lay.xs / "state" / REMOVED))
     finally:
         lock.close()  # held until the last delete
     cmd.systemctl(deps, "daemon-reload")
     count = sum(len(v) for v in deleted.values())
-    partly = bool(left)
+    stayed = purge and database_there(fs, lay)
+    partly = bool(left) or stayed
     deps.out(
         f"crewhub is {'only PARTLY removed' if partly else 'removed'}: {count} entries deleted."
         + (" Anything the plan did not delete is listed below." if purge else f" The data is kept in {lay.xs}.")
@@ -730,6 +821,10 @@ def cmd_uninstall(cmd, deps, args: argparse.Namespace) -> int:  # noqa: ANN001
             deps.out(NOT_GONE)
             for line in remaining:
                 deps.out(f"  {line}")
+    if stayed:
+        deps.out(f"The database is still there: {lay.xs / 'state' / DATABASES[0]}")
+        if purge_takes_it(fs, lay):
+            deps.out("To remove it, install crewhub again and then run: crewhub service purge-my-data. That also removes ALL your uploads and backups.")
     if not lay.names.darwin:
         deps.out("Lingering for your account was left on (`loginctl disable-linger` turns it off).")
     return cmd.EXIT_OK

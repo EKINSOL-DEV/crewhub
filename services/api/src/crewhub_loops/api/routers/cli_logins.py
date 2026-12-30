@@ -15,7 +15,6 @@ agent and opens nothing else.
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request, Response
-from starlette.concurrency import run_in_threadpool
 
 from crewhub_loops.api.body_cap import parse_capped
 from crewhub_loops.api.errors import ApiError
@@ -128,7 +127,7 @@ def make_code(
 async def redeem(request: Request, state: StateDep) -> RedeemResponse:
     """The only unauthenticated step: the body is capped BEFORE it is parsed, like the login's."""
     body = await parse_capped(request, RedeemRequest, MAX_REDEEM_BODY_BYTES)
-    login_id, token, expires = await run_in_threadpool(
+    login_id, token, expires = await state.db.workers.run_in_threadpool(
         _service(request).cli_logins.redeem, body.code, body.label, state.settings.owner_user_id
     )
     return RedeemResponse(login_id=login_id, token=token, expires_at=expires)

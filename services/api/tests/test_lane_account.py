@@ -14,11 +14,11 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.main import create_app
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import account_checks, agents
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from world_db import migrated
 
 OWNER = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
 OPERATOR = Principal(
@@ -39,7 +39,7 @@ STALE = Principal(  # says it is an operator, but its row no longer carries the 
 
 def world() -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     now = now_iso()
     with db.write() as conn:
         conn.execute(

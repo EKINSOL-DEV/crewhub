@@ -20,6 +20,7 @@ const common: Record<string, string> = {
   "common.no": "No",
   "common.never": "Never",
   "common.error": "That did not work",
+  "common.notInHistory": "It is done, but crewhub could not write it in the history.",
   "common.loadErrorText": "Nothing was changed. Try again in a moment.",
   "pageError.title": "This page could not be shown",
   "pageError.text": "Something went wrong while showing it. Reload the page, or go to another one.",
@@ -84,6 +85,7 @@ const common: Record<string, string> = {
   "nav.waitingCount": "{n} waiting on you",
   "nav.team": "Team",
   "nav.projects": "Projects",
+  "account.off": "{name} (switched off)",
   "nav.projectLead": "Lead: {lead}",
   "nav.favorites": "Favorites",
   "nav.addFavorite": "Add to favorites",
@@ -134,6 +136,12 @@ const common: Record<string, string> = {
   "shell.unreachable.title": "Cannot reach crewhub",
   "shell.unreachable.text": "crewhub did not answer. You are still signed in. Try again in a moment.",
   "shell.unreachable.retry": "Try again",
+  "shell.liveLimit.title": "Live updates paused in this tab",
+  "shell.liveLimit.text": "crewhub is open in too many places. Close it in another tab, window or device. Until then this tab refreshes every minute, and tries again by itself.",
+  "shell.liveLimit.retry": "Retry now",
+  "shell.restricted.title": "Limited access",
+  "shell.restricted.text": "Your access is limited. An admin can give you wider access.",
+  "shell.restricted.signOut": "Sign out",
 
   "avatar.agent": "{name} (agent)",
 

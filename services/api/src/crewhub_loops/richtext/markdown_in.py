@@ -12,13 +12,14 @@ Images are dropped, with one exception so that a PATCH with
 paragraph it stands in), and both go through the attachment hook like any other node. `# ` and
 `## ` become level-2 headings, deeper levels level 3. `- [ ] ` / `- [x] ` lists (marker read from
 the raw source) become task lists when every item has the marker. The result still goes through
-`sanitize_doc` for the caps and the allowlist.
+`sanitize_doc` for the caps and the allowlist. A quote holds only the lines with their own `>`.
 """
 
 import re
 from typing import Any
 
 from markdown_it import MarkdownIt
+from markdown_it.rules_block import StateBlock, paragraph
 from markdown_it.token import Token
 
 from crewhub_loops.richtext import profiles
@@ -34,6 +35,33 @@ _TRAILING = ".,;:!?"
 Node = dict[str, Any]
 
 _md = MarkdownIt("commonmark", {"html": False}).enable("strikethrough").enable("table")
+
+
+def _ends_quote(state: StateBlock, line: int, _end: int, silent: bool) -> bool:
+    """A line without its own `>` ends the quote, as if a blank line stood before it.
+
+    CommonMark would continue the quoted paragraph (a lazy continuation), and the stored document
+    could not tell the author's words from the quoted ones. The parser asks this rule (`silent`)
+    about exactly such a line. Tables ask the same rules about their rows and are left alone.
+    Remember a deeply indented reply for the block parser. Changing its indentation would
+    reinterpret a literal list marker, heading or fence as the start of a new block.
+    """
+    if not silent or state.parentType != "blockquote":
+        return False
+    if state.sCount[line] - state.blkIndent > 3:
+        state.env.setdefault("indented_replies", set()).add(line)
+    return True
+
+
+def _indented_reply(state: StateBlock, line: int, end: int, silent: bool) -> bool:
+    """Read the author's indented continuation as a paragraph outside the quote."""
+    if silent or line not in state.env.get("indented_replies", ()):
+        return False
+    return paragraph(state, line, end, silent)
+
+
+_md.block.ruler.push("quote_marker", _ends_quote, {"alt": ["blockquote"]})
+_md.block.ruler.before("code", "indented_reply", _indented_reply)
 
 
 def _trim_url(url: str) -> str:
@@ -249,6 +277,19 @@ def _merge_text(nodes: list[Node]) -> None:
             i += 1
 
 
+def _plain(children: list[Token]) -> str:
+    """The words of an image description. Its source still holds the escapes, and storing those
+    would add new ones at every save."""
+    return "".join(
+        _plain(tok.children or [])
+        if tok.type == "image"
+        else " "
+        if tok.type in ("softbreak", "hardbreak")
+        else tok.content
+        for tok in children
+    )
+
+
 def _inline(children: list[Token]) -> list[Node]:
     out: list[Node] = []
     stack: list[dict[str, Any] | None] = []  # open marks; None for a link we refuse
@@ -309,9 +350,10 @@ def _inline(children: list[Token]) -> list[Node]:
             case "strong_close" | "em_close" | "s_close" | "link_close":
                 stack.pop()
             case "image":
-                # one token, alt text in `content`; anything but an attachment image is dropped
+                # one token, its words in the children; all but an attachment image is dropped
                 if profiles.IMAGE_SRC_RE.fullmatch(str(tok.attrGet("src") or "")):
-                    alt = profiles.CONTROL_RE.sub("", tok.content)[: profiles.MAX_ALT]
+                    alt = _plain(tok.children or [])
+                    alt = profiles.CONTROL_RE.sub("", alt)[: profiles.MAX_ALT]
                     attrs = {"src": str(tok.attrGet("src")), **({"alt": alt} if alt else {})}
                     out.append({"type": "image", "attrs": attrs})
                 else:

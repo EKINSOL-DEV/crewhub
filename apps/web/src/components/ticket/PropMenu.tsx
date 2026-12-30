@@ -17,12 +17,14 @@ interface Props {
   /** The look of the chip trigger (Menu's typed `tone`); none = the plain chip. */
   tone?: MenuChipTone;
   triggerData?: Record<string, string>;
+  /** A long value goes on over a second line instead of being cut off (the kit's `chip-wrap`). */
+  wrap?: boolean;
   items: PropMenuItem[];
   onSelect: (value: string) => void;
   disabled?: boolean;
 }
 
-export function PropMenu({ label, current, trigger, tone, triggerData, items, onSelect, disabled }: Props) {
+export function PropMenu({ label, current, trigger, tone, triggerData, wrap, items, onSelect, disabled }: Props) {
   return (
     <Menu
       name={label}
@@ -32,6 +34,7 @@ export function PropMenu({ label, current, trigger, tone, triggerData, items, on
         label: trigger,
         tone,
         data: triggerData,
+        className: wrap ? "chip-wrap" : undefined,
         ariaLabel: `${label}: ${current}`,
         disabled,
       }}

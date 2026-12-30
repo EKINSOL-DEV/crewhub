@@ -8,6 +8,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
 
+from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import StateDep
 from crewhub_loops.auth.authorize import require_admin_or_lead
 from crewhub_loops.auth.deps import Principal, require_user
@@ -19,6 +20,7 @@ from crewhub_loops.contracts.repos import (
     RepoResponse,
     RepoRevisionRequest,
     ReposResponse,
+    SeenRepo,
 )
 from crewhub_loops.domain import repo_admin as service
 from crewhub_loops.domain.projects import UNSET
@@ -64,6 +66,19 @@ def repo_out(repo: Repo) -> RepoOut:
         retired_at=repo.retired_at,
         revision=repo.revision,
     )
+
+
+def _seen(principal: Principal, seen: SeenRepo | None) -> tuple[str, str] | None:
+    """What the person's page showed. An agent has no page: the card of its request says it."""
+    if not principal.is_human:
+        return None
+    if seen is None:
+        raise ApiError(
+            "page_outdated",
+            "crewhub was updated while this page was open. Reload the page, then try again",
+            status=409,
+        )
+    return seen.repo, seen.branch
 
 
 def _repos(found: tuple[list[Repo], int]) -> ReposResponse:
@@ -112,7 +127,8 @@ def patch_repo(
     state: StateDep,
 ) -> RepoResponse:
     """Compare-and-swap on the repo's `revision`. Absent = unchanged; `releaseScheme: null` makes
-    the repo unversioned. Owner and name never change."""
+    the repo unversioned. Owner and name never change. A person who changes the branch sends what
+    the page showed: 409 `target_changed` when that is different now, `page_outdated` without it."""
     repo = service.update_repo(
         state.db,
         state.bus,
@@ -127,6 +143,7 @@ def patch_repo(
             body.release_scheme if "release_scheme" in body.model_fields_set else UNSET
         ),
         position=body.position,
+        seen=None if body.default_branch is None else _seen(principal, body.seen),
     )
     return RepoResponse(repo=repo_out(repo))
 
@@ -140,7 +157,8 @@ def put_release_target(
     include_retired: IncludeRetired = False,
 ) -> ReposResponse:
     """The repo the project releases from, or none. Compare-and-swap on the project's revision;
-    409 `release_target_locked` while a draft release of the project is tagged."""
+    409 `release_target_locked` while a draft release of the project is tagged. A person who
+    chooses a repo sends what the page showed of it: 409 `target_changed`, `page_outdated`."""
     return _repos(
         service.set_release_target(
             state.db,
@@ -152,6 +170,7 @@ def put_release_target(
             owner_user_id=state.settings.owner_user_id,
             repo_id=body.repo_id,
             include_retired=include_retired,
+            seen=None if body.repo_id is None else _seen(principal, body.seen),
         )
     )
 

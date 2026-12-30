@@ -3,17 +3,17 @@
 from datetime import timedelta
 
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import onboarding
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.timeutil import parse_iso, utcnow
+from world_db import migrated
 
 
 def test_a_meta_row_whose_value_is_not_a_time_still_has_the_time_it_was_written_in_updated_at() -> (
     None
 ):
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     for value in ("1", "0"):  # the second write takes the conflict branch
         with write_tx(db, None) as tx:
             onboarding._put_meta(tx, onboarding.UNITS_CONFIRMED, value)

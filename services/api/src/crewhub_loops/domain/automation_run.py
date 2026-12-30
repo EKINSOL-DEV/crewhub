@@ -7,7 +7,7 @@ from != to, ticket.archived, release.published = a release published, on its car
 SAME mapping as the preview; a draft's `release.created` is not one), the project's `on`
 automations of a project whose switch is ON.
 `plan()` (S2, pure) decides what each would do; this module only applies it, as the principal
-`system`, with the three closed verbs `add_label`, `ask` and `send_to`: it never calls a public
+`system`, with the closed verbs of `rules.ACTION_TYPES`: it never calls a public
 route, so it cannot do more than the list, whatever a stored rule says (the never list is refused
 again here).
 
@@ -27,12 +27,18 @@ from typing import Any
 
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.progress import checked_progress_text
+from crewhub_loops.domain import automation_decider, subtasks, waits
 from crewhub_loops.domain import automations as rules
-from crewhub_loops.domain import subtasks, waits
 from crewhub_loops.domain.activity import excerpt
 from crewhub_loops.domain.agent_validation import redact_copied, redact_key_like
-from crewhub_loops.domain.ticket_write import change_assignee, change_ticket
+from crewhub_loops.domain.ticket_write import (
+    Assignment,
+    TicketChange,
+    change_assignee,
+    change_ticket,
+)
 from crewhub_loops.domain.tx import Tx, dumps
+from crewhub_loops.domain.write_journal import Entry, authorize
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.timeutil import now_iso, to_iso, utcnow
 
@@ -82,14 +88,7 @@ def run(tx: Tx) -> None:
             if tx.automation_deadline is not None and time.monotonic() >= tx.automation_deadline:
                 logger.info("automations: out of time; the rest is offered again next tick")
                 break
-            tx.execute("SAVEPOINT automation_event")
-            try:
-                _run_event(tx, candidate)
-                tx.execute("RELEASE SAVEPOINT automation_event")
-            except Exception:
-                logger.exception("automations: an event could not be handled; the write goes on")
-                tx.execute("ROLLBACK TO SAVEPOINT automation_event")
-                tx.execute("RELEASE SAVEPOINT automation_event")
+            _run_one(tx, candidate)
         if len(candidates) > MAX_EVENTS:
             tx.execute("SAVEPOINT automation_event")
             try:
@@ -103,12 +102,51 @@ def run(tx: Tx) -> None:
         tx.in_automation = False
 
 
+def _run_one(tx: Tx, candidate: dict[str, Any]) -> bool:
+    """One event as one unit. False: nothing of it is applied."""
+    try:
+        with tx.savepoint():
+            _run_event(tx, candidate)
+        return True
+    except automation_decider.UndecidedError:
+        _keep(tx, candidate)
+    except Exception:
+        logger.exception("automations: an event could not be handled; the write goes on")
+    return False
+
+
+def _keep(tx: Tx, candidate: dict[str, Any]) -> None:
+    """The plugin gave no right answer: the event waits. A quiet ticket is found again by the quiet
+    job, so it is never kept."""
+    from crewhub_loops.domain import automation_recovery_store as store  # noqa: PLC0415 - a cycle
+    from crewhub_loops.domain import automation_replay  # noqa: PLC0415 - the same cycle
+
+    try:
+        with tx.savepoint():
+            saved = automation_replay.capture(tx, candidate)
+            if saved is not None:
+                store.retain(tx, saved)
+    except Exception:
+        logger.exception("automations: a waiting event was not recorded; the write goes on")
+
+
+def run_again(tx: Tx, candidate: dict[str, Any]) -> bool:
+    """A waiting event, with its original number, so no rule can run twice for it."""
+    tx.in_automation = True
+    try:
+        return _run_one(tx, candidate)
+    finally:
+        tx.in_automation = False
+
+
 def _refused(action: Any) -> str | None:
     """A sentence when a STORED action is not in the closed vocabulary (the never list, at run time
     too: the same rules as at save: a reserved label, a non-plain instruction)."""
     if not isinstance(action, dict) or action.get("type") not in rules.ACTION_TYPES:
         kind = action.get("type") if isinstance(action, dict) else None
-        never = rules.NEVER_TYPES.get(str(kind).lower()) if isinstance(kind, str) else None
+        if not isinstance(kind, str) or kind == "unreadable":
+            return f"refused: {rules.ACTIONS_UNREADABLE}"
+        never = rules.NEVER_TYPES.get(kind.lower())
         return (
             f"refused: an automation can never {never}"
             if never
@@ -271,6 +309,7 @@ def _skip_events(tx: Tx, candidates: list[dict[str, Any]]) -> None:
 
 
 def _run_event(tx: Tx, candidate: dict[str, Any]) -> None:
+    decider = tx.automation_decider
     context = _context(tx, candidate)
     if context is None:
         return
@@ -285,7 +324,13 @@ def _run_event(tx: Tx, candidate: dict[str, Any]) -> None:
             continue
         if not rules._when_matches(view, event):
             continue
+        if rules.paused_instead(tx, row, str(project["slug"]), actor_id=SYSTEM):
+            continue
         bad = next((why for a in view.actions if (why := _refused(a)) is not None), None)
+        if bad is None and rules.unreadable_filters(view.filters):
+            bad = f"refused: {rules.FILTER_UNREADABLE}"
+        if bad is None and decider is not None and decider.decides and not decider.accepts(view):
+            bad = "refused: the automation plugin cannot read this rule"
         if bad is not None:  # the never list at run time: a failed run, nothing is done
             parts = [{"action": "refused", "ok": False, "reason": bad}]
             run_id = _record(tx, view, project, ticket_row, event, "failed", parts, False)
@@ -307,7 +352,14 @@ def _run_event(tx: Tx, candidate: dict[str, Any]) -> None:
     finished: set[str] = set()
     excluded: set[str] = set()
     while True:
-        planned = rules.plan([r for r in runnable if r.id not in excluded], event, ticket, facts)
+        live = [r for r in runnable if r.id not in excluded]
+        if live and decider is not None:
+            question = (str(project["id"]), live, event, ticket, facts)
+            if decider.decides:
+                decider.check(tx, *question)
+            else:
+                decider.compare(tx, *question)
+        planned = rules.plan(live, event, ticket, facts)
         for item in planned:
             if item.result != "would_act" or item.rule.id in finished:
                 continue
@@ -456,7 +508,7 @@ def _run_rule(
         return False
 
 
-# -- the three closed verbs, as `system` ------------------------------------------------------
+# -- the closed verbs, as `system` ------------------------------------------------------------
 
 
 def _event(
@@ -512,11 +564,17 @@ def _apply_add_label(
             "skipped": True,
             "reason": "the ticket already has the label",
         }
-    tx.execute(
-        "INSERT OR IGNORE INTO ticket_labels (ticket_id, label_id) VALUES (?, ?)",
-        (ticket_id, row["id"]),
+    actions = ("add_label",)
+    entry = Entry("ticket_labels", "insert", ticket_id, key=str(row["id"]), actions=actions)
+    with authorize(tx, actions, (entry,)):
+        tx.execute(
+            "INSERT OR IGNORE INTO ticket_labels (ticket_id, label_id) VALUES (?, ?)",
+            (ticket_id, row["id"]),
+        )
+    bookkeeping = Entry(
+        "tickets", "update", ticket_id, columns=frozenset({"bookkeeping"}), actions=actions
     )
-    change_ticket(tx, ticket_id)
+    change_ticket(tx, ticket_id, intent=TicketChange(tx.write_identity, bookkeeping))
     tx.add_history(ticket_id, SYSTEM, "labels", before, sorted([*before, label]))
     _event(tx, "ticket.updated", rule, ticket_id, {"changed": ["labels"]})
     return {"action": "add_label", "ok": True, "detail": f"added the label {label}"}
@@ -648,7 +706,8 @@ def _apply_send_to(
             "agent": who,
             "reason": f"already assigned to {who}",
         }
-    change_assignee(tx, ticket_id, SYSTEM, who)  # CL-616: with the park's kept note
+    assignment = Assignment(tx.write_identity, ticket_id, SYSTEM, who, ("send_to",))
+    change_assignee(tx, ticket_id, SYSTEM, who, assignment=assignment)
     seq = _event(tx, "ticket.updated", rule, ticket_id, {"changed": ["assignee"]})
     tx.add_delivery(
         seq, who, ticket_id, "assigned"
@@ -686,7 +745,15 @@ def _apply_ask(
     if holder is not None and holder != who and _is_person(tx, holder):
         kept = holder  # a question already waits on a person: not overwritten
     elif holder != who:
-        change_ticket(tx, ticket_id, {"waiting_on_id": who})
+        entry = Entry(
+            "tickets",
+            "update",
+            ticket_id,
+            columns=frozenset({"wait", "bookkeeping"}),
+            actions=("ask",),
+        )
+        fields = {"waiting_on_id": who}
+        change_ticket(tx, ticket_id, fields, intent=TicketChange(tx.write_identity, entry, fields))
         tx.add_history(ticket_id, SYSTEM, "waiting_on", holder, who)
         _event(tx, "ticket.updated", rule, ticket_id, {"changed": ["waiting_on"]})
     tx.add_delivery(
@@ -732,7 +799,17 @@ def _apply_ask_person(
         }
     text = f'Automation "{rules.display_name(rule.name)}" asks {person}: {action["question"]}'
 
-    if not waits.park_on(tx, ticket, SYSTEM, person, flag=_flag(rule)):
+    intent = (
+        waits.AskerIntent(ticket_id, SYSTEM, person, "ask_person") if tx.write_journal_on else None
+    )
+    if not waits.park_on(
+        tx,
+        ticket,
+        SYSTEM,
+        person,
+        flag=_flag(rule),
+        intent=intent,
+    ):
         return {"action": "ask_person", "ok": False, "reason": "the ticket could not wait on them"}
     _comment(tx, rule, ticket_id, text)
     # the question in the form the person's Waiting page shows: a question card (CL-312 7b, the

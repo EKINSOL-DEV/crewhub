@@ -12,6 +12,7 @@ from crewhub_loops.api.main import create_app
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.settings import Settings
 from owner_id import OWNER_ID
+from project_place import member
 
 PERSON = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
 LEAD = Principal(
@@ -62,11 +63,13 @@ def test_a_round_of_questions_on_an_ordinary_ticket(client: TestClient) -> None:
     ticket = client.get(f"/api/tickets/{key}").json()["ticket"]
     assert ticket["waitingOn"]["id"] == OWNER_ID and ticket["openQuestions"] == 2
     stranger = Principal(
-        id="other-lead", kind="agent", display_name="other-lead", via="key", agent_role="lead"
+        id="letters-lead", kind="agent", display_name="letters-lead", via="key", agent_role="lead"
     )
+    as_(client, PERSON)
+    member(client, "letters-lead")
     as_(
         client, stranger
-    )  # somebody who may not ask: refused alike on an ordinary and a grill ticket
+    )  # a member who may not ask: refused alike on an ordinary and a grill ticket
     refused = client.post(f"/api/tickets/{key}/grill", json={"questions": ["Hm?"]})
     as_(client, PERSON)
     grill_key = client.post(

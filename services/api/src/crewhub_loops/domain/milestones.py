@@ -20,12 +20,13 @@ from zoneinfo import ZoneInfo
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, revision_conflict
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import delegations, schedule
+from crewhub_loops.domain import delegations, lifecycle, request_ends, role_asks, schedule
 from crewhub_loops.domain.common import (
     Reader,
     decode_cursor,
     encode_cursor,
     get_principal,
+    is_off,
     require_not_renamed,
     require_not_viewer,
 )
@@ -129,19 +130,15 @@ def check_revision(row: sqlite3.Row, revision: int) -> None:
 
 
 def _require_owner(reader: Reader, owner_id: str | None) -> None:
-    """The milestone lead is a person or an enabled lead agent (never a router, a probe or
-    `system`)."""
+    """The milestone lead is a person or a lead agent (never a router, a probe or `system`), and
+    its account is on."""
     if owner_id is None:
         return
     require_not_renamed(reader, owner_id, "ownerId")
     principal = get_principal(reader, owner_id)
     ok = principal is not None and (
         principal["kind"] == "user"
-        or (
-            principal["kind"] == "agent"
-            and principal["agent_role"] == "lead"
-            and not principal["agent_disabled"]
-        )
+        or (principal["kind"] == "agent" and principal["agent_role"] == "lead")
     )
     if ok:  # L1: a viewer only looks; a milestone it owned could not be handed on
         require_not_viewer(principal, "ownerId")
@@ -150,6 +147,12 @@ def _require_owner(reader: Reader, owner_id: str | None) -> None:
             "validation_error",
             "The owner must be a person or a lead agent",
             {"field": "ownerId", "reason": "not_owner"},
+        )
+    if is_off(reader, owner_id):
+        raise ApiError(
+            "validation_error",
+            "This account is switched off, so it cannot be the owner of a milestone",
+            {"field": "ownerId", "reason": "owner_off"},
         )
 
 
@@ -246,6 +249,8 @@ def create_milestone(
         require_feature(tx, project_id, MILESTONES)
         require_active_project(tx, project_id)
         _require_owner(tx, owner_id)
+        role_asks.ask(tx, actor_id, "milestone.admin", project_id)
+        lifecycle.require_started(db, "milestones")
         number = int(project["next_milestone_number"])
         tx.execute(
             "UPDATE projects SET next_milestone_number = ? WHERE id = ?", (number + 1, project_id)
@@ -284,6 +289,21 @@ def create_milestone(
     return row
 
 
+def _ask_admin(tx: Tx, actor_id: str, row: sqlite3.Row) -> None:
+    role_asks.ask(tx, actor_id, "milestone.admin", str(row["project_id"]), thing=str(row["id"]))
+
+
+def change_choices(current: str, wanted: str | None, *, edits: bool) -> lifecycle.Choices:
+    """What a change of state or of the text may do. Core's own order: the step first."""
+    target = wanted or current
+    refusals: list[str] = []
+    if target != current and target not in _TRANSITIONS[current]:
+        refusals.append("transition")
+    if current in _CLOSED and target != "active" and edits:
+        refusals.append("milestone_closed")
+    return lifecycle.Choices(target, tuple(refusals))
+
+
 @delegated_write("milestones.patch", "ref")
 def patch_milestone(
     db: Database,
@@ -313,20 +333,7 @@ def patch_milestone(
         current = str(row["state"])
         wanted = changes.get("state")
         reopening = wanted == "active" and current in _CLOSED
-        if wanted is not None and wanted != current and wanted not in _TRANSITIONS[current]:
-            raise ApiError(
-                "validation_error",
-                f"A {current} milestone cannot become {wanted}",
-                {"field": "state", "reason": "transition"},
-            )
         edits = {k for k in ("title", "description", "target_date", "owner_id") if k in changes}
-        if current in _CLOSED and not reopening and edits:
-            raise ApiError("milestone_closed", "This milestone is closed: reopen it to edit it")
-        if "owner_id" in changes:
-            _require_owner(tx, changes["owner_id"])
-        if reopening:  # a closed milestone becomes open: its owner must not be an alias
-            require_not_renamed(tx, changes.get("owner_id", row["owner_id"]), "ownerId")
-
         sets: dict[str, Any] = {}
         old: dict[str, Any] = {}
         new: dict[str, Any] = {}
@@ -359,6 +366,37 @@ def patch_milestone(
                 sets["completed_at"] = moment
             elif reopening:
                 sets["completed_at"] = None
+        # A milestone can always be cancelled, also without its package. Anything else is new work
+        new_work = changes != {"state": "cancelled"}
+        own = change_choices(current, wanted, edits=bool(edits))
+        refusal = next(iter(own.refusals), None)
+        if sets:  # who changes nothing is not asked for a role, so the package is not asked either
+            _ask_admin(tx, actor_id, row)
+            if new_work:
+                lifecycle.require_started(db, "milestones")
+            facts = {
+                "operation": "change",
+                "current": current,
+                "wanted": wanted,
+                "edits": bool(edits),
+            }
+            refusal = lifecycle.decide(
+                db, tx, "milestones", str(row["project_id"]), facts, own, new_work=new_work
+            )
+        if refusal == "transition":
+            raise ApiError(
+                "validation_error",
+                f"A {current} milestone cannot become {wanted}",
+                {"field": "state", "reason": "transition"},
+            )
+        if refusal is not None:
+            raise ApiError("milestone_closed", "This milestone is closed: reopen it to edit it")
+        if (
+            "owner_id" in sets
+        ):  # an owner that was switched off since stays, until another is chosen
+            _require_owner(tx, changes["owner_id"])
+        if reopening:  # a closed milestone becomes open: its owner must not be an alias
+            require_not_renamed(tx, changes.get("owner_id", row["owner_id"]), "ownerId")
         if not sets:
             return row
         sets["revision"] = int(row["revision"]) + 1
@@ -424,11 +462,12 @@ def move_milestone(
             (row["project_id"], row["id"]),
         )
         ids = [str(r["id"]) for r in others]
+        if after_id is not None and after_id not in ids:
+            raise ApiError("bad_anchor", "afterId is not another milestone of this project")
+        _ask_admin(tx, actor_id, row)
         if after_id is None:
             position = float(others[0]["position"]) - POSITION_GAP if others else POSITION_GAP
         else:
-            if after_id not in ids:
-                raise ApiError("bad_anchor", "afterId is not another milestone of this project")
             at = ids.index(after_id)
             anchor = float(others[at]["position"])
             if at + 1 == len(others):
@@ -503,12 +542,14 @@ def archive_milestone(
         _open_for_write(tx, row, revision)
         if row["state"] not in _CLOSED:
             raise ApiError("milestone_open", "Only a done or cancelled milestone can be archived")
+        _ask_admin(tx, actor_id, row)
         now = now_iso()
         tx.execute(
             "UPDATE milestones SET archived_at = ?, archived_by = ?, revision = revision + 1,"
             " updated_at = ? WHERE id = ?",
             (now, actor_id, now, row["id"]),
         )
+        request_ends.name_removed(tx, "milestone", str(row["project_id"]), str(row["title"]))
         updated = get_milestone(tx, str(row["id"]))
         _emit(tx, "milestone.archived", updated, actor_id, _key_of(tx, updated))
     return updated
@@ -541,6 +582,7 @@ def restore_milestone(
             raise revision_conflict("milestone", int(row["revision"]))
         if row["archived_at"] is None:
             raise ApiError("conflict", "This milestone is not archived")
+        _ask_admin(tx, actor_id, row)
         tx.execute(
             "UPDATE milestones SET archived_at = NULL, archived_by = NULL, revision = revision + 1,"
             " updated_at = ? WHERE id = ?",
@@ -581,7 +623,9 @@ def delete_milestone(
                 "milestone_has_history",
                 "This milestone has history: cancel it and archive it instead",
             )
+        role_asks.ask(tx, actor_id, "milestone.delete", str(row["project_id"]))
         key = _key_of(tx, row)
         tx.execute("DELETE FROM milestone_progress_days WHERE milestone_id = ?", (mid,))
         tx.execute("DELETE FROM milestones WHERE id = ?", (mid,))
+        request_ends.name_removed(tx, "milestone", str(row["project_id"]), str(row["title"]))
         _emit(tx, "milestone.deleted", row, actor_id, key)

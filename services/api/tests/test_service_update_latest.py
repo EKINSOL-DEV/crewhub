@@ -178,3 +178,15 @@ def test_update_latest_refuses_what_it_must_and_installs_a_good_release(
     monkeypatch.setattr(sys, "platform", "linux")
     assert service_cmd._real_minisign() is None
     assert service_update.TAG_RE.fullmatch("v2026.10.30")
+
+
+def test_update_latest_goes_on_without_a_plugin_that_was_named() -> None:
+    world = World()
+    world.fs.put(XD / "releases/v1/plugins/notes/plugin.json", '{"sdk": 1}')
+    world.fs.sync_all()
+    dl_server(world, "v2")
+    said: list[str] = []
+    assert latest(world, said) == 6 and world.pointer() == "v1" and not left_over(world)
+    given = {"download": world.download, "release_base": BASE, "out": said.append}  # type: ignore[attr-defined]
+    assert world.update("--latest", "--leave-out", "notes", **given) == 0
+    assert world.pointer() == "v2" and not left_over(world)

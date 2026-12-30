@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from world_db import on_conn
+
 ROOT = Path(__file__).resolve().parents[3]
 SIDECAR = ROOT / "apps" / "desktop" / "sidecar"
 
@@ -63,7 +65,7 @@ class SimpleWorld:
         from crewhub_loops.db.connection import Database
 
         db = Database(self.data / "state" / "crewhub.db")
-        template().backup(db.conn)
+        on_conn(db, template().backup)
         return db
 
     def name_lead(self, name="boing", session="default"):
@@ -485,6 +487,9 @@ def test_the_postmans_deliver_call_runs_in_the_jobs_own_process_and_every_other_
     assert credential and "CHL_JOB_CRED_FD" not in os.environ
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_a_shell_under_the_job_inherits_nothing(world, monkeypatch) -> None:
     """A pane's shell or an agent started under a job: the descriptor is not inheritable and the environment names none (the job took both variables)."""
     import subprocess

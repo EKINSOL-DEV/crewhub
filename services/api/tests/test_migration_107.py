@@ -3,40 +3,29 @@ list. THE ONE INVARIANT, proven on a database at 106 that holds one history row 
 row is there with every column equal (ids kept), every index of the table is the same TEXT FOR TEXT (the two partial indexes of 081
 included), every foreign key of every other table is the same, the only new foreign key is `field`'s, and a write that was accepted
 before is accepted after. An unknown name is refused, the trigger on tickets that writes a history row still writes it, and a row the
-lookup table does not know makes the WHOLE batch roll back. In memory: the database at 106 is built ONCE when this module is collected
-(the real files, about 70 ms; the named exception of the migration tests, as in test_migration_073.py), and each test takes a copy."""
+lookup table does not know makes the WHOLE batch roll back. Each test uses the real migration on a copy of the clean in-memory schema at 106."""
 
 import sqlite3
 from typing import Any
 
 import pytest
 
-from crewhub_loops.contracts.common import HISTORY_FIELDS
+from crewhub_loops.contracts.common import HISTORY_FIELDS as FIELDS_NOW
 from crewhub_loops.db import migrate as runner
 from crewhub_loops.db.migrate import (
     MIGRATIONS_DIR,
     ForeignKeyViolation,
-    _apply,
     _migrate_batch,
     current_version,
     discover,
     statements,
 )
+from migration_snapshot import restore_prefix
 
 TS = "2026-11-15T12:00:00.000Z"
-
-
-def _at(version: int) -> sqlite3.Connection:
-    conn = sqlite3.connect(":memory:", isolation_level=None)
-    conn.execute("BEGIN")
-    for number, path in discover(MIGRATIONS_DIR):
-        if number <= version:
-            _apply(conn, number, path)
-    conn.execute("COMMIT")
-    return conn
-
-
-_AT_106 = _at(106)
+# the 23 names of 106: what a later migration added was not there yet
+LATER = ("attachment.removed", "comment.erased", "plugin_status")
+HISTORY_FIELDS = tuple(f for f in FIELDS_NOW if f not in LATER)
 
 
 def _migrate_to(conn: sqlite3.Connection, version: int) -> int:
@@ -56,7 +45,7 @@ def _world() -> sqlite3.Connection:
     """A copy of the database at 106 with a project, a milestone, a ticket and one history row per name (and a milestone member row
     pointing at the `milestone` row, the one table with a foreign key to ticket_history)."""
     conn = sqlite3.connect(":memory:", isolation_level=None)
-    _AT_106.backup(conn)
+    restore_prefix(conn, 106)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("BEGIN")

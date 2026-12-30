@@ -20,9 +20,14 @@ export function McpHelp() {
     <section className="help-group" aria-labelledby="help-group-mcp" data-testid="help-mcp">
       <h3 className="help-group-title" id="help-group-mcp">{t("help.mcp.title")}</h3>
       <p className="help-mcp-text">{inline(DOC.short)}</p>
-      {DOC.clients.map((block, i) => (
-        <Field key={block} control="code" id={`help-mcp-${i}`} label={t(i === 0 ? "help.mcp.claude" : "help.mcp.codex")} value={block} {...copy} />
-      ))}
+      <h4 className="help-mcp-heading">{t("help.mcp.local")}</h4>
+      <p className="help-mcp-text">{inline(DOC.local)}</p>
+      <Field control="code" id="help-mcp-0" label={t("help.mcp.claude")} value={DOC.claude} {...copy} />
+      <Field control="code" id="help-mcp-1" label={t("help.mcp.codex")} value={DOC.codex} {...copy} />
+      <h4 className="help-mcp-heading">{t("help.mcp.shared")}</h4>
+      <p className="help-mcp-text">{inline(DOC.shared)}</p>
+      <Field control="code" id="help-mcp-shared" label={t("help.mcp.template")} value={DOC.template} {...copy} />
+      <p className="help-mcp-text">{inline(DOC.verify)}</p>
       <p className="help-mcp-text"><strong>{t("help.mcp.key")}</strong> {inline(DOC.key)}</p>
       <p className="help-mcp-text"><strong>{t("help.mcp.never")}</strong> {inline(DOC.never)}</p>
     </section>

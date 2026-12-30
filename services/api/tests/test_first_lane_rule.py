@@ -11,10 +11,10 @@ from conftest import TEST_HOME as HOME
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import agents
 from crewhub_loops.seed.config_loader import seed_all
 from crewhub_loops.timeutil import now_iso
+from world_db import migrated
 
 GENERIC = Path(__file__).resolve().parents[3] / "config" / "generic"
 
@@ -27,7 +27,7 @@ def actor(name: str = "atlas", scope: str = "admin") -> Principal:
 
 def world() -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     seed_all(db, GENERIC, lead_name="atlas", lead_session="s1")
     return db
 

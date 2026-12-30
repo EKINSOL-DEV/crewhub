@@ -12,6 +12,7 @@ from typing import Any
 
 from crewhub_loops.contracts.desktop import FINGERPRINT_PATTERN, CommandOut
 from crewhub_loops.domain.desktop_jobs import MAX_BYTES, _read
+from crewhub_loops.fault_record import outside
 
 STATES = ("ours", "dead_wrapper", "foreign")
 TEXT = re.compile(r"^[^\x00-\x1f\x7f]{1,1000}$")
@@ -81,6 +82,7 @@ def replace_dead_wrapper(tool: Path, status_file: Path, fingerprint: str) -> Com
     if before.state != "dead_wrapper" or before.fingerprint != fingerprint:
         return before.model_copy(update={"message": STALE})
     data = status_file.parent.parent
+    outside()
     try:
         done = subprocess.run(  # noqa: S603 - a fixed argument list, no shell, the app's program
             [

@@ -39,6 +39,7 @@ from crewhub_loops.domain import deliveries, lanes, scheduled_tasks
 from crewhub_loops.timeutil import to_iso, utcnow
 from door_checks import (
     EXTRA_KEYS,
+    OUTSIDE,
     PROJECT_LEAD,
     Route,
     check_route,
@@ -47,6 +48,7 @@ from door_checks import (
     half_door,
 )
 from owner_id import OWNER_ID
+from roles_stand import roles_off
 
 HUMAN_ADMINS = ("another admin",)  # the owner is a caller of the successes too
 TASKS = "/api/projects/crewhub-loops/scheduled-tasks"
@@ -239,6 +241,9 @@ ROUTES: dict[str, Route] = {
             "project member lead key",
         ),  # `_may_propose`: an enabled, internal lead agent that is a member of THIS project, with its own key
         people_succeed=False,  # a person does not propose: the owner is refused too
+        outsider=True,
+        codes={"lead key": "not_a_member"},
+        statuses={"lead key": 404},
         after=lambda owner, s: len(_listed(owner)["proposals"]) >= 1,
     ),
     "proposal-open": Route(
@@ -383,9 +388,9 @@ def test_no_agent_but_the_ones_the_route_names_has_a_door(real_door, name) -> No
             k: v for k, v in runs.items() if k not in ("project lead", "project member lead key")
         }
     for who, state in runs.items():
-        denied(
-            lambda c, s=state: route.send(c, origin, s), {who: identities[who]}, status, want, want
-        )
+        outside = name == "propose" and who in OUTSIDE  # asked first whether it is a member
+        at, code = (404, "not_a_member") if outside else (status, want)
+        denied(lambda c, s=state: route.send(c, origin, s), {who: identities[who]}, at, code, code)
 
 
 @pytest.fixture(autouse=True)
@@ -418,3 +423,17 @@ def test_a_builder_run_is_the_builders_only_with_its_lane_label(real_door, name)
         assert got.json()["error"]["code"] == "not_found", head
     assert route.send(builder, origin, state).status_code == route.success
     assert route.after(owner, state)
+
+
+def test_with_the_roles_off_the_route_itself_refuses_a_proposal_of_an_outsider(real_door) -> None:  # type: ignore[no-untyped-def]
+    """The answer of before the project roles: nobody asks first whether the agent is a member."""
+    owner, origin, clients = half_door(real_door, "keys", outsider=True)
+    roles_off(real_door.db)
+    asked = {
+        "lead key": clients["lead key"],
+        **{k: EXTRA_KEYS[k](real_door, owner, origin) for k in OUTSIDE},
+    }
+    route = ROUTES["propose"]
+    states = route.make(real_door, owner, origin, len(asked))
+    for (who, client), state in zip(asked.items(), states, strict=True):
+        denied(lambda c, s=state: route.send(c, origin, s), {who: client}, 403, "forbidden")

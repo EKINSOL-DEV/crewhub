@@ -20,6 +20,7 @@ import { Menu } from "../primitives";
 import "./sidebar.css";
 import { ProjectMark } from "../ProjectMark";
 import { ProjectDots } from "./ProjectDots";
+import { nameOrOff } from "../leadName";
 
 interface RowApi {
   editable: boolean;
@@ -37,7 +38,7 @@ function ProjectLink({ p, drag }: { p: ProjectOut; drag?: object }) {
     <NavLink
       className="nav-item"
       to={`/p/${p.slug}`}
-      title={t("nav.projectLead", { lead: p.lead.displayName })}
+      title={t("nav.projectLead", { lead: nameOrOff(t, p.lead.displayName, p.leadOff) })}
       draggable={false}
       onContextMenu={(e) => window.matchMedia?.("(pointer: coarse)").matches && e.preventDefault()}
       {...drag}

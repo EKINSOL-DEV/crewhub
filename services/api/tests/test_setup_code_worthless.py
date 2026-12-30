@@ -16,8 +16,8 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth import setup_token as st
 from crewhub_loops.auth.setup import SetupService
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.timeutil import iso_after, now_iso
+from world_db import migrated
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -35,7 +35,7 @@ def _entry():
 
 def _open_db(path: Path | str = ":memory:") -> Database:
     db = Database(path)
-    migrate(db.conn)
+    migrated(db)
     with db.write() as conn:
         st.put(conn, st.STATE, "open")
     return db

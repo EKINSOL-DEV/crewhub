@@ -5,26 +5,28 @@ CL-768 slice 4: the plugin asks THIS computer (the install's working host), neve
 
 import importlib.util
 import json
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi import APIRouter
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.hosts import HostKeys, host_key_digest
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import host_tasks
 from crewhub_loops.domain.hosts import FOLDERS_ONLY_LABEL
 from crewhub_loops.domain.projects import create_project
 from crewhub_loops.domain.tickets import create_ticket
 from crewhub_loops.plugins import migrations as plugin_migrations
-from crewhub_loops.plugins.context import PluginContext
+from crewhub_loops.plugins.click import run_timer
+from crewhub_loops.plugins.hook_context import Sdk2Context
 from crewhub_loops.plugins.loader import read_manifest
 from crewhub_loops.timeutil import now_iso
+from sdk2_context import clicked, opened_sdk2_context, our_git
+from world_db import migrated
 
 FOLDER = Path(__file__).resolve().parents[3] / "plugins" / "git"
 MEMBER = Principal(
@@ -38,11 +40,11 @@ Endpoint = Any
 
 def _world(
     local_label: str,
-) -> tuple[Database, PluginContext, dict[tuple[str, str], Endpoint], str, str]:
+) -> tuple[Database, Sdk2Context, dict[tuple[str, str], Endpoint], str, str]:
     """A migrated in-memory database with the project `demo` (a repo, the plugin on, switched on by a member), ONE enrolled local host
     labelled `local_label`, and the Git plugin's own code registered on a bare router: (db, ctx, routes, the host's id, a ticket key)."""
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     plugin_migrations.apply(db, "git", FOLDER)
     now = now_iso()
     with db.write() as conn:
@@ -78,10 +80,23 @@ def _world(
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    ctx = PluginContext(read_manifest(FOLDER), db, Bus(), APIRouter(), lambda _name: None)
+    ctx = opened_sdk2_context(read_manifest(FOLDER), db, Bus())  # the class git now runs on
     module.register(ctx)
-    routes = {(m, r.path): r.endpoint for r in ctx.router.routes for m in r.methods}  # type: ignore[attr-defined]
+    project = db.query_one("SELECT id FROM projects WHERE slug = 'demo'")["id"]  # type: ignore[index]
+    routes = {
+        (m, r.path): in_a_click(r.endpoint, project) for r in ctx.router.routes for m in r.methods
+    }  # type: ignore[attr-defined]
     return db, ctx, routes, host, key
+
+
+def in_a_click(endpoint: Any, project: str) -> Any:
+    """The route without its guard: the click that the guard keeps is made here."""
+
+    def call(*args: Any) -> Any:
+        with clicked("git", next(a.id for a in args if isinstance(a, Principal)), project):
+            return endpoint(*args)
+
+    return call
 
 
 SEARCH = ("POST", "/projects/{slug}/tickets/{ref}/git/search")
@@ -152,7 +167,9 @@ def test_git_never_takes_the_folders_only_key_as_this_computer_and_asks_the_hand
     `deploy-folders` key. The Git plugin's cycle and "Search older" ask nothing there (`no_machine`, 409) and no task row names that
     host. Once the hand-enrolled computer is the local host, the same flow asks IT, and the allowance is kept under its id alone."""
     db, ctx, routes, folders, key = _world(FOLDERS_ONLY_LABEL)
-    (_, tick), *_ = ctx.timers
+    our_git(ctx)
+    (_, fn), *_ = ctx.timers
+    tick = partial(run_timer, "git", fn)  # as the loader runs it
     overview = routes[("GET", "/projects/{slug}/overview")]
     assert ctx.this_machine() is None
     tick()
@@ -180,4 +197,31 @@ def test_git_never_takes_the_folders_only_key_as_this_computer_and_asks_the_hand
     ]
     assert [r["host_id"] for r in db.query("SELECT host_id FROM p_git_rate")] == [mac], (
         "one allowance row in use, this computer's"
+    )
+
+    # the rate answer comes (this computer's own watch pass takes the tasks and answers the rate one):
+    # the next tick settles it and, the allowance being open, asks the three project tasks
+    claimed = host_tasks.claim_for_host(db, mac)
+    rate_task = next(t for t in claimed if t["task"] == "git.gh.rate")
+    window = {"remaining": 5000, "reset": "2099-01-01T00:00:00Z"}
+    host_tasks.answer(db, None, mac, rate_task["id"], "ok", 1, {"core": window, "graphql": window})
+    tick()
+    asked = db.query(
+        "SELECT host_id, task FROM host_tasks WHERE task <> 'git.gh.search' ORDER BY task"
+    )
+    assert [(r["host_id"], r["task"]) for r in asked] == [
+        (mac, "git.gh.commits"),
+        (mac, "git.gh.issues"),
+        (mac, "git.gh.prs"),
+        (mac, "git.gh.rate"),
+    ]
+    kept = db.query("SELECT kind, task_id, page FROM p_git_last ORDER BY kind")
+    assert [(r["kind"], r["page"], r["task_id"] is not None) for r in kept] == [
+        ("commits", 1, True),
+        ("issues", 1, True),
+        ("prs", 1, True),
+    ], "each of the three tasks has its own p_git_last row, waiting for its answer"
+    rate = db.query_one("SELECT core_remaining, graphql_remaining, task_id FROM p_git_rate")
+    assert rate is not None and rate["task_id"] is None and rate["core_remaining"] < 5000, (
+        "the rate answer was settled, and the dispatch spent against it"
     )

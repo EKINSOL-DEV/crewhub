@@ -169,12 +169,14 @@ def test_a_loop_the_test_blocked_fails_with_a_message_not_a_hang(
     real_door, _door_guard, monkeypatch
 ) -> None:  # type: ignore[no-untyped-def]
     release = threading.Event()
-    monkeypatch.setattr(nothing_starts, "PORTAL_DEADLINE_S", 0.02)
     blocked = real_door.portal.start_task_soon(
         release.wait
     )  # a sync function that blocks the loop's thread
     try:
-        assert _door_guard.leftover() == [nothing_starts.LOOP_DID_NOT_ANSWER]
+        # Only the deliberate stall needs a short deadline. Check recovery at normal speed.
+        with monkeypatch.context() as stalled:
+            stalled.setattr(nothing_starts, "PORTAL_DEADLINE_S", 0.02)
+            assert _door_guard.leftover() == [nothing_starts.LOOP_DID_NOT_ANSWER]
     finally:
         release.set()
         blocked.result(5)

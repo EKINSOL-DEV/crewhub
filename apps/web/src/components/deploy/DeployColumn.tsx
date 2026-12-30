@@ -1,18 +1,19 @@
 /* The Ready for deploy column's own parts (CL-128): its header with the owner's "Deploy…" menu item and the confirmation Card, and the
    deploy panel above the board. Only primitives (Button, Card, Chip, Menu) and variants of them. The OWNER presses Deploy; the server
    pins the sha, the operator agent deploys it, and the panel shows the request until the person hides it. */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ApiError } from "../../api/client";
-import type { Deploy, TicketCard } from "../../api/types";
+import type { Deploy, DeployChangeStep, DeployNext, TicketCard } from "../../api/types";
 import { useT } from "../../i18n";
 import { useSession } from "../../state/session";
 import { Icon } from "../Icon";
 import { Button, Card, Chip, Field, Menu, type MenuItem } from "../primitives";
+import { useCardDialog } from "../primitives/useCardDialog";
 import { useToast } from "../Toast";
-import { isOpen, leaseExpired, phraseOk, useCancelDeploy, useForceRelease, useLatestDeploy, usePressDeploy } from "../../api/deploys";
+import { isOpen, leaseExpired, phraseOk, useCancelDeploy, useForceRelease, useLatestDeploy, useNextDeploy, usePressDeploy } from "../../api/deploys";
 import { useHasReleaseRepo } from "./queries";
 import "./deploy.css";
-import { formatMoment } from "../../lib/time";
+import { formatMoment, formatMomentSentence } from "../../lib/time";
 
 type Translate = (key: string, vars?: Record<string, string | number>) => string;
 
@@ -53,47 +54,142 @@ export function deployBlock(t: Translate, v: { open: boolean; count: number; has
   return null;
 }
 
-function DeployConfirm({ slug, cards, onClose }: { slug: string; cards: TicketCard[]; onClose: () => void }) {
+function sentenceOf(t: Translate, e: unknown): string {
+  const key = e instanceof ApiError ? `error.${e.code}` : "";
+  const known = key ? t(key) : key;
+  return known !== key ? known : e instanceof Error ? e.message : t("common.error");
+}
+
+/* The refusals after which the window stays open and reads again: what it showed is not what is there now. */
+const MOVED = ["head_moved", "target_changed", "tickets_changed"];
+type Refused = { code: string; shown: DeployNext };
+const idsOf = (n: DeployNext) => n.tickets.map((x) => x.ticketId).sort().join();
+
+/* What changed since the refused press: one note for the commit, one for the tickets. The server names only the first difference it meets, so what was shown
+   is also compared with what is read after it (`now`). */
+function changedSince({ code, shown }: Refused, now: DeployNext | undefined): { commit: string | null; tickets: boolean } {
+  const target = code === "target_changed" || (now !== undefined && (now.repo !== shown.repo || now.branch !== shown.branch));
+  const head = code === "head_moved" || (now?.commit != null && now.commit.sha !== shown.commit?.sha);
+  return { commit: target ? "deploy.confirm.target" : head ? "deploy.confirm.moved" : null, tickets: code === "tickets_changed" || (now !== undefined && idsOf(now) !== idsOf(shown)) };
+}
+
+/* What goes live (CL-947): the repository, the branch and the commit; or that it is being read, or that GitHub gave no answer. The title is a text from
+   outside: plain text, on its own line, never a heading. */
+function WhatGoesLive({ next, reading, error, onAgain }: { next: DeployNext | undefined; reading: boolean; error: string | null; onAgain: () => void }) {
+  const { t } = useT();
+  if (reading) return <p className="subtle deploy-line" role="status">{t("deploy.confirm.reading")}</p>;
+  const problem = error ?? (next?.commit ? null : t("deploy.confirm.noCommit"));
+  return (
+    <div className="deploy-seen">
+      {next ? <p className="subtle deploy-line" data-testid="deploy-next-branch">{t("deploy.panel.repo", { repo: next.repo, branch: next.branch })}</p> : null}
+      {next?.commit && !problem ? (
+        <p className="deploy-line" data-testid="deploy-next-commit">
+          <code className="cell-mono" title={next.commit.sha}>{next.commit.sha.slice(0, 12)}</code> {next.commit.title || t("deploy.confirm.noTitle")}
+        </p>
+      ) : null}
+      {problem ? (
+        <>
+          <Chip tone="warn" className="chip-wrap" role="alert" data-testid="deploy-next-problem">{problem}</Chip>
+          <Button size="sm" data-testid="deploy-next-again" onClick={onAgain}>{t("deploy.confirm.again")}</Button>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+function stepText(t: Translate, s: DeployChangeStep): string {
+  const by = s.by?.displayName ?? t("deploy.confirm.changed.someone");
+  const who = s.onBehalfOf ? t("deploy.confirm.changed.behalf", { who: by, owner: s.onBehalfOf.displayName }) : by;
+  const when = formatMomentSentence(t, s.at);
+  return s.kind === "branch" ? t("deploy.confirm.changed.branch", { before: s.before ?? "", after: s.after, who, when }) : t("deploy.confirm.changed.repo", { after: s.after, who, when });
+}
+
+/* Next to the last time that something went live (CL-947): another repository or branch (from what to what, by whom, when), and the same or an older commit. */
+function SinceLast({ next }: { next: DeployNext }) {
+  const { t } = useT();
+  const { change } = next;
+  return (
+    <div className="deploy-seen" data-testid="deploy-since-last">
+      {next.first ? <p className="subtle deploy-line">{t("deploy.confirm.first")}</p> : null}
+      {next.age === "same" ? <p className="subtle deploy-line">{t("deploy.confirm.same")}</p> : null}
+      {next.age === "older" ? <Chip tone="warn" className="chip-wrap">{t("deploy.confirm.older")}</Chip> : null}
+      {change ? (
+        <>
+          <Chip tone="warn" className="chip-wrap">{t("deploy.confirm.changed", { fromRepo: change.fromRepo, fromBranch: change.fromBranch, repo: next.repo, branch: next.branch })}</Chip>
+          {change.steps.length === 0 ? <p className="subtle deploy-line">{t("deploy.confirm.changed.unknown")}</p> : null}
+          <ul className="deploy-tickets">
+            {change.steps.map((s) => <li key={`${s.at} ${s.kind}`} className="subtle deploy-line">{stepText(t, s)}</li>)}
+          </ul>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+export function DeployConfirm({ slug, onClose }: { slug: string; onClose: () => void }) {
   const { t } = useT();
   const { toast, toastError } = useToast();
   const press = usePressDeploy(slug);
-  const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => heading.current?.focus(), []); /* the confirmation opens: the focus goes into it, to its title */
-  const run = () =>
-    press.mutate(undefined, {
+  const read = useNextDeploy(slug);
+  const reading = read.isFetching;
+  const next = read.isError ? undefined : read.data;
+  const tickets = reading ? [] : (next?.tickets ?? []); /* the server's own list, never the board's: it is what the press is compared with */
+  const title = tickets.length === 0 ? t("deploy.confirm.titleNone") : tickets.length === 1 ? t("deploy.confirm.titleOne") : t("deploy.confirm.title", { n: tickets.length });
+  const [refused, setRefused] = useState<Refused | null>(null);
+  const changed = refused ? changedSince(refused, reading ? undefined : next) : null;
+  const titleId = useId();
+  const dialog = useCardDialog({ onClose, dismiss: !press.isPending, initialFocus: "dialog" }); /* the focus goes to the window, never to its button */
+  const run = () => {
+    if (!next?.commit || reading) return;
+    setRefused(null);
+    press.mutate({ repo: next.repo, branch: next.branch, sha: next.commit.sha, tickets: next.tickets.map((x) => x.ticketId) }, {
       onSuccess: () => {
         toast(t("deploy.confirm.requested"), t("deploy.confirm.requestedText"));
         onClose();
       },
       onError: (e) => {
+        if (e instanceof ApiError && MOVED.includes(e.code)) { /* stays open: it shows what is there now, and the owner presses again */
+          setRefused({ code: e.code, shown: next });
+          dialog.ref.current?.focus(); /* the button that had the focus is off while the new commit is read */
+          void read.refetch();
+          return;
+        }
         toastError(e);
         if (e instanceof ApiError && e.status === 409) onClose();
       },
     });
+  };
   return (
-    <Card as="section" className="deploy-confirm" aria-label={cards.length === 1 ? t("deploy.confirm.titleOne") : t("deploy.confirm.title", { n: cards.length })} data-testid="deploy-confirm">
+    <dialog {...dialog} tabIndex={-1} className="card-dialog" aria-labelledby={titleId} data-testid="deploy-confirm">
+      <Card>
+      <Card.Header title={title} titleId={titleId} />
       <Card.Body>
-        <Card.Title level={3} ref={heading} tabIndex={-1}>{cards.length === 1 ? t("deploy.confirm.titleOne") : t("deploy.confirm.title", { n: cards.length })}</Card.Title>
         <p className="subtle">{t("deploy.confirm.text")}</p>
-        <p className="deploy-label">{t("deploy.confirm.tickets")}</p>
-        <ul className="deploy-tickets">
-          {cards.map((c) => (
-            <li key={c.id}>
-              <span className="cell-mono">{c.key}</span> {c.title}
-            </li>
-          ))}
-        </ul>
-        <div className="deploy-actions">
-          <Button variant="primary" disabled={press.isPending} data-testid="deploy-confirm-submit" onClick={run}>{t("deploy.confirm.submit")}</Button>
-          <Button variant="ghost" disabled={press.isPending} data-testid="deploy-confirm-cancel" onClick={onClose}>{t("deploy.confirm.cancel")}</Button>
-        </div>
+        <p className="deploy-label">{t("deploy.confirm.commit")}</p>
+        {changed?.commit ? <Chip tone="warn" className="chip-wrap" role="alert" data-testid="deploy-moved-on">{t(changed.commit)}</Chip> : null}
+        <WhatGoesLive next={next} reading={reading} error={read.isError ? sentenceOf(t, read.error) : null} onAgain={() => void read.refetch()} />
+        {next && !reading ? <SinceLast next={next} /> : null}
+        {tickets.length > 0 || changed?.tickets ? (
+          <>
+            <p className="deploy-label">{t("deploy.confirm.tickets")}</p>
+            {changed?.tickets ? <Chip tone="warn" className="chip-wrap" role="alert" data-testid="deploy-tickets-moved">{t("deploy.confirm.ticketsMoved")}</Chip> : null}
+            <ul className="deploy-tickets" data-testid="deploy-confirm-tickets">
+              {tickets.map((x) => <li key={x.ticketId}><span className="cell-mono">{x.key}</span> {x.title}</li>)}
+            </ul>
+          </>
+        ) : null}
       </Card.Body>
-    </Card>
+      <Card.Footer className="cluster">
+        <Button variant="primary" disabled={press.isPending || reading || !next?.commit} data-testid="deploy-confirm-submit" onClick={run}>{t("deploy.confirm.submit")}</Button>
+        <Button variant="ghost" disabled={press.isPending} data-testid="deploy-confirm-cancel" onClick={onClose}>{t("deploy.confirm.cancel")}</Button>
+      </Card.Footer>
+      </Card>
+    </dialog>
   );
 }
 
 /* The column header: status icon, title, count and the three-dots menu. For the owner the menu starts with "Deploy…" (with the reason
-   as its hint, and a reason chip under the header, when it cannot be pressed). The confirmation is a Card under the header. */
+   as its hint, and a reason chip under the header, when it cannot be pressed). The confirmation is a dialog Card: what it says scrolls, its two buttons stay in view. */
 export function ReadyHeader({ slug, label, cards, foldItems }: { slug: string; label: string; cards: TicketCard[]; foldItems: MenuItem[] }) {
   const { t } = useT();
   const { isOwner } = useSession();
@@ -129,8 +225,27 @@ export function ReadyHeader({ slug, label, cards, foldItems }: { slug: string; l
           <Chip tone="warn" data-testid="deploy-reason">{block}</Chip>
         </p>
       ) : null}
-      {asking && isOwner && cards.length > 0 ? <DeployConfirm slug={slug} cards={cards} onClose={() => setAsking(false)} /> : null}
+      {asking && isOwner && cards.length > 0 ? <DeployConfirm slug={slug} onClose={() => setAsking(false)} /> : null}
     </>
+  );
+}
+
+/* The same on the phone's board, where a status has no menu: a button above the rows, and the reason when it cannot be pressed. */
+export function ReadyPutLive({ slug, count }: { slug: string; count: number }) {
+  const { t } = useT();
+  const { isOwner } = useSession();
+  const latest = useLatestDeploy(slug, true).data;
+  const hasRepo = useHasReleaseRepo(slug, true);
+  const [asking, setAsking] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  if (!isOwner) return null;
+  const block = deployBlock(t, { open: isOpen(latest), count, hasRepo });
+  return (
+    <div className="deploy-actions deploy-phone">
+      <Button ref={button} variant="primary" disabled={block !== null} data-testid="deploy-open" onClick={() => setAsking(true)}>{t("deploy.menu.deploy")}</Button>
+      {block ? <Chip tone="warn" className="chip-wrap" data-testid="deploy-reason">{block}</Chip> : null}
+      {asking ? <DeployConfirm slug={slug} onClose={() => { setAsking(false); button.current?.focus(); }} /> : null}
+    </div>
   );
 }
 

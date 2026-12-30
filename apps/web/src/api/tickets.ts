@@ -11,7 +11,7 @@ import type {
   CommentResponse, CommentsResponse, ReadMarkResponse, CreateCommentRequest, CreateTicketRequest, DetectLinksResponse, HistoryResponse,
   LinkResponse, MoveTicketRequest, MoveTicketResponse, PatchTicketRequest,
   GrillResponse, ProgressResponse, TicketResponse,
-  ArchiveTicketRequest, ParkRequest, ProgressItem, Ticket, TicketContextResponse, TicketsResponse,
+  ArchiveTicketRequest, ParkRequest, ProgressItem, Ticket, TicketContextResponse, TicketsResponse, TicketRequestOut,
 } from "./types";
 import { withQuery } from "./urls";
 import { filtersQuery, type TicketFilters } from "../components/board/filters";
@@ -115,7 +115,7 @@ export function useMoveTicket(ref: string) {
       await qc.cancelQueries({ queryKey: tk.ticket(ref), exact: true }); // the detail only: not the tabs' and latest-activity queries under it
       /* Optimistic: the move answer has no waitingOn, and the invalidation below fetches the real ticket. */
       qc.setQueryData<TicketResponse>(tk.ticket(ref), (cur) =>
-        cur ? { ticket: { ...cur.ticket, status: ticket.status, position: ticket.position, version: ticket.version, waitingOn: ticket.status === "done" ? null : cur.ticket.waitingOn } } : cur,
+        cur ? { ticket: { ...cur.ticket, status: ticket.status, pluginStatus: ticket.pluginStatus, position: ticket.position, version: ticket.version, waitingOn: ticket.status === "done" ? null : cur.ticket.waitingOn } } : cur,
       );
       void qc.invalidateQueries({ queryKey: tk.ticket(ref) });
       void qc.invalidateQueries({ queryKey: waitingKeys.all });
@@ -220,6 +220,15 @@ export function useGrill(ref: string, enabled: boolean) {
   return useQuery({ queryKey: tk.grill(ref), queryFn: () => api.get<GrillResponse>(`/api/tickets/${enc(ref)}/grill`), enabled, retry: shouldRetry });
 }
 
+/** What a person from outside asked, for a ticket that began as their request (CL-856). Read again each time: a file can be gone. */
+export function useTicketRequest(ref: string, enabled: boolean) {
+  return useQuery({ queryKey: ticketKeys.request(ref), queryFn: () => api.get<TicketRequestOut>(ticketPartPath(ref, "request")), enabled, staleTime: 0, retry: shouldRetry,
+    refetchInterval: (query) => query.state.data?.gone.traces ? 10_000 : false });
+}
+
+/** Which saved answer a person had before them: its comment, and when that was changed. */
+export interface AnswerSeen { answerCommentId: string; editedAt: string | null }
+
 /** Saving an answer (a new one, or a change before it was sent) and sending the answers so far; both return the grill as it is now. */
 export function useGrillWrites(ref: string) {
   const qc = useQueryClient();
@@ -229,9 +238,9 @@ export function useGrillWrites(ref: string) {
     void qc.invalidateQueries({ queryKey: tk.ticket(ref), exact: true });
   };
   const answer = useMutation({
-    /* CL-253: a rich answer sends the editor's envelope as `body`; a chosen option is plain `text` */
-    mutationFn: ({ position, text, body, chosen }: { position: number; text?: string; body?: RichBody; chosen?: string[] }) =>
-      api.post<GrillResponse>(`/api/tickets/${enc(ref)}/grill/${position}/answer`, { ...(chosen ? { chosen } : {}), ...(body ? { body } : text !== undefined ? { text } : {}) }),
+    /* CL-253: a rich answer sends the editor's envelope as `body`; a chosen option is plain `text`. `startedFrom`: the saved answer this one began from, so the server refuses when another one stands there now */
+    mutationFn: ({ position, text, body, chosen, startedFrom }: { position: number; text?: string; body?: RichBody; chosen?: string[]; startedFrom: AnswerSeen | null }) =>
+      api.post<GrillResponse>(`/api/tickets/${enc(ref)}/grill/${position}/answer`, { startedFrom, ...(chosen ? { chosen } : {}), ...(body ? { body } : text !== undefined ? { text } : {}) }),
     onSuccess: refresh,
   });
   const send = useMutation({ mutationFn: () => api.post<GrillResponse>(`/api/tickets/${enc(ref)}/grill/send`), onSuccess: refresh });

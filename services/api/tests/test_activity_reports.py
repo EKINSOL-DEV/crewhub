@@ -3,15 +3,15 @@ system's release report too, by default); the filter keeps only them; a report t
 deleted, leave the feed (the same `visible_clause` as the list); a report's edit is no row. In memory."""
 
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import activity, reports
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from world_db import migrated
 
 
 def _world() -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     now = now_iso()
     with db.write() as conn:
         for ident, kind in ((OWNER_ID, "user"), ("lead", "agent")):

@@ -1,0 +1,5 @@
+# CL-853 B1: the product groups that still write a governed table (tickets, ticket_labels) outside an authorized scope.
+# One line per group: `opener > issuer table operation | reason` (opener: the product function that opened the transaction, or `test-entry:` and the outermost product function a test called; issuer: the product function that ran the statement). The strict run of check.sh (-o write_journal_strict=full)
+# fails a test whose uncovered write comes from a group NOT listed, a line no test reached (stale), a line without a reason.
+# This list can only SHRINK: a slice that scopes a writer deletes its lines in the same PR. A row with no product frame on the stack (a test's own raw
+# SQL) is counted in the run summary and is not a group; no marker exists, so there is no back door.

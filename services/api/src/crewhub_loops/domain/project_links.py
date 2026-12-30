@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import audit, delegations
+from crewhub_loops.domain import audit, delegations, role_asks
 from crewhub_loops.domain.agent_access import is_owner
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.projects import get_project, require_active_project
@@ -197,6 +197,7 @@ def _write(
         require_link_writer(tx, principal, project, owner_user_id)
         require_active_project(tx, str(project["id"]))
         link_id, host, row, before, after = change(tx, project)
+        role_asks.ask(tx, principal.id, "project.links", str(project["id"]))
         audit.record(
             tx,
             actor_id=principal.id,

@@ -3,6 +3,8 @@
 import sqlite3
 from dataclasses import dataclass, field
 
+from crewhub_loops.contracts.tickets import PluginStatusOut
+from crewhub_loops.domain import outside, plugin_status
 from crewhub_loops.domain.comments import comment_counts
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.progress import working_tickets
@@ -41,6 +43,8 @@ class CardExtras:
     open_questions: dict[str, int] = field(
         default_factory=dict
     )  # a ticket's id -> its questions nobody answered yet (CL-272)
+    plugin_status: dict[str, PluginStatusOut] = field(default_factory=dict)  # CL-854
+    outside: frozenset[str] = frozenset()  # ids of tickets that began as a request (CL-856)
     unread: set[str] = field(
         default_factory=set
     )  # ids with a comment newer than the person's read mark (CL-524 S3)
@@ -82,6 +86,8 @@ def card_extras(
     if not ids:
         return out
     out.labels = labels_by_ticket(reader, ids)
+    out.outside = outside.tickets(reader, ids)
+    out.plugin_status = plugin_status.by_ticket(reader, ids)
     if person_id is not None:
         out.unread = unread_ids(reader, person_id, ids)
     out.comment_counts = {tid: n for tid, n in comment_counts(reader, ids).items()}
@@ -167,16 +173,17 @@ def card_extras(
                 tuple(ids),
             )
         }
-    # CL-272: the questions that WAIT on a person: unanswered, on an open ticket that waits on a
-    # user (a withdrawn wait, a partial send that handed the ball back, a Done or archived
-    # ticket: none)
+    # CL-272: the questions that WAIT on a person: unanswered, not withdrawn (CL-813), on an open
+    # ticket that waits on a user (a withdrawn wait, a partial send that handed the ball back, a
+    # Done or archived ticket: none)
     out.open_questions = {
         str(r["ticket_id"]): int(r["n"])
         for r in reader.query(
             "SELECT g.ticket_id, count(*) AS n FROM ticket_grill g"  # noqa: S608
             " JOIN tickets t ON t.id = g.ticket_id"
             " JOIN principals p ON p.id = t.waiting_on_id AND p.kind = 'user'"
-            " WHERE g.answer_comment_id IS NULL AND t.status != 'done' AND t.archived_at IS NULL"
+            " WHERE g.answer_comment_id IS NULL AND g.withdrawn_at IS NULL"
+            " AND t.status != 'done' AND t.archived_at IS NULL"
             f" AND g.ticket_id IN ({_marks(ids)}) GROUP BY g.ticket_id",
             tuple(ids),
         )

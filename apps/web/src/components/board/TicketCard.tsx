@@ -66,6 +66,7 @@ export function CardContent({ card, meId }: { card: TicketCardData; meId: string
     card.blocked ? t("board.card.blocked") : null,
     parkedUntil ? t("ticket.park.chip", { until: parkedUntil }) : null,
     card.resolution === "rejected" ? t("board.card.rejectedHint", { reason: card.resolutionReason ?? "" }) : null,
+    card.pluginStatus ? t("board.card.pluginStatus", { word: card.pluginStatus.title }) : null,
     stalled ? t("watchdog.card.stalled", { duration: stalled }) : null,
     card.milestone ? t("board.card.milestone", { key: card.milestone.key, title: card.milestone.title }) : null,
     card.held ? t("board.card.prepared") : null,
@@ -94,8 +95,9 @@ export function CardContent({ card, meId }: { card: TicketCardData; meId: string
         {waitingMe ? <span className="dot kcard-dot" title={t("board.card.waitingOnYou")} /> : null}
       </span>
       <span className="kcard-title">{card.title}</span>
-      {card.waitingOn || attention || stalled || parkedUntil || card.blocked || card.hasRuleOverrides || card.resolution === "rejected" ? (
+      {card.waitingOn || attention || stalled || parkedUntil || card.blocked || card.hasRuleOverrides || card.pluginStatus || card.resolution === "rejected" ? (
         <span className="chip-row kcard-states">
+          {card.pluginStatus ? <Chip.Label tone={card.pluginStatus.color} title={t("board.card.pluginStatus", { word: card.pluginStatus.title })}>{card.pluginStatus.title}</Chip.Label> : null}
           {card.resolution === "rejected" ? (
             <span title={t("board.card.rejectedHint", { reason: card.resolutionReason ?? "" })}>
               <Chip.Status value="done" resolution="rejected" />

@@ -11,7 +11,6 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.auth.hosts import HostKeys, host_key_digest
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import agent_admin, agents, inventory, lane_host
 from crewhub_loops.domain import agent_validation as rules
 from crewhub_loops.domain import lead_starts as ls
@@ -19,6 +18,8 @@ from crewhub_loops.domain.hosts import FOLDERS_ONLY_LABEL
 from crewhub_loops.timeutil import now_iso
 from other_host import record_other_host
 from owner_id import OWNER_ID
+from repo_files import files_in
+from world_db import migrated
 
 OWNER = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
 HOME = rules.agent_home()
@@ -56,7 +57,7 @@ def test_cl532_a_the_lane_host_is_set_only_by_the_hosts_own_key_and_cleared_by_e
     None
 ):
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     now = now_iso()
     with db.write() as conn:
         for pid, kind in ((OWNER_ID, "user"), ("boing", "agent")):
@@ -165,7 +166,7 @@ def test_cl532_a_the_lane_host_is_set_only_by_the_hosts_own_key_and_cleared_by_e
     # reset path 4 (record_pane, the owner's pane continuation) and any future writer: no statement
     # that sets a lane's session or pane may leave `host_id` out, except the host's own write
     src = Path(agents.__file__).parent
-    for path in src.glob("*.py"):
+    for path in files_in(src, "*.py"):
         text = path.read_text()
         for at in (m.start() for m in re.finditer(r'"UPDATE agent_lanes SET', text)):
             stmt = re.sub(r'"\s*"', "", text[at : at + 600]).split("WHERE")[

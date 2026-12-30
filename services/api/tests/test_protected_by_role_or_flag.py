@@ -4,10 +4,9 @@ lead, the coordinator) or by the owner's FLAG `agents.protected` (migration 112)
 import pytest
 
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import delegations
-from crewhub_loops.domain.tx import Tx
 from crewhub_loops.timeutil import now_iso
+from world_db import migrated
 
 AGENTS = {  # name: the columns set on the agent row
     "lead-plain": "",
@@ -20,7 +19,7 @@ AGENTS = {  # name: the columns set on the agent row
 @pytest.fixture
 def db() -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     with db.write() as conn:
         for name, flags in AGENTS.items():
             conn.execute(
@@ -40,5 +39,6 @@ def db() -> Database:
 def test_an_agent_is_protected_by_its_role_or_the_owners_flag_and_a_plain_lead_is_not(
     db: Database,
 ) -> None:
-    protected = {name for name in AGENTS if delegations.is_protected(Tx(db.conn), name)}
+    with db.reading() as reader:
+        protected = {name for name in AGENTS if delegations.is_protected(reader, name)}
     assert protected == {"lead-coord", "lead-flagged", "lead-crew"}

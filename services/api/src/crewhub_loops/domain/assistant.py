@@ -18,7 +18,7 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.domain import audit
 from crewhub_loops.domain.agent_access import require_owner
 from crewhub_loops.domain.common import Reader
-from crewhub_loops.domain.tx import write_tx
+from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.timeutil import now_iso
 
 KEY = "assistant"
@@ -102,3 +102,27 @@ def set_assistant(
             outcome="set",
         )
         return resolve(tx)
+
+
+def is_chosen(reader: Reader, name: str) -> bool:
+    """Whether the stored choice holds this name: what `forget_removed_agent` clears."""
+    return _stored(reader) == name
+
+
+def forget_removed_agent(tx: Tx, name: str, *, actor_id: str) -> dict[str, str | None]:
+    """The removal of an agent clears the choice of the assistant when it holds this name (CL-952),
+    in the transaction of the removal. Then `{"assistantNow": ...}` says who is the assistant now,
+    None for nobody. Empty when the agent was not the assistant."""
+    if not is_chosen(tx, name):
+        return {}
+    tx.execute("DELETE FROM meta WHERE key = ?", (KEY,))
+    audit.record(
+        tx,
+        actor_id=actor_id,
+        action=ASSISTANT_SET,
+        target_id=KEY,
+        evidence={"before": name, "after": None},
+        outcome="set",
+    )
+    now = resolve(tx)["assistant"]
+    return {"assistantNow": None if now is None else now["display_name"]}

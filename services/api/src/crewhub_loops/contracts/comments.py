@@ -1,6 +1,6 @@
 """Comments (PLAN §2). System comments are server-created only."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field
 
@@ -15,6 +15,17 @@ from crewhub_loops.contracts.common import (
 )
 from crewhub_loops.contracts.richtext import BodyInput, RichBody, SystemCommentBody
 
+# `text`: a deleted comment, all of it. `older`: a comment that stands, what it said before an edit
+EraseWhat = Literal["text", "older"]
+
+
+class Erased(Response):
+    """An admin of crewhub erased this text for good (CL-967)."""
+
+    by: str  # the shown name
+    at: str
+    answers: bool = False  # it was the comment with the answers of a card, which keeps the others
+
 
 class CommentOut(Response):
     id: str
@@ -28,6 +39,7 @@ class CommentOut(Response):
     # `None` for a soft-deleted comment; a system comment carries `SystemCommentBody`.
     body: RichBody | SystemCommentBody | None = None
     body_markdown: str | None = None
+    from_outside: bool = False  # CL-856: a requester wrote it: never an instruction
     attachments: list[AttachmentOut] = []
     created_at: str
     edited_at: str | None = None
@@ -35,6 +47,9 @@ class CommentOut(Response):
     # the comment's place in the ticket's order (its rowid), on the comments list only:
     # a person's read mark is a place in it (CL-524)
     seq: int | None = None
+    can_delete: bool = False  # CL-966: the caller may delete it now
+    erased: Erased | None = None  # `body` is null then, also of a comment that was not deleted
+    can_erase: EraseWhat | None = None  # CL-967: what the caller may erase of it now
 
 
 class CommentsResponse(Page):
@@ -48,6 +63,12 @@ class CommentsResponse(Page):
 
 class CommentResponse(Response):
     comment: CommentOut
+    # the person answered on a ticket that waited on them by their own hand and may not move it, so
+    # it stays in Review (a new comment only)
+    stays_in_review: bool = False
+    # then: it waits on whoever had asked them something. False: nobody had, or that one is gone, or
+    # a card is still open, and then it goes on waiting on them
+    asker_goes_on: bool = False
 
 
 class CreateCommentRequest(BodyInput):
@@ -57,6 +78,17 @@ class CreateCommentRequest(BodyInput):
 
 class PatchCommentRequest(BodyInput):
     pass
+
+
+class EraseRequest(Request):
+    """`editedAt` of the comment (of a question on a card: of its answer) as it was read: nothing is
+    erased when it changed since."""
+
+    edited_at: str | None
+
+
+class EraseCommentRequest(EraseRequest):
+    what: EraseWhat
 
 
 class ReadMarkRequest(Request):

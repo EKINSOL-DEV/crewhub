@@ -7,17 +7,17 @@ from conftest import TEST_HOME as HOME
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import agents, export
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from world_db import migrated
 
 OWNER = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
 
 
 def world() -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     now = now_iso()
     with db.write() as conn:
         conn.execute(
@@ -155,7 +155,8 @@ def test_the_repair_ignores_an_old_open_action_and_a_missing_account_row_is_refu
         ["boing"],
         0,
     )  # an old unfinished row of the frozen table no longer holds the lane: repaired, none skipped
-    db.conn.execute("PRAGMA foreign_keys = OFF")  # the account row is deleted with the keys off
+    with db.exclusive("test: a PRAGMA is a setting of the connection") as raw:
+        raw.execute("PRAGMA foreign_keys = OFF")  # the account row is deleted with the keys off
     with db.write() as conn:
         conn.execute("UPDATE agent_lanes SET desired_account = 99 WHERE agent_id = 'boing'")
     assert row(db)[1] == "REFUSED account:no_such_account"

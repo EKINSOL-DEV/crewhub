@@ -9,6 +9,15 @@ from pathlib import Path
 
 IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
 OCTET = "application/octet-stream"
+# CL-856: what a request in Intake may carry: pictures, PDF and plain text. No archive, and nothing
+# that could not be recognized (markup, programs).
+INTAKE_MIMES = IMAGE_MIMES | {
+    "application/pdf",
+    "text/plain",
+    "text/markdown",
+    "text/csv",
+    "application/json",
+}
 _HEAD = 8192
 _MARKUP = re.compile(rb"<\s*(!doctype|html|svg|script|\?xml|iframe|object|embed|body|head)", re.I)
 _BAD_TEXT_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")

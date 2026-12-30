@@ -4,7 +4,6 @@ import sqlite3
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
-from starlette.concurrency import run_in_threadpool
 
 from crewhub_loops.api.body_cap import parse_capped
 from crewhub_loops.api.errors import ApiError
@@ -55,6 +54,7 @@ from crewhub_loops.domain import features as feature_service
 from crewhub_loops.domain import labels as label_service
 from crewhub_loops.domain import project_type_store as type_store
 from crewhub_loops.domain import projects as project_service
+from crewhub_loops.domain.history_names import NamesThen
 from crewhub_loops.links import service as links_service
 from crewhub_loops.seed.config_loader import linear_team_keys
 
@@ -297,7 +297,7 @@ async def report_project_start(
     login or the owner's web session; no agent key, no admin key. At most 512 bytes, ONE closed
     word."""
     body = await parse_capped(request, StartReportRequest, MAX_START_REPORT_BYTES)
-    stored = await run_in_threadpool(
+    stored = await state.db.workers.run_in_threadpool(
         project_starts.report,
         state.db,
         state.bus,
@@ -321,7 +321,7 @@ async def clone_project_now(
     `git.clone` host task for the computer that holds the project's root folder, with the values of
     the project's start row (there is no request body). A start that is pending, stopped or failed;
     a second click while one is waiting is 409."""
-    stored = await run_in_threadpool(
+    stored = await state.db.workers.run_in_threadpool(
         project_starts.start_clone,
         state.db,
         state.bus,
@@ -458,20 +458,28 @@ def project_history(
         before = int(cursor)
     rows, next_seq = project_service.project_history(state.db, slug, limit=limit, before_seq=before)
     lookup = Lookup(state.db)
+    payloads = [project_service.history_payload(row) for row in rows]
+    leads = [
+        {v for side in ("old", "new") if isinstance(v := p.get(side, {}).get("leadId"), str)}
+        for p in payloads
+    ]
+    names = NamesThen(state.db, {str(row["actor_id"]) for row in rows}.union(*leads))
     items = []
-    for row in rows:
-        payload = project_service.history_payload(row)
-        actor = lookup.principal(str(row["actor_id"]))
-        assert actor is not None
+    for row, payload, of_line in zip(rows, payloads, leads, strict=True):
         items.append(
             ProjectHistoryItem(
                 seq=row["seq"],
                 ts=row["ts"],
-                actor=actor,
+                actor=lookup.then(str(row["actor_id"]), row["ts"], names),
                 type=row["type"],
                 changed=[str(c) for c in payload.get("changed", [])],
                 old=payload.get("old", {}),
                 new=payload.get("new", {}),
+                leads={
+                    v: lookup.then(v, row["ts"], names)
+                    for v in sorted(of_line)
+                    if names.at(v, row["ts"])
+                },
             )
         )
     return ProjectHistoryResponse(
@@ -522,7 +530,7 @@ async def put_feature(
 
     The body is a few bytes: capped at 8 KiB before it is parsed (413), declared or streamed."""
     body = await parse_capped(request, PutFeatureRequest, MAX_FEATURE_BODY_BYTES)
-    await run_in_threadpool(
+    await state.db.workers.run_in_threadpool(
         feature_service.set_feature,
         state.db,
         state.bus,

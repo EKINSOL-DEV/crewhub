@@ -59,6 +59,7 @@ export function projectSide(slug: string): readonly SideGroupDef[] {
       { key: "general", label: "settings.side.general", to: base, end: true },
       { key: "lead", label: "settings.side.lead", to: `${base}/lead` },
       { key: "repos", label: "settings.side.repos", to: `${base}/repos` },
+      { key: "roles", label: "settings.side.projectRoles", to: `${base}/roles` },
     ] },
     { key: "work", label: "settings.side.work", items: [
       { key: "features", label: "settings.side.features", to: `${base}/features` },

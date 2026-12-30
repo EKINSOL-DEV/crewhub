@@ -23,9 +23,8 @@ def test_each_plugin_is_one_line_and_a_refused_one_says_why(
     ):
         pass
     lines = [r.getMessage() for r in caplog.records]
-    assert (
-        "plugin demo: loaded, version 0.1.0, schema version 1, 1 migration(s) applied now" in lines
-    )
+    msg = "plugin demo: loaded (sdk 2), version 0.1.0, schema version 1, 1 migration(s) applied now"
+    assert msg in lines
     assert any(line.startswith("plugins: 1 loaded from") and "(demo)" in line for line in lines)
     caplog.clear()
     make_plugin(
@@ -51,6 +50,7 @@ def test_a_discovery_refusal_names_the_folder_and_a_fixed_reason_word(
     """CL-450: a missing plugin.json and an overlapping table prefix are told by plugin folder, a fixed reason word and the class: the person knows which plugin and what to fix, and no sentence is logged."""
     plugins = tmp_path / "plugins"
     (plugins / "nomanifest").mkdir(parents=True)
+    (plugins / "nomanifest" / "README.md").touch()  # an EMPTY folder is no plugin at all
     with (
         caplog.at_level(logging.ERROR, logger="crewhub_loops.plugins.loader"),
         pytest.raises(PluginError),
@@ -61,6 +61,7 @@ def test_a_discovery_refusal_names_the_folder_and_a_fixed_reason_word(
         "plugin nomanifest: missing_manifest (PluginError)"
     ]
     caplog.clear()
+    (plugins / "nomanifest" / "README.md").unlink()
     (plugins / "nomanifest").rmdir()
     make_plugin(
         plugins, "demo", "CREATE TABLE p_demo_notes (project_id TEXT NOT NULL, text TEXT NOT NULL);"
@@ -104,7 +105,7 @@ def test_a_plugins_own_plugin_error_cannot_put_its_text_in_the_log(
         with TestClient(app_for(tmp_path, plugins)):
             pass
     assert [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR] == [
-        "plugin demo: register_failed (PluginError)"
+        "plugin demo: register_failed (PluginOwnFailure)"
     ]
     for text in ("SENTENCE-TEXT", "REASON-TEXT", "OTHER-PLUGIN-TEXT", "/etc/passwd"):
         assert text not in caplog.text

@@ -10,6 +10,8 @@ import hashlib
 import json
 import os
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -131,6 +133,10 @@ def test_owner_lock_and_backup_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         def __init__(self, *_a: object, **_k: object) -> None:
             self.conn = _memory()
 
+        @contextmanager
+        def exclusive(self, _reason: str) -> Iterator[sqlite3.Connection]:
+            yield self.conn
+
         def close(self) -> None:
             self.conn.close()
 
@@ -144,7 +150,7 @@ def test_owner_lock_and_backup_gate(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(serve, "bind_tcp", never)
     monkeypatch.setattr(serve, "bind_unix", never)
-    monkeypatch.setattr(serve, "Database", FakeDatabase)
+    monkeypatch.setattr(serve.has_run, "Database", FakeDatabase)
     monkeypatch.setattr(backup_gate, "migrate", fake_migrate)
     monkeypatch.setenv("CHL_STATE_DIR", str(tmp_path / "s3"))
     monkeypatch.setattr("sys.argv", ["serve", "--migrate-only"])

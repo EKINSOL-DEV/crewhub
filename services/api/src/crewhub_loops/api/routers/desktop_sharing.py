@@ -32,6 +32,7 @@ from fastapi import APIRouter, Depends, Request
 from crewhub_loops import service_profile
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.state import AppState, get_state
+from crewhub_loops.auth import still
 from crewhub_loops.auth.deps import Principal, require_human
 from crewhub_loops.contracts.desktop import SharingIn, SharingOut
 from crewhub_loops.domain import desktop_sharing
@@ -62,8 +63,11 @@ async def get_sharing(
     state: Annotated[AppState, Depends(get_state)],
 ) -> SharingOut:
     _owner_session(principal)
-    await asyncio.to_thread(require_owner, state.db, principal.id, state.settings.owner_user_id)
-    return await asyncio.to_thread(_out, request.app.state.sharing, state)
+    # The shared pool, like every other route, here and at a change: no thread of its own per call.
+    await state.db.workers.run_sync(
+        require_owner, state.db, principal.id, state.settings.owner_user_id
+    )
+    return await state.db.workers.run_sync(_out, request.app.state.sharing, state)
 
 
 @router.put("/desktop/sharing")
@@ -79,9 +83,11 @@ async def put_sharing(
     if state.settings.service_profile and body.host is not None:
         # CL-536 §2/§6a: the same guard as at install, BEFORE anything is stored or bound: the
         # policy for BOTH ports and the Tailscale Serve mapping
-        problems = await asyncio.to_thread(service_profile.sharing_problems, state.settings)
+        problems = await state.db.workers.run_sync(service_profile.sharing_problems, state.settings)
         if problems:
             raise ApiError("conflict", f"Sharing cannot be switched on: {problems[0]}", status=409)
+    if body.host is None:
+        still.only_takes_away()
     # The stored write and the reconcile that follows it are ONE step (CL-356, the outside review
     # round 1, P2): a request that came in over the sharing listener is cancelled when that listener
     # closes, and a cancel between the two would leave the database and the port disagreeing.
@@ -92,7 +98,8 @@ async def put_sharing(
             principal.id,
             state.settings.owner_user_id,
             body.host,
-        )
+        ),
+        pending=state.services.setdefault("sharing_changes", set()),
     )
 
 
@@ -109,10 +116,18 @@ def _log_detached(task: "asyncio.Future[SharingOut]") -> None:
         )
 
 
-async def _unsplit(step: Coroutine[Any, Any, SharingOut]) -> SharingOut:
+async def _unsplit(
+    step: Coroutine[Any, Any, SharingOut],
+    *,
+    pending: set[asyncio.Future[SharingOut]] | None = None,
+) -> SharingOut:
     """Run `step` as a task of its own, shielded: if the caller is cancelled the step still
     runs to its end."""
     task = asyncio.ensure_future(step)
+    if pending is not None:
+        # A disconnected caller can leave a shielded database write behind at shutdown.
+        pending.add(task)
+        task.add_done_callback(pending.discard)
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
@@ -128,7 +143,7 @@ async def _change(
     """The write, then the reconcile: the port ends as the database says whatever happens
     between."""
     wanted = partial(desktop_sharing.wanted, state.db)
-    await asyncio.to_thread(
+    await state.db.workers.run_sync(
         desktop_sharing.set_host,
         state.db,
         state.bus,
@@ -139,7 +154,7 @@ async def _change(
     try:
         await sharing.reconcile(wanted)
     except OSError as exc:  # the sharing port is taken: sharing stays off, nothing is half done
-        await asyncio.to_thread(
+        await state.db.workers.run_sync(
             desktop_sharing.set_host,
             state.db,
             state.bus,
@@ -154,4 +169,4 @@ async def _change(
             "sharing was not switched on",
             status=409,
         ) from exc
-    return await asyncio.to_thread(_out, sharing, state)
+    return await state.db.workers.run_sync(_out, sharing, state)

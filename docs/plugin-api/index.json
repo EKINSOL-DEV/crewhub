@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "hook_api": "2.11.0",
+  "sdks": [
+    2
+  ],
+  "status": {
+    "called": "the server runs the function a plugin registered for this hook",
+    "declared_only": "the hook is declared and the server runs no plugin code for it yet"
+  }
+}

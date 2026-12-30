@@ -49,19 +49,27 @@ codex and opencode ignore it.
 `crewhub ticket ask REF --question "..." [--option ...] [--on PERSON]` posts a round of questions and the ticket waits on the person asked. Default: the ticket's creator when that is a person. On a ticket an **agent**
 created there is no such default: pass **`--on <person>`** (the server says exactly that when it is missing). `--on` must be an enabled person.
 
+`crewhub ticket grill-withdraw REF --round N` (CL-813) takes ONE round back: its questions not sent yet lose their buttons, an answer to them is
+refused and they are never sent; one comment names the withdrawn questions and tells the asker. The other rounds stay open; when only answered
+questions are left, their answers are sent at once. The ticket's wait stays unless no open question is left: then a wait on a person that a round
+of this ticket put is cleared; a wait on an agent, or one somebody else put, stays. The one who asked (while still a member of the project or the ticket's assignee), the project lead, an operator or an
+admin may do it. Replace a round by asking again and withdrawing the old one.
+
+The answers of the rounds go out in ONE summary comment (the last answer sends it, or a withdraw that leaves only answered questions). Every agent that asked a round in it is told once by a delivery of its own (by its id, never a parsed mention; no comment standing is granted by it, and an asker that lost its standing, or a held ticket, gets none). After the summary the ticket waits on the asker of the OLDEST round in it WHEN the existing wait may move (a wait somebody else put, or a withdraw by a member who may not take it back, stays as it is); every asker is told, only that one can hold the wait. The summary copies the person's words and wakes nobody by an `@handle` in them.
+
 ## The crewhub lead: leads and projects
 
 ```sh
-crewhub lead new boing --kind codex --model gpt-6.1-sol --session main --cwd ~/Work/boing --message <id of the owner's line>
-crewhub project assign-lead <project-slug> boing
+crewhub lead new shop-lead --kind codex --model gpt-6.1-sol --session main --cwd ~/Work/shop --message <id of the owner's line>
+crewhub project assign-lead <project-slug> shop-lead
 ```
 
-The owner's line to you is exactly `Create the lead boing`; its message id goes in `--message`. Without a clear line the server answers `confirmation_required`; the owner then
+The owner's line to you is exactly `Create the lead shop-lead`; its message id goes in `--message`. Without a clear line the server answers `confirmation_required`; the owner then
 confirms with the button once CL-240 exists. A lead is proven by its own key's last use: its own `crewhub me` reaches the API with its own key. These two need your
 admin key (`admin-<you>.key`, made by the operator): missing means `no_key`. On a FRESH machine and stack `no_key` can also mean that nobody has made the first admin account in the web yet
 (`GET /api/setup/status` says `needsSetup`; registering an admin key then answers `admin keys require an enabled human admin owner`): tell the owner, who makes it first.
 
-**A role instead of a model (CL-605):** `crewhub lead new boing --role domain-leads --session main --cwd ~/Work/boing --message <id>` takes the program, the model and the effort from the role `domain-leads` (MODELS.md's roles table, Settings > Agents > Roles). Every flag given on the line wins (`--kind`, `--model`, `--effort`), and the role fills every flag that was not given: `--role domain-leads --model X` starts X with the role's effort. The roles are read once with the crewhub lead's admin key (`GET /api/agent-profiles`): any other key, or an owner login, is refused in one sentence that says to pass `--model` instead. Refused too, before anything is asked or made, each sentence ending with that way out: an empty or badly shaped `--role`, an empty or blank `--kind`, `--model` or `--effort` (a given flag wins, so it must say something: the sentence names the flag), an unknown role (the sentence lists the roles), a role without the program `--kind` names, a role that starts no program, and a role with two programs and no `--kind`.
+**A role instead of a model (CL-605):** `crewhub lead new shop-lead --role domain-leads --session main --cwd ~/Work/shop --message <id>` takes the program, the model and the effort from the role `domain-leads` (MODELS.md's roles table, Settings > Agents > Roles). Every flag given on the line wins (`--kind`, `--model`, `--effort`), and the role fills every flag that was not given: `--role domain-leads --model X` starts X with the role's effort. The roles are read once with the crewhub lead's admin key (`GET /api/agent-profiles`): any other key, or an owner login, is refused in one sentence that says to pass `--model` instead. Refused too, before anything is asked or made, each sentence ending with that way out: an empty or badly shaped `--role`, an empty or blank `--kind`, `--model` or `--effort` (a given flag wins, so it must say something: the sentence names the flag), an unknown role (the sentence lists the roles), a role without the program `--kind` names, a role that starts no program, and a role with two programs and no `--kind`.
 
 ## Archiving a project (CL-542): the crewhub lead
 
@@ -88,9 +96,9 @@ When your project's lead is running and leads other live projects, the owner's c
 | `no_key` | a key file is missing or not 0400 and yours; an admin command without its admin key; a revoked key (only the owner replaces it) |
 | `folder_untrusted` | open the program once in the folder and accept the trust question; nothing was started |
 | `name_taken` | that name already runs in the session: another name, or stop it |
-| `in_use` | `agent remove` was refused; the detail says why (live key, running lane, leads or belongs to a project, has history: disable it instead) |
+| `in_use` | `agent remove` was refused; the detail says why (live key, running lane, leads or belongs to a live project, has history: switch it off instead) |
 | `pane_busy` | the pane holds an agent, or the agent did not leave in 30 s, or (`agent stop`) its input box holds text that was never sent: nothing was typed; the sentence says which |
-| `not_your_team` | not allowed: workers need a lead; lead agents need the crewhub lead's admin key; a new agent needs the owner's line |
+| `not_your_team` | not allowed: workers need a lead; lead agents need the crewhub lead's admin key; a new agent needs the owner's line; with the project roles on, the first key of an agent that leads a project needs the owner's click: give the owner the steps in the sentence |
 | `start_unproven` | no `crewhub me` as itself in 60 s: it stays where it is; look at its pane and decide |
 | `start_unconfirmed` | it answered, then asks a person for a confirmation (or herdr says it is blocked) instead of acting: answer it in its pane (CL-443) |
 

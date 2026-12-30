@@ -91,7 +91,7 @@ async def post_lead(
 ) -> LeadCreateOut:
     await _owner(request, principal, state)
     known_types, reserved = await anyio.to_thread.run_sync(_lists, state)
-    made = await anyio.to_thread.run_sync(
+    made = await state.db.workers.run_sync(
         lambda: desktop_lead.create(
             state.db,
             state.bus,

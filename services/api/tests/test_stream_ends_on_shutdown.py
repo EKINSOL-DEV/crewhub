@@ -13,7 +13,7 @@ from crewhub_loops.api.bus import Bus, close_all
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.stream import EventFilter, stream_events
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
+from world_db import migrated
 
 
 async def drain(stream: object) -> list[bytes]:
@@ -26,7 +26,7 @@ async def drain(stream: object) -> list[bytes]:
 def test_a_waiting_stream_ends_when_the_buses_are_closed_and_close_all_is_safe_twice() -> None:
     close_all()  # no bus of this test yet: nothing to close, no error
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     bus = Bus()
 
     async def scenario() -> tuple[list[bytes], float]:
@@ -57,7 +57,7 @@ def test_a_waiting_stream_ends_when_the_buses_are_closed_and_close_all_is_safe_t
 
 def test_a_stream_opened_after_the_close_ends_without_waiting() -> None:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     bus = Bus()
     bus.close()
 
@@ -83,7 +83,7 @@ def test_a_reconnect_with_only_last_event_id_resumes_there_and_never_goes_live_b
         resolve_resume(1, "x", None)
     assert both.value.status == 400
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     box = CursorBox(derive_key(b"k" * 32))
     mine = EventFilter(viewer_id="me")
     real = box.seal(mine, 0, 0)
@@ -102,7 +102,7 @@ def test_every_cursor_failure_runs_the_same_steps() -> None:
     from crewhub_loops.api.routers import events as route
 
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     box = CursorBox(derive_key(b"k" * 32))
     mine = EventFilter(viewer_id="me")
     reads = []
@@ -161,7 +161,7 @@ def test_a_sealed_cursor_opens_only_for_its_caller_and_filter_and_every_failure_
         failures.append((caught.value.status, caught.value.code, str(caught.value)))
     assert len(set(failures)) == 1 and failures[0][:2] == (410, "cursor_expired")
     db = Database(":memory:")
-    migrate(db.conn)  # the log is empty: a W above its tail is a restored backup
+    migrated(db)  # the log is empty: a W above its tail is a restored backup
     with pytest.raises(ApiError) as restored:
         open_cursor(box, box.seal(mine, 0, 5), mine, db)
     assert (restored.value.status, restored.value.code, str(restored.value)) == failures[0]
@@ -178,7 +178,7 @@ def test_the_stream_heartbeat_is_the_last_visible_seq_and_a_cursor_resumes_after
     from crewhub_loops.domain.tx import Tx
 
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     bus = Bus()
     box = CursorBox(derive_key(b"k" * 32))
     watcher = EventFilter(viewer_id="nobody")

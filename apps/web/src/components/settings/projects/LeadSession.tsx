@@ -72,6 +72,7 @@ function LeadForm({ project, readOnly }: { project: ProjectOut; readOnly: boolea
   }
   return (
     <Card.Body as="form" className="stack project-form" onSubmit={submit} aria-label={t("project.lead")}>
+      {project.leadOff ? <p className="project-route" role="status" data-testid="lead-off">{t("project.lead.off", { name: project.lead.displayName })}</p> : null}
       <p className="project-route" data-testid="effective-route">{routeSentence(t, project.effectiveRoute)}</p>
       <div className="form-row">
         <Field control="select" label={t("project.lead.lead")} id="project-lead" value={lead} disabled={readOnly} onChange={(e) => setLead(e.target.value)}>

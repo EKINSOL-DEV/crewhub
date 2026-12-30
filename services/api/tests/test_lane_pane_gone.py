@@ -9,10 +9,10 @@ import pytest
 
 from crewhub_loops.contracts.lanes import LaneObservations, ObservedLane, ObservedSession
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import export, lanes
 from crewhub_loops.timeutil import to_iso, utcnow
 from owner_id import OWNER_ID
+from world_db import migrated
 
 T0 = utcnow() - timedelta(minutes=10)
 
@@ -21,8 +21,9 @@ def world(
     labels: tuple[tuple[str, str], ...] = (("host_a", "acme-ops"), ("host_b", "mac")),
 ) -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
-    db.conn.execute("PRAGMA foreign_keys = OFF")
+    migrated(db)
+    with db.exclusive("test: a PRAGMA is a setting of the connection") as raw:
+        raw.execute("PRAGMA foreign_keys = OFF")
     now = to_iso(utcnow())
     with db.write() as conn:
         for pid, kind in (
@@ -190,10 +191,10 @@ def test_a_pane_the_host_reports_gone_is_cleared_and_a_failed_listing_clears_not
     sweep(
         db, 60, {"keep": "w1E:p2", "old": "w1E:p6", "oldabroad": "w1E:p10", "oldmoved": "w1E:p11"}
     )
-    db.conn.execute(
-        "UPDATE lane_observations SET status = 'gone', state_class = 'gone' WHERE name LIKE 'old%'"
-    )
-    db.conn.commit()
+    with db.write() as w:
+        w.execute(
+            "UPDATE lane_observations SET status = 'gone', state_class = 'gone' WHERE name LIKE 'old%'"
+        )
     sweep(db, 70, {"keep": "w1E:p2"}, ok=False)  # a failed listing: nothing
     sweep(db, 75, {"keep": "w1E:p2"}, full=False)  # a partial batch: nothing
     assert (pane(db, "old"), pane(db, "oldabroad"), pane(db, "oldmoved")) == (

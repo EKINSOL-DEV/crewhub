@@ -21,10 +21,12 @@ export interface ModelChoiceOptions {
   /** What the form starts from when nothing is picked: the lane's or the role's own model and effort (the effort kept while it is offered). A start model the list does not hold starts as
       "Another model" with that id typed (CL-605: never silently replaced by the first listed model). */
   start?: { model?: string; effort?: string };
+  /** The form changes something that exists: what `start` does not hold (or the model does not take) stays open (`""`) until a person chooses it, and is never filled in from the list. */
+  chosenOnly?: boolean;
 }
 
 /** The program, model and effort a form offers (the same validators the lane write uses; a model never starts with a flag character). */
-export function useModelChoice({ models, programs, noEffort, programNoEffort = "", efforts: narrow, fallbackModel = OTHER_MODEL, start }: ModelChoiceOptions) {
+export function useModelChoice({ models, programs, noEffort, programNoEffort = "", efforts: narrow, fallbackModel = OTHER_MODEL, start, chosenOnly = false }: ModelChoiceOptions) {
   const [kindPick, setKind] = useState<Program | null>(null);
   const [modelPick, setModel] = useState<string | null>(null);
   const [typed, setOtherModel] = useState<string | null>(null); // null = nothing typed yet
@@ -35,23 +37,25 @@ export function useModelChoice({ models, programs, noEffort, programNoEffort = "
   const startListed = startGiven !== undefined && kindModels.some((m) => m.model === startGiven);
   const startModel = startGiven === undefined ? undefined : startListed ? startGiven : OTHER_MODEL; // CL-605: an unlisted start model is "Another model" with its id typed
   const otherModel = typed ?? (startGiven !== undefined && !startListed ? startGiven : "");
-  const model = modelPick ?? startModel ?? kindModels[0]?.model ?? fallbackModel;
+  const model = modelPick ?? startModel ?? (chosenOnly ? "" : kindModels[0]?.model ?? fallbackModel);
   const other = model === OTHER_MODEL;
   const modelId = other ? otherModel.trim() : model;
-  const listed = effortsOf(models, kind, modelId);
+  const listed = model === "" ? null : effortsOf(models, kind, modelId); // no model yet: no effort to choose either
   const efforts = narrow ? narrow(listed) : listed;
   const effort = !takesEffort(kind) ? programNoEffort
+    : chosenOnly && model === "" ? ""
     : efforts === null || efforts.length === 0
     ? noEffort
     : effortPick !== null && efforts.includes(effortPick) ? effortPick
     : start?.effort !== undefined && efforts.includes(start.effort) ? start.effort
+    : chosenOnly ? ""
     : efforts.includes("medium") ? "medium" : efforts[0];
   const typeId = (v: string) => { setOtherModel(v); setModel((p) => p ?? OTHER_MODEL); };
   /* The ONE rule of the "Model id" field in every form that has it (CL-665 PR 4): autocomplete and spell-check off, at most 80 characters, shown as typed (a space inside the id makes it wrong,
      only the ends are trimmed for the id that is used). The forms spread these props onto their Field. */
   const idField = { value: otherModel, maxLength: 80, autoComplete: "off", spellCheck: false, onChange: (e: { target: { value: string } }) => typeId(e.target.value) };
   return {
-    idField, kind, model, modelId, other, effort, efforts, programs, kindModels, otherModel,
+    idField, kind, model, modelId, other, models, effort, efforts, programs, kindModels, otherModel,
     modelBad: modelId === "" || !MODEL_ID.test(modelId),
     setKind: (v: Program) => { setKind(v); setModel(null); setEffort(null); },
     setModel: (v: string) => { setModel(v); setEffort(null); },

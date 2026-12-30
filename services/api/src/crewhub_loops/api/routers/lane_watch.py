@@ -7,7 +7,6 @@ refused here), bound to one host; the only write the key has besides the team sn
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
-from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
 from crewhub_loops.api.body_cap import parse_capped
@@ -52,7 +51,7 @@ async def put_lane_observations(
         raise ApiError("forbidden", "Only the lane-watch key may post lane observations")
     lanes.rate_limit(principal.id)
     batch = await parse_capped(request, LaneObservations, MAX_BODY_BYTES)
-    return await run_in_threadpool(
+    return await state.db.workers.run_in_threadpool(
         lanes.ingest,
         state.db,
         state.bus,

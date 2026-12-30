@@ -36,6 +36,7 @@ import secrets
 import socket
 import sqlite3
 from collections.abc import Awaitable, Callable
+from concurrent.futures import Future
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -43,6 +44,7 @@ from typing import Protocol
 from crewhub_loops.auth.agents import AgentKeyError, AgentKeys
 from crewhub_loops.auth.hosts import HostKeyError, HostKeys
 from crewhub_loops.db.connection import Database
+from crewhub_loops.shutdown import run_daemon
 from crewhub_loops.timeutil import now_iso
 
 log = logging.getLogger(__name__)
@@ -473,6 +475,54 @@ def log_tick(result: Tick, previous: dict[str, str]) -> None:
     previous.update(result.words)
 
 
+def _close_store(store: Keystore) -> None:
+    close = getattr(store, "close", None)
+    if close is not None:
+        close()
+
+
+class ProvisionWork:
+    """One provisioner, one tick at a time. The worker owns its completion signal."""
+
+    def __init__(self) -> None:
+        self._job: Future[None] | None = None
+        self._stopped = False
+
+    def stop(self) -> None:
+        self._stopped = True
+        if self._job is not None:
+            self._job.cancel()  # succeeds only before the worker starts
+
+    def idle(self) -> bool:
+        return self._job is None or self._job.done()
+
+    async def run_tick(self, db: Database, store: Keystore, label: str, install_id: str) -> Tick:
+        job: Future[None] = Future()
+        self._job = job
+
+        def worker() -> Tick:
+            # Atomically take ownership from the caller or refuse a cancelled queue entry.
+            if not job.set_running_or_notify_cancel():
+                raise asyncio.CancelledError
+            try:
+                return tick(db, store, label, install_id)
+            finally:
+                try:
+                    _close_store(store)
+                finally:
+                    job.set_result(None)
+
+        try:
+            if self._stopped:
+                raise asyncio.CancelledError
+            return await run_daemon(worker)
+        finally:
+            # Cancellation of the coroutine cannot stop a running worker. Close
+            # here only if the worker has never acquired the store.
+            if job.cancel():
+                _close_store(store)
+
+
 async def run(
     db: Database,
     open_store: Callable[[], Keystore],
@@ -482,10 +532,12 @@ async def run(
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     on_tick: Callable[[Tick], None] | None = None,
     install_id: str = "",
+    work: ProvisionWork | None = None,
 ) -> Tick:
     """The API's task: tick until every key exists (or the task is cancelled with the API). The
     folder of key files is opened per round and let go again."""
     previous: dict[str, str] = {}
+    work = work or ProvisionWork()
     while True:
         try:
             store = open_store()
@@ -493,12 +545,7 @@ async def run(
             log.warning("provision: the secrets folder is not usable (%s)", type(exc).__name__)
             await sleep(interval)
             continue
-        try:
-            result = await asyncio.to_thread(tick, db, store, label, install_id)
-        finally:
-            close = getattr(store, "close", None)
-            if close is not None:
-                close()
+        result = await work.run_tick(db, store, label, install_id)
         log_tick(result, previous)
         if on_tick is not None:
             on_tick(result)

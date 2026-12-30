@@ -13,7 +13,6 @@ from conftest import TEST_HOME as HOME
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.owner_requests import LaneSetPayload, LeadNewPayload
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import agent_validation as rules
 from crewhub_loops.domain import agents, export
 from crewhub_loops.domain import inventory as inv
@@ -23,6 +22,7 @@ from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
 from test_lane_account import OWNER, world
 from test_lane_program_dir import lane, put
+from world_db import migrated
 
 FOLDER = f"{HOME}/.opencode-two"
 MODEL = "anthropic/claude-sonnet-5-5"
@@ -112,7 +112,7 @@ def test_the_export_writes_opencode_config_dir_and_the_import_reads_it_back_neve
     assert f"OPENCODE_CONFIG_DIR={FOLDER}" in env and not any("CODEX_HOME" in e for e in env)
     assert "OPENCODE_CONFIG_DIR" not in rows["loop-lead"][7]
     scratch = Database(":memory:")
-    migrate(scratch.conn)
+    migrated(scratch)
     report = inv.import_inventory(
         scratch, {**sources, export.TSV: tsv}, home=HOME, timezone=inv.TIMEZONE, now=now
     )

@@ -54,7 +54,10 @@ Nothing of them lands under the real HOME except what S5 defines (the secrets fo
 ## The background jobs (S7)
 
 `crewhub-sidecar supervise` (sidecar/supervisor.py) is ONE child of the app that starts, watches and stops the three jobs; the shell starts it after the API
-answers and stops it first when the app quits (SIGTERM, 8 s, SIGKILL, by the saved pid).
+answers and stops it first when the app quits (SIGTERM, 15 s, SIGKILL, by the saved pid). The server is stopped after it, also with
+at most 15 s: a ceiling, its ordinary stop takes under a second. Logging out or shutting down can be stricter than the app: macOS and Linux decide
+themselves how long a program gets, and a computer that ends the app or the server earlier can cut off a write that is still open. That
+write is then undone; the database stays whole.
 
 | Job | Starts when | Environment (besides the fixed names) | Reads which key |
 |---|---|---|---|
@@ -116,9 +119,11 @@ copy" (exit 0). Nothing outside `<data>/backup/` (0700: the copies, the work fol
 - **`install-id`:** 32 random hex characters in `backup/install-id`, not a secret, made once (a temporary name, then a no-replace link), 0600, never
   rewritten. A link, another type, a wrong shape or an unreadable file is a failure, never a silent new value. An install from before this change has no
   such file and no copy of this kind: the first run makes it. A copy of another install (or a docker install's copy) put in the folder has another id.
-- **Keeping:** the newest 5 VERIFIED copies OF THIS INSTALL (same `install_id` in `BACKUP.json`). Only such a copy is counted or removed; never the one just
+- **Keeping:** the newest 5 VERIFIED copies OF THIS INSTALL (same `install_id` in `BACKUP.json`). All that counts for the database of now:
+  of each other database (when the app started with a new, empty one) the newest 2 stay, and stderr says how many and how much room they take. Only such a copy is counted or removed; never the one just
   made, a damaged file, a copy of another install, or a file that is not a copy. A failure to remove an older copy after the new one verified is a second
   sentence on stderr with exit 0: the new copy is there.
+  A copy that misses uploaded files its own database knows (all, or ten or more) is counted apart. In each of these groups the newest copy that misses the fewest files stays, on top of the count, and where any are missing also the newest with the most files.
 - **`--if-migrating` (CL-248 step 2):** the app's own copy before it migrates: with the flag the mode reads the schema from the database's 100-byte header (`user_version`, offset 60) through the copy's own folder walk (`state/` no link, ours, 0700; `crewhub.db` opened O_NOFOLLOW and judged on the descriptor): SQLite is NOT opened, so nothing is created beside the database, and a link, a foreign or short file or a bad magic is exit 4; a `-wal`, `-shm` or `-journal` beside it (the header can be stale) means COPY. It copies ONLY when the schema is older than the highest migration this program ships; the same schema prints `copy-data: not needed (schema N is current)` and makes nothing (not even `backup/`), newer data exits 3 and copies nothing, an unreadable database exits 4 (never "not needed"). "No database" is "nothing to copy" only on a truly fresh data folder (no `crewhub.db*` name in `state/`, nothing in `uploads/`); data that lost its database is exit 4 (CL-430). The space check never opens SQLite with a lone `-wal` or `-shm` (it would create the other); a disk that fills up WHILE writing is the same exit 8 with the same line. Without the flag it always copies (a copy a person makes by hand). A copy holds the database and the uploads only: the app's keys (`<data>/secrets`, `keys.json`) are never in it, and no route lists `backup/`. A copy cut off by a quit leaves only the work names this program makes; the next run removes exactly those and refuses anything else in `backup/.work`.
 - **Newer database:** its refusal stays `check-schema`; a copy of any database is allowed and records its `user_version`.
 - `apps/desktop/scripts/prove-copy-data.py` checks the copy with real files, a concurrent writer, a linked work folder, an unreadable uploads folder and the Linux verifier.
@@ -131,7 +136,7 @@ sidecar as a bundle resource. Notarisation is the owner's later choice.
 ```sh
 # Set OUT to an absolute output directory and choose one build.
 /usr/bin/env -i HOME="$HOME" /bin/bash --noprofile --norc apps/desktop/scripts/build-app.sh --kind lab --out "$OUT"
-/usr/bin/env -i HOME="$HOME" /bin/bash --noprofile --norc apps/desktop/scripts/build-app.sh --kind release --out "$OUT"
+/usr/bin/env -i HOME="$HOME" /bin/bash --noprofile --norc apps/desktop/scripts/build-app.sh --kind release --tag v2026.12.16 --out "$OUT"   # the tag of the public release it is for
 ```
 
 | | `--kind lab` | `--kind release` |
@@ -253,9 +258,13 @@ the updater with `build-app.sh --kind lab --with-updater` (or an update build); 
 
 Every start runs `copy-data --if-migrating` as a short helper under the stack lock, BEFORE `check-schema` and before `serve` (which is what migrates). It copies only when a migration is
 pending (see S9b above); the shell judges the answer by exit code AND its fixed line (`sidecar.rs` `judge_copy`): exit 0 with `copy-data ok: ...`, `copy-data: not needed (schema N ...)` or
-"nothing to copy" starts the engine; exit 3 is the page word `newerdata`; exit 8 with its `no room: need N bytes` line is `nospace` (the page says how much, rounded up); every other answer, a stop
+"nothing to copy" starts the engine; exit 3 is the page word `newerdata`; exit 8 with its `no room: need N bytes` line is `nospace` (the page says how much, rounded up); exit 9 with its
+`files gone: N of M` line is `nofiles`; exit 10 with `no database` is `nodatabase` (as is an engine that ends with its own exit 7); every other answer, a stop
 or the 15-minute deadline (`START_COPY_DEADLINE` in `main.rs`; `run_mode` ends the copier with SIGTERM, then SIGKILL) is `nocopy`. **No copy, no engine:** nothing migrates and the data stays as it was;
-the person presses Start again. There is no "start without a copy". While it runs the window says "Making a safe copy of your data before the update." (the page word `copying`, a progress sentence,
+the person presses Start again. There is no "start without a copy".
+`nofiles`: all uploaded files that the database knows are missing, or ten or more. Only the menu's Start again is a yes: it passes the number that the page showed (`--without-files N`), every other
+start asks again. The copy then writes in `backup/files-gone` which files those are, so the next update with the same ones does not ask; one more does, and so does one that was there again in the
+meantime (seen at a start or at a copy). While it runs the window says "Making a safe copy of your data before the update." (the page word `copying`, a progress sentence,
 not a problem). It runs BEFORE `check-schema` because `check-schema` opens SQLite read-only and can leave `-wal`/`-shm` beside a closed database, which the copier reads as "the header may be stale: copy" (a copy at every start);
 the copier's header read refuses newer data itself. The helper has `--parent-pid` (the sidecar's own watcher, 0.5 s) and is ended by pid at the app's exit like every helper (`HELPER` slot): no new spawn site, no
 new cargo feature, nothing of the updater. The answer must be exactly ONE line of the copier's complete grammar (anchored; a forged tail, a prefix or a second line is `nocopy`); a helper's stderr is read through a capped capture like its stdout (64 KiB reach the log, the rest is dropped). The whole start sequence, "Use another port" included (`use_another_port`), runs on a worker thread, never the menu's main thread, so the window stays live while the copy runs. A killed copy's leftover `backup/.work` is cleared (exact names) BEFORE the space check. A copy holds the database and the uploads only, never the app's keys (`<data>/secrets`). **The shell is built on a Mac only**: this change is proved by the Mac lab cases L1 to L9 (the note's section 7).
@@ -370,7 +379,7 @@ A start with exported functions or `BASH_ENV` outside the entry described in "Th
 
 ```sh
 /usr/bin/env -i HOME="$HOME" [BUILD_APP_KEY_PASSWORD=...] /bin/bash --noprofile --norc apps/desktop/scripts/build-app.sh --kind lab|release --out DIR \
-    [--cache DIR] [--cargo-home DIR] [--tool-dir DIR]...
+    [--tag vV (needed for release)] [--cache DIR] [--cargo-home DIR] [--tool-dir DIR]...
 /usr/bin/env -i HOME="$HOME" /bin/bash --noprofile --norc apps/desktop/scripts/build-sidecar.sh [--out DIR] [--cache DIR] [--tool-dir DIR]...
 ```
 

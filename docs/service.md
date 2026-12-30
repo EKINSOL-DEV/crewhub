@@ -16,9 +16,10 @@ This guide does not cover how releases are made. To run a checkout locally, see 
 crewhub service install [--release-dir DIR] [--port N] [--uploads-backup on|off]   # from the verified, extracted signed archive
 crewhub service start | stop | restart | status | logs [-f]
 crewhub service setup-code                              # a new one-time setup code for the browser's first-run page (on a terminal only)
-crewhub service backup [--uploads-backup on|off]                                    # make the daily backup now / set the uploads flag
+crewhub service backup [--uploads-backup on|off|once]                               # make the daily backup now; the uploaded files too: every day (on), or only now (once)
 crewhub service backup --list-names                                              # list the uploads file names a backup refuses (own terminal only, escaped)
 crewhub service update crewhub-loops-<tag>.tar.gz      # to a newer release, from a SIGNED tarball (SHA256SUMS and SHA256SUMS.minisig beside it)
+crewhub service update crewhub-loops-<tag>.tar.gz --leave-out PLUGIN   # go on without a plugin that is not in the new release
 crewhub service update                                  # (no argument) finish an update that was interrupted
 crewhub service restore <snapshot folder | crewhub-backup-*.tar | uploads-*.tar>   # put a backup back; what it replaces is moved aside
 crewhub service uninstall [--purge-data]               # a dry run unless you are at a terminal and type the install id; see "Uninstall and purge"
@@ -34,7 +35,7 @@ A failed start leaves the installation in place. Check `~/.local/bin/crewhub ser
 `~/.local/bin/crewhub service logs` before retrying.
 
 `status` shows what runs, the release and install id, the ports (main 8420, sharing 8421), the data folder, who owns the database, the last backup and its age,
-and `uploads: no daily copy` when the uploads copy is off. It exits 1 and prints `RED:` lines when something is wrong.
+and `uploads: no daily copy` when the uploads copy is off, with the newest copy of the uploaded files and the commands that make one. It exits 1 and prints `RED:` lines when something is wrong.
 It also has one `team probe:` line (CL-736) after the two watch jobs. The line never guesses: `ran well, last run at <time>` needs a successful run with a real time (a Mac has no run time and says the last exit and the number of runs),
 `never ran yet` needs the manager to report no run (an empty or `n/a` time on Linux; a loaded agent with 0 runs on a Mac), `FAILED at <time>, exit 1 (it could not read herdr or the API refused: run crewhub service logs)` needs a failed run
 that the manager reported with its exit status (exit 2: its configuration is bad), and `running now` a run in progress. Anything else is `unknown (<a short reason>)`: the manager did not answer or raised an error, a field was missing or not
@@ -71,8 +72,26 @@ stopped. The web cannot do that for an owner.
 tool `crewhub-users` sets roles without a password.
 
 The daily backup (02:30, `crewhub-backup.timer`) writes `~/.local/state/crewhub-loops/backup/state-<date>-<time>-daily/` with `crewhub.db` and a `SHA256SUMS`,
-the same shape as the manual snapshots of the production machine, and keeps the newest 7. With `--uploads-backup on` it also writes
-`uploads-<date>-<time>.tar` (not when the uploads folder is unchanged; never below twice the space; the newest 3 kept).
+the same shape as the manual snapshots of the production machine, and keeps the newest 7 of this database. With `--uploads-backup on` it also writes
+`uploads-<date>-<time>.tar` (`--uploads-backup once`: only this time; not when the uploads folder is unchanged; never below twice the space; the newest 3 of this database kept).
+**Copies of another database stay.** Every copy says when its database was made. When crewhub runs with a database that was made anew, the newest two backups of each other database stay (older ones go one by one, as new backups come), and the
+newest two uploads files that were made beside it. `status` and the log say from the first night how many there are and how much room they take. Is your work gone? Then put the backup that is named there back.
+Did you begin anew yourself? Then remove them when you no longer need them: crewhub does not do that. A backup that cannot be read is never removed. When your uploads folder is suddenly less than half as big,
+the newest uploads file from before that stays too. Of each other database, the newest uploads file that misses the fewest files also stays, and when files are missing, so does the newest one with the most files, also when that makes more than two. Crewhub writes down how many files are missing when it makes such a file. For one made by an earlier version it does not know that, and a damaged one does not count.
+Old daily backups and uploads files are removed only while crewhub answers. While it is stopped, or while an update or a restore runs, nothing is removed; `crewhub service status`
+then says how many more than usual are kept, and the nightly backups after a start clean up step by step, at most two a night.
+If crewhub is always off at 02:30, old backups are never removed at night. When `status` names more than usual, make a backup by hand while crewhub runs, `crewhub service backup`: each one removes up to two old ones.
+If another backup is running at that moment, that command says that it made none and ends with exit 1. A new copy that is the same as the last one is not kept: `status` then
+shows the older date and says that nothing has changed since. During an update or a restore the nightly backup waits, at most one hour; after that it fails and `status` is red.
+A half folder, left by a power cut, does not count as a backup. crewhub does not remove a folder without its checksum file: `status` and the log say how many there are, where, and
+how much room they take. When the clock of the computer went back, the backup just made is still kept, and `status` says it.
+**A copy of the uploaded files is whole, or it is not made.** The uploads folder itself may be a link to another disk; a link inside it is not followed. When a folder cannot be read or is behind a link, or a file is removed during the backup, the copy of the database stays and `status` is red:
+it says which folder it is and what to do. Such a folder is found before anything old is removed. An update makes the same copy first: it then does not start, and crewhub goes on with the version you had. The last copy of the uploads is made again when it cannot be read to its end or has no `.sha256`.
+**Files that are gone.** `status` counts the uploaded files that crewhub knows and that are not there any more, and names the older uploads file that stays because it still holds them (of each file the newest one). Are none of the files there, or are 10 or more
+missing since the last good copy, then the backup is red and an update does not start: the disk is perhaps not connected. Are they gone for good? Then run `crewhub service backup --uploads-backup once` at a terminal and type `FILES ARE GONE`.
+From then on those are counted too, and the backup and the update go on. This removes nothing.
+A start that has to change an older database, for instance after you put back an old backup on a new computer, does not wait for this: it copies the whole database first, says how many uploaded files are not in that copy, and starts.
+The file that an update makes (`crewhub-backup-<version>-<time>.tar`) is never removed.
 A backup now refuses to run when the uploads folder holds a file name that a restore could not put back (a path is accepted only when it is relative, no part of it is exactly `..`, and every part is made of the letters a-z and A-Z, the digits 0-9, spaces and `. _ @ + = , ~ -` and nothing else); the message says how many and how to list such names: `crewhub service backup --list-names`, on your own terminal (the names are never written to a log or the status file).
 
 ## macOS (launchd), CL-536 slice 7
@@ -97,7 +116,9 @@ The launcher, the run profile, the folders (`~/.local/share/crewhub-loops`, `~/.
   Check the status again after the next 30-second interval. If shutdown timed out, check the status
   and run `~/.local/bin/crewhub service start` once the previous process has exited.
 
-**The machine's host key and the host watch (macOS).** The service makes the machine's key itself, a few seconds after it first starts, as `host-<label>.key` in `~/.config/crewhub-loops/secrets`; the label is the host name made plain (lower case, letters, digits and `-`: `EXAMPLEMAC-1.local` is `examplemac-1`), and the host watch reads the one `host-<label>.key` that is there (it derives no name of its own). launchd starts the watch at once, before the key exists, so its first line in the log can say `no host key ... yet`: it is tried again every 30 s, and on a service install the line names the commands, `crewhub service status`, then `crewhub service restart` if the key is still missing a minute later.
+**The machine's host key and the host watch (macOS).** The service makes the machine's key itself, a few seconds after it first starts, as `host-<label>.key` in `~/.config/crewhub-loops/secrets`; the label is the host name made plain (lower case, letters, digits and `-`: `EXAMPLEMAC-1.local` is `examplemac-1`), and the host watch reads the one `host-<label>.key` that is there (it derives no name of its own). In v2026.12.16.1 and earlier, launchd can start a watcher before the key exists. If that happens, check `crewhub service status` after the next 30-second retry.
+
+**Watcher startup on macOS after v2026.12.16.1.** The three watchers wait up to 95 seconds for the local API and its service keys. The lane watcher also waits until its own key file is there (owner-only, mode 0400), no pending-registration marker is left, and the running service knows that key: right before the start, the launcher reads the lane state once with it from the local API, and does not start the watcher on a key the service refuses (401: unknown, revoked or replaced). A refused key is tried again after 2, 4, 8, 16 and 32 seconds, never more often: the service paces invalid keys in one limit for every caller (a valid key is never refused by it). The check does not prove that the key is lane-watch's own: another agent's valid key in that file starts the watcher, whose first report is then refused, and it stops with exit 3. On restart it gives the previous process up to five seconds to release the exclusive spool lock. Only the three installed watcher commands wait; a watcher you start by hand starts at once. If a wait times out, check `crewhub service status` and the watcher log for the missing prerequisite.
 
 **The nightly backup (macOS).** The check of a daily folder wants exactly `crewhub.db` and `SHA256SUMS`. On macOS only, a `.DS_Store` or a `._<name>` file (what macOS adds) is ignored; any other extra or missing file fails the run, and the failure line now names it (`extra: ...`, `missing: ...`).
 
@@ -158,6 +179,21 @@ Run `tailscale serve` yourself and point it at the **sharing port only** (`8421`
 Then paste your machine's `<machine>.<tailnet>.ts.net` name on the page. The sharing port is open only while that name is stored and your account exists. After a
 change of the port or of the name, `crewhub service restart` is the restart step; there is no Docker command.
 
+### When many agents are busy: how often delivery looks
+
+A message is never typed over a full input field or an open question. The delivery service then looks at that agent again after 5 minutes, one look for all that
+waits for it, for as long as it takes. One run takes five messages, so with a postman lane the service wakes it again while there is something left to look at.
+Measured on a test host with stand-ins for the terminals and the clock, one hour with nobody free among the busy ones:
+
+| Agents busy at the same time | Wake-ups of the postman in that hour | A free agent behind them has its message within |
+|---|---|---|
+| 12 | 14 | 2 minutes |
+| 22 | 16 | 4 minutes |
+| 45 | 20 | 9 minutes |
+
+A field that comes free among twelve busy ones has its message within 15 minutes. Looking costs a message nothing: it is not given up sooner. A postman that does
+nothing gets one wake-up for the same messages, and what waits longer than 30 minutes stands above every page for an admin.
+
 ## Windows through WSL (CL-536 slice 8)
 
 Windows runs the service inside **WSL with systemd** and nothing native. `crewhub service install` checks BOTH that `/etc/wsl.conf` has `[boot]` with `systemd=true` and that a systemd
@@ -204,6 +240,16 @@ If a watcher is missing after an older updater reported success, run `crewhub se
 
 **What the update checks.** The updater waits for shutdown before checking that the ports are free. On Linux it waits up to 30 seconds for the systemd service to be inactive and its main process to exit. A port that is still held after that is named in the sentence (pid and program: `lsof` on a Mac, `ss` on Linux), the old release is restored and nothing else changes. Wherever the update, its recovery or `crewhub service restore` says a release runs, a health request to `127.0.0.1:<port>/api/health` has named that release (polled for up to 95 seconds on macOS and 60 seconds on Linux); otherwise the sentence is `the old release did not come back: crewhub is stopped. Start it with `crewhub service start`, then `crewhub service status`.` and the exit is not 0.
 
+**A plugin that the new release would not run stops the update (CL-915).** After building the new release and before stopping anything, the update asks it to judge the plugins against your database
+([what does not fit](plugins.md#a-plugin-that-no-longer-fits-is-left-out)). If one does not fit, the update is refused: it names the plugin, the reason and what to do, removes the new release's folder and does not touch the old one, which keeps running if it ran. There is no option to go on without the plugin.
+For a plugin crewhub ships itself that clashes with tables kept from a removed plugin, it names the kept tables that are in the way: report it with that output on the [issue page](https://github.com/EKINSOL-DEV/crewhub/issues).
+An older `crewhub` that updates to the first release with this check does not ask yet; the new release then leaves the plugin out when it starts.
+
+**A plugin that is not in the new release stops the update too (CL-937).** Before it builds anything, the update compares the plugins of the installed release with those of the new one. A plugin
+that somebody put into the installed release by hand is not in the new one, so it would no longer run. The update names it, with the reason (not part of the new version, or also the old format), and stops. Nothing is changed.
+Its data stays in the database. To go on without it, run the same update with `--leave-out PLUGIN` (repeat it for more plugins). An older `crewhub` that updates to the first release with this check does not do it yet.
+Putting a plugin into this kind of installation by hand is not supported: a release with a file added to it is refused at the next start. For plugins of your own, use an [installation from source](install-source.md#your-own-plugins-and-changes).
+
 **`crewhub service update --latest`** reads `/releases/latest` from the configured release server. Set `CREWHUB_RELEASE_BASE` to use a mirror.
 The server must use HTTPS unless it runs on this computer. The command refuses older releases. If the installed version is current, it can refresh
 the install's own `crewhub` wrapper and its inventory record without restarting the service or changing units or plists. It leaves unfamiliar wrappers alone.
@@ -211,6 +257,12 @@ For a newer release it downloads the archive, checksums and signature into a pri
 with size limits and at most three HTTPS redirects. It then runs the same verification and update steps described above.
 A download failure removes the temporary files and leaves the installation unchanged. On macOS the command also looks for `minisign` in
 `/opt/homebrew/bin` after the system directories. Linux and WSL search only `/usr/bin` and `/usr/local/bin`.
+
+**One at a time (CL-927).** While an update or a restore runs, a second `crewhub service update` or `crewhub service restore` is refused at once and changes nothing;
+`crewhub service status` says that one is running. If the disk cannot lock a folder, the command says so and goes on: make sure yourself that no other one runs.
+On a network disk the lock may count only within one computer. Nothing has to be cleaned up
+after a crash. If an update was killed while it built the new release or migrated the data, the next one can be refused for a moment, until that has ended too. The first update to a release with this lock is still
+done by the older `crewhub`, which does not have it.
 
 If it is interrupted (a crash, a reboot, a power cut), run **`crewhub service update` with no argument**. It reads the pointer as the
 disk has it:
@@ -226,14 +278,182 @@ not come up, `crewhub service status` is red and the choices are to fix forward 
 
 ## Restoring
 
+A backup knows nothing of what happened after it was made. Keys, accounts and roles that you ended since then work again after a restore: end them again before you let anybody back in. Only the database you have now knows which ones, so keep it, even when it looks broken. If crewhub still starts, first write down which ones you ended: Settings shows ended keys and switched-off accounts. For roles and agents, write down who and what there is now. After the restore, whatever is there but not on your list was ended or removed later: end it again. A key or an account made after the backup is gone, so make it again.
+
+After the restore, the database you had is in `~/.local/state/crewhub-loops/backup/replaced-<time>/`: keep all the files in that folder. Did you restore more than once just now? Then the oldest of the folders you made just now has it. Is there a `crewhub.db-wal` in a newer folder and not in the oldest? Then lay it beside the `crewhub.db` of the oldest.
+
 `crewhub service restore <file>` accepts the daily snapshot folder (`state-<date>-<time>-daily`, or one of the production machine's manual snapshots), the pre-update archive
 (`crewhub-backup-<version>-<time>.tar`, database and uploads) or an uploads archive. **Stop the service first** (`crewhub service stop`): restore refuses while the service runs or
 anyone holds the owner lock; it never stops anything itself. It checks the file (every component of the path without a link, digests, a database newer than the installed release is
-refused), asks you to type the word `restore` at a terminal, and then makes the new files beside the old ones (copying the very bytes it verified, uploads too: the archive is copied once into a private file while hashed, and that copy is what is extracted), and **moves** the current
-`crewhub.db`, `-wal`, `-shm` (and the uploads folder, when the backup has uploads) into `backup/replaced-<time>/`, where they stay until you remove them yourself. Nothing is deleted;
+refused), says how many of the uploaded files will be missing, if any, asks you to type the word `restore` at a terminal, and then makes the new files beside the old ones (copying the very bytes it verified, uploads too: the archive is copied once into a private file while hashed, and that copy is what is extracted), and **moves** the current
+`crewhub.db`, `-journal`, `-wal`, `-shm` (and the uploads folder, when the backup has uploads) into `backup/replaced-<time>/`, where they stay until you remove them yourself. Nothing is deleted;
 a run that was cut can simply be run again (a leftover `crewhub.db.restoring` or `uploads.restoring` is moved aside, never trusted). The service stays stopped; `crewhub service start`
-starts it. The exception: restoring the snapshot an update just took (after the new release was committed) also switches the pointer back to the previous release, durably, tells how
+starts it. Is the uploads folder itself a link to another disk, or is a disk mounted on it? Then a restore with uploaded files changes nothing and says what to do; one of only the database goes on. The exception: restoring the snapshot an update just took (after the new release was committed) also switches the pointer back to the previous release, durably, tells how
 many audit rows were written since the commit, and starts that previous release.
+
+The archive of an update has the name of the version you updated **to**, and holds what you had before it.
+
+### Putting the daily backup back
+
+The daily backup is a folder with the database. **The uploaded files are not in it.** They are in a file of their own, `uploads-DATE-TIME.tar`,
+and only when you asked for it: every day with `crewhub service backup --uploads-backup on`, or now only with `crewhub service backup --uploads-backup once`.
+Take the file with the date and about the time of your database backup. With a daily copy, no new file is made when nothing in the uploads changed: then take the newest one before it.
+
+Fill in the times of the backup you want. While crewhub is stopped, no backup is removed.
+
+Put both back before you start the service. Each restore asks you to type `restore`:
+
+```sh
+~/.local/bin/crewhub service stop
+~/.local/bin/crewhub service restore ~/.local/state/crewhub-loops/backup/state-DATE-TIME-daily
+~/.local/bin/crewhub service restore ~/.local/state/crewhub-loops/backup/uploads-DATE-TIME.tar
+~/.local/bin/crewhub service start
+```
+
+Did you lose only files, and is the database good? Then leave out the restore of the `state-` folder.
+
+### When the disk is full
+
+An admin sees a notice on every page when less than 1 GB is left, or less than twice the size of the database. When
+the disk is full, who is signed in can still look, but nobody can sign in and no change is saved. What was saved before
+stays. **Free some space on the computer itself.** crewhub goes on by itself; a restart is not needed. Did it stop, then
+start it when there is room: a start on a full disk ends with a sentence that names the folder.
+
+- **Never remove** `crewhub.db`, `crewhub.db-wal`, `crewhub.db-shm` or `crewhub.db-journal` in `~/.local/state/crewhub-loops/state/`: your
+  work is in there. Also leave the other files in that folder alone, and the uploaded files in `uploads` beside it.
+- `~/.local/state/crewhub-loops/backup/` holds the daily copies (`state-...-daily`, and `uploads-...tar` with its
+  `.sha256`) and the copies from before an update (`crewhub-backup-...tar`). crewhub removes older daily copies by
+  itself, but never the ones from before an update. Remove one by hand only when you see in crewhub that all your work
+  is there and no update is halfway, and keep the newest two of each kind. Leave a folder `replaced-...` there, and a
+  folder `crewhub-rescued-...` in `state/` or your home folder: the only good copy of your work can be in it.
+- Begin with what has nothing to do with crewhub: downloads, old logs, programs you no longer use.
+
+Then look the next day whether a new daily copy was made: it needs room for the whole database.
+
+### When the database file is gone
+
+This is about the moment that `crewhub.db` was removed, moved or replaced **while crewhub runs**. crewhub sees it
+within two minutes. It still has the real database open, but only until it stops. An admin sees a notice on every
+page, and the log says `THE FILE OF THE DATABASE IS`.
+
+**Do not restart crewhub yet.** crewhub saves a copy of the database, which it still has open, in a new folder
+`crewhub-rescued-<time>` (UTC) in `~/.local/state/crewhub-loops/state`. It writes over nothing. As long as the notice is there, a newer copy
+follows every 15 minutes, and the newest two stay. When the disk is full, crewhub tries your home folder, and otherwise the notice says
+that nothing could be saved: make room, and wait for the next try.
+
+1. Let nobody work in crewhub any more, and wait for the next copy. The notice says how old the newest one is.
+2. Stop the service, put the copy back and start it. `restore` checks the copy, and moves what stands there now to `backup/replaced-<time>/`:
+
+```sh
+~/.local/bin/crewhub service stop
+~/.local/bin/crewhub service restore ~/.local/state/crewhub-loops/state/crewhub-rescued-TIME
+~/.local/bin/crewhub service start
+```
+
+The copy holds everything up to its own time. Uploaded files are not in it: they stay in their own folder. If the
+uploads are gone too, take them from a backup. Look around in crewhub before you remove the other `crewhub-rescued-...`
+folders: crewhub does not remove them after this, and `crewhub service uninstall --purge-data` leaves them too. Your whole database
+is in each of them.
+
+**Was it moved by mistake?** Then you can also move `crewhub.db`, with `crewhub.db-wal`, `crewhub.db-shm` and `crewhub.db-journal` when they were
+moved too, back to its place while crewhub still runs. The notice then goes away by itself.
+
+crewhub does not see it when somebody writes over the inside of the file (`cp other.db crewhub.db`): that damages the
+database. Stop crewhub first, always, before you put a database in its place.
+
+### Updating again to the same version
+
+After you went back, or after an update that was cut off, run the same update again. The folder that the
+earlier update left is moved aside by itself. Nothing in it is deleted, and the version that runs is not touched. The
+answer names the new place: `~/.local/share/crewhub-loops/releases/VERSION-aside-TIME`. It can be some hundreds of
+megabytes. When the new version works you can delete it; it is read-only, so run `chmod -R u+w` on it first.
+
+If the folder cannot be moved, or no update made it, the update stops before it changes anything and shows
+the command that renames it.
+
+### Is your work gone?
+
+crewhub runs, but asks for a first account while your work was here before? Do not create one yet. Stop it: `~/.local/bin/crewhub service stop`.
+Then do step 3 of [when crewhub does not start because its database is not there](#when-crewhub-does-not-start-because-its-database-is-not-there): it says which copy to put back, and how.
+
+The setup page names the day (UTC) of the newest copy of your earlier database. Take that one: a newer copy can be of the empty database.
+
+### When crewhub does not start because its database is not there
+
+The log then says `crewhub ran here before, but its database is not there`, and where it looked. crewhub does not begin
+with an empty database by itself, because new work would then go into the wrong one. Nothing was changed. The
+service tries again by itself. This shows the log: `~/.local/bin/crewhub service logs`.
+
+1. **Is a disk not connected?** Connect it. crewhub then starts by itself.
+2. **Was the file moved?** Put `crewhub.db` back, with `crewhub.db-wal`, `crewhub.db-shm` and `crewhub.db-journal` when they were moved too.
+3. **Is it lost?** Then the newest copy has to go in its place. Look first in `~/.local/state/crewhub-loops/state` and in
+   your home folder for a folder `crewhub-rescued-...`: crewhub saved that itself, so it is usually the newest. Put it back
+   with `crewhub service restore` and the path of that folder. Is there none, or is the file in it called `damaged.db`, then
+   [put the daily backup back](#putting-the-daily-backup-back). Never copy a database in its place by hand.
+
+Never remove a `crewhub.db-wal` or `crewhub.db-journal` that is left: you can need it for your last changes. Does the log say that crewhub **cannot see
+whether** its database is there? Then the database does not have to be gone: a disk is away, or crewhub may not read the
+folder. Solve that first.
+
+**Does crewhub still run while the file is gone? Do not restart it first.** It still has the database open until it stops:
+see [when the database file is gone](#when-the-database-file-is-gone).
+
+The log says all this once, and then at most one short line an hour.
+
+**How it knows.** As soon as there is an account, crewhub writes a small note in its configuration folder, beside
+`service.json`: where the database is, and since when. There is no secret in it. When it cannot be written, crewhub works
+all the same and says so in the log. `crewhub service uninstall` keeps the note with your data; with `--purge-data` it goes.
+
+### Beginning anew
+
+Only when you really want to begin with nothing: no projects, tickets or accounts. Give these commands in a terminal. The
+second one says what it will do and asks you to type `BEGIN ANEW`:
+
+```sh
+~/.local/bin/crewhub service stop
+~/.local/bin/crewhub service begin-anew
+~/.local/bin/crewhub service start
+```
+
+Nothing is thrown away. In `~/.local/state/crewhub-loops`, what is left of the old database moves to
+`state/before-anew-<time>` and the uploaded files to `uploads/before-anew-<time>`. The folder `backup` stays. crewhub does
+not remove these folders: you do, when you no longer need them. Is the folder `state` itself gone, then make it first.
+Then create the first account again.
+
+### What comes back, and what does not
+
+**When the backup holds no uploads** (every daily snapshot folder: it has only the database), your current uploads folder stays in use.
+**The uploads belong with the database.** Attachments are files in the uploads folder; the database only
+knows their names. Back them up together, and **copy the current uploads folder before you put an
+older database back**. The older database does not know the attachments that were added after it. CrewHub
+then protects those files, but only for a while:
+
+- They move to `.aside` inside the uploads folder, each day in its own folder. Put the newer database
+  back, start CrewHub, and they return by themselves.
+- **After 30 days in `.aside` they are removed for good.** The log gives the number. The days follow the
+  computer's clock: one that is wrong by weeks, ahead or behind, can end them early.
+- The clean-up stops by itself when the files may belong to another database: more than 10 files that the
+  database does not know, any file that is older than the database itself, or files while the database knows
+  none at all. That last one happens when the database was gone and CrewHub started with a new one. The log says
+  `STOPPED` at the start and once a week. Put the right database back, or make the empty file `~/.local/state/crewhub-loops/uploads/.aside/LET-GO`
+  to go on without them: at the next hourly round or start they move to `.aside`, where the 30 days begin.
+- **A CrewHub version from before this protection removes such files at its first start.** When you
+  go back to an older version, your own copy of the uploads folder is the only protection.
+
+After you put a backup back, look in the log for STOPPED before anybody adds new files. As long as it says that,
+crewhub removes no uploaded files: they may belong to the database you had before. Only what a person erases or
+removes themselves still goes. Do not add files until you know which database is the right one. The log:
+`~/.local/bin/crewhub service logs`.
+
+What you find afterwards depends on what you put back:
+
+- **The database and the uploads:** newer attachments are only in `backup/replaced-<time>/uploads`, where
+  the restore moved them, so keep that folder.
+  An attachment that was deleted after the backup is back: delete it again.
+- **Only the database:** newer attachments are protected as above. An attachment that was deleted after the
+  backup is in the list again, but its file is gone.
+
+`crewhub service logs` shows the log.
 
 **After a restore into a NEW service install (a backup of another install, for example the old container install's; CL-725).** The service made its keys at install, against the empty
 database it had then, and the restore put another database in its place. Those keys are not known to the restored database and no step fixes that yet. **Stop and ask** before you start
@@ -256,15 +476,16 @@ with the output redirected to read the plan without any risk.
 
 **It deletes exactly the plan.** Right before each entry goes, the entry is looked at again in the same open folder (its type, its inode and, for a file, its sha256; for a link its
 target); a file that appeared or changed since the plan, or that has a second hard link, is **left in place and named** (the database is hashed again once the service is stopped and the lock is held, and checked again right before it goes), and a folder is removed only when it is empty (never a tree). Nothing is matched by a
-pattern and no folder is "owned" because the install made its parent: only what the install's inventory names is deleted.
+pattern and no folder is "owned" because the install made its parent: only what the install's inventory names is deleted, and with `--purge-data` the two small records and the empty file `intake-closed` beside the database, by their fixed names.
 
 - `uninstall`: the units this install wrote (only those are stopped and disabled), the launcher files, the `crewhub` wrapper, the release pointer and every release the install staged
   (accepted only when its files and its environment are still exactly what was staged), and the folders that are then empty. The **data stays**: the database, uploads, backups, the
   key, the manifest and the inventory (a later `install` brings the same install back with its data).
-- `uninstall --purge-data` also deletes the database files the install named (`crewhub.db`, `-wal`, `-shm`, in a state folder the install made), the owner-lock marker, the key the install
+- `uninstall --purge-data` also deletes the database files in a state folder the install made (`crewhub.db`, and the three small records `write-boundary.db`, `permission-observer.db` and `role-counts.db`, each with its `-journal`, `-wal` and `-shm`; and the empty file `intake-closed` beside them), the owner-lock marker, the key the install
   made, the manifest and the inventory. **`--purge-data` never touches your uploads, your backups or `adopt.log`** (nor `run/`, `update/` or anything else the install did not record):
   they are not in the inventory, so they stay. After the plan and again after the delete, the output lists them under the heading **`your data is NOT gone:`**, one path per line.
   The same goes for `host.toml`, `lane.toml`, `claude/permissions.json` and any key the install did not make (those are named as left in place). Remove those by hand when you are sure.
+  When uploaded files stay, an empty file `removed-on-purpose` stays in the state folder, so that the next installation starts; the first account removes it.
   The keys the running service made (its host key, `host.id`, the agents' keys and the lead's two) are not in the inventory: the service records each one itself when it makes
   it, in its database (`service_key_files`: the bare file name, the sha256 of the bytes it wrote and this install's id; CL-762), before it registers the key. A
   purge reads that record once the service is stopped and the owner lock is held (read-only, from the database it is about to remove; a database that was not
@@ -276,6 +497,11 @@ pattern and no folder is "owned" because the install made its parent: only what 
   before you install crewhub here again.` A new install that finds such a file cannot use it: `crewhub service status` says `keys: ATTENTION`, is red, and the host watch and
   the postman do not start until it is moved away.
   Removing the data is final: take a copy of the database first if you may need it.
+
+**Is the database not there?** Then `uninstall --purge-data` and `purge-my-data` refuse, and remove nothing: the note that crewhub ran here (`has-run.json`, beside `service.json`) would go too, and it is what
+still points to your data. Connect the disk or put the database back first. See
+[when crewhub does not start because its database is not there](#when-crewhub-does-not-start-because-its-database-is-not-there).
+When both are there, the note goes right before the database.
 
 **It proves the service is stopped before it deletes.** The units are disabled and stopped (that must succeed), then the owner lock is **taken** (flock) through the folder chain
 from your home with no link on any component. A lock file that is missing, is a link or is held by a server refuses, and nothing is removed (if the lock file is missing, start the service once
@@ -300,7 +526,7 @@ and only that: the install itself stays, stopped, so you can start again with an
 - **uploads**: every file under `~/.local/state/crewhub-loops/uploads`;
 - **backups**: every file under `~/.local/state/crewhub-loops/backup` (the daily snapshots, the snapshots an update took, what a restore moved aside, the uploads archives and their check files);
 - **adopt.log**: `~/.local/state/crewhub-loops/adopt.log`;
-- **database**: `crewhub.db` and the write-boundary record `write-boundary.db` in `~/.local/state/crewhub-loops/state`, each with its `-wal` and `-shm`.
+- **database**: `crewhub.db`, the write-boundary record `write-boundary.db` and the permission observer's record `permission-observer.db` and the counts of the project roles `role-counts.db` in `~/.local/state/crewhub-loops/state`, each with its `-journal`, `-wal` and `-shm`; and the empty file `intake-closed` beside them.
 
 Each group shows its first files and counts the rest (`--all` prints every one); the totals always count every file. Only a plain file that is yours, with one hard link, is
 listed. Anything else is **left and named** with the reason (`stays:`): a symbolic link (never followed, never deleted), a socket or other special file, a file with a second hard
@@ -328,8 +554,8 @@ and its marker, and everything left above). It never prints the content of a fil
 6. every listed file is looked at again (the same file, yours, one link, the same size and the same modification time) and **hashed**, with progress (one line every two
    seconds, and one line before a file over 256 MB). A file that changed after the list, even one written again with the same size, is **left and named**. The database's
    files are the one exception to size and time (the service writes them until it is stopped, and you confirmed the database by name): they must still be the same files. Every other file is looked at again right after its hash and right before it is deleted: one touched or written again meanwhile stays and is named;
-7. it **deletes**, one file at a time, each only if it is still that file with that hash (checked right before it goes), in this order: the database (its `-wal` and `-shm`
-   first, then the write-boundary record), the service's keys, `adopt.log`, the uploads, the backups. The database goes first, so a run that is cut short leaves a service that
+7. it **deletes**, one file at a time, each only if it is still that file with that hash (checked right before it goes), in this order: the note that crewhub ran here (`has-run.json`), the database (its `-journal`, `-wal` and `-shm`
+   first, then the write-boundary record and the permission observer's record), the service's keys, `adopt.log`, the uploads, the backups. The note and the database go first, so a run that is cut short leaves a service that
    starts empty, never a database that names uploads that are gone; run it again to remove the rest. Then the folders under `uploads` and `backup` go, deepest first, each
    only when empty; `uploads`, `backup` and `state` themselves stay;
 8. it reports what was removed per group, what was left and why (`left in place:`), and anything of the list still there under `your data is NOT gone:`. A run that left
@@ -338,3 +564,26 @@ and its marker, and everything left above). It never prints the content of a fil
 **After it, the service stays stopped.** Start it yourself with `crewhub service start` (it now also starts the team probe's and the backup's timers): it runs with an empty
 database, you set up the owner account again as on a fresh install, and it makes new keys within seconds. The units stay enabled, so **a reboot before that starts it too**, with an
 empty database. `crewhub service uninstall --purge-data` removes the install as well.
+Is an older copy of a database still in the state folder (`before-anew-...` from an earlier `begin-anew`, or `crewhub-rescued-...`)? Then the purge did not list it, so it stays, and crewhub does not start beside it. The report says
+`only PARTLY removed` and names the folder: remove it yourself, or run `crewhub service begin-anew`.
+
+## How the server ends
+
+After a stop signal the server has four seconds. A job that does not listen gets half a second more; then the server ends itself, with the database in hand. A write that is still open is waited for, everywhere: up to fifteen seconds in Docker and in the desktop app, twenty as a
+service, thirty in an installation from source on a Mac. Every five seconds the log says how long already (`The database is still in use`). If it is still there after four seconds,
+ask once more, with Ctrl-C or `kill`: that ends it at once. SQLite then undoes the write that was open, and the database stays whole. Asking again sooner can have no effect, and two signals
+within one second are one. In Docker only `docker kill` ends it at once.
+
+**A plugin that ignores the stop can keep the server there without a word**: the log ends with `Finished server process`, or stops before it, and the process stays. Docker, the desktop
+app, systemd and launchd end it after the seconds above; in a terminal, ask once more after four seconds. If that does not help either, the plugin is inside one long call, and only `kill -9` ends the server.
+
+When the desktop app itself is killed, its server notices that and stops by itself. Then it waits for an open write as long as that takes, or until you log out or shut down.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | The stop was asked for. With `The process ends itself` in the log, a job was cut off, but no open write |
+| 1 or 3 | The start or the stop failed. The log says why |
+| 137 | Docker ended it after fifteen seconds. With `The database is still in use` in the log, the database was still busy, with a long read or a write; a write that was not finished, if there was one, was undone. Without that line something is wrong |
+
+This table is for Docker. As a service, in the desktop app or in a terminal the stop signal itself ends the server, after the same steps: systemd and launchd call that a clean stop when they
+asked for it, and start the server again when they did not. When a write is still open after the twenty seconds, systemd ends the server and shows `failed (timeout)`: that write was undone.

@@ -1,3 +1,6 @@
 /* CL-329: the one login notice sits above every page, like the owner-approval strip; cards only, tokens only. */
 .needs-login { display: grid; gap: var(--space-2); padding: var(--space-3) var(--space-4) 0; }
 .needs-login .card { margin: 0; }
+/* On a phone the title takes two lines: the mark stays beside its first line, not on a line of its own. */
+.needs-login .notice-title { flex-wrap: nowrap; align-items: baseline; }
+.needs-login .notice-title > .icon { flex: none; align-self: flex-start; margin-top: 0.125rem; }

@@ -11,22 +11,21 @@ import subprocess
 import threading
 from collections.abc import Iterator
 from datetime import timedelta
-from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from crewhub_loops.api.main import create_app
 from crewhub_loops.auth.agents import fingerprint_of, key_digest
 from crewhub_loops.auth.hosts import HostKeys, host_key_digest
 from crewhub_loops.auth.service import SESSION_COOKIE, token_hash
 from crewhub_loops.domain import pane_service
 from crewhub_loops.domain.pane_channel import PaneChannel
-from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import now_iso, to_iso, utcnow
 from other_host import record_other_host
 from owner_id import OWNER_ID
+from shared_app import served, shared_app
 from test_start_proof import load_crewhub
 
 KEY_A, KEY_B = "chh_" + "P" * 43, "chh_" + "Q" * 43
@@ -72,16 +71,14 @@ class World:
 
 
 @pytest.fixture
-def world(tmp_path: Path) -> Iterator[World]:
-    settings = Settings(
-        state_dir=tmp_path,
-        db_path=Path(":memory:"),
-        uploads_dir=tmp_path / "u",
-        config_dir=Path(__file__).resolve().parents[3] / "config",
-        watchdog_mode="off",
-    )
-    app = create_app(settings)
-    with TestClient(app, base_url="http://localhost") as client:
+def app(real_door: object, monkeypatch: pytest.MonkeyPatch) -> Iterator[FastAPI]:
+    """One app for the module (tests/shared_app.py): before every test its database is put back."""
+    yield from shared_app(real_door, monkeypatch)
+
+
+@pytest.fixture
+def world(app: FastAPI) -> Iterator[World]:
+    with served(app) as client:
         clock = Clock()
         app.state.chl.services["pane_channel"] = PaneChannel(clock=clock)
         db = app.state.chl.db
@@ -718,33 +715,55 @@ def test_the_age_counts_from_the_poll_request_and_is_checked_before_every_post()
 
 
 def test_two_opens_at_once_cannot_both_win(monkeypatch: pytest.MonkeyPatch) -> None:
-    import time as _time
-
+    from crewhub_loops.api.errors import ApiError
     from crewhub_loops.domain import pane_channel as module
 
-    class Slow:  # the token is made AFTER the check and BEFORE the insert: the window of the race
-        @staticmethod
-        def token_urlsafe(n: int) -> str:
-            _time.sleep(0.01)
+    queued = []
+    results = []
+
+    class Gate:
+        """A reentrant lock that runs pending contenders at the first unlock."""
+
+        depth = 0
+
+        def __enter__(self) -> None:
+            self.depth += 1
+
+        def __exit__(self, *exc: object) -> None:
+            self.depth -= 1
+            if self.depth == 0 and queued:
+                pending = queued.copy()
+                queued.clear()
+                for contender in pending:
+                    contender()
+
+    chan = PaneChannel(clock=lambda: 1000.0, lock=Gate())
+
+    def attempt() -> None:
+        try:
+            chan.open(OWNER_ID, "s1", "sample", "hs_a", "s", "w1:p1", 1)
+        except ApiError as exc:
+            assert exc.code == "open_elsewhere"
+            results.append("refused")
+        else:
+            results.append("won")
+
+    class Contention:
+        """Queue two contenders between the duplicate check and the insert."""
+
+        scheduled = False
+
+        def token_urlsafe(self, n: int) -> str:
+            # A different caller must be excluded until the lease is visible.
+            assert chan.lock.depth > 0
+            if not self.scheduled:
+                self.scheduled = True
+                queued.extend([attempt, attempt])
             return "t" * n
 
-    monkeypatch.setattr(module, "secrets", Slow)
-    chan = PaneChannel(clock=lambda: 1000.0)
-    results: list[str] = []
-
-    def go() -> None:
-        try:
-            chan.open(OWNER_ID, "s1", "press-lead", "hs_a", "s", "w1:p1", 1)
-            results.append("won")
-        except Exception:  # noqa: BLE001
-            results.append("refused")
-
-    threads = [threading.Thread(target=go) for _ in range(3)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert sorted(results) == ["refused", "refused", "won"] and len(chan.leases) == 1
+    monkeypatch.setattr(module, "secrets", Contention())
+    attempt()
+    assert results == ["refused", "refused", "won"] and len(chan.leases) == 1
 
 
 def test_the_hosts_pane_thread_is_kept_restarted_when_it_dies_and_joined_on_shutdown(

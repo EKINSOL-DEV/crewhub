@@ -3,12 +3,16 @@
    narrow change of the lane's account (`PUT /api/agents/<name>/lane/account`: nothing else of the lane). Primitives only (Chip, Menu). */
 import { useState } from "react";
 import { setLaneAccountWrite, setLanePermissionModeWrite, useAgentWrite } from "../../api/agents";
+import { ApiError } from "../../api/client";
 import type { AgentDetailOut, LaneOut } from "../../api/types";
 import { useT } from "../../i18n";
 import { useSession } from "../../state/session";
 import { Icon } from "../Icon";
 import { Button, Chip, Menu } from "../primitives";
 import type { Inventory } from "./AgentFacts";
+
+/** CL-954: a lane that somebody else changed since this page read it says so; any other refusal keeps the words of its own control. */
+export const laneErrorKey = (error: unknown, refused: string): string => (error instanceof ApiError && error.code === "request_stale" ? "agents.lane.stale" : refused);
 
 export type AccountProblem = "gone" | "folder_missing" | "signed_out" | null;
 
@@ -42,11 +46,11 @@ export function LaneAccount({ lane, data, agent }: { lane: LaneOut; data: Invent
           trigger={{ label: t("agents.account.change"), icon: <Icon name="key" size="sm" /> }}
           items={data.accounts.filter((a) => a.id !== wanted).map((a) => ({
             label: a.label,
-            onSelect: () => control.mutate(setLaneAccountWrite(agent.id, { accountId: a.id })),
+            onSelect: () => control.mutate(setLaneAccountWrite(agent.id, { accountId: a.id, revision: lane.revision })),
           }))}
         />
       ) : null}
-      {control.error ? <span role="alert" className="hint">{t("agents.controls.error")}</span> : null}
+      {control.error ? <span role="alert" className="hint">{t(laneErrorKey(control.error, "agents.controls.error"))}</span> : null}
     </>
   );
 }
@@ -59,7 +63,7 @@ export function LanePermission({ lane, agent }: { lane: LaneOut; agent: AgentDet
   const { t } = useT();
   const { isOwner } = useSession();
   const control = useAgentWrite();
-  const [pending, setPending] = useState<(typeof PERMISSION_MODES)[number] | null>(null);
+  const [pending, setPending] = useState<{ mode: (typeof PERMISSION_MODES)[number]; revision: number } | null>(null); // CL-954: with the lane's revision when the question was asked
   if (lane.kind !== "claude") return null;
   const current = lane.desired.permissionMode;
   const known = (PERMISSION_MODES as readonly string[]).includes(current);
@@ -71,20 +75,20 @@ export function LanePermission({ lane, agent }: { lane: LaneOut; agent: AgentDet
         <Menu
           name={t("agents.permission.change")}
           trigger={{ label: t("agents.permission.change"), icon: <Icon name="key" size="sm" /> }}
-          items={PERMISSION_MODES.filter((m) => m !== current).map((m) => ({ label: t(`agents.permission.${m}`), onSelect: () => setPending(m) }))}
+          items={PERMISSION_MODES.filter((m) => m !== current).map((m) => ({ label: t(`agents.permission.${m}`), onSelect: () => setPending({ mode: m, revision: lane.revision }) }))}
         />
       ) : null}
       {canChange && pending ? (
         <div data-testid="permission-confirm">
-          <p>{t("agents.permission.confirm", { name: agent.id, mode: t(`agents.permission.${pending}`) })}</p>
+          <p>{t("agents.permission.confirm", { name: agent.id, mode: t(`agents.permission.${pending.mode}`) })}</p>
           <div className="notice-actions">
-            <Button variant="primary" size="sm" onClick={() => { control.mutate(setLanePermissionModeWrite(agent.id, { permissionMode: pending, revision: lane.revision })); setPending(null); }}>{t("agents.permission.confirmYes")}</Button>
+            <Button variant="primary" size="sm" onClick={() => { control.mutate(setLanePermissionModeWrite(agent.id, { permissionMode: pending.mode, revision: pending.revision })); setPending(null); }}>{t("agents.permission.confirmYes")}</Button>
             <Button size="sm" onClick={() => setPending(null)}>{t("agents.permission.confirmNo")}</Button>
           </div>
         </div>
       ) : null}
       {canChange ? <span className="hint" data-testid="permission-used">{t("agents.permission.used")}</span> : null}
-      {control.error ? <span role="alert" className="hint">{t("agents.controls.error")}</span> : null}
+      {control.error ? <span role="alert" className="hint">{t(laneErrorKey(control.error, "agents.controls.error"))}</span> : null}
     </>
   );
 }

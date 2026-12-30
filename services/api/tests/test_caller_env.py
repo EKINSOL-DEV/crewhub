@@ -25,7 +25,7 @@ def test_the_callers_pane_variables_are_cleared_and_restored(
 
 def test_a_test_sees_no_pane_variable_unless_it_sets_one() -> None:
     """The autouse fixture ran before this body: nothing of the caller's pane is left, in or out of a pane. The only CREWHUB_* names that remain are the SAFE DEFAULTS of
-    `child_env.SAFE_PATHS` (CL-639: `CREWHUB_SOCKET`, `CREWHUB_SECRETS_DIR`, ...: paths under the test's own temp folder, never a value the caller had)."""
+    `child_env.SAFE_PATHS` (CL-639: `CREWHUB_SOCKET`, `CREWHUB_SECRETS_DIR`, ...: paths under the worker's never-made folder, CL-836, never a value the caller had)."""
     left = {n for n in os.environ if n.startswith(caller_env.PREFIXES)}
     assert left == {n for n in child_env.SAFE_PATHS if n.startswith(caller_env.PREFIXES)}
     assert not [n for n in left if n.startswith("HERDR_")]

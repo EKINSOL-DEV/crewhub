@@ -39,8 +39,14 @@ def _refusal(db: Database) -> ApiError:
 def _requests(db: Database) -> list[tuple[str | None, str | None]]:
     return [
         (r["answered_at"], r["answer"])
-        for r in db.conn.execute("SELECT * FROM lead_start_requests ORDER BY rowid")
+        for r in db.query("SELECT * FROM lead_start_requests ORDER BY rowid")
     ]
+
+
+def _run(db: Database, *statements: str) -> None:
+    with db.write() as w:
+        for sql in statements:
+            w.execute(sql)
 
 
 def test_a_click_this_computer_cannot_claim_is_refused_with_the_sentence(
@@ -51,14 +57,13 @@ def test_a_click_this_computer_cannot_claim_is_refused_with_the_sentence(
         "no local host": lambda: _host(
             project_db, "hs_other", "other-mac"
         ),  # only another recorded host
-        "disabled": lambda: project_db.conn.execute(
-            "UPDATE hosts SET is_local = 1, disabled = 1 WHERE id = 'hs_other'"
+        "disabled": lambda: _run(
+            project_db, "UPDATE hosts SET is_local = 1, disabled = 1 WHERE id = 'hs_other'"
         ),
-        "revoked only": lambda: (
-            project_db.conn.execute("UPDATE hosts SET disabled = 0 WHERE id = 'hs_other'")
-            and project_db.conn.execute(
-                "UPDATE host_keys SET revoked_at = 'x' WHERE host_id = 'hs_other'"
-            )
+        "revoked only": lambda: _run(
+            project_db,
+            "UPDATE hosts SET disabled = 0 WHERE id = 'hs_other'",
+            "UPDATE host_keys SET revoked_at = 'x' WHERE host_id = 'hs_other'",
         ),
     }
     for what, make in cases.items():
@@ -156,9 +161,9 @@ def test_the_server_wizards_click_names_no_computer_and_opens_its_request_on_thi
         project_db, None, owner, fields, card["digest"], reserved=(), known_types=()
     )
     assert made["request"]["state"] == "open"
-    row = project_db.conn.execute(
+    row = project_db.query_one(
         "SELECT folders_host_id, folders_bound_by FROM projects WHERE slug = 'gamma'"
-    ).fetchone()
+    )
     assert (row["folders_host_id"], row["folders_bound_by"]) == (None, None), (
         "nobody chooses a computer any more"
     )

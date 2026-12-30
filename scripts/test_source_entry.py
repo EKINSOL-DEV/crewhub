@@ -127,6 +127,24 @@ if "--write-out" in args:
         self.assertNotEqual(self.run_entry().returncode, 0)
         self.assertFalse(self.calls.exists())
 
+    def test_one_override_without_the_other_refuses_before_download(self):
+        digest = self.env["CREWHUB_INSTALLER_SHA256"]
+        for kept, dropped, value in (
+            ("CREWHUB_COMMIT", "CREWHUB_INSTALLER_SHA256", self.commit),
+            ("CREWHUB_INSTALLER_SHA256", "CREWHUB_COMMIT", digest),
+            ("CREWHUB_COMMIT", "CREWHUB_INSTALLER_SHA256", ""),
+        ):
+            with self.subTest(kept=kept, value=value):
+                self.env.pop(dropped)
+                self.env[kept] = value
+                result = self.run_entry()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("or neither", result.stderr)
+                self.assertFalse(self.calls.exists())
+                self.env.update(
+                    {"CREWHUB_COMMIT": self.commit, "CREWHUB_INSTALLER_SHA256": digest}
+                )
+
     def test_arguments_cannot_override_revision_or_service_mode(self):
         for args in (
             ("--ref", "develop"),

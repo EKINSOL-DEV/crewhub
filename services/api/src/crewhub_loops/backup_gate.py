@@ -27,16 +27,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from crewhub_loops.db.migrate import MIGRATIONS_DIR, current_version, discover, migrate_fresh_aware
+from crewhub_loops.migration_copy import BackupGateRefused as BackupGateRefused
+from crewhub_loops.migration_copy import make, wanted
 from crewhub_loops.settings import Settings
 
 PROOF_MAX_AGE_S = 15 * 60
 PROOF_MAX_BYTES = 4096
 SHA_RE = re.compile(r"[0-9a-f]{64}")
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
-
-
-class BackupGateRefused(RuntimeError):  # noqa: N818 (the name the design uses)
-    """A migration is pending and there is no fresh verified backup: the server does not start."""
 
 
 def _refuse(why: str) -> BackupGateRefused:
@@ -118,11 +116,25 @@ def _verify_archive(archive: Path, size: int, sha256: str) -> None:
         raise _refuse("the archive does not match the backup proof (its sha256 differs)")
 
 
-def migrate(conn: sqlite3.Connection, settings: Settings, directory: Path = MIGRATIONS_DIR) -> int:
-    """`migrate_fresh_aware` behind the gate: the one call for the places that open the database."""
+def migrate(
+    conn: sqlite3.Connection,
+    settings: Settings,
+    directory: Path = MIGRATIONS_DIR,
+    *,
+    damaged_ok: bool = False,
+) -> int:
+    """`migrate_fresh_aware` behind the gate: the one call for the places that open the database.
+    CL-926: outside the service profile an existing database is copied first (`migration_copy`)."""
     have, known = current_version(conn), len(discover(directory))
     check(settings, have, known)
-    version = migrate_fresh_aware(conn, directory)
+    database = conn.execute("PRAGMA database_list").fetchone()[2]  # empty: in memory
+
+    def copy(start: int, end: int) -> None:
+        what = f"migration-{start}-to-{end}"
+        make(Path(database), settings.state_dir / "backup", what, damaged_ok)
+
+    before = copy if have and database and wanted(settings) else None
+    version = migrate_fresh_aware(conn, directory, before)
     if settings.service_profile and have < known and settings.backup_proof_file != Path():
         try:
             settings.backup_proof_file.unlink()  # one proof, one run

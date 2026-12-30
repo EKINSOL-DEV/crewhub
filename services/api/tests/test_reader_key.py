@@ -12,16 +12,14 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from crewhub_loops.api.errors import ApiError
-from crewhub_loops.api.main import create_app
 from crewhub_loops.auth.agents import key_digest
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.domain import agent_admin
-from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from shared_app import served, shared_app
 
 OWNER = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
-CONFIG = Path(__file__).resolve().parents[3] / "config"
 
 
 class World:
@@ -43,16 +41,17 @@ class World:
 
 
 @pytest.fixture
-def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
+def app(real_door: object, monkeypatch: pytest.MonkeyPatch) -> Iterator[FastAPI]:
+    """One app for the module (tests/shared_app.py): before every test its database is put back."""
+    yield from shared_app(real_door, monkeypatch)
+
+
+@pytest.fixture
+def world(app: FastAPI, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setenv("CHL_AGENT_HOME", str(tmp_path))
-    settings = Settings(
-        state_dir=tmp_path,
-        db_path=Path(":memory:"),
-        uploads_dir=tmp_path / "uploads",
-        config_dir=CONFIG,
-        watchdog_mode="off",
-    )
-    with TestClient(create_app(settings), base_url="http://localhost") as client:
+    limits = app.state.chl.settings  # a test may lower a limit: put back below
+    reader = limits.reader_requests_per_min
+    with served(app) as client:
         w = World(client)
         assert w.db.query_one(
             f"SELECT 1 FROM users WHERE principal_id = '{OWNER_ID}' AND role = 'admin'"
@@ -99,6 +98,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         )
         w.as_key()
         yield w
+    limits.reader_requests_per_min = reader
 
 
 def test_the_key_reads_an_exact_table_of_member_projects_and_is_paced(world: World) -> None:
@@ -368,12 +368,14 @@ def test_history_and_comments_leave_out_a_persons_answers_by_one_rule(world: Wor
     ).json()["comment"]["id"]
     c.patch(f"/api/comments/{late}", json={"bodyMarkdown": "late-secret, heading removed"})
     sql: list[str] = []
-    world.db.conn.set_trace_callback(sql.append)
+    with world.db.exclusive("test: trace every statement of one call") as raw:
+        raw.set_trace_callback(sql.append)
     from crewhub_loops.domain import comments as comments_service
 
     inside_id = world.db.query_one("SELECT id FROM tickets WHERE key = ?", (world.inside,))["id"]
     hidden = comments_service.reader_hidden_ids(world.db, inside_id)
-    world.db.conn.set_trace_callback(None)
+    with world.db.exclusive("test: stop the trace") as raw:
+        raw.set_trace_callback(None)
     assert late in hidden and summary in hidden and mine in hidden
     assert not any("ticket_history" in q or "substr(" in q for q in sql), (
         sql
@@ -451,6 +453,7 @@ def test_the_log_is_kept_30_days_for_every_reader_and_the_pacer_forgets_idle_key
         project=None,
         status=200,
     )
+    reader_log.flush(world.db)
     assert world.db.query_one("SELECT count(*) AS n FROM reader_reads WHERE ts < '2021'")["n"] == 0
     clock = [0.0]
     pacer = ReaderPacer(lambda: clock[0])

@@ -6,7 +6,7 @@
 import { useState } from "react";
 import { useMutation, useQueries, useQueryClient } from "@tanstack/react-query";
 import { ApiError } from "../../api/client";
-import { globalFeatureKey as featureKey, globalFeatureQuery as featureQuery, putGlobalFeature, useGlobalFeature, useLaneWakesHealth } from "../../api/features";
+import { globalFeatureKey as featureKey, globalFeatureQuery as featureQuery, putGlobalFeature, storedFeature, useGlobalFeature, useLaneWakesHealth } from "../../api/features";
 import { isLiveLead, type GlobalFeatureKey, type PutGlobalFeatureRequest } from "../../api/types";
 import { useT } from "../../i18n";
 import { usePhoneFlow } from "../../mobile/flow";
@@ -17,6 +17,7 @@ import { dmKeys } from "../../api/dm";
 import { Button, Card, Field } from "../primitives";
 import { useToast } from "../Toast";
 import { AgentDialog } from "./ActionDialog";
+import { BoundaryOnDialog } from "./BoundaryOnDialog";
 import "./agents.css";
 
 const KEYS = ["bubbles"] as const satisfies readonly GlobalFeatureKey[];
@@ -132,13 +133,17 @@ function LeadsGoing({ canChange }: { canChange: boolean }) {
 }
 
 /* CL-315 slice 2: how an agent key's writes are held to project membership. Off judges nothing; Log records what On would refuse and refuses nothing (the default); On refuses it
-   with the answer of a project or ticket that does not exist. Only the owner changes it, and a confirm says what it does. */
+   and tells why only to an agent that can read the thing. Only the owner changes it, and a confirm says what it does; On first shows which agents it would refuse, and
+   while it is on the owner sees there what it refused. */
 type BoundaryMode = "off" | "log" | "on";
 const BOUNDARY_MODES: readonly BoundaryMode[] = ["off", "log", "on"];
 // Literal keys (the i18n test reads them from the source).
 const BOUNDARY_LABEL: Record<BoundaryMode, string> = { off: "agents.features.boundary.off", log: "agents.features.boundary.log", on: "agents.features.boundary.on" };
-const BOUNDARY_TITLE: Record<BoundaryMode, string> = { off: "agents.features.boundary.confirmOffTitle", log: "agents.features.boundary.confirmLogTitle", on: "agents.features.boundary.confirmOnTitle" };
-const BOUNDARY_TEXT: Record<BoundaryMode, string> = { off: "agents.features.boundary.confirmOff", log: "agents.features.boundary.confirmLog", on: "agents.features.boundary.confirmOn" };
+// On asks its own dialog, with the list of agents (`BoundaryOnDialog`).
+const BOUNDARY_TITLE: Record<Exclude<BoundaryMode, "on">, string> = { off: "agents.features.boundary.confirmOffTitle", log: "agents.features.boundary.confirmLogTitle" };
+// The setting does not decide now: the project roles are on, or nobody can read whether they are.
+const BOUNDARY_HELD = { roles: "agents.features.boundary.held.roles", unreadable: "agents.features.boundary.held.unreadable" } as const;
+const BOUNDARY_TEXT: Record<Exclude<BoundaryMode, "on">, string> = { off: "agents.features.boundary.confirmOff", log: "agents.features.boundary.confirmLog" };
 
 function WriteBoundary({ canChange }: { canChange: boolean }) {
   const { t } = useT();
@@ -146,18 +151,21 @@ function WriteBoundary({ canChange }: { canChange: boolean }) {
   const qc = useQueryClient();
   const feature = useGlobalFeature("agent_write_boundary");
   const [asking, setAsking] = useState<{ mode: BoundaryMode; revision: number } | null>(null);
+  const [looking, setLooking] = useState(false);
   const set = useMutation({
     mutationFn: (body: PutGlobalFeatureRequest) => putGlobalFeature("agent_write_boundary", body),
-    onSuccess: ({ feature: saved }) => {
+    onSuccess: (answer) => {
+      const saved = storedFeature(answer);
       qc.setQueryData(featureKey("agent_write_boundary"), saved);
       const mode = String(saved.value);
-      toast(t("agents.features.boundary.set", { mode: t(BOUNDARY_LABEL[mode === "off" || mode === "on" ? mode : "log"]) }));
+      toast(t(saved.held ? "agents.features.boundary.setHeld" : "agents.features.boundary.set", { mode: t(BOUNDARY_LABEL[mode === "off" || mode === "on" ? mode : "log"]) }));
     },
     onError: () => { void qc.invalidateQueries({ queryKey: featureKey("agent_write_boundary") }); },
   });
   const current = feature.data;
   if (current === null) return null; // an older installation has no such flag
   const value = String(current?.value ?? "log");
+  const held = current?.held ?? null;
   const code = set.error instanceof ApiError ? set.error.code : null;
   const error = !set.error ? undefined : t(code === "version_conflict" ? "agents.features.conflict" : code === "owner_only" ? "agents.features.ownerOnly" : "agents.features.failed");
   return (
@@ -173,11 +181,21 @@ function WriteBoundary({ canChange }: { canChange: boolean }) {
       >
         {BOUNDARY_MODES.map((mode) => <option key={mode} value={mode}>{t(BOUNDARY_LABEL[mode])}</option>)}
       </Field>
-      {asking ? (
+      {held ? <p role="status">{t(BOUNDARY_HELD[held])}</p> : null}
+      {(value === "on" || held === "roles") && canChange ? <Button onClick={() => setLooking(true)}>{t("boundaryList.refused.show")}</Button> : null}
+      {looking ? <BoundaryOnDialog busy={false} held={held} onClose={() => setLooking(false)} /> : null}
+      {asking?.mode === "on" ? (
+        <BoundaryOnDialog
+          busy={set.isPending}
+          held={held}
+          turnOn={(list, onError) => set.mutate({ value: "on", revision: asking.revision, list }, { onSuccess: () => setAsking(null), onError })}
+          onClose={() => { setAsking(null); set.reset(); }}
+        />
+      ) : asking ? (
         <AgentDialog title={t(BOUNDARY_TITLE[asking.mode])} onClose={() => setAsking(null)}>
-          <p>{t(BOUNDARY_TEXT[asking.mode])}</p>
+          <p>{held ? t("agents.features.boundary.confirmHeld", { why: t(BOUNDARY_HELD[held]) }) : t(BOUNDARY_TEXT[asking.mode])}</p>
           <div className="notice-actions">
-            <Button variant={asking.mode === "on" ? "danger" : "primary"} onClick={() => { setAsking(null); set.mutate({ value: asking.mode, revision: asking.revision }); }}>
+            <Button variant="primary" onClick={() => { setAsking(null); set.mutate({ value: asking.mode, revision: asking.revision }); }}>
               {t("agents.features.boundary.confirm")}
             </Button>
             <Button onClick={() => setAsking(null)}>{t("common.cancel")}</Button>

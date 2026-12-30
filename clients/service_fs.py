@@ -25,8 +25,11 @@ class UnsafePath(RuntimeError):
     """A symbolic link (or something that is not a folder) stands where a folder must be: nothing is followed, nothing is deleted."""
 
 
+NO_FOLDER_LOCK = frozenset({errno.EBADF, errno.ENOLCK, errno.EOPNOTSUPP, errno.ENOTSUP})  # the file system cannot lock a folder. Linux answers this for no common disk: a folder on NFS or SMB it locks too, but only within this one computer
+
+
 class LockRefused(RuntimeError):
-    """The owner lock could not be TAKEN (CL-548): the message is the one sentence for the person. Missing, a link, not ours and held are all refusals."""
+    """The owner lock, or the lock of a folder, could not be TAKEN (CL-548): the message is the one sentence for the person. Missing, a link, not ours and held are all refusals."""
 
 
 @dataclass(frozen=True)
@@ -139,10 +142,11 @@ def unlink_link(home: Path, path: Path, starts: str) -> bool:
         os.close(parent)
 
 
-def walk_fd(dir_fd: int, rel: str, visit: Callable[[str, bool, bool], bool], *, delete: bool) -> list[str]:
+def walk_fd(dir_fd: int, rel: str, visit: Callable[[str, bool, bool], bool], *, delete: bool, links: bool = False) -> list[str]:
     """Walk the folder `dir_fd` (named `rel`, relative to its root) WITHOUT following links. `visit(rel_path, is_dir, is_link) -> bool` says whether the entry is
     owned (may be deleted). With `delete`, owned files are unlinked and a folder is removed when everything in it went; without it nothing changes. Returns the
-    relative paths that STAY (not owned, links, or folders that still hold such things); the walk and the delete are the same code, so the list is the truth."""
+    relative paths that STAY (not owned, links, or folders that still hold such things); the walk and the delete are the same code, so the list is the truth.
+    `links`: a link is an entry like a file: the link itself goes, never what it points to."""
     stays: list[str] = []
     with os.scandir(dir_fd) as it:
         entries = sorted(it, key=lambda e: e.name)
@@ -150,6 +154,10 @@ def walk_fd(dir_fd: int, rel: str, visit: Callable[[str, bool, bool], bool], *, 
         path = f"{rel}/{entry.name}" if rel else entry.name
         is_link = entry.is_symlink()
         is_dir = entry.is_dir(follow_symlinks=False)
+        if is_link and links and visit(path, is_dir, is_link):
+            if delete:
+                os.unlink(entry.name, dir_fd=dir_fd)
+            continue
         if is_link or not (is_dir or entry.is_file(follow_symlinks=False)) or not visit(path, is_dir, is_link):
             stays.append(path)
             continue
@@ -165,7 +173,7 @@ def walk_fd(dir_fd: int, rel: str, visit: Callable[[str, bool, bool], bool], *, 
         try:
             if delete:
                 os.fchmod(child, 0o700)  # a read-only release folder: write access back, on the descriptor
-            inner = walk_fd(child, path, visit, delete=delete)
+            inner = walk_fd(child, path, visit, delete=delete, links=links)
         finally:
             os.close(child)
         stays += inner
@@ -174,7 +182,7 @@ def walk_fd(dir_fd: int, rel: str, visit: Callable[[str, bool, bool], bool], *, 
     return stays
 
 
-def rmtree_at(home: Path, target: Path, visit: Callable[[str, bool, bool], bool] | None = None, *, delete: bool = True) -> list[str]:
+def rmtree_at(home: Path, target: Path, visit: Callable[[str, bool, bool], bool] | None = None, *, delete: bool = True, links: bool = False) -> list[str]:
     """Delete the folder `target` (a whole release, or the owned part of a data folder) through descriptors. `visit` None = everything in it. Returns what stays.
     The folder itself is removed too when nothing stays. A link on the way raises UnsafePath."""
     parent = open_chain(home, target.parent)
@@ -190,7 +198,7 @@ def rmtree_at(home: Path, target: Path, visit: Callable[[str, bool, bool], bool]
         try:
             if delete:
                 os.fchmod(fd, 0o700)
-            stays = walk_fd(fd, "", visit or (lambda _p, _d, _l: True), delete=delete)
+            stays = walk_fd(fd, "", visit or (lambda _p, _d, _l: True), delete=delete, links=links)
         finally:
             os.close(fd)
         if delete and not stays:
@@ -449,8 +457,9 @@ class RealFs:
             os.close(parent)
 
     def rmtree(self, path: Path) -> None:
-        """Remove a folder THIS run made (a half-staged release): through descriptors, a link on the way refuses."""
-        rmtree_at(self.home, path)
+        """Remove a folder THIS run made (a half-staged release): through descriptors, a link on the way refuses. The links IN it go too (a venv has them:
+        with one left, the folder stays and the same release can never be staged again)."""
+        rmtree_at(self.home, path, links=True)
         fd = open_chain(self.home, path.parent)
         if fd is not None:
             try:
@@ -755,9 +764,27 @@ class RealFs:
             ) from None
         return HeldLock(fd, info.st_ino)
 
+    def lock_folder(self, path: Path, *, shared: bool = False) -> "HeldLock":
+        """CL-927: hold the FOLDER itself (flock, no waiting; exclusive, or shared with other shared holders), a link refused on every component. No lock file is made, so nothing stays behind. The kernel lets go when
+        the last process that has the descriptor ends, also after a crash; a child has it only when it is given to it (`pass_fds`). LockRefused when somebody else holds it; an OSError with one of NO_FOLDER_LOCK when this file system cannot lock a folder."""
+        import fcntl
+
+        fd = open_chain(self.home, path)
+        if fd is None:
+            raise FileNotFoundError(str(path))
+        try:
+            fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+            return HeldLock(fd, os.fstat(fd).st_ino)
+        except BlockingIOError:
+            os.close(fd)
+            raise LockRefused("another process holds this folder") from None
+        except BaseException:
+            os.close(fd)
+            raise
+
 
 class HeldLock:
-    """The owner lock, TAKEN. `inode` is the lock file's: the one entry the delete may remove while holding it."""
+    """The owner lock, or the lock of a folder, TAKEN. `inode` is the lock file's: the one entry the delete may remove while holding it."""
 
     def __init__(self, fd: int, inode: int) -> None:
         self.fd, self.inode = fd, inode

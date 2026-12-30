@@ -44,6 +44,7 @@ const SYMBOLS = {
   tag: '<path d="M3.5 12.5V4.5a1 1 0 0 1 1-1h8l8 8-9 9Z"/><circle cx="8.5" cy="8.5" r="1.3"/>',
   checklist: '<rect x="3.5" y="4.5" width="5" height="5" rx="1"/><path d="m4.8 7.2 1.2 1.2 2-2.4M12 7h8.5M12 17h8.5M3.5 14.5h5v5h-5Z"/>',
   send: '<path d="M4 12 20 4l-6 16-3-7Z"/><path d="m11 13 3-3"/>',
+  message: '<path d="M6 4.5h12a2 2 0 0 1 2 2V14a2 2 0 0 1-2 2h-6.5L7 20v-4H6a2 2 0 0 1-2-2V6.5a2 2 0 0 1 2-2Z"/>',
   reply: '<path d="M10 8 4 13l6 5"/><path d="M4 13h10a6 6 0 0 1 6 6"/>',
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   alert: '<path d="M12 4 21 19.5H3Z"/><path d="M12 10v4.2M12 17.2v.1"/>',

@@ -58,8 +58,10 @@ def test_the_lane_model_write_takes_and_stores_an_offered_extended_effort_and_re
     (state,) = _lanes(door, owner, o, 1)
 
     def put(model, effort):  # type: ignore[no-untyped-def]
-        body = {"model": model, "effort": effort}
-        return owner.put(f"/api/agents/{state['name']}/lane/model", json=body, headers=o)
+        body = {"model": model, "effort": effort, "revision": state["lane"]}
+        put = owner.put(f"/api/agents/{state['name']}/lane/model", json=body, headers=o)
+        state["lane"] = put.json().get("revision", state["lane"])
+        return put
 
     taken = put("sonnet", "xhigh")
     assert taken.status_code == 200 and taken.json()["outcome"] == "changed", taken.text[:160]

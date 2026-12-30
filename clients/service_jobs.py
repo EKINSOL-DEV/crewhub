@@ -13,11 +13,15 @@ from __future__ import annotations
 import json
 import os
 import re
+import socket
+import stat
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 SYSTEMCTL = ("/usr/bin/systemctl", "/bin/systemctl")
 LAUNCHCTL = "/bin/launchctl"  # macOS (CL-536 slice 7): the same three jobs are launchd agents `dev.crewhub.<job>[.<lab suffix>]`; `launchctl print` is read into the same properties systemd reports
@@ -181,6 +185,167 @@ class Reporter(threading.Thread):
 
 
 # ----------------------------------------------------------------------------------------------------------------------------------- macOS: a job behind the scrubber
+KEY_WAIT_S = 95.0  # match service_cmd.startup_wait_s on macOS, including the port wait
+
+
+def _watcher(command: list[str]) -> str | None:
+    """CL-843: the three launchd watchers, recognised only by their WHOLE argument list as the installed plists write it
+    (`infra/service/launchd/dev.crewhub.{host,postman,lane}-watch.plist`), below the install folder this launcher runs from
+    (`XD/bin/service_jobs.py`, the same `@XD@` the plist names). Any other command, a manual run with an extra option or a
+    watcher of another install, starts at once, as before."""
+    if sys.platform != "darwin":
+        return None
+    xd = Path(__file__).parent.parent
+    if not xd.is_absolute():
+        return None
+    current = f"{xd}/current"
+    python = f"{current}/.venv/bin/python"
+    shapes = {
+        "host-watch": [python, "-B", f"{current}/clients/crewhub.py", "host", "watch"],
+        "postman-watch": [python, "-B", f"{current}/scripts/postman-watch"],
+        "lane-watch": [python, "-I", "-B", f"{current}/scripts/lane-watch"],
+    }
+    for name, shape in shapes.items():
+        if command == shape:
+            return name
+    return None
+
+
+def _lane_key_ready() -> bool:
+    """Lane registration is independent of keys-ready. Check metadata only, never open a key."""
+    folder = Path(os.environ.get("CREWHUB_SECRETS_DIR", ""))
+    if not folder.is_absolute():
+        return False
+    try:
+        key = (folder / "agent-lane-watch.key").lstat()
+        if not (stat.S_ISREG(key.st_mode) and key.st_uid == os.getuid() and stat.S_IMODE(key.st_mode) == 0o400 and key.st_nlink == 1):
+            return False
+        # Provisioning writes the file before registering the digest with the API.
+        try:
+            (folder / ".pending-agent-lane-watch").lstat()
+        except FileNotFoundError:
+            return True
+    except OSError:
+        return False
+    return False
+
+
+LANE_CONFIRM = "the service to confirm the lane watcher key"
+LANE_AGENT = "lane-watch"  # the lane plist's CREWHUB_AGENT, pinned here: the check never takes the agent from the environment
+# CL-843 (review r2): the read the lane key is presented with. lane-watch is a probe key that reads only its three
+# `/api/lane-watch` routes (`lane_watch_read.py` ACCESS); `/api/auth/me` is refused to it (403).
+LANE_CHECK_PATH = "/api/lane-watch/state"
+# CL-843 (review r1, r2): the gaps between two live checks of the lane key. The API paces only INVALID keys, in one limit for
+# all of them (20 a minute, then refused for 60 s; a valid key is never refused by it: `auth/deps.py`). A rejected key is
+# presented at most seven times in one 95 s wait (at 0, 2, 6, 14, 30, 62 and 94 s): this launcher adds few failures to that
+# shared count, while every other launcher, and every other caller with a wrong key, still counts too.
+LIVE_KEY_GAPS = (2.0, 4.0, 8.0, 16.0, 32.0)
+
+
+def _release_client() -> Any:
+    """The active release's own client module (`XD/current/clients/crewhub.py`), the code lane-watch itself sends its key with."""
+    clients = str(Path(__file__).resolve().parent.parent / "current" / "clients")
+    if clients not in sys.path:
+        sys.path.insert(0, clients)
+    import crewhub  # noqa: PLC0415 - the release's client, loaded only for the lane watcher's start
+
+    return crewhub
+
+
+def _lane_key_live(deadline: float) -> bool:
+    """CL-843 (review r1, r2): the key in the lane watcher's key file is a key the service has registered NOW, checked at the
+    moment of use: one `GET /api/lane-watch/state` with that file, through the release's client (the code and the connection
+    lane-watch itself uses a moment later), to the API that answers now. No marker file can go stale: a key revoked or
+    replaced, a key file restored from an older install, or an API restarted since an earlier check is judged on this request.
+
+    What the answer proves: 401 is not confirmed (an unknown, revoked or replaced key), and so is every answer but the two
+    below (a disabled agent's 403 `agent_disabled`, the limiter's 429, a server error, no answer). 200, or 403 `forbidden`
+    from the route itself, is a live registered key: the route answers 200 to an operator, a lead and lane-watch with a host
+    label, and 403 `forbidden` to lane-watch BEFORE its first batch binds that label (`lane_reads.scope_of`), to any other
+    agent and to another probe key. So this does NOT prove that the key is lane-watch's own. The gap, kept on purpose (the
+    threat is an honest mistake, and the file is written only by provisioning, 0400): another agent's VALID key inside
+    lane-watch's key file starts the watcher; its first write is then refused (`PUT /api/lane-watch/observations` takes only
+    the lane-watch key: `routers/lane_watch.py`, held at boot by `api/security.py` assert_lane_watch_write) and it exits 3, as
+    before this check existed. The key is never printed."""
+    budget = deadline - time.monotonic()
+    if budget <= 0:
+        return False
+    try:
+        client = _release_client()
+        api = client.Api(LANE_AGENT, labelled=False, wait_for_socket=False)
+        api.request("GET", LANE_CHECK_PATH, timeout=min(2.0, budget))
+    except Exception as exc:  # noqa: BLE001 - a missing client, a refused key file, a refusal or a lost connection
+        status = getattr(exc, "status", None)
+        return status == 403 and str(exc).split(":", 1)[0] == "forbidden"
+    return True
+
+
+def _waiting_for(watcher: str, deadline: float, live_due: bool = True) -> str | None:
+    """Return a fixed, path-free reason while provisioning or a restart is in progress. `deadline`: the monotonic end
+    of the wait, the probes' cap. `live_due`: the lane key's live check may be made now (`LIVE_KEY_GAPS`)."""
+    path = Path(os.environ.get("CREWHUB_SOCKET", ""))
+    if not path.is_absolute() or not path.name:
+        return "the service socket"
+    try:
+        endpoint = path.lstat()
+        if not stat.S_ISSOCK(endpoint.st_mode) or endpoint.st_uid != os.getuid():
+            return "the service socket"
+    except OSError:
+        return "the service socket"
+    try:
+        marker = path.with_name("keys-ready").lstat()
+        if not stat.S_ISREG(marker.st_mode) or marker.st_uid != os.getuid():
+            return "the service keys"
+    except OSError:
+        return "the service keys"
+    if watcher == "lane-watch" and not _lane_key_ready():
+        return "the lane watcher key"
+    # A crash can leave both the old socket and marker behind. Send no data.
+    budget = deadline - time.monotonic()  # read right before the probe: the checks above take time too
+    if budget <= 0:
+        return "the service socket"  # no time left to prove it: the caller ends the wait
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+            probe.settimeout(min(0.2, budget))
+            probe.connect(os.fspath(path))
+    except OSError:
+        return "the service socket"
+    if watcher == "lane-watch" and not (live_due and _lane_key_live(deadline)):
+        return LANE_CONFIRM  # the last check, right before the start: the key is judged by the API that answers now
+    return None
+
+
+def _wait_for_keys(watcher: str, stopped: Callable[[], int]) -> int:
+    deadline = time.monotonic() + KEY_WAIT_S
+    announced = False
+    missing = "the service"
+    gaps = iter(LIVE_KEY_GAPS)
+    live_at = 0.0  # when the lane key's next live check may be made
+    while not stopped():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        live_due = time.monotonic() >= live_at
+        reason = _waiting_for(watcher, deadline, live_due)
+        if reason == LANE_CONFIRM and live_due:  # the key was presented and not confirmed: wait longer before the next try
+            live_at = time.monotonic() + next(gaps, LIVE_KEY_GAPS[-1])
+        if reason is not None:
+            missing = reason  # the latest reason, also when this probe ended past the deadline
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        if reason is None:
+            return 0
+        if not announced:
+            print(f"{watcher}: waiting for {missing}.", file=sys.stderr, flush=True)
+            announced = True
+        time.sleep(min(0.25, remaining))
+    if stopped():
+        return 128 + stopped()
+    print(f"{watcher}: timed out waiting for {missing}.", file=sys.stderr, flush=True)
+    return 1  # retryable like crewhub-wait-ready. Exit 3 would report a rejected key.
+
+
 def scrub_run(command: list[str]) -> int:
     """CL-536 slice 7 (outside review r1): `service_jobs.py scrub-run -- <command>`: the macOS launch agents of the three jobs run through this, so their stdout and stderr (a RESULT line holds a folder) pass the SAME log
     scrubber as the service's before they are written to the agent's log file. The scrubber is the ACTIVE release's own (`XD/current/services/api/src`, `XD` = the folder above this file's). A scrubber that cannot be
@@ -191,20 +356,36 @@ def scrub_run(command: list[str]) -> int:
     sys.path.insert(0, str(xd / "current" / "services" / "api" / "src"))
     try:
         from crewhub_loops import logscrub
-    except Exception:  # noqa: BLE001 - never run a job unscrubbed
-        print("crewhub: the log scrubber of the active release cannot be loaded, so the job was not started", file=sys.stderr, flush=True)
+    except Exception as exc:  # noqa: BLE001 - never run a job unscrubbed. Of the error only its kind: its text can hold a path
+        print(f"crewhub: the log scrubber of the active release cannot be loaded ({type(exc).__name__}), so the job was not started", file=sys.stderr, flush=True)
         return 6
     if not command:
         return 2
-    child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True)  # noqa: S603 - an argv list from the plist, no shell
-    assert child.stdout is not None and child.stderr is not None
+    child: subprocess.Popen[bytes] | None = None
+    stopped = 0
+    delivered = False
 
     def forward(signum: int, _frame: object) -> None:
-        if child.poll() is None:
+        nonlocal stopped, delivered
+        stopped = signum
+        if child is not None and child.poll() is None:
+            delivered = True
             child.send_signal(signum)
 
     signal.signal(signal.SIGTERM, forward)
     signal.signal(signal.SIGINT, forward)
+    watcher = _watcher(command)
+    if watcher:
+        result = _wait_for_keys(watcher, lambda: stopped)
+        if result:
+            return result
+    env = {**os.environ, "CHL_LANE_SERVICE_START": "1"} if watcher == "lane-watch" else None
+    if stopped:
+        return 128 + stopped
+    child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True, env=env)  # noqa: S603 - an argv list from the plist, no shell
+    if stopped and not delivered:  # termination arrived while Popen was starting the child, before it could be passed on
+        forward(stopped, None)
+    assert child.stdout is not None and child.stderr is not None
     try:
         pumps = logscrub.pump(os.dup(child.stdout.fileno()), os.dup(1)) + logscrub.pump(os.dup(child.stderr.fileno()), os.dup(2))  # the pumps close their own copies; the pipes close with the process objects
     except Exception:  # noqa: BLE001 - never run unscrubbed: stop the job

@@ -73,13 +73,13 @@ export function StatusChips({ lane, agent }: { lane: AgentLane | null; agent?: A
   else if (lane.drift?.length) add("drift", lane.drift.includes("model") ? t("agents.row.observed", { model: shortModel(lane.observed?.model) ?? t("agents.inventory.unknown") }) : t("agents.inventory.driftDetails", { fields: lane.drift.map((f) => t(DRIFT_KEYS[f])).join(", ") }), true);
   if (agent?.needsLoginSince) add("needs-login", t("agents.needsLogin"), true);
   if (agent?.external && agent.notPickedUp > 0) add("not-picked-up", t("agents.external.notPickedUp", { count: agent.notPickedUp }));
-  if (agent?.disabled) add("disabled", t("users.disabled"));
+  if (agent?.disabled) add("disabled", t("agents.controls.isOff"));
   return <>{chips}</>;
 }
 
 /** The projects an agent leads and belongs to. The server always sends them; an answer without them (an older server, a partial one) reads as none:
  *  the page shows the agent, it never throws (a render error replaces the whole page with the router's error screen). */
-export const projectsOf = (agent: Pick<AgentDetailOut, "projects">) => ({ lead: agent.projects?.lead ?? [], member: agent.projects?.member ?? [] });
+export const projectsOf = (agent: Pick<AgentDetailOut, "projects">) => ({ lead: agent.projects?.lead ?? [], member: agent.projects?.member ?? [], memberArchived: agent.projects?.memberArchived ?? [] });
 
 export function Projects({ agent, compact }: { agent: AgentDetailOut; compact?: boolean }) {
   const { t } = useT();

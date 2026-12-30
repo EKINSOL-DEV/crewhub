@@ -209,7 +209,15 @@ def _delegations(door, owner, o, n):  # type: ignore[no-untyped-def]
                 action="agents.create",
                 target_id=f"fs-{i}",
                 target_name=f"fs-{i}",
-                payload={"name": f"fs-{i}"},
+                payload={
+                    "name": f"fs-{i}",
+                    "display_name": f"fs-{i}",
+                    "herdr_session": "s",
+                    "role": "lead",
+                    "external": False,
+                    "reader": False,
+                    "viewer": False,
+                },
                 revision=None,
             )
         states.append({"id": str(row["id"])})
@@ -292,6 +300,12 @@ ROUTES: dict[str, Door] = {
         lambda c, o, s: c.post(f"/api/delegations/{s['id']}/decline", headers=o),
         codes={"another admin": "owner_only"},
         check=lambda r: r.json()["delegation"]["declinedAt"] is not None,
+    ),
+    "withdraw": Door(
+        _delegations,
+        lambda c, o, s: c.post(f"/api/delegations/{s['id']}/withdraw", headers=o),
+        codes={"another admin": "owner_only"},
+        check=lambda r: r.json() == {"outcome": "withdrawn"},
     ),
     "me-revoke": Door(  # a terminal ends its OWN login (`crewhub logout`)
         _logins,
@@ -485,8 +499,9 @@ def test_the_terminal_routes_are_the_nine_of_route_access_on_the_expected_doors(
         ("PUT", "/api/claude-accounts/{account_id}/check"): "require_admin_or_lead",
         ("POST", "/api/delegations/{ident}/confirm"): "current_principal",
         ("POST", "/api/delegations/{ident}/decline"): "current_principal",
+        ("POST", "/api/delegations/{ident}/withdraw"): "current_principal",
     }
-    assert len(wanted) == len(ROUTES) == 9
+    assert len(wanted) == len(ROUTES) == 10
     for key, guard in wanted.items():
         assert guard in guards[key], (key, guards[key])
     assert all("require_pairing" not in guards[k] for k in wanted if "owner_session" in wanted[k])

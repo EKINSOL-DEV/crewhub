@@ -1,6 +1,7 @@
 /* CL-686 step 5: the two pieces of logic the Automations and the Scheduled desktop cards both wrote, WITHOUT their layout. They render only what sits inside the page's own
    `div.automation-confirm` / `div.scheduled-confirm` (the Delete and Keep buttons) and inside its `div.*-controls` (the Open and Decline buttons): the page keeps its card shell, its
    class names, its test ids and its words, and passes them in. The write is the page's own request hook (`del`, `open`, `decline`); `fail` is the page's error rule (`useConflictFail`). */
+import { useState } from "react";
 import { useToast } from "../Toast";
 import { Button } from "../primitives";
 
@@ -37,5 +38,27 @@ export function ProposalButtons<R>({ target, testIds, words, open, decline, open
       <Button size="sm" variant="ghost" disabled={busy} data-testid={testIds.decline}
         onClick={() => decline.mutate({ id: target.id, version: target.version }, { onSuccess: () => toast(words.declined), onError: fail })}>{words.decline}</Button>
     </>
+  );
+}
+
+/** CL-952, CL-953: a rule that names an agent that was removed. Switching it on asks first who does it now. */
+export function useSwitchOn(removed: object | null | undefined, write: (on: boolean) => void) {
+  const [asking, setAsking] = useState(false);
+  return {
+    asking: asking && !!removed,
+    toggle: (on: boolean) => (on && removed ? setAsking(true) : write(on)),
+    answer: (yes: boolean) => { setAsking(false); if (yes) write(true); },
+  };
+}
+
+/** The question of `useSwitchOn`, in the place of `DeleteConfirm`. `edit` is where another agent is chosen; without `confirm` that is the only way to switch it on. */
+export function SwitchOnConfirm({ className, words, edit, testId, answer }: { className: string; words: { ask: string; confirm?: string; choose: string; cancel: string }; edit: string; testId: string; answer: (yes: boolean) => void }) {
+  return (
+    <div className={className} role="group" aria-label={words.ask}>
+      <span>{words.ask}</span>
+      <Button variant="primary" size="sm" to={edit} data-testid={`${testId}-choose`}>{words.choose}</Button>
+      {words.confirm ? <Button size="sm" data-testid={testId} onClick={() => answer(true)}>{words.confirm}</Button> : null}
+      <Button size="sm" onClick={() => answer(false)}>{words.cancel}</Button>
+    </div>
   );
 }

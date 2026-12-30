@@ -252,6 +252,9 @@ class World:
         return steps
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_person_makes_one_space_with_the_lead_and_the_postman_in_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -287,6 +290,9 @@ def test_a_person_makes_one_space_with_the_lead_and_the_postman_in_it(
     ]
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_second_run_starts_only_what_is_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -317,6 +323,9 @@ def test_a_second_run_starts_only_what_is_missing(
     ] == world.config()["panes"][LEAD].split(":")[0]
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 @pytest.mark.parametrize("system", ["linux", "darwin"])
 def test_a_lead_with_a_lane_row_of_this_session_and_no_pane_is_restarted_by_setup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, system: str
@@ -471,6 +480,9 @@ def test_the_postman_without_a_key_is_never_given_one_by_setup(
     assert "created" not in world.config()  # and no space was made for a run that could not finish
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_new_session_is_started_detached_and_a_stopped_one_is_not(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -514,6 +526,9 @@ def test_a_new_session_is_started_detached_and_a_stopped_one_is_not(
     assert ["--session", "old", "server"] not in stopped.calls()
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_the_persons_own_admin_key_use_is_never_the_proof_of_a_start(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

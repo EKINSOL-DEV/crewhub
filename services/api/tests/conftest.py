@@ -4,9 +4,11 @@ database (a test's own `Database(":memory:")`, every `create_app` start) gets a 
 
 The real runner still runs for everything else: a file database, a database that already has tables (an old
 install a test builds by hand), a migration directory other than the repo's, or a stop before the head
-(`migrate(conn, before)`). `test_migration_chain.py` runs the real chain from scratch and checks that the template
-is exactly what it produces, so the copy can never drift from the files."""
+(`migrate(conn, before)`). `test_migration_chain.py` checks the real batch result and its copy against a second,
+independent upgrade from scratch that applies one file at a time."""
 
+import collections
+import fcntl
 import os
 import sqlite3
 import sys
@@ -31,12 +33,16 @@ import live_paths_guard  # noqa: E402
 import no_plugins  # noqa: E402
 import release_env  # noqa: E402
 from caller_env import clear_caller_environment
-from child_env import private_home, set_safe_defaults
+from child_env import set_safe_defaults, unwritable_root
+from crewhub_loops.domain import role_asks as _role_asks  # noqa: E402
 from order_switch import (  # noqa: F401  (CL-631: the --test-order hooks live in tests/order_switch.py; importing them here registers them)
     pytest_addoption,
     pytest_collection_modifyitems,
 )
 from owner_id import OWNER_ID  # CL-491: the owner's id in one name (tests/owner_id.py)
+from world_db import migrated
+
+_role_asks.strict = True  # CL-853: a write of a project that asks no role is an error in every test
 
 # CL-752 and CL-491.2 PR-2d: the repository's root config/ holds no register (users, agents, projects): an install seeds from
 # config/generic. The tests' world is in tests/fixtures: its users (the owner and two members named by role) in seed-users/users.yaml,
@@ -97,9 +103,25 @@ def pytest_runtest_setup(item: Any) -> None:
         )
     _live_paths_held[:] = live_paths_guard.arm(item.nodeid)
     release_env.begin()  # what was read outside a test is held for the session's end
+    _bitbucket_violations.clear()  # CL-875: judged by the teardown wrapper, after every finalizer
     _process_module[0] = getattr(
         getattr(item, "module", None), "__name__", None
     )  # before any fixture of the test (a module fixture too) is built; None for a stand-in item (test_live_paths_guard calls this hook by hand)
+
+
+# CL-923: a launcher also switches off the keeping of bytecode while a test module still loads others. Those were then rewritten (their asserts, by pytest) in every worker of every
+# run: 0.15 s before the first test. Each test module is loaded with the flag as it was at the start.
+from _pytest.assertion.rewrite import AssertionRewritingHook as _RewritingHook  # noqa: E402
+
+_real_exec_module = _RewritingHook.exec_module
+
+
+def _exec_module(self: Any, module: Any) -> None:
+    sys.dont_write_bytecode = _BYTECODE_OFF_AT_START
+    _real_exec_module(self, module)
+
+
+_RewritingHook.exec_module = _exec_module  # type: ignore[method-assign]
 
 
 def pytest_collectstart(collector: Any) -> None:
@@ -126,6 +148,7 @@ def pytest_runtest_protocol(item: Any, nextitem: Any) -> Any:
     """CL-635 (C): the whole run of one test (setup with its module fixtures, call, teardown) is wrapped: no plugins for an app of a module that does not use one, and the setting is put
     back when the test is over, whatever happened. A wrapper of the protocol (not of the setup hook) so that a test that calls a hook by hand with a stand-in item cannot leave it set."""
     module = getattr(getattr(item, "module", None), "__name__", None)
+    _current_item[0] = item  # CL-875: `_cached_openapi` asks which test is running
     no_plugins.arm(module)
     caller_env.plant_sentinels(
         module
@@ -133,6 +156,7 @@ def pytest_runtest_protocol(item: Any, nextitem: Any) -> Any:
     try:
         return (yield)
     finally:
+        _current_item[0] = None
         try:
             caller_env.take_out_sentinels()
         finally:  # CL-633 (review): the plugin switch is put back whatever the sentinels' cleanup does
@@ -160,13 +184,17 @@ def pytest_runtest_teardown(item: Any, nextitem: Any) -> Any:
         starts = _take_process_starts()
         if starts:
             error.add_note("\n".join(starts))
+        bitbucket = _take_bitbucket_violations()
+        if bitbucket:
+            error.add_note("\n".join(bitbucket))
         raise
     held, mine = list(_live_paths_held), live_paths_guard.disarm()
     _live_paths_held.clear()
     text = live_paths_guard.failure_text(item.nodeid, held, mine)
     reads = release_env.failure_text(item.nodeid, release_env.end())
     starts = _take_process_starts()
-    text = "\n".join(filter(None, [text, reads, *starts]))
+    bitbucket = _take_bitbucket_violations()
+    text = "\n".join(filter(None, [text, reads, *starts, *bitbucket]))
     if text:
         pytest.fail(text, pytrace=False)
     return result
@@ -175,6 +203,7 @@ def pytest_runtest_teardown(item: Any, nextitem: Any) -> Any:
 @pytest.hookimpl(optionalhook=True)
 def pytest_testnodedown(node: Any, error: Any) -> None:
     """xdist's controller: a worker that touched a live path after its last test says so in its `workeroutput` (see `pytest_sessionfinish`)."""
+    _wj_nodedown(node, error)
     _live_paths_from_workers.extend(getattr(node, "workeroutput", {}).get("live_paths_held", []))
     _release_reads_from_workers.extend(
         getattr(node, "workeroutput", {}).get("release_reads_held", [])
@@ -186,6 +215,7 @@ def pytest_testnodedown(node: Any, error: Any) -> None:
 def pytest_sessionfinish(session: Any, exitstatus: Any) -> None:
     """Touches nobody judged (made after the last test: a session fixture's end, the app's shutdown) fail the run and are named. A worker of an `-n 2` run hands its
     own to the controller, which owns the exit status. CL-638: the process starts that were made after the last test's teardown are held the same way."""
+    _wj_finish(session)
     caller_env.sweep_sentinels()  # CL-633: after an interrupt the fixtures' undo (run just before this, trylast) put the planted sentinels back
     held = live_paths_guard.drain()
     reads = release_env.drain()
@@ -222,15 +252,20 @@ def pytest_sessionfinish(session: Any, exitstatus: Any) -> None:
 
 
 real_migrate = runner.migrate
-_template: sqlite3.Connection | None = None
+_template: tuple[int, sqlite3.Connection] | None = None
+
+
+def fresh_chain() -> tuple[int, sqlite3.Connection]:
+    """Keep the real runner's return value as well as the database it built in a single batch."""
+    global _template
+    if _template is None:
+        conn = sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)
+        _template = real_migrate(conn), conn
+    return _template
 
 
 def template() -> sqlite3.Connection:
-    global _template
-    if _template is None:
-        _template = sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)
-        real_migrate(_template)
-    return _template
+    return fresh_chain()[1]
 
 
 def _empty_memory_database(conn: sqlite3.Connection) -> bool:
@@ -243,46 +278,63 @@ def _empty_memory_database(conn: sqlite3.Connection) -> bool:
 
 
 # CL-466: a test that wants "the database as it was at version N" copies the repo's first N files into a folder and migrates an empty database over it (70 ms for 70 files, per test).
-# The database at EVERY version is built once per run, from one chain (a file added at a time to one folder, the real runner applying only the new one), and kept as bytes; a
+# CL-923: a database at an old version is built when the first test of this worker asks for it (all of them took every worker 0.5 s and 180 MB, and few files use one), and kept as
+# bytes, which no test can write in. It is built one file at a time by the real runner: from an empty database, or from the nearest lower version that was built that way before. A
 # folder that holds exactly the repo's files up to some N, byte for byte, gets a copy. Any other folder (an added or changed file, a gap) still runs the real runner.
+_REPO_MIGRATIONS = runner.MIGRATIONS_DIR  # as it is before any test: a version is built during one
 _snapshots: dict[tuple[str, ...], tuple[int, bytes]] = {}
 
 
-def snapshots() -> dict[tuple[str, ...], tuple[int, bytes]]:
-    if not _snapshots:
-        import tempfile
+def _repo_names() -> tuple[str, ...]:
+    return tuple(sorted(p.name for p in _REPO_MIGRATIONS.glob("*.sql")))
 
-        conn = sqlite3.connect(":memory:", isolation_level=None)
+
+def snapshot(names: tuple[str, ...]) -> tuple[int, bytes]:
+    """The version that the first files of the repo make, and the database at it. `names` are those files."""
+    if names in _snapshots:
+        return _snapshots[names]
+    assert names and names == _repo_names()[: len(names)], "only the repo's own first files"
+    start = max((n for n in _snapshots if n == names[: len(n)]), key=len, default=())
+    import tempfile
+
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    quiet = runner.log.disabled
+    runner.log.disabled = True  # the lines are not of the test that asks
+    try:
+        if start:
+            conn.deserialize(_snapshots[start][1])
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
-            names: list[str] = []
-            for path in sorted(runner.MIGRATIONS_DIR.glob("*.sql")):
-                (folder / path.name).write_bytes(path.read_bytes())
-                names.append(path.name)
-                version = real_migrate(conn, folder)
-                _snapshots[tuple(names)] = (version, conn.serialize())
+            version = 0
+            for name in names:
+                (folder / name).write_bytes((_REPO_MIGRATIONS / name).read_bytes())
+                if name not in start:
+                    version = real_migrate(conn, folder)
+        _snapshots[names] = (version, conn.serialize())
+    finally:
+        runner.log.disabled = quiet
         conn.close()
-    return _snapshots
+    return _snapshots[names]
 
 
 def _is_repo_prefix(directory: Path) -> tuple[str, ...] | None:
     names = tuple(sorted(p.name for p in directory.glob("*.sql")))
-    if names and names in snapshots():
-        if all(
-            (directory / n).read_bytes() == (runner.MIGRATIONS_DIR / n).read_bytes() for n in names
-        ):
+    if names and names == _repo_names()[: len(names)]:
+        if all((directory / n).read_bytes() == (_REPO_MIGRATIONS / n).read_bytes() for n in names):
             return names
     return None
 
 
-def migrate(conn: sqlite3.Connection, directory: Path = runner.MIGRATIONS_DIR) -> int:
+def migrate(
+    conn: sqlite3.Connection, directory: Path = runner.MIGRATIONS_DIR, before: Any = None
+) -> int:
     if not _empty_memory_database(conn):
-        return real_migrate(conn, directory)
+        return real_migrate(conn, directory, before)
     if directory != runner.MIGRATIONS_DIR:
         names = _is_repo_prefix(directory)
         if names is None:
             return real_migrate(conn, directory)
-        version, data = snapshots()[names]
+        version, data = snapshot(names)
         conn.deserialize(data)
         return version
     template().backup(conn)
@@ -315,11 +367,13 @@ def settled_template() -> sqlite3.Connection:
     return _settled[0]
 
 
-def _fresh_aware(conn: sqlite3.Connection, directory: Path = runner.MIGRATIONS_DIR) -> int:
+def _fresh_aware(
+    conn: sqlite3.Connection, directory: Path = runner.MIGRATIONS_DIR, before: Any = None
+) -> int:
     if directory == runner.MIGRATIONS_DIR and _empty_memory_database(conn):
         settled_template().backup(conn)
         return runner.current_version(conn)
-    return _real_fresh_aware(conn, directory)
+    return _real_fresh_aware(conn, directory, before)
 
 
 def _discover(directory: Path = runner.MIGRATIONS_DIR) -> list[Any]:
@@ -364,12 +418,9 @@ PROCESS_MODULES = frozenset(
         "test_app_keys_folder",  # the repo's own script run in a temp folder (`sh`)
         "test_build_env",  # the repo's own build script run in tmp (`bash`)
         "test_build_tmp",  # the same
+        "test_client_intake_box",  # CL-857: one program in the closed box of crewhub intake advise
         "test_child_env",  # CL-639: ONE child Python reports the variables it inherits
-        "test_decode_worker_limit",  # a child Python proves the worker limit
-        "test_desktop_jobs_route",  # a fake `crewhub-sidecar` in the test's own folder
-        "test_desktop_sidecar",  # the sidecar's own script and a child Python, in tmp
         "test_doctor_no_agent_key",  # the repo's own script run in tmp (`bash`)
-        "test_launcher_no_bytecode",  # CL-491: ONE child Python runs the bin launchers' import step on copies in tmp (no service, no unit)
         "test_live_paths_guard",  # CL-637: the guard is proven against `true` and a child
         "test_merge_sh_whole_file_list",  # CL-784: a copy of merge.sh in a tmp checkout (`git init`), with a FAKE gh on PATH (no real gh, token or PR)
     }
@@ -478,7 +529,8 @@ _real_database_init = _connection.Database.__init__
 def _database_init(self: Any, path: Any, *args: Any, **kwargs: Any) -> None:
     _real_database_init(self, path, *args, **kwargs)
     if str(path) != ":memory:":
-        self.conn.execute("PRAGMA synchronous = OFF")
+        with self.exclusive("a test world: a file database trades durability for speed") as conn:
+            conn.execute("PRAGMA synchronous = OFF")
 
 
 _connection.Database.__init__ = _database_init  # type: ignore[method-assign]
@@ -512,19 +564,206 @@ from crewhub_loops.api.security import iter_api_routes  # noqa: E402
 
 _real_openapi = FastAPI.openapi
 _schemas: dict[frozenset[tuple[str, tuple[str, ...]]], dict[str, Any]] = {}
+# CL-875: the bitbucket-only route set is built by the session fixture `bitbucket_only_schema`, in the worker of a module that asks for it, not on every worker at
+# the session start. ONE identity for the guard and the cache: the route set's key (below). It is the bitbucket-only set when it is the default core route set
+# (`_core_key`, recorded at the session start from the no-plugin app) plus routes under `/api/plugins/bitbucket/` and nothing else, whatever other plugin is
+# installed without routes. A test that reaches that schema must have the fixture's own value (`_bitbucket_only_token`: a parameter or a local fixture of the same
+# name does not count), and the schema must be there. Otherwise the violation is RECORDED before the error is raised (cleared in `pytest_runtest_setup`), and
+# the teardown wrapper fails the test AFTER every finalizer, module and session ones included, as for a live-path touch: a route handler that turns the error into
+# a 500, in the test, a module fixture's setup or a finalizer, cannot hide it. Never a silent build in a test's own time (CL-425).
+BITBUCKET_ONLY = "bitbucket_only_schema"
+_BITBUCKET_ROUTES = "/api/plugins/bitbucket/"
+_bitbucket_only_token = object()
+_bitbucket_violations: list[str] = []
+_building_bitbucket_only = [False]
+_core_key: list[frozenset[tuple[str, tuple[str, ...]]]] = []
+# the test being run (`pytest_runtest_protocol`), None outside one
+_current_item: list[Any] = [None]
+
+
+def _route_key(app: FastAPI) -> frozenset[tuple[str, tuple[str, ...]]]:
+    return frozenset((r.path, tuple(sorted(r.methods or ()))) for r in iter_api_routes(app))
+
+
+def _is_bitbucket_only(key: frozenset[tuple[str, tuple[str, ...]]]) -> bool:
+    if not _core_key or not _core_key[0] <= key:
+        return False
+    extra = key - _core_key[0]
+    return bool(extra) and all(path.startswith(_BITBUCKET_ROUTES) for path, _ in extra)
+
+
+# CL-923: the schemas of the route sets built outside any test (`_warm_route_set`) are the same in every worker, so one worker builds each and the others read it from a file in
+# the folder of the run. Every worker reads its OWN copy, so nothing a test can change is shared. A schema that a test makes an app build is never written: it stays in its worker.
+_building_route_set = [False]
+_run_folder: list[Path] = []  # empty in a run without workers: it builds what it needs
+
+
+def _schema_file(key: frozenset[tuple[str, tuple[str, ...]]]) -> Path:
+    import hashlib
+    import json
+
+    name = hashlib.sha256(json.dumps(sorted(key)).encode()).hexdigest()
+    return _run_folder[0] / f"schema-{name}.json"
+
+
+def _run_schema(
+    app: FastAPI,
+    key: frozenset[tuple[str, tuple[str, ...]]],
+    build: Any = _real_openapi,
+    *,
+    held: Any = None,
+    of_a_test: bool = False,
+) -> dict[str, Any]:
+    if not _run_folder:
+        return build(app)
+    import json
+
+    file = _schema_file(key)
+    with held or file.with_suffix(".lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # the second worker waits for the first, not builds too
+        if file.exists():
+            return json.loads(file.read_text())
+        schema = build(app)
+        if of_a_test:
+            return schema
+        text = json.dumps(schema)
+        if json.loads(text) == schema:  # what a file cannot hold is not shared
+            whole = file.with_suffix(".part")
+            whole.write_text(text)
+            whole.replace(file)
+        return schema
+
+
+# The schema of the core route set is needed in every worker, but not before its first test. xdist starts no test until every worker has collected, so a worker that builds it
+# before that holds them all up (0.7 s of every run). The first worker takes the lock of it at the session start and builds it right after it told what it collected. The others
+# read the file between two tests, as soon as it is there; a test that needs it before that waits for the lock.
+_core_app: list[
+    tuple[FastAPI, Any]
+] = []  # in the first worker, until it is built: the app, the lock
+_core_waits = [False]  # in the other workers, until it is read
+
+
+def _leave_core_schema_for_later(app: FastAPI, worker: str) -> None:
+    if worker == "gw0":
+        lock = _schema_file(_core_key[0]).with_suffix(".lock").open("w")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _core_app.append((app, lock))
+    else:
+        _core_waits[0] = True
+
+
+@pytest.hookimpl(trylast=True)  # after xdist's own, which tells the controller what was collected
+def pytest_collection_finish() -> None:
+    while _core_app:
+        app, lock = _core_app.pop()
+        _schemas[_core_key[0]] = _run_schema(app, _core_key[0], held=lock)
+
+
+def _read_core_schema() -> None:
+    """Between two tests."""
+    if _core_key[0] in _schemas:
+        _core_waits[0] = False
+    elif (file := _schema_file(_core_key[0])).exists():
+        import json
+
+        _schemas[_core_key[0]] = json.loads(file.read_text())
+        _core_waits[0] = False
 
 
 def _cached_openapi(self: FastAPI) -> dict[str, Any]:
+    key = _route_key(self)
+    if _is_bitbucket_only(key) and not _building_bitbucket_only[0]:
+        item = _current_item[0]
+        asked = (
+            item is not None
+            and getattr(item, "funcargs", {}).get(BITBUCKET_ONLY) is _bitbucket_only_token
+        )
+        if not asked or key not in _schemas:
+            message = (
+                f"CL-875: {getattr(item, 'nodeid', 'outside a test')} reaches the schema of the bitbucket-only route set without the `{BITBUCKET_ONLY}` fixture having run for it: "
+                f'give its module `pytestmark = pytest.mark.usefixtures("{BITBUCKET_ONLY}")` (conftest builds it once per worker, in the setup)'
+            )
+            if item is not None:
+                _bitbucket_violations.append(message)
+            raise RuntimeError(message)
     if self.openapi_schema is not None:
         return self.openapi_schema
-    key = frozenset((r.path, tuple(sorted(r.methods or ()))) for r in iter_api_routes(self))
     if key not in _schemas:
-        _schemas[key] = _real_openapi(self)
+        if _building_route_set[0]:
+            _schemas[key] = _run_schema(self, key)
+        elif _core_waits[0] and key == _core_key[0]:
+            _schemas[key] = _run_schema(self, key, of_a_test=True)
+        else:
+            _schemas[key] = _real_openapi(self)
     self.openapi_schema = _schemas[key]
     return self.openapi_schema
 
 
 FastAPI.openapi = _cached_openapi  # type: ignore[method-assign]
+
+
+def _warm_route_set(
+    state: Path,
+    plugins_dir: Path | None,
+    *,
+    schema: bool = True,
+    keep: list[FastAPI] | None = None,
+) -> frozenset[tuple[str, tuple[str, ...]]]:
+    """CL-425: build one route set's schema outside any test (`plugins_dir=None`: the repository's plugins); returns its key.
+    `schema=False` (CL-923): start and stop the app only. `keep`: the app is put there."""
+    from fastapi.testclient import TestClient
+
+    from crewhub_loops.api.main import create_app
+    from crewhub_loops.settings import Settings
+
+    repo = Path(__file__).resolve().parents[3]
+    settings = Settings(
+        state_dir=state,
+        db_path=Path(":memory:"),
+        uploads_dir=state / "uploads",
+        config_dir=repo / "config",
+        watchdog_mode="off",
+        owner_user_id=OWNER_ID,
+        **({} if plugins_dir is None else {"plugins_dir": plugins_dir}),
+    )
+    with TestClient(create_app(settings), base_url="http://localhost") as client:
+        if schema:
+            _building_route_set[0] = True
+            try:
+                client.app.openapi()  # type: ignore[attr-defined]
+            finally:
+                _building_route_set[0] = False
+        if keep is not None:
+            keep.append(client.app)  # type: ignore[arg-type]
+        return _route_key(client.app)  # type: ignore[arg-type]
+
+
+@pytest.fixture(scope="session")
+def bitbucket_only_schema() -> object:
+    """CL-875: the schema of an app whose only plugin is bitbucket, built once per worker in the setup of the first test that asks (by name or the module's `usefixtures`),
+    so no test carries the build in its own time (CL-425). A test that reaches that schema without asking is an error (`_cached_openapi`)."""
+    import tempfile
+
+    repo = Path(__file__).resolve().parents[3]
+    _building_bitbucket_only[0] = True
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(repo / "plugins" / "bitbucket", root / "plugins" / "bitbucket")
+            key = _warm_route_set(root / "state", root / "plugins")
+    finally:
+        _building_bitbucket_only[0] = False
+    assert _is_bitbucket_only(key) and key in _schemas, (
+        "CL-875: the fixture's app is not the bitbucket-only route set the guard knows"
+    )
+    return _bitbucket_only_token
+
+
+def _take_bitbucket_violations() -> list[str]:
+    """CL-875: what `_cached_openapi` recorded since this test's setup, taken (the list is empty after)."""
+    found = list(dict.fromkeys(_bitbucket_violations))
+    _bitbucket_violations.clear()
+    return found
 
 
 # CL-328: FastAPI works out the dependency tree of a route (signature, parameters, sub-dependencies) at every app start: ~100 apps x ~700 routes, a third of the
@@ -632,9 +871,33 @@ def _cached_safe_load(stream: Any) -> Any:
 yaml.safe_load = _cached_safe_load  # type: ignore[assignment]
 
 
+# CL-923: at every app start the server reads all imports of its two built-in plugins (`bundled.absolute_imports_known`: every file of the package parsed, 30 ms), after it has
+# checked the hash of their whole content. The same content gives the same answer, so it is worked out once per content. A package that has no hash (a link in it, too large,
+# not readable) is always read again, and a changed byte or a renamed file is another content. A test that changes which modules are allowed (`_allowed_top_level`) never gets a
+# kept answer: that list is part of what an answer is kept under.
+from crewhub_loops.plugins import bundled as _bundled  # noqa: E402
+
+_real_imports_known = _bundled.absolute_imports_known
+_imports_known: dict[tuple[str, frozenset[str]], bool] = {}
+
+
+def _cached_imports_known(folder: Path) -> bool:
+    content = _bundled.package_sha256(folder)
+    if content is None:
+        return _real_imports_known(folder)
+    key = (content, frozenset(_bundled._allowed_top_level()))
+    if key not in _imports_known:
+        _imports_known[key] = _real_imports_known(folder)
+    return _imports_known[key]
+
+
+_bundled.absolute_imports_known = _cached_imports_known
+
+
 # CL-425: the first 400 answer of a route set makes the handler ask `app.openapi()` (above: built once per route set, 0.4 s). A test that happened to be the first
 # to answer a 400 on a route set paid it in its own time (the "slowest tests" list). The route sets the tests start (the default app; an app with no plugin; an app with the
 # bitbucket plugin only: what test_host_tasks, test_bitbucket_plugin and the plugin tests make) are built HERE, before the first test, so no test carries the build.
+# CL-923: the default app's schema is the exception: two test modules need it and ask for it (tests/full_schema.py).
 def pytest_sessionstart(session: Any) -> None:
     import tempfile
 
@@ -650,53 +913,47 @@ def pytest_sessionstart(session: Any) -> None:
     os.environ["CHL_OWNER_USER_ID"] = OWNER_ID
 
     # CL-756: under xdist the controller runs no test, and its workers start only after this hook (xdist's own `pytest_sessionstart` is trylast): the apps
-    # and the migration snapshots below are built in each worker, never in the controller (they were 2.8 s of every `-n` run before any worker started).
+    # below are built in each worker, never in the controller (they were 2.8 s of every `-n` run before any worker started).
     # xdist registers `dsession` only in a controller that distributes: one process (no `-n`, `-n 0`, `-p no:xdist`, --collect-only) still builds them once.
     if session.config.pluginmanager.has_plugin("dsession"):
         return
 
-    from fastapi.testclient import TestClient
+    # CL-836: the one folder every test's safe paths point under (tests/child_env.py `unwritable_root`), made here, before any test: it raises when the folder can be
+    # written all the same (root), and the session stops before any test runs
+    global _never_made
+    _never_made = unwritable_root(session.config._tmp_path_factory.getbasetemp())
+    if hasattr(session.config, "workerinput"):  # a worker's folder lies in the one of the run
+        _run_folder[:] = [session.config._tmp_path_factory.getbasetemp().parent]
 
-    from crewhub_loops.api.main import create_app
-    from crewhub_loops.settings import Settings
+    # CL-923: the collector is off from here on, not only after the warm-up: nothing built below is garbage before the one collection at the end
+    import gc
 
-    repo = Path(__file__).resolve().parents[3]
+    gc.disable()
+
+    # CL-875: the bitbucket-only route set is no longer built here, on every worker: only a worker that runs a module asking for `bitbucket_only_schema` builds it
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "no-plugins").mkdir()
-        shutil.copytree(repo / "plugins" / "bitbucket", root / "bitbucket-only" / "bitbucket")
-        for name, extra in (
-            ("default", {}),
-            ("no-plugins", {"plugins_dir": root / "no-plugins"}),
-            ("bitbucket-only", {"plugins_dir": root / "bitbucket-only"}),
-        ):
-            settings = Settings(
-                state_dir=root / name,
-                db_path=Path(":memory:"),
-                uploads_dir=root / name / "uploads",
-                config_dir=repo / "config",
-                watchdog_mode="off",
-                owner_user_id=OWNER_ID,
-                **extra,
-            )
-            with TestClient(create_app(settings), base_url="http://localhost") as client:
-                client.app.openapi()  # type: ignore[attr-defined]
+        # CL-923: the default app is started, but its schema (0.5 s) is built only in a worker that runs a module asking for it: tests/full_schema.py.
+        _warm_route_set(root / "default", None, schema=False)
+        core: list[FastAPI] = []
+        alone = not _run_folder  # one process builds the core schema here
+        _core_key[:] = [
+            _warm_route_set(root / "no-plugins-state", root / "no-plugins", schema=alone, keep=core)
+        ]  # CL-875: the core route set the bitbucket-only identity is measured against
+        if not alone:
+            _leave_core_schema_for_later(core[0], session.config.workerinput["workerid"])
 
     # The objects every test shares (the modules, the route sets and schemas built above) are moved out of the collector's reach, and the collector does not run
     # INSIDE a test: a full collection walks the whole heap (160 ms here) and landed, by chance, in whichever test allocated at that moment: that was most of the
     # "slowest tests" list (re-measured with the collector off: no first request over 50 ms). The garbage of the tests is collected between tests, every
     # GC_EVERY tests, where no test's time is running.
-    snapshots()
-
-    import gc
-
     gc.collect()
     gc.freeze()
-    gc.disable()
 
 
 GC_EVERY = 60  # tests between two collections
-GC_FULL_EVERY = 10  # every 10th collection is a FULL one (see `collect_between_tests`)
+GC_FULL_EVERY = 20  # every 20th collection is a FULL one (see `collect_between_tests`; CL-923: 10 before, the memory of a whole run stayed the same)
 _finished = 0
 _collections = 0
 
@@ -722,6 +979,8 @@ def pytest_runtest_logfinish(nodeid: str, location: Any) -> None:
     global _finished
     sys.dont_write_bytecode = _BYTECODE_OFF_AT_START  # CL-756: a test that loaded a launcher leaves no flag for the next one's imports
     _finished += 1
+    if _core_waits[0]:
+        _read_core_schema()
     if _finished % GC_EVERY == 0:
         collect_between_tests()
 
@@ -733,7 +992,10 @@ from collections.abc import Iterator as _Iterator  # noqa: E402
 
 import pytest  # noqa: E402
 
+import crewhub_loops.auth.permission_observer as _observer  # noqa: E402
+import crewhub_loops.auth.role_counts as _role_counts  # noqa: E402
 import crewhub_loops.auth.write_boundary_record as _record  # noqa: E402
+from agent_table_recorder import agents_keep_out_of_these_tables  # noqa: E402, F401  (CL-853)
 
 _REAL_RECORD_MODULES = frozenset({"test_write_boundary", "test_cli_request_road"})
 
@@ -744,23 +1006,65 @@ def _memory_record_open(self: Any) -> sqlite3.Connection:
     return conn
 
 
+# CL-923: the permission observer opens its own WAL file at every app start and checkpoints it at every stop, as the record above did. It keeps its worker, its schema and its
+# state, on an in-memory connection (`GET /api/permissions/observed` finds no file then and answers with no counts: test_permission_observer.py reads a filled one). `_REAL_RECORD_MODULES` keep this file too:
+# test_write_boundary.py counts the descriptors a whole app run leaves open, with both files in use.
+def _memory_observer_open(self: Any) -> sqlite3.Connection:
+    conn = sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)
+    conn.executescript(_observer._SCHEMA)
+    return conn
+
+
+# CL-853: the same for the kept counts of the roles (`GET /api/permissions/role-counts` then finds no file).
+def _memory_role_counts_open(self: Any) -> sqlite3.Connection:
+    conn = sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False)
+    _role_counts._prepare(conn)
+    return conn
+
+
 @pytest.fixture(autouse=True)
 def _record_in_memory(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     if request.module.__name__ not in _REAL_RECORD_MODULES:
         monkeypatch.setattr(_record.Recorder, "_open", _memory_record_open)
+        monkeypatch.setattr(_observer.Observer, "_open", _memory_observer_open)
+        monkeypatch.setattr(_role_counts.RoleCounts, "_open", _memory_role_counts_open)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def intake_list() -> "_Iterator[Any]":
+    """CL-856: the tests of Intake switch it on, so for them nothing is open. Gives the list as it stands in the code (test_intake_open.py judges that one)."""
+    from crewhub_loops.domain import intake_open
+
+    with pytest.MonkeyPatch.context() as mp:
+        real = intake_open.OPEN
+        mp.setattr(intake_open, "OPEN", ())
+        yield real
+
+
+@pytest.fixture(scope="session", autouse=True)
+def filling_list() -> "_Iterator[Any]":
+    """CL-853: the same for the first filling of the roles (`test_filling_open.py` judges the list in the code)."""
+    from crewhub_loops.domain import filling_open
+
+    with pytest.MonkeyPatch.context() as mp:
+        real = filling_open.OPEN
+        mp.setattr(filling_open, "OPEN", ())
+        yield real
 
 
 @_contextlib.contextmanager
 def record_in_memory_for_module_app() -> "_Iterator[None]":
-    """CL-683: the same in-memory write-boundary record for an app a test MODULE builds once (a module-scoped fixture starts before the
+    """CL-683: the same in-memory write-boundary record and permission observer for an app a test MODULE builds once (a module-scoped fixture starts before the
     function-scoped `_record_in_memory` above): enter it before the app starts and keep it for the app's life. No database on disk."""
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(_record.Recorder, "_open", _memory_record_open)
+        mp.setattr(_observer.Observer, "_open", _memory_observer_open)
+        mp.setattr(_role_counts.RoleCounts, "_open", _memory_role_counts_open)
         yield
 
 
-# CL-684: no test file leaves a write-boundary database on disk (test rule 2). Judged by the RESULT, per test file. Excepted BY NAME: the two modules that test the recorder itself
-# (`_REAL_RECORD_MODULES`: they need the real file). The scan looks only at the folders THIS worker made while the file ran (the new entries of `getbasetemp()`: under xdist that is the worker's own `popen-gwN` folder,
+# CL-684: no test file leaves a write-boundary database on disk (test rule 2), nor (CL-923) a permission observer's. Judged by the RESULT, per test file. Excepted BY NAME:
+# the two modules that test the recorder itself (`_REAL_RECORD_MODULES`: they need the real files). The scan looks only at the folders THIS worker made while the file ran (the new entries of `getbasetemp()`: under xdist that is the worker's own `popen-gwN` folder,
 # so a file of another worker's module cannot be blamed on this one, and the cost stays in the file's own folders). Not seen: a state folder made outside the session's temporary folder
 # (`tempfile.mkdtemp` and the like); the tests that do that build their app per test, where `_record_in_memory` above already applies.
 _RECORD_FILE_ALLOWED = _REAL_RECORD_MODULES
@@ -776,16 +1080,18 @@ def _no_write_boundary_file_left(
     yield
     if module in _RECORD_FILE_ALLOWED:
         return
+    names = (_record.FILE_NAME, _observer.FILE_NAME, _role_counts.FILE_NAME)
     found = []
     for name in sorted(set(os.listdir(base)) - before):
         top = base / name
-        if name.startswith("write-boundary.db"):
+        if name.startswith(names):
             found.append(top)
         elif top.is_dir():
-            found.extend(top.rglob("write-boundary.db*"))
+            for file in names:
+                found.extend(top.rglob(f"{file}*"))
     if found:
         pytest.fail(
-            f"{module}.py left a write-boundary database on disk ({found[0].relative_to(base)}"
+            f"{module}.py left a database of an app's own worker on disk ({found[0].relative_to(base)}"
             f"{' and more' if len(found) > 1 else ''}): start its module-scoped app inside "
             "`with conftest.record_in_memory_for_module_app():` (before the app starts, kept for its whole life)",
             pytrace=False,
@@ -870,37 +1176,169 @@ def pytest_terminal_summary(terminalreporter: Any, config: pytest.Config) -> Non
         )
 
 
+# CL-836: set by `pytest_sessionstart` in the process that runs the tests
+_never_made: Path | None = None
+
+# CL-836 (review): a write under the never-made folder fails (the folder is read-only), but code that swallows the `OSError` would hide it. So every ATTEMPT is recorded by
+# an audit hook of this process, and the test that made one fails at its teardown, naming the operation. Only writes (an `open` for writing, a made, moved, removed or changed
+# entry, a copy into it, a database file or a bound socket there). A child process is not watched: its write fails, and the test sees it only through
+# the child's own answer.
+_WRITE_EVENTS: dict[str, tuple[int, ...]] = {
+    "os.mkdir": (0,),
+    "os.remove": (0,),
+    "os.rmdir": (0,),
+    "os.rename": (0, 1),
+    "os.symlink": (1,),
+    "os.link": (1,),
+    "os.truncate": (0,),
+    "os.chmod": (0,),
+    "os.chown": (0,),
+    "os.utime": (0,),
+    "shutil.copyfile": (1,),
+    "shutil.copytree": (1,),
+    "shutil.move": (0, 1),
+    "shutil.rmtree": (0,),
+    "sqlite3.connect": (0,),
+    "socket.bind": (1,),
+}
+# The path argument and its directory descriptor in each CPython audit event.
+# For rename the source and destination may have different parents. The open event has no dir_fd slot.
+_WRITE_DIR_FDS = {
+    ("os.mkdir", 0): 2,
+    ("os.remove", 0): 1,
+    ("os.rmdir", 0): 1,
+    ("os.rename", 0): 2,
+    ("os.rename", 1): 3,
+    ("os.symlink", 1): 2,
+    ("os.link", 1): 3,
+    ("os.chmod", 0): 2,
+    ("os.chown", 0): 3,
+    ("os.utime", 0): 3,
+    ("shutil.rmtree", 0): 1,
+}
+_OPEN_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
+_stray_writes: list[str] = []
+# the never-made folder's parent (`no-home`) while a test runs, else empty: that folder ITSELF and everything under it
+_watch_stray: list[str] = []
+
+
+def _write_path(event: str, args: tuple[Any, ...], index: int, name: str) -> str:
+    if event == "sqlite3.connect" and name.startswith("file:"):
+        name = live_paths_guard._from_uri(name)
+    if not name or name.startswith("\0"):  # unnamed database or abstract socket
+        return ""
+    try:
+        if not os.path.isabs(name):
+            slot = _WRITE_DIR_FDS.get((event, index))
+            fd = args[slot] if slot is not None and slot < len(args) else None
+            if isinstance(fd, int) and fd >= 0:
+                # Tests can simulate another platform without changing the host's descriptors.
+                getpath = getattr(fcntl, "F_GETPATH", None)
+                if getpath is not None:
+                    raw = fcntl.fcntl(fd, getpath, bytes(1024))
+                    parent = os.fsdecode(raw.partition(b"\0")[0])
+                else:
+                    parent = os.readlink(f"/proc/self/fd/{fd}")
+                name = os.path.join(parent, name)
+            else:
+                name = os.path.join(os.getcwd(), name)
+        if name.startswith("//"):
+            name = "/" + name.lstrip("/")
+        return os.path.normpath(name)
+    except OSError:
+        # A closed descriptor or a removed cwd must not replace the operation's own error.
+        return ""
+
+
+def _record_stray_write(event: str, args: tuple[Any, ...]) -> None:
+    if not _watch_stray:
+        return
+    root = _watch_stray[0]
+    if event == "open":
+        mode, flags = args[1], args[2]
+        if not (
+            (isinstance(mode, str) and any(c in mode for c in "wax+"))
+            or (isinstance(flags, int) and flags & _OPEN_WRITE_FLAGS)
+        ):
+            return
+        indexes: tuple[int, ...] = (0,)
+    else:
+        found = _WRITE_EVENTS.get(event)
+        if found is None:
+            return
+        indexes = found
+    for index in indexes:
+        value = args[index] if index < len(args) else None
+        if isinstance(value, (str, bytes, os.PathLike)):
+            text = _write_path(event, args, index, os.fsdecode(value))
+            # also no-home itself: a chmod, rmdir or rename of it would make the place writable for the next tests
+            if text == root or text.startswith(root + os.sep):
+                _stray_writes.append(f"{event} {text}")
+
+
+sys.addaudithook(_record_stray_write)
+
+
 @pytest.fixture(autouse=True)
-def _no_caller_pane_environment(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> "Iterator[None]":  # `Iterator` is imported further down this file
+def _no_caller_pane_environment(monkeypatch: pytest.MonkeyPatch) -> "Iterator[None]":
     """CL-632: every HERDR_* and CREWHUB_* variable of the caller is cleared for each test (tests/caller_env.py); a test that needs one sets it itself.
-    CL-639: then every variable that picks a default live path (the socket, the state, uploads, secrets, cache and run folders: tests/child_env.py) is pointed at a path under the
-    test's own temp folder, so a CHILD process the test starts inherits safe defaults (the live-paths guard is an audit hook of this process only)."""
+    CL-639: then every variable that picks a default live path (the socket, the state, uploads, secrets, cache and run folders: tests/child_env.py) and HOME are pointed at a
+    safe path, so a CHILD process the test starts inherits safe defaults (the live-paths guard is an audit hook of this process only). CL-836: that path is under the worker's
+    never-made folder (`child_env.unwritable_root`): no temp folder and no home is made per test, a read finds nothing, a write fails in the test that tried it. A test that
+    needs a real, empty home asks for `private_home`."""
     clear_caller_environment(monkeypatch)
     monkeypatch.setenv(
         "CHL_OWNER_USER_ID", OWNER_ID
     )  # CL-752: the tests' owner (tests/owner_id.py)
-    set_safe_defaults(monkeypatch, tmp_path)
-    yield
+    if _never_made is None:
+        raise RuntimeError(
+            "CL-836: pytest_sessionstart did not make the never-made folder of this process: the safe paths have nowhere to point"
+        )
+    set_safe_defaults(monkeypatch, _never_made, make_home=False)
+    _stray_writes.clear()
+    _watch_stray[:] = [str(_never_made.parent)]
     try:
-        private_home(
-            tmp_path
-        ).rmdir()  # its own, EMPTY: a home a child wrote into is left for pytest's own temp rotation
+        yield
+    finally:
+        _watch_stray.clear()
+    _fail_stray_writes()
+
+
+def _fail_stray_writes() -> None:
+    if _stray_writes:
+        tried = sorted({entry.split(" ", 1)[0] for entry in _stray_writes})
+        _stray_writes.clear()
+        pytest.fail(
+            f"CL-836: this test tried to write under the never-made folder (HOME or a safe default path; it was refused): {'; '.join(tried[:5])}. "
+            'Name its own folder (`tmp_path`), or ask for `@pytest.mark.usefixtures("private_home")` when the code must find a real, empty home.',
+            pytrace=False,
+        )
+
+
+@pytest.fixture
+def private_home(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> "Iterator[Path]":  # `Iterator` is imported further down this file
+    """CL-836, opt-in (by name or `@pytest.mark.usefixtures("private_home")`): what every test had before CL-836. The safe paths are under the test's OWN temp folder and HOME
+    is a private, EMPTY home that exists (`child_env.private_home`, a sibling of the temp folder). For a test whose code looks at its home (a lead's folder is the home, a
+    listing of it) or that checks those paths themselves. Returns the home."""
+    set_safe_defaults(monkeypatch, tmp_path)
+    home = child_env.private_home(tmp_path)
+    yield home
+    try:
+        home.rmdir()  # its own, EMPTY: a home a child wrote into is left for pytest's own temp rotation
     except OSError:
         pass
 
 
 @pytest.fixture(autouse=True)
-def _no_real_host_config(
-    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
-) -> None:
+def _no_real_host_config(monkeypatch: pytest.MonkeyPatch) -> None:
     """CL-530: the host watch reads THIS computer's `lane.toml` from the host config folder: a test that does not name its own folder must never see the real one (the deploy lead wrote
     the real `lane.toml` on the machine that runs this suite, and the old-road tests then answered `no_lane`). A folder that does not exist is the clean "not set up here"; a test that sets
-    `CHL_HOST_CONFIG_DIR` itself overrides this."""
-    monkeypatch.setenv(
-        "CHL_HOST_CONFIG_DIR", str(tmp_path_factory.getbasetemp() / "no-host-config")
-    )
+    `CHL_HOST_CONFIG_DIR` itself overrides this. CL-836 (review): it is under the worker's read-only never-made folder, so it can never be made: before, it was one writable
+    folder that every test of a worker shared."""
+    assert _never_made is not None, "CL-836: pytest_sessionstart did not make the never-made folder"
+    monkeypatch.setenv("CHL_HOST_CONFIG_DIR", str(_never_made.parent / "no-host-config"))
 
 
 # -- CL-610.9: the real door ---------------------------------------------------------------------------------------------------------------
@@ -937,11 +1375,15 @@ class RealDoor:
     def plugin_timers(self) -> list[tuple[str, int, Any]]:
         """The timers the loaded plugins REGISTERED with `ctx.every`, as (plugin id, seconds, callback). The world schedules none of them: a test that wants
         one to run calls the callback itself, on its own thread."""
+        from functools import partial
+
+        from crewhub_loops.plugins.click import run_timer  # as the loader runs one
+
         registry = self.services.get("plugins")
         if registry is None:
             return []
         return [
-            (installed.manifest.id, seconds, fn)
+            (installed.manifest.id, seconds, partial(run_timer, installed.manifest.id, fn))
             for installed in registry.list()
             if installed.context is not None
             for seconds, fn in installed.context.timers
@@ -1103,7 +1545,7 @@ class RealDoor:
 
 def _end_read_log_timers() -> None:
     """A read-log flush timer is a `threading.Timer` whose function is `reader_log.flush`. `cancel` stops one that has not fired; one that HAS fired and is
-    running (it has taken the pending counts and cleared `_timer`, and waits for the database's write lock to write them) is not stopped by it. So every
+    running (it waits for the database's write lock to take and write the pending counts) is not stopped by it. So every
     such thread is cancelled AND joined: a running flush finishes into the database that is about to be put back, and nothing is left to write into it
     afterwards. (Holding the write lock across the restore would not do it: a flush waiting for the lock would then run right after the restore.)"""
     import threading
@@ -1210,11 +1652,21 @@ class _DoorWorld:
             pytest.MonkeyPatch.context() as mp
         ):  # what the autouse fixtures give every other test, for the building of this app
             mp.setenv("CHL_AGENT_HOME", str(self.tmp))
-            mp.setenv("CHL_HOST_CONFIG_DIR", str(tmp_path_factory.getbasetemp() / "no-host-config"))
+            assert _never_made is not None, (
+                "CL-836: pytest_sessionstart did not make the never-made folder"
+            )
+            mp.setenv(
+                "CHL_HOST_CONFIG_DIR", str(_never_made.parent / "no-host-config")
+            )  # CL-836: the same never-made place as `_no_real_host_config`
             mp.setattr(_record.Recorder, "_open", _memory_record_open)
+            mp.setattr(_observer.Observer, "_open", _memory_observer_open)
+            mp.setattr(_role_counts.RoleCounts, "_open", _memory_role_counts_open)
             mp.setattr(
                 "crewhub_loops.api.main.start_plugin_timers", _register_plugin_timers_only
             )  # no plugin timer is scheduled in a test world (see `RealDoor.plugin_timers`)
+            mp.setattr(
+                "crewhub_loops.api.main.PANE_SWEEP_S", 3600.0
+            )  # CL-923: a world outlives the real 3 s, so the sweep could run in the middle of a test; the tests call it themselves (read at the lifespan's start)
             before = desktop_proof._material  # noqa: SLF001  (a test's own secret, if it set one first, is put back)
             if proof_router:
                 desktop_proof.set_material(
@@ -1239,7 +1691,45 @@ class _DoorWorld:
             self.app
         )  # CL-638: a limiter-shaped type with no clearing fails the BUILD of the world (see `clear_limiters`)
         self.snapshot = _sqlite3.connect(":memory:")
-        self.db.conn.backup(self.snapshot)
+        with self.db.exclusive("a test world: the snapshot copy") as conn:
+            conn.backup(self.snapshot)
+
+    def remember(self) -> None:
+        """What the app holds in memory and in its folder as it was built, for `as_built`."""
+        self.memory = _app_memory(self.app)
+        self.files = set(self.tmp.rglob("*"))
+        self.marks = self._marks()
+
+    def _marks(self) -> tuple[Any, ...]:
+        """What no reset can put back. Another app that starts or stops in this process changes the last two."""
+        state = self.app.state.chl  # type: ignore[attr-defined]
+        return (
+            state.bus.closing,
+            state.settings.model_dump(),
+            len(self.app.router.routes),
+            _plugin_answers._armed,  # noqa: SLF001
+            _shadow_tap._armed,  # noqa: SLF001
+        )
+
+    def rest(self) -> None:
+        """The module that used the shared world is over: nothing of it goes on, and the pane sweep is the product's own again."""
+        self.reset()
+        self.app.state.chl.services["write_boundary_recorder"].stop()  # type: ignore[attr-defined]
+        self._gated = False
+        _ungate_sweeps()
+
+    def as_built(self) -> bool:
+        """For the next module: all the app remembers is as when it was built. False: that cannot be promised, so the caller builds a new one."""
+        if self._marks() != self.marks:
+            return False
+        _gate_sweeps()
+        self._gated = True
+        self.app.dependency_overrides.clear()
+        _put_back(self.memory)
+        for left in sorted(set(self.tmp.rglob("*")) - self.files, reverse=True):
+            left.rmdir() if left.is_dir() and not left.is_symlink() else left.unlink()
+        self.app.state.chl.watcher_asked_at = utcnow()  # type: ignore[attr-defined]  (as a server that just started)
+        return True
 
     def reset(self) -> None:
         """Before each test: what lives OUTSIDE the database is put back too, then the database. (1) The viewer-key read log counts in process-wide pending
@@ -1274,7 +1764,8 @@ class _DoorWorld:
         clear_limiters(
             self.app
         )  # CL-638: the pacing in process memory (found again now: one is made on first use), as the recorder and the read log above
-        self.snapshot.backup(self.db.conn)
+        with self.db.exclusive("a test world: the restore of the snapshot") as conn:
+            self.snapshot.backup(conn)
 
     def _fresh_recorder(self) -> None:
         services = self.app.state.chl.services  # type: ignore[attr-defined]
@@ -1336,12 +1827,32 @@ def _clear_upload_rate_limiter(limiter: Any) -> None:
 def _clear_stream_limiter(limiter: Any) -> None:
     limiter.by_principal.clear()
     limiter.total = 0
+    limiter.generations.clear()
+
+
+def _require_idle_database_lock(lock: Any) -> None:
+    # The database mutex also has acquire(). A reset must never discard an open
+    # write or silently flush another test's deferred diagnostics.
+    assert not lock._is_owned(), "database lock still owned at reset"
+    assert lock._block.active is None, "unfinished database write at reset"
+    assert not lock._block.refusals, "unflushed database diagnostics at reset"
+
+
+def _clear_report_input(waiting: Any) -> None:
+    """Not a limiter (it has a `take`), but a queue in memory that the next test must not find."""
+    while waiting._take() is not None:
+        pass
+    waiting._lost.clear()
+    waiting._pending.clear()
+    waiting._sampled = False
 
 
 def _limiter_clearers() -> dict[type, Any]:
     from crewhub_loops.api.stream import StreamLimiter
     from crewhub_loops.auth.agents import BearerLimiter, ReaderPacer
     from crewhub_loops.auth.service import AccountPacer
+    from crewhub_loops.db.connection import _DatabaseLock
+    from crewhub_loops.domain.report_input import ReportInput
     from crewhub_loops.uploads.service import RateLimiter
 
     return {
@@ -1350,6 +1861,8 @@ def _limiter_clearers() -> dict[type, Any]:
         ReaderPacer: _clear_reader_pacer,
         RateLimiter: _clear_upload_rate_limiter,
         StreamLimiter: _clear_stream_limiter,
+        _DatabaseLock: _require_idle_database_lock,
+        ReportInput: _clear_report_input,
     }
 
 
@@ -1359,44 +1872,82 @@ def _looks_like_a_limiter(kind: type) -> bool:
     )
 
 
+# CL-923: what the scan does with an object depends on its class only, so that is worked out once per class (the scan runs before every door test). A plain value is a "leaf".
+_SCAN_SORTS: dict[type, str] = {}
+
+
+def _scan_sort(kind: type, known: tuple[type, ...]) -> str:
+    in_app = kind.__module__.startswith("crewhub_loops")
+    if issubclass(kind, known):
+        sort = "limiter"
+    elif in_app and _looks_like_a_limiter(kind):
+        sort = "unknown"
+    elif issubclass(kind, dict):
+        sort = "dict"
+    elif issubclass(kind, (list, tuple)):
+        sort = "list"
+    else:
+        sort = "object" if in_app else "leaf"
+    _SCAN_SORTS[kind] = sort
+    return sort
+
+
+# CL-923: most names of a module are its functions, classes and imported modules, and stay so: they are left out once per module. Every other name is looked at each time, also
+# one that is None now (a limiter is made on first use). A module with more or fewer names than before is read again.
+_SCAN_NAMES: dict[str, tuple[Any, int, tuple[str, ...]]] = {}
+
+
+def _names_to_scan(module: Any) -> tuple[str, ...]:
+    held = vars(module)
+    kept = _SCAN_NAMES.get(module.__name__)
+    if kept is None or kept[0] is not module or kept[1] != len(held):
+        names = tuple(
+            attr
+            for attr, value in list(held.items())
+            if not isinstance(value, (type, type(collections))) and not callable(value)
+        )
+        kept = _SCAN_NAMES[module.__name__] = (module, len(held), names)
+    return kept[2]
+
+
 def find_limiters(app: Any, depth: int = 7) -> list[tuple[str, Any]]:
     """Every limiter reachable from the app's state, and held by a global of a `crewhub_loops.api` module: (path, object). Fails, naming it, on a limiter-shaped type that has no clearing."""
     import sys
 
-    known = _limiter_clearers()
+    known = tuple(_limiter_clearers())
     found: list[tuple[str, Any]] = []
     unknown: list[str] = []
     seen: set[int] = set()
 
-    def walk(obj: Any, path: str, left: int) -> None:
-        if id(obj) in seen or left < 0:
+    def walk(obj: Any, path: tuple[Any, ...], left: int) -> None:
+        kind = type(obj)
+        sort = _SCAN_SORTS.get(kind) or _scan_sort(kind, known)
+        if sort == "leaf" or id(obj) in seen or left < 0:
             return
         seen.add(id(obj))
-        kind = type(obj)
-        if isinstance(obj, tuple(known)):
-            found.append((path, obj))
+        if sort == "limiter":
+            found.append((".".join(map(str, path)), obj))
             return
-        in_app = kind.__module__.startswith("crewhub_loops")
-        if in_app and _looks_like_a_limiter(kind):
-            unknown.append(f"{path}: {kind.__module__}.{kind.__name__}")
+        if sort == "unknown":
+            unknown.append(f"{'.'.join(map(str, path))}: {kind.__module__}.{kind.__name__}")
             return
-        if isinstance(obj, dict):
+        if sort == "dict":
             children = list(obj.items())
-        elif isinstance(obj, (list, tuple)):
+        elif sort == "list":
             children = list(enumerate(obj))
-        elif in_app and hasattr(obj, "__dict__"):
-            children = list(vars(obj).items())
         else:
-            return
+            children = list(getattr(obj, "__dict__", {}).items())
         for name, child in children:
-            walk(child, f"{path}.{name}", left - 1)
+            if _SCAN_SORTS.get(type(child)) != "leaf":
+                walk(child, (*path, name), left - 1)
 
-    walk(app.state._state, "app.state", depth)  # noqa: SLF001
+    walk(app.state._state, ("app.state",), depth)  # noqa: SLF001
     for name, module in list(sys.modules.items()):
         if name.startswith("crewhub_loops.api") and module is not None:
-            for attr, value in list(vars(module).items()):
-                if not isinstance(value, (type, type(sys))) and not callable(value):
-                    walk(value, f"{name}.{attr}", 3)
+            held = vars(module)
+            for attr in _names_to_scan(module):
+                if attr in held and _SCAN_SORTS.get(type(held[attr])) != "leaf":
+                    walk(held[attr], (name, attr), 3)
     assert not unknown, (
         f"a limiter-shaped type that tests/conftest.py (`_limiter_clearers`) does not clear between tests: {unknown}"
     )
@@ -1437,6 +1988,69 @@ def close_within(close: Any, seconds: float) -> bool:
     return True
 
 
+# CL-923: the memory of an app, for a world that goes from one test module to the next. Not a list of known places: every object of crewhub's own classes that is reachable from
+# `app.state`, and every dict, list, set and deque in one, with what it held. The database, the bus and the two recorders look after themselves (`reset`, `_marks`).
+from crewhub_loops.api.bus import Bus as _Bus  # noqa: E402
+from crewhub_loops.db.connection import Database as _Database  # noqa: E402
+from crewhub_loops.domain import plugin_answers as _plugin_answers  # noqa: E402
+from crewhub_loops.domain import shadow_tap as _shadow_tap  # noqa: E402
+from crewhub_loops.timeutil import utcnow  # noqa: E402
+from roles_stand import before_the_roles  # noqa: E402
+
+_KEEP_THEIR_OWN = (
+    _Database,
+    _Bus,
+    _record.Recorder,
+    _observer.Observer,
+    _role_counts.RoleCounts,
+    threading.Thread,
+)
+
+
+def _app_memory(app: Any) -> list[tuple[Any, Any]]:
+    """(the object or container, a shallow copy of what it holds), each once."""
+    found: list[tuple[Any, Any]] = []
+    seen: set[int] = set()
+    todo: list[Any] = [app.state._state]  # noqa: SLF001
+    while todo:
+        item = todo.pop()
+        if id(item) in seen or isinstance(item, (type, *_KEEP_THEIR_OWN)):
+            continue
+        seen.add(id(item))
+        if isinstance(item, (dict, list, set, collections.deque)):
+            found.append((item, item.copy()))
+            todo.extend(item.values() if isinstance(item, dict) else item)
+        elif isinstance(item, (tuple, frozenset)):
+            todo.extend(item)
+        elif type(item).__module__.startswith("crewhub_loops") and hasattr(item, "__dict__"):
+            found.append((vars(item), dict(vars(item))))
+            todo.extend(vars(item).values())
+    return found
+
+
+def _put_back(memory: list[tuple[Any, Any]]) -> None:
+    for item, held in memory:
+        if isinstance(item, dict):  # never empty in between: a thread of the app may read it
+            item.update(held)
+            for name in item.keys() - held.keys():
+                del item[name]
+        elif len(item) != len(held) or any(a is not b for a, b in zip(item, held, strict=True)):
+            item.clear()
+            item.update(held) if isinstance(item, set) else item.extend(held)
+
+
+# CL-923: the standard world of the door tests is built once per worker and goes from module to module. Only a module that says nothing of its own about the app takes part.
+_standard_world: list[_DoorWorld] = []
+
+
+def _takes_the_standard_world(module: Any) -> bool:
+    return module.__name__.startswith("test_real_door") and not (
+        hasattr(module, "DOOR_CONFIG")
+        or hasattr(module, "door_settings")
+        or hasattr(module, "BEFORE_THE_ROLES")  # its worlds start as an older installation
+    )
+
+
 class _DoorWorlds:
     """The worlds of one test module, one per app setting (a parametrized `real_door` asks for another), closed when the module ends."""
 
@@ -1444,8 +2058,24 @@ class _DoorWorlds:
         self, request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
     ) -> None:
         self.request, self.tmp_path_factory, self.worlds = request, tmp_path_factory, {}
+        self.shared: _DoorWorld | None = None
+
+    def share(self) -> None:
+        """Take the standard world as it was built; when it cannot be trusted any more, close it and build a new one."""
+        if _standard_world and not _standard_world[0].as_built():
+            self.worlds["the standard world"] = _standard_world.pop()
+            self.close()
+            self.worlds.clear()
+        if not _standard_world:
+            world = _DoorWorld(self.request, self.tmp_path_factory, {})
+            world.remember()
+            _standard_world.append(world)
+        self.shared = _standard_world[0]
 
     def get(self, param: dict[str, Any]) -> _DoorWorld:
+        if self.shared is not None and not param:
+            self.shared.reset()
+            return self.shared
         key = repr(sorted(param.items(), key=lambda item: item[0]))
         world = self.worlds.get(key)
         if world is None:
@@ -1454,13 +2084,13 @@ class _DoorWorlds:
             world.reset()
         return world
 
-    def close(self) -> None:
+    def close(self, module: str = "") -> None:
         """CL-638: bounded. A world's shutdown (`TestClient.__exit__`: `portal.call(wait_shutdown)`, then the portal's own stop and thread join) waits without a limit,
         so a lifespan that never ends held the whole run until the CI's own kill. Each world now closes in `close_within`; one that does not finish in
         `WORLD_CLOSE_SECONDS` is left (its daemon thread cannot stop the run) and the module's teardown FAILS with a message naming the module; the run goes on."""
         stuck: list[str] = []
         errors: list[BaseException] = []
-        module = self.request.module.__name__
+        module = module or self.request.module.__name__
         for (
             key,
             world,
@@ -1484,20 +2114,50 @@ class _DoorWorlds:
             raise errors[0]
 
 
+@pytest.fixture(scope="session")
+def _standard_world_closes(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[None]:
+    """The standard world's end, by the same bounded close as every other world's."""
+    yield
+    if _standard_world:
+        last = _DoorWorlds(request, tmp_path_factory)
+        last.worlds["the standard world"] = _standard_world.pop()
+        last.close("the end of the run")
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _an_older_installation_when_the_file_asks(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Only for a file that says `BEFORE_THE_ROLES = "why"` (`roles_stand`): every other file gets the roles on, as
+    every new installation."""
+    if not hasattr(request.module, "BEFORE_THE_ROLES"):
+        yield
+        return
+    with before_the_roles(request.module):
+        yield
+
+
 @pytest.fixture(scope="module")
 def _door_worlds(
     request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
 ) -> Iterator[_DoorWorlds]:
     worlds = _DoorWorlds(request, tmp_path_factory)
+    if _takes_the_standard_world(request.module):  # here, before any patch of a test is there
+        request.getfixturevalue("_standard_world_closes")
+        worlds.share()
     yield worlds
-    worlds.close()
+    try:
+        if worlds.shared is not None:
+            worlds.shared.rest()
+    finally:
+        worlds.close()
 
 
 @pytest.fixture
 def real_door(
     request: pytest.FixtureRequest, _door_worlds: _DoorWorlds, monkeypatch: pytest.MonkeyPatch
 ) -> RealDoor:
-    """The real door of an app built once per module. A test module may name another config folder with a module constant `DOOR_CONFIG` (e.g.
+    """The real door of an app built once per module, or once per worker for the `test_real_door_*` modules that ask for nothing of their own (`_standard_world`). A test module may name another config folder with a module constant `DOOR_CONFIG` (e.g.
     "generic": a fresh install whose lead is not named yet), and extra Settings (a desktop sidecar, a service profile, plugins) with a function
     `door_settings(tmp_path) -> dict`; a test may also parametrize the fixture indirectly (`@pytest.mark.parametrize("real_door", [{"service_profile":
     True}], indirect=True)`) to build another app setting (one app per setting, per module); `_proof_router` in that dict mounts the desktop proof route and `_config` names the config folder of that world (the module's `DOOR_CONFIG` is the default).
@@ -1511,8 +2171,8 @@ def real_door(
       the database is put back.
     - the uploads janitor: a daemon thread that sweeps once at the start and then every hour (`JANITOR_INTERVAL_SECONDS`), only in the world's own temp
       uploads folder and in-memory database; an hour is never reached by a module, and `close` joins it.
-    - `_pane_sweeper`: an asyncio task on the world's own loop that wakes every 3 s and returns at once unless a pane channel exists (none is made without a
-      view); it only touches the world's own in-memory state and is cancelled when the lifespan ends.
+    - `_pane_sweeper`: an asyncio task on the world's own loop. The real one wakes every 3 s, which a world outlives, and a sweep in the middle of a test would
+      end views that test still uses: a world is built with a sleep of an hour (CL-923), and it is cancelled when the lifespan ends.
     - the watchdog: `watchdog_mode="off"` starts no thread (a module that turns it on in `door_settings` owns the consequence); the service profile's
       provisioner and the sharing listener start only in a module whose settings ask for the service profile.
     - the TestClient's portal (an anyio event loop in a thread): the world's own infrastructure, closed with the world."""
@@ -1548,7 +2208,7 @@ def project_db() -> Any:
     from crewhub_loops.timeutil import now_iso
 
     database = Database(":memory:")
-    runner.migrate(database.conn)  # the snapshot copy of this file's `migrate` (see the top)
+    migrated(database)  # the snapshot copy of this file's `migrate` (see the top)
     now = now_iso()
     with database.write() as conn:
         for who, kind in (("ada", "user"), ("leader", "agent")):
@@ -1568,3 +2228,418 @@ def project_db() -> Any:
             (now, now),
         )
     return database
+
+
+_WJ_BASELINE = Path(__file__).resolve().parents[3] / "scripts" / "write-uncovered-baseline.txt"
+_wj_seen: set[str] = set()  # the groups (`opener > issuer table op`) this process saw uncovered
+_wj_seen_by_workers: set[str] = set()
+_wj_raw: collections.Counter[str] = collections.Counter()  # test file -> rows with no product frame
+_wj_raw_by_workers: collections.Counter[str] = collections.Counter()
+_wj_late: list[str] = []  # judged at the end of the session (outside every test's own window)
+_wj_late_by_workers: list[str] = []
+_wj_workers = {"started": 0, "reported": 0}  # the controller: workers configured / that reported
+_wj_worker_errors: list[str] = []
+_wj_deselected = [0]
+_wj_deselected_by_workers = [0]
+_wj_issuers_by_workers: set[str] = set()  # CL-853 B2a: the write sites the workers reached
+_wj_roads_by_workers: set[str] = set()  # CL-916: the covered write roads the workers reached
+_wj_pending: dict[str, Any] = {}  # the controller's verdict, published after the session guards
+
+
+def wj_baseline() -> dict[str, str]:
+    """CL-853 B1: `scripts/write-uncovered-baseline.txt`: one line `opener > issuer table op | reason`
+    per group that still writes a governed table outside an authorized scope. It can only shrink."""
+    lines: dict[str, str] = {}
+    for raw in _WJ_BASELINE.read_text(encoding="utf-8").splitlines():
+        if raw.strip() and not raw.startswith("#"):
+            key, _, reason = raw.partition(" | ")
+            lines[key.strip()] = reason.strip()
+    return lines
+
+
+def _wj_mode(config: Any) -> str:
+    """The strict mode of THIS session, from pytest's own configuration only: `-o
+    write_journal_strict=full` (check.sh: judge per group, fail a stale line, a partial run, a
+    missing worker report), `=1` (judge only: a targeted run), `=report` (a survey: rows go to the
+    file named by CHL_WRITE_JOURNAL_STRICT_REPORT, nothing fails). No environment variable turns
+    it on, and a child pytest a test starts inherits nothing."""
+    getini = getattr(config, "getini", None)  # a test's stand-in config has none
+    named = str(getini("write_journal_strict")) if getini else ""
+    return named if named in ("1", "full", "report") else ""
+
+
+def pytest_configure(config: Any) -> None:
+    from crewhub_loops.domain import write_journal as _wj
+
+    _wj.force_strict(_wj_mode(config) != "")
+    if _wj_mode(config) == "full" and not hasattr(config, "workerinput"):
+        # CL-853 B2a: a file an earlier run left must never be read as this run's
+        _wj_forget_seen_file(config)
+        # ... and the file is written by a wrapper of the session end that runs AFTER every other
+        # hook and wrapper (pytest's own `--max-warnings` verdict included)
+        config.pluginmanager.register(_WjPublisher(), "wj_publish")
+
+
+def pytest_deselected(items: Any) -> None:
+    _wj_deselected[0] += len(items)
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_configure_node(node: Any) -> None:
+    _wj_workers["started"] += 1
+
+
+def wj_groups(rows: list[tuple[str, str, str | None, str]]) -> set[str]:
+    """The groups (`opener > issuer table operation`) of the uncovered rows. A row whose key is
+    empty is raw SQL a test ran itself (a statement through `Tx` with no product frame on its
+    stack, in a transaction a test opened): it is no group and is only counted."""
+    return {f"{site} {table} {op}" for table, op, _obj, site in rows if site}
+
+
+def wj_unknown(rows: list[tuple[str, str, str | None, str]], baseline: dict[str, str]) -> list[str]:
+    """The groups of these rows that the baseline does not list: what makes a strict test fail."""
+    return sorted(wj_groups(rows) - baseline.keys())
+
+
+_WJ_OFF_TESTS = Path(__file__).resolve().parents[3] / "scripts" / "write-journal-off-tests.txt"
+
+
+def wj_off_tests() -> dict[str, str]:
+    """`scripts/write-journal-off-tests.txt`: the tests that switch the journal off or fail it ON
+    PURPOSE (the journal's own tests), one `test id | reason` per line. It can only shrink."""
+    lines: dict[str, str] = {}
+    for raw in _WJ_OFF_TESTS.read_text(encoding="utf-8").splitlines():
+        if raw.strip() and not raw.startswith("#"):
+            key, _, reason = raw.partition(" | ")
+            lines[key.strip()] = reason.strip()
+    return lines
+
+
+def wj_problems(
+    nodeid: str,
+    rows: list[tuple[str, str, str | None, str]],
+    off: list[str],
+    baseline: dict[str, str],
+) -> list[str]:
+    """What fails the test whose window held these rows: a group the baseline does not list, and
+    a write transaction that ran while the journal was off or failed (its writes were not
+    watched). Counts the raw rows and the groups seen."""
+    raw = sum(1 for _t, _o, _b, site in rows if not site)
+    if raw:
+        _wj_raw[nodeid.split("::")[0]] += raw
+    _wj_seen.update(wj_groups(rows))
+    problems = []
+    unknown = wj_unknown(rows, baseline)
+    if unknown:
+        problems.append(
+            "governed write(s) outside an authorized scope from a group the baseline does not "
+            "list: " + "; ".join(unknown[:5]) + " (give it an authorize scope, or it is a new gap)"
+        )
+    if off and nodeid not in wj_off_tests():
+        problems.append(
+            f"a write transaction ran while the write journal was not watching ({off[0]}): its "
+            "writes were not judged"
+        )
+        # the session keeps it too: an `xfail` swallows this test's own failure, not the run's
+        _wj_late.append(f"{nodeid}: {problems[-1]}")
+    return problems
+
+
+@pytest.fixture
+def strict_on() -> "_Iterator[None]":
+    """Strict mode on for a test that looks at the journal's records (it is on already in a
+    session that asked for it). The test's real writes still reach the session judge; a test that
+    makes SYNTHETIC records on purpose gives its own database a sandbox (`wj.sandbox(db)`)."""
+    from crewhub_loops.domain import write_journal as wj
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(wj, "_strict_forced", [True])
+        yield
+
+
+@pytest.fixture
+def swapped_session_logs() -> "_Iterator[None]":
+    """For a test that runs the REAL judge on records it injects itself: the session's logs and
+    cursors are set aside for the duration of the test (restored before the session's own fixture
+    judges), so what was pending for the session is still pending afterwards."""
+    from crewhub_loops.domain import write_journal as wj
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(wj, "_strict_forced", [True])
+        mp.setattr(wj, "_strict_log", [])
+        mp.setattr(wj, "_strict_off", [])
+        mp.setattr(wj, "_cursors", {"judge": 0, "off": 0, "inspect": 0})
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _strict_write_journal(request: pytest.FixtureRequest) -> "_Iterator[None]":
+    """CL-853 B1 (strict test mode, see `_wj_mode`). An uncovered governed write fails the test
+    whose window holds it unless its GROUP, `opener > issuer table operation`, is a line of the
+    baseline. The issuer is the product function that ran the statement; the opener is the
+    product function that opened the transaction, or `test-entry:` and the outermost product
+    function a test called when the test opened it (a transaction a test opens is NOT exempt:
+    the product writes made inside it are judged). A row with no product frame on its stack is a
+    test's own raw SQL: counted in the run's summary, no group. No setup drain: rows made outside
+    a test's window (a module or session fixture, the app's start and stop, a thread between
+    tests) are judged with the next test, or at the end of the session. A write transaction run
+    while the journal was off or failed fails the test unless it is on the pinned off-tests
+    list. Off (no option): nothing is recorded, but every test still starts with a live journal."""
+    from crewhub_loops.domain import write_journal as _wj
+
+    _wj.revive()  # a test that switched the journal off must not hide the next test's writes
+    mode = _wj_mode(request.config)
+    unknown, counts = dict(_wj._unknown), _wj._counts.copy()
+    yield
+    _wj.sandbox_clear()  # after EVERY test: its planted rows and its database are nobody else's
+    # Nor is what it counted, or an action it made up: one that is left holds the roles back in a
+    # test of another file. What the judge still has to read stands apart (`_strict_*`).
+    for held, before in ((_wj._unknown, unknown), (_wj._counts, counts)):
+        held.clear()
+        held.update(before)
+    if not mode:
+        _wj.revive()  # the same without the strict mode, for a file that runs by itself
+        return
+    rows = _wj.strict_judge_take()
+    off = _wj.strict_off_take()
+    # On again here too: what this module closes, and what a fixture of the next module or of the
+    # session opens, runs before the next test's own `revive` and must be watched as well.
+    _wj.revive()
+    if mode == "report":
+        report = os.environ.get("CHL_WRITE_JOURNAL_STRICT_REPORT")
+        if rows and report:
+            import json as _json
+
+            with open(report, "a", encoding="utf-8") as out:
+                for table, op, obj, site in rows:
+                    row = {"table": table, "op": op, "object": obj, "site": site}
+                    out.write(_json.dumps({"test": request.node.nodeid, **row}) + "\n")
+        return
+    problems = wj_problems(request.node.nodeid, rows, off, wj_baseline())
+    if problems:
+        pytest.fail("; ".join(problems))
+
+
+def _wj_finish(session: Any) -> None:
+    """CL-853 B1, the end of the session. What no test's window held is judged here (a worker
+    hands its findings to the controller through `workeroutput`, no file). The controller owns
+    the exit status: a group seen and not in the baseline fails the run whatever a test's own
+    report said (an `xfail` swallows a teardown failure); in `full` it also fails for a stale
+    line (the group was scoped), a worker that errored or sent no report, and a narrowed
+    collection (`-k`, `-m`, a deselected test): a partial run proves nothing."""
+    config = session.config
+    from crewhub_loops.domain import write_journal as _wj
+
+    mode = _wj_mode(config)
+    if not mode or mode == "report":
+        return
+    leftover = _wj.strict_judge_take()
+    off = _wj.strict_off_take()
+    if leftover or off:
+        _wj_late.extend(wj_problems("(outside any test)", leftover, off, wj_baseline()))
+    if hasattr(config, "workeroutput"):
+        config.workeroutput["wj_seen"] = sorted(_wj_seen)
+        config.workeroutput["wj_raw"] = dict(_wj_raw)
+        config.workeroutput["wj_late"] = list(_wj_late)
+        config.workeroutput["wj_deselected"] = _wj_deselected[0]
+        config.workeroutput["wj_issuers"] = _wj.seen_issuers()
+        config.workeroutput["wj_roads"] = _wj.seen_roads()
+        return
+    out = sys.stderr
+    failures: list[str] = []
+    if _wj_raw or _wj_raw_by_workers:
+        total = collections.Counter(_wj_raw) + collections.Counter(_wj_raw_by_workers)
+        out.write(
+            f"\nwrite journal strict: {sum(total.values())} uncovered row(s) with no product frame "
+            f"(a test's own raw SQL, not judged) in {len(total)} test file(s): "
+            + ", ".join(f"{name} ({n})" for name, n in total.most_common())
+            + "\n"
+        )
+    seen = _wj_seen | _wj_seen_by_workers
+    baseline = wj_baseline()
+    failures += [f"group not in the baseline: {g}" for g in sorted(seen - baseline.keys())]
+    failures += list(_wj_late) + list(_wj_late_by_workers)
+    if mode == "full":
+        failures += [
+            f"line no test reached (remove it, the group is scoped now): {g}"
+            for g in sorted(baseline.keys() - seen)
+        ]
+        failures += list(_wj_worker_errors)
+        if _wj_workers["reported"] != _wj_workers["started"]:
+            failures.append(
+                f"{_wj_workers['started']} worker(s) started, {_wj_workers['reported']} handed "
+                "the journal report: a partial run"
+            )
+        option = config.option
+        narrowed = [
+            name
+            for name in ("keyword", "markexpr", "deselect", "ignore", "ignore_glob")
+            if getattr(option, name, None)
+        ]
+        if not _wj_whole_suite(config):
+            narrowed.append("args")
+        if narrowed or _wj_deselected[0] or _wj_deselected_by_workers[0]:
+            failures.append(
+                "the collection was narrowed (-k, -m, --deselect, --ignore, --ignore-glob, a file or "
+                "node selection, a deselected test on a worker): a partial run"
+            )
+    if failures:
+        out.write("\nwrite-uncovered baseline: " + "\n  ".join(["", *failures]) + "\n")
+        session.exitstatus = 1
+    _wj_pending.clear()
+    if mode == "full":  # published by `_wj_publish`, after the session's other guards have spoken
+        _wj_pending.update(failures=list(failures), own=_wj.seen_issuers(), roads=_wj.seen_roads())
+
+
+def _wj_whole_suite(config: Any) -> bool:
+    """Full mode judges the WHOLE test root: the arguments must be the tests folder (or the api
+    folder above it), never a file or a node: a subset proves nothing about the sites."""
+    tests = Path(__file__).resolve().parent
+    args = getattr(config, "args", None)
+    if not args:
+        return False
+    for arg in args:
+        if "::" in str(arg) or Path(str(arg)).resolve() not in (tests, tests.parent):
+            return False
+    return True
+
+
+def _wj_forget_seen_file(config: Any) -> None:
+    path = str(config.getini("write_sites_seen") or "")
+    if path:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        except OSError as error:  # never a traceback that carries the path of this host
+            name = os.path.basename(path)
+            raise pytest.UsageError(
+                f"the write-sites file {name} cannot be removed: {error.strerror or 'error'}"
+            ) from None
+
+
+class _WjPublisher:
+    """The outermost wrapper of the session end: the seen file is written after everything else
+    has had its say on the exit status."""
+
+    def __init__(self) -> None:
+        self.test_functions: set[str] = set()
+
+    def pytest_runtest_logstart(self, nodeid: str) -> None:
+        # Both serial pytest and xdist report starts to the controller, including skipped
+        # tests. A function counts once, and no parameter values belong in the inventory.
+        self.test_functions.add(nodeid.partition("[")[0])
+
+    def discovery(self, config: Any) -> dict[str, list[str]]:
+        # A collection override can leave the total high even though tests disappeared.
+        return {
+            "test_functions": sorted(self.test_functions),
+            "python_files": list(config.getini("python_files")),
+            "python_functions": list(config.getini("python_functions")),
+            "python_classes": list(config.getini("python_classes")),
+        }
+
+    @pytest.hookimpl(tryfirst=True, wrapper=True)
+    def pytest_sessionfinish(self, session: Any, exitstatus: Any) -> "_Iterator[None]":
+        yield
+        _wj_publish(session, self.discovery(session.config))
+
+
+def _wj_publish(session: Any, discovery: dict[str, list[str]]) -> None:
+    """CL-853 B2a: write the seen file as the very last step of the controller's session end:
+    `complete` only when the run's own exit status is still 0 AND the journal checks found
+    nothing. A path that cannot be written fails the run."""
+    if not _wj_pending:
+        return
+    failures = list(_wj_pending["failures"])
+    own = list(_wj_pending["own"])
+    roads = list(_wj_pending["roads"])
+    _wj_pending.clear()
+    complete = int(session.exitstatus) == 0 and not failures
+    problems = _wj_write_seen_file(
+        session.config,
+        own,
+        roads,
+        complete=complete,
+        collected=int(getattr(session, "testscollected", 0)),
+        discovery=discovery,
+    )
+    if problems:
+        sys.stderr.write("\nwrite-uncovered baseline: " + "\n  ".join(["", *problems]) + "\n")
+        session.exitstatus = 1
+
+
+def _wj_write_seen_file(
+    config: Any,
+    own: list[str],
+    roads: list[str],
+    *,
+    complete: bool,
+    collected: int,
+    discovery: dict[str, list[str]],
+) -> list[str]:
+    """CL-853 B2a (no gate yet): in `full` mode the controller writes ONE file with the product
+    functions the run saw issue a journalled write to a governed table (covered by a scope or
+    not), and prints how many. The path comes from pytest's configuration
+    (`-o write_sites_seen=<file>`, check.sh), never from the environment; unset: nothing is written.
+    `complete` is true only when the exit status is 0 after every session guard AND the journal
+    checks found nothing; the journal checks cover the narrowings they know (-k, -m, --deselect,
+    --ignore, --ignore-glob, a file or node selection, a worker that sent no report), so a reader
+    that needs more (a skipped test, `--collect-only`) judges `collected` and `args` itself.
+    Returns the failures (a path that cannot be written)."""
+    path = str(config.getini("write_sites_seen") or "")
+    issuers = sorted(set(own) | _wj_issuers_by_workers)
+    modules = {site.partition("::")[0] for site in issuers}
+    sys.stderr.write(
+        f"\nwrite sites seen: {len(issuers)} product function(s) in {len(modules)} module(s) issued"
+        " a journalled governed write\n"
+    )
+    if not path:
+        return []
+    document = {
+        "version": 1,
+        "complete": complete,
+        "workers_started": _wj_workers["started"],
+        "workers_reported": _wj_workers["reported"],
+        "collected": collected,
+        "args": [os.path.basename(str(a)) for a in getattr(config, "args", [])],
+        **discovery,
+        "issuers": issuers,
+        "roads": sorted(set(roads) | _wj_roads_by_workers),
+    }
+    try:
+        import json as _json
+        import tempfile
+
+        fd, tmp = tempfile.mkstemp(
+            dir=os.path.dirname(os.path.abspath(path)), prefix=os.path.basename(path) + "."
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                _json.dump(document, handle, indent=1)
+                handle.write("\n")
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except OSError as error:
+        name = os.path.basename(path)  # the check's output never carries a path of this host
+        return [f"the write-sites file {name} cannot be written: {error.strerror or error}"]
+    return []
+
+
+def _wj_nodedown(node: Any, error: Any = None) -> None:
+    out = getattr(node, "workeroutput", {})
+    if error:
+        _wj_worker_errors.append(f"a worker went down with an error: {str(error)[:120]}")
+    if out.keys() >= {"wj_seen", "wj_issuers", "wj_roads"}:  # a missing key is not an empty list
+        _wj_workers["reported"] += 1
+    _wj_seen_by_workers.update(out.get("wj_seen", []))
+    _wj_raw_by_workers.update(out.get("wj_raw", {}))
+    _wj_late_by_workers.extend(out.get("wj_late", []))
+    _wj_deselected_by_workers[0] += int(out.get("wj_deselected", 0))
+    _wj_issuers_by_workers.update(out.get("wj_issuers", []))
+    _wj_roads_by_workers.update(out.get("wj_roads", []))

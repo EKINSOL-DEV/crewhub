@@ -191,3 +191,18 @@ def test_the_three_readers_say_the_same(
         work.mkdir(mode=0o700)
         said[name] = reader(path, work)
     assert said == dict.fromkeys(READERS, accepted)
+
+
+def test_the_service_and_the_app_count_the_same_uploaded_files(tmp_path: Path) -> None:
+    file = tmp_path / "x.db"
+    db = sqlite3.connect(file)
+    db.execute("PRAGMA synchronous = OFF")
+    db.execute("CREATE TABLE attachments (storage_key TEXT, deleted_at TEXT)")
+    db.execute("INSERT INTO attachments VALUES ('ab/one', NULL), ('ab/two', '2026-01-01')")
+    db.execute("CREATE TABLE p_intake_files (storage_key TEXT)")
+    db.execute("INSERT INTO p_intake_files VALUES ('three')")
+    db.commit()
+    db.close()
+    assert copydata.known_files(str(file)) == {"ab/one", "intake/three"}
+    assert copydata.known_files(str(file)) == set(service_backup.known_files(file))
+    assert copydata.GONE_AT_ONCE == service_backup.GONE_AT_ONCE

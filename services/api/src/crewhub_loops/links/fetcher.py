@@ -14,6 +14,7 @@ from pathlib import Path
 import httpx
 
 from crewhub_loops.domain.common import clip, strip_control
+from crewhub_loops.fault_record import outside
 from crewhub_loops.links.base import FetchError, LinkPlugin, Resolved
 from crewhub_loops.links.registry import Registry
 
@@ -87,6 +88,7 @@ class Fetcher:
         async def guard(request: httpx.Request) -> None:
             self._guard(request, api_host)
 
+        outside()
         return httpx.AsyncClient(
             transport=self.transport,
             follow_redirects=False,

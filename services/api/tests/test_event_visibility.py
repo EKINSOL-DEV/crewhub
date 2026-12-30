@@ -12,10 +12,10 @@ from collections.abc import Iterable
 from crewhub_loops.api.stream import EventFilter, fetch_events
 from crewhub_loops.contracts.events import EVENT_TYPES
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import activity
 from crewhub_loops.domain.event_visibility import Viewer, feed_clause, stream_clause
 from owner_id import OWNER_ID
+from world_db import migrated
 
 TS = "2026-01-01T00:00:00.000Z"
 # the viewer classes: the feed reads `viewer_id`; the stream reads the whole `Viewer`
@@ -28,16 +28,16 @@ VIEWERS = {
 }
 EXPECTED = {
     "admin": (  # (the feed, the stream)
-        "1-12 16-17 20-28 78-79",
-        "1-80 82 84",
+        "1-12 16-17 20-28 86-87",
+        "1-82 84-88 90 92",  # 78-81: project access and restriction (CL-853); 82: a plugin left out (CL-915); 83: Intake, for one person (CL-856); 84-85: Threads (CL-969)
     ),
     "lead": (  # (the feed, the stream)
         "1-12 20-28",
-        "1-15 19-53 67-77 84",
+        "1-15 19-53 67-77 84-85 92",
     ),
     "operator": (  # (the feed, the stream)
-        "1-10 20-28 78-79",
-        "1-10 15 19-54 67-80 82 84",
+        "1-10 20-28 86-87",
+        "1-10 15 19-54 67-77 84-88 90 92",
     ),
     "viewer_key": (  # (the feed, the stream)
         "1-10 20-28",
@@ -45,7 +45,7 @@ EXPECTED = {
     ),
     "member": (  # (the feed, the stream)
         "1-10 20-28",
-        "1-10 15 19-51 67-77 81",
+        "1-10 15 19-51 67-77 83-85 89",
     ),
 }
 
@@ -68,7 +68,7 @@ def _ranges(seqs: Iterable[int]) -> str:
 
 def _database() -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     with db.write() as conn:
         for pid, kind in (
             (OWNER_ID, "user"),
@@ -110,6 +110,11 @@ def _database() -> Database:
             "INSERT INTO projects (id, slug, key, name, lead_id, created_at, updated_at) VALUES ('pr_X', 'acme-map', 'AM', 'Acme Map', 'boss', ?, ?)",
             (TS, TS),
         )
+        conn.execute(  # Threads is on, and the viewer key's agent is a member there: it reads no thread all the same
+            "INSERT INTO project_plugins VALUES ('pr_X', 'threads', 1, 1, ?, ?)",
+            (TS, OWNER_ID),
+        )
+        conn.execute("INSERT INTO agent_projects VALUES ('vwr', 'pr_X', ?, ?)", (OWNER_ID, TS))
     return db
 
 
@@ -132,6 +137,8 @@ def _fill(db: Database) -> None:
             payload = {"leadId": "boss"}
         elif kind == "owner-request.updated":
             payload = {"userId": OWNER_ID}
+        elif kind == "intake.notice":
+            payload = {"recipientId": "bob"}
         elif kind.startswith("delivery."):
             payload = {"dmThreadId": "dt1"}
         _row(
@@ -139,7 +146,7 @@ def _fill(db: Database) -> None:
             kind,
             payload,
             project="pr_X"
-            if kind.startswith(("ticket.", "comment.", "project.", "report."))
+            if kind.startswith(("ticket.", "comment.", "project.", "report.", "thread."))
             else None,
         )
     _row(db, "dm.created", {"threadId": "dt2", "messageId": "dm_2"})  # the second chat
@@ -157,10 +164,10 @@ def _fill(db: Database) -> None:
             " VALUES ('la1', 1, 'h', 's', 'n', 'p', 'a', 1, 'blocked', 'c', 'open', 'boss', 'none', '{}', ?)",
             (TS,),
         )
-    conn.execute(
-        "INSERT INTO deliveries (id, event_seq, recipient_id, reason, lane_alert_id, created_at, updated_at) VALUES ('dl1', ?, 'boss', 'lane', 'la1', ?, ?)",
-        (seq, TS, TS),
-    )
+        conn.execute(
+            "INSERT INTO deliveries (id, event_seq, recipient_id, reason, lane_alert_id, created_at, updated_at) VALUES ('dl1', ?, 'boss', 'lane', 'la1', ?, ?)",
+            (seq, TS, TS),
+        )
 
 
 def test_every_viewer_class_sees_exactly_these_events_in_the_feed_and_in_the_stream() -> None:

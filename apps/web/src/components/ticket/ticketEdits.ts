@@ -25,7 +25,7 @@ export function useTicketEdits(ticketRef: string, ticket: Ticket) {
     busy: patch.isPending || move.isPending,
     patch: (fields: { priority?: Priority; kind?: Kind; assigneeId?: string | null; waitingOnId?: string | null; labels?: string[]; milestoneId?: string | null; held?: false }) =>
       patch.mutate({ version: ticket.version, ...fields }, { onSuccess: "milestoneId" in fields || "held" in fields ? milestoneDone : done, onError }),
-    setStatus: (status: Status, closed?: () => void) =>
-      move.mutate({ version: ticket.version, status, afterId: null }, { onSuccess: () => { done(); closed?.(); }, onError }),
+    setStatus: (status: Status, closed?: () => void, word?: string | null) =>
+      move.mutate({ version: ticket.version, status, afterId: null, ...(word === undefined ? {} : { pluginStatus: word }) }, { onSuccess: () => { done(); closed?.(); }, onError }),
   };
 }

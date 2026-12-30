@@ -34,9 +34,12 @@ from crewhub_loops.api.origin_watch import (
     observe_unknown,
     session_write_without_origin,
 )
+from crewhub_loops.auth import still
 from crewhub_loops.auth.builder import limited_bearer
 from crewhub_loops.auth.cli_logins import looks_like_pairing_credential
 from crewhub_loops.auth.deps import (
+    RESTRICTED_REFUSAL,
+    SAFE_METHODS,
     auth_service,
     current_principal,
     pace_reader,
@@ -47,14 +50,17 @@ from crewhub_loops.auth.deps import (
     require_pairing,
     require_reader_or_login,
     resolve_principal,
+    restricted_routes,
 )
 from crewhub_loops.auth.gate_sync import is_gate_sync_bearer
 from crewhub_loops.auth.hosts import HOST_KEY_PREFIX
 from crewhub_loops.auth.probe import is_probe_bearer
-from crewhub_loops.auth.service import SESSION_COOKIE
+from crewhub_loops.auth.service import SESSION_COOKIE, token_hash
+from crewhub_loops.db.connection import still_holds
 from crewhub_loops.domain import desktop_sharing, reader_log
 from crewhub_loops.ids import CROCKFORD, ID_LEN, PRINCIPAL_ID_RE, PROJECT_SLUG_RE
 from crewhub_loops.settings import Settings, normalise_origin
+from crewhub_loops.shutdown import WorkersClosedError
 
 
 # (method, path) of the only routes reachable without credentials, and the public routes whose
@@ -417,18 +423,22 @@ class ReaderReadLog:
             who = state.get("reader_log")
             if who is not None and not state.get("reader_paced"):  # past the pace: no row
                 route = getattr(scope.get("route"), "path", None) or "-"
-                await anyio.to_thread.run_sync(
-                    lambda: reader_log.record(
-                        scope["app"].state.chl.db,
-                        agent_id=who[0],
-                        fingerprint=who[1],
-                        method=scope["method"],
-                        route=route,
-                        project=state.get("reader_project"),
-                        status=status["code"],
-                        aggregate=who[2],
-                    )
+                db = scope["app"].state.chl.db
+                reader_log.record(  # in memory, here: no thread, so the stop cannot miss it
+                    db,
+                    agent_id=who[0],
+                    fingerprint=who[1],
+                    method=scope["method"],
+                    route=route,
+                    project=state.get("reader_project"),
+                    status=status["code"],
+                    aggregate=who[2],
                 )
+                if not who[2]:  # a viewer's counts are written once a minute
+                    try:
+                        await db.workers.run_sync(reader_log.flush, db)
+                    except WorkersClosedError:
+                        reader_log.warn_unflushed()
 
 
 class NoStore:
@@ -601,7 +611,12 @@ class AuthGuard:
             await self.app(scope, receive, send)
             return
         try:
-            principal = await anyio.to_thread.run_sync(resolve_principal, request)
+            # Resolving an existing session or key can refresh its last-use timestamp.
+            # Before lifespan startup there is no database and the resolver denies access.
+            state = getattr(request.app.state, "chl", None)
+            db = state.db if state is not None else None
+            run = anyio.to_thread.run_sync if db is None else db.workers.run_sync
+            principal = await run(resolve_principal, request)
             if principal.kind == "host":
                 if "cookie" in request.headers:  # a host key never comes with a cookie, of any name
                     await _send_error(
@@ -617,6 +632,9 @@ class AuthGuard:
                         "host_not_allowed", "A host key opens its own report route only", status=403
                     )
             request.state.principal = principal
+        except WorkersClosedError:
+            await _send_error(send, ApiError("internal_error", "Server is stopping", status=503))
+            return
         except ApiError as exc:
             # public routes with bad credentials: an anonymous caller, except a host key that came
             # with a cookie (health too): that is 400
@@ -639,7 +657,67 @@ class AuthGuard:
                 send, ApiError("origin_required", "This must come from the web app", status=403)
             )
             return
-        await self.app(scope, receive, send)
+        # CL-853 S3 (§2.5): a RESTRICTED person (read with the user row on THIS request, uncached)
+        # reaches `restricted_routes()` and nothing else, by exact method and route template:
+        # an authenticated route and an optional-caller public route alike. Refused here, before
+        # any route runs; `current_principal` is the second lock.
+        if principal.restricted:
+            refusal = restricted_refusal(scope)
+            if refusal is not None:
+                await _send_error(send, refusal)
+                return
+        if request.method in SAFE_METHODS or db is None:
+            await self.app(scope, receive, send)
+            return
+        cookie = request.cookies.get(SESSION_COOKIE)
+
+        def route() -> tuple[str, str] | None:
+            found = matched_route(scope)
+            return None if found is None else (request.method, found[0])
+
+        asker = still.Still(principal, token_hash(cookie) if cookie else None, db, route)
+
+        async def answered(message: Message) -> None:
+            await send(message)
+            if message["type"] == "http.response.body" and not message.get("more_body"):
+                asker.goes_on = True  # what follows the answer is the server's own work
+
+        token = still_holds.set(asker)
+        try:
+            await self.app(scope, receive, answered)
+        finally:
+            still_holds.reset(token)
+
+
+def matched_route(scope: Scope) -> tuple[str, bool, bool] | None:
+    """The route this request reaches, as FastAPI would match it (the first in mount order):
+    `(template, the method matches, the template has a path parameter)`; a path that only another
+    method matches gives its first route with `False`; no route at all is `None`."""
+    from starlette.routing import Match
+
+    partial: tuple[str, bool, bool] | None = None
+    for route in iter_api_routes(scope["app"]):
+        match, child = route.matches(scope)
+        if match is Match.FULL:
+            return route.path, True, bool(child.get("path_params"))
+        if match is Match.PARTIAL and partial is None:
+            partial = (route.path, False, bool(child.get("path_params")))
+    return partial
+
+
+def restricted_refusal(scope: Scope) -> ApiError | None:
+    """CL-853 S3 (§2.5): None when a restricted person may make this request (its exact method and
+    template are in `restricted_routes()`); else the refusal. A route that names an object (a
+    path parameter) and a path that is no route answer 404, as if the object did not exist;
+    every other route 403."""
+    found = matched_route(scope)
+    if found is not None:
+        template, method_matches, names_object = found
+        if method_matches and (scope.get("method"), template) in restricted_routes():
+            return None
+        if not names_object:
+            return ApiError("forbidden", RESTRICTED_REFUSAL, status=403)
+    return ApiError("not_found", "Not found", status=404)
 
 
 async def _send_error(send: Send, exc: ApiError) -> None:
@@ -1033,6 +1111,30 @@ def assert_host_routes(app: FastAPI) -> None:
             f"host routes differ from the allowlist: only in routes {sorted(marked - wanted)},"
             f" only in the allowlist {sorted(wanted - marked)}"
         )
+
+
+def special_guard_problems(app: FastAPI) -> list[str]:
+    """Routes of THIS app that depend on a guard only the core's allowlisted routes may use (a
+    host key, the deploy operator, a pairing or login). The allowlist checks above compare whole
+    sets and so run at the end of the start; a plugin's own router is judged with this, before
+    anything of it is migrated or mounted: no plugin route is on those lists, so any such
+    dependency on it is a refusal."""
+    from crewhub_loops.auth.deps import require_deploy_operator
+
+    special = (
+        require_host,
+        require_deploy_operator,
+        require_pairing,
+        require_owner_or_login,
+        require_reader_or_login,
+        require_owner_terminal_login,
+    )
+    return [
+        f"{method} {route.path}"
+        for route in iter_api_routes(app)
+        if any(_depends_on(route.dependant, guard) for guard in special)
+        for method in sorted(route.methods or ())
+    ]
 
 
 def assert_pairing_routes(app: FastAPI) -> None:

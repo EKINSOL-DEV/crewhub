@@ -18,21 +18,19 @@ from fastapi.testclient import TestClient
 from crewhub_loops.api import stream as stream_module
 from crewhub_loops.api.cursor import context as cursor_context
 from crewhub_loops.api.errors import ApiError
-from crewhub_loops.api.main import create_app
 from crewhub_loops.api.stream import EventFilter
 from crewhub_loops.auth.agents import key_digest
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.domain import agent_admin, reader_log
 from crewhub_loops.domain.tickets import plain_doc
-from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from shared_app import served, shared_app
 
 OWNER = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
 LEAD = Principal(
     id="loop-lead", kind="agent", display_name="loop-lead", via="key", agent_role="lead"
 )
-CONFIG = Path(__file__).resolve().parents[3] / "config"
 
 
 class World:
@@ -54,16 +52,18 @@ class World:
 
 
 @pytest.fixture
-def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
+def app(real_door: object, monkeypatch: pytest.MonkeyPatch) -> Iterator[FastAPI]:
+    """One app for the module (tests/shared_app.py): before every test its database is put back."""
+    yield from shared_app(real_door, monkeypatch)
+
+
+@pytest.fixture
+def world(app: FastAPI, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setenv("CHL_AGENT_HOME", str(tmp_path))
-    settings = Settings(
-        state_dir=tmp_path,
-        db_path=Path(":memory:"),
-        uploads_dir=tmp_path / "uploads",
-        config_dir=CONFIG,
-        watchdog_mode="off",
-    )
-    with TestClient(create_app(settings), base_url="http://localhost") as client:
+    limits = app.state.chl.settings  # a test may lower a limit: put back below
+    reader = limits.reader_requests_per_min
+    viewer = limits.viewer_requests_per_min
+    with served(app) as client:
         w = World(client)
         agent_admin.create_agent(
             w.db,
@@ -91,6 +91,8 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
         client.post(f"/api/tickets/{w.ticket}/comments", json={"bodyMarkdown": "A plain comment."})
         w.as_key()
         yield w
+    limits.reader_requests_per_min = reader
+    limits.viewer_requests_per_min = viewer
 
 
 def test_the_key_reads_the_whole_installation_and_never_writes(world: World) -> None:
@@ -150,10 +152,43 @@ def test_the_key_reads_the_whole_installation_and_never_writes(world: World) -> 
     assert world.db.query_one("SELECT count(*) AS n FROM audit_entries")["n"] == audits
 
 
+def _finish_stream_when_idle(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let every stored event reach the real filter and stream before the clock expires."""
+    now = 0.0
+    timing = stream_module.Timing(clock=lambda: now)
+
+    async def expire(since: int, timeout: float) -> int:
+        nonlocal now
+        assert now == 0.0 and timeout > 0
+        now = timing.max_age
+        return since
+
+    monkeypatch.setattr(stream_module, "TIMING", timing)
+    monkeypatch.setattr(world.app.state.chl.bus, "wait_change", expire)
+
+
+def _name_a_person_in_a_changed_answer(world: World) -> None:
+    c, t = world.client, world.ticket
+    world.app.dependency_overrides[current_principal] = lambda: LEAD
+    asked = c.post(f"/api/tickets/{t}/grill", json={"questions": ["Who goes?", "When?"]})
+    assert asked.status_code == 201, asked.text
+    world.as_owner()
+    for text in ("Nobody", "@member-a goes"):
+        saved = c.post(f"/api/tickets/{t}/grill/1/answer", json={"text": text})
+        assert saved.status_code == 200, saved.text
+    row = world.db.query_one("SELECT payload FROM events WHERE type = 'comment.updated'")
+    assert "member-a" in row["payload"]  # the server keeps it for the person's own notice
+    feed = c.get("/api/activity").text
+    assert "comment.updated" in feed and "newMentions" not in feed
+    world.as_key()
+
+
 def test_the_stream_is_a_plain_leads_view_minus_the_lane_watch(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Nor does it tell who a changed answer names: the key may not read the answer."""
     c, h = world.client, world.viewer()
+    _name_a_person_in_a_changed_answer(world)
     with world.db.write() as conn:
         for kind, payload in (
             ("lane-watch.updated", '{"host": "mac", "changed": ["x"]}'),
@@ -164,7 +199,8 @@ def test_the_stream_is_a_plain_leads_view_minus_the_lane_watch(
                 f"INSERT INTO events (ts, type, actor_id, payload) VALUES (?, ?, '{OWNER_ID}', ?)",
                 (now_iso(), kind, payload),
             )
-    seen = [e["type"] for e in c.get("/api/events?after=0", headers=h).json()["events"]]
+    replay = c.get("/api/events?after=0", headers=h)
+    seen = [e["type"] for e in replay.json()["events"]]
     assert "ticket.created" in seen and "team.updated" in seen
     assert "lane-watch.updated" not in seen and "agent.created" not in seen
     world.app.dependency_overrides[current_principal] = lambda: (
@@ -174,8 +210,11 @@ def test_the_stream_is_a_plain_leads_view_minus_the_lane_watch(
         e["type"] for e in c.get("/api/events?after=0").json()["events"]
     ]
     world.as_key()
-    monkeypatch.setattr(stream_module, "TIMING", stream_module.Timing(max_age=0.02))
-    lines = c.get("/api/events/stream?after=0", headers=h).text.splitlines()
+    _finish_stream_when_idle(world, monkeypatch)
+    live = c.get("/api/events/stream?after=0", headers=h).text
+    for sent in (replay.text, live):
+        assert "comment.updated" in sent and "newMentions" not in sent and "member-a" not in sent
+    lines = live.splitlines()
     assert lines and "lane-watch.updated" not in str(lines)
     assert [ln for ln in lines if '"type":"team.updated"' in ln]
 
@@ -354,7 +393,7 @@ def test_the_key_reads_the_owners_chat_and_never_speaks(
     delivery = world.db.query_one("SELECT id FROM deliveries WHERE dm_message_id = ?", (parent,))
     assert delivery is not None
     assert not [e for e in seen if e["payload"].get("deliveryId") == delivery["id"]]  # the agent's
-    monkeypatch.setattr(stream_module, "TIMING", stream_module.Timing(max_age=0.02))
+    _finish_stream_when_idle(world, monkeypatch)
     lines = c.get(
         "/api/events/stream?types=dm.created,dm.answered&after=0", headers=h
     ).text.splitlines()

@@ -16,7 +16,10 @@ from typing import Any
 
 from crewhub_loops.auth.agents import FINGERPRINT_LEN, MAX_BEARER_LEN, fingerprint_of, key_digest
 from crewhub_loops.auth.token_shapes import TOKEN_BODY, TOKEN_PREFIXES
+from crewhub_loops.auth.write_catalogue import IDENTITY
 from crewhub_loops.db.connection import Database
+from crewhub_loops.domain.tx import Tx, write_tx
+from crewhub_loops.domain.write_journal import INSERT, UPDATE, Entry, authorize
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.timeutil import now_iso
 
@@ -41,12 +44,36 @@ NOT_LOCAL_ENROLL = (
 )
 
 
-def _audit(conn: sqlite3.Connection, **fields: Any) -> None:
+def _audit(tx: Tx, **fields: Any) -> None:
     """The audit row of an enrolment or a revocation (imported late: `auth.deps` imports us)."""
     from crewhub_loops.domain import audit
-    from crewhub_loops.domain.tx import Tx
 
-    audit.record(Tx(conn), **fields)
+    audit.record(tx, **fields)
+
+
+def _add_host(tx: Tx, host_id: str, label: str, is_local: bool, now: str) -> None:
+    with authorize(tx, IDENTITY, (Entry("hosts", INSERT, host_id),)):
+        tx.execute(
+            "INSERT INTO hosts (id, label, is_local, created_at) VALUES (?, ?, ?, ?)",
+            (host_id, label, int(is_local), now),
+        )
+
+
+def _add_key(tx: Tx, host_id: str, fingerprint: str, digest: str, now: str) -> None:
+    with authorize(tx, IDENTITY, (Entry("host_keys", INSERT, host_id, fingerprint),)):
+        tx.execute(
+            "INSERT INTO host_keys (fingerprint, host_id, digest, created_at) VALUES (?, ?, ?, ?)",
+            (fingerprint, host_id, digest, now),
+        )
+
+
+def _revoke_key(tx: Tx, host_id: str, fingerprint: str) -> None:
+    revoked = Entry("host_keys", UPDATE, host_id, fingerprint, frozenset({"revoke"}))
+    with authorize(tx, IDENTITY, (revoked,)):
+        tx.execute(
+            "UPDATE host_keys SET revoked_at = ? WHERE host_id = ? AND fingerprint = ?",
+            (now_iso(), host_id, fingerprint),
+        )
 
 
 class HostKeyError(Exception):
@@ -105,8 +132,8 @@ class HostKeys:
         if not LABEL_RE.match(label):
             raise HostKeyError("the label is 1-64 characters: letters, digits, space, . _ -")
         fingerprint = fingerprint_of(digest)
-        with self.db.write() as conn:
-            existing = conn.execute(
+        with write_tx(self.db) as tx:
+            existing = tx.execute(
                 "SELECT k.revoked_at, h.id, h.label FROM host_keys k"
                 " JOIN hosts h ON h.id = k.host_id"
                 " WHERE k.digest = ?",
@@ -119,19 +146,17 @@ class HostKeys:
                     raise HostKeyError("this key is already enrolled under another label")
                 if (
                     local
-                    and not conn.execute(
+                    and not tx.execute(
                         "SELECT is_local FROM hosts WHERE id = ?", (existing["id"],)
                     ).fetchone()["is_local"]
                 ):
                     raise HostKeyError(f"host {label!r} is not the local host")
                 return existing["id"], fingerprint, False
-            host = conn.execute(
-                "SELECT id, is_local FROM hosts WHERE label = ?", (label,)
-            ).fetchone()
+            host = tx.execute("SELECT id, is_local FROM hosts WHERE label = ?", (label,)).fetchone()
             if host is not None:
                 # Recovery: a host whose keys are ALL revoked gets a new key under the same label
                 # (and stays local if it was); a host with a live key keeps it until it is revoked.
-                if conn.execute(
+                if tx.execute(
                     "SELECT 1 FROM host_keys WHERE host_id = ? AND revoked_at IS NULL",
                     (host["id"],),
                 ).fetchone():
@@ -140,13 +165,9 @@ class HostKeys:
                     )
                 if local and not host["is_local"]:
                     raise HostKeyError(f"host {label!r} is not the local host")
-                conn.execute(
-                    "INSERT INTO host_keys (fingerprint, host_id, digest, created_at)"
-                    " VALUES (?, ?, ?, ?)",
-                    (fingerprint, host["id"], digest, now_iso()),
-                )
+                _add_key(tx, host["id"], fingerprint, digest, now_iso())
                 _audit(
-                    conn,
+                    tx,
                     actor_id="system",
                     action="hosts.enroll",
                     target_id=host["id"],
@@ -156,24 +177,17 @@ class HostKeys:
                 return host["id"], fingerprint, True
             if not local:
                 raise HostKeyError(NOT_LOCAL_ENROLL)
-            if conn.execute("SELECT 1 FROM hosts WHERE is_local = 1").fetchone():
+            if tx.execute("SELECT 1 FROM hosts WHERE is_local = 1").fetchone():
                 raise HostKeyError("the local host is already enrolled")
             host_id = new_id(PREFIXES["host"])
             now = now_iso()
             try:
-                conn.execute(
-                    "INSERT INTO hosts (id, label, is_local, created_at) VALUES (?, ?, ?, ?)",
-                    (host_id, label, int(local), now),
-                )
-                conn.execute(
-                    "INSERT INTO host_keys (fingerprint, host_id, digest, created_at)"
-                    " VALUES (?, ?, ?, ?)",
-                    (fingerprint, host_id, digest, now),
-                )
+                _add_host(tx, host_id, label, local, now)
+                _add_key(tx, host_id, fingerprint, digest, now)
             except sqlite3.IntegrityError:
                 raise HostKeyError("this key or label is already enrolled") from None
             _audit(
-                conn,
+                tx,
                 actor_id="system",
                 action="hosts.enroll",
                 target_id=host_id,
@@ -185,8 +199,8 @@ class HostKeys:
     def revoke(self, host_id: str, fingerprint: str, *, actor_id: str) -> bool:
         """Revoke one key of a host; True when it was live (a repeat is a no-op, never an error).
         Unknown host or a fingerprint of another host raises `HostKeyError`."""
-        with self.db.write() as conn:
-            row = conn.execute(
+        with write_tx(self.db) as tx:
+            row = tx.execute(
                 "SELECT revoked_at FROM host_keys WHERE host_id = ? AND fingerprint = ?",
                 (host_id, fingerprint),
             ).fetchone()
@@ -194,12 +208,9 @@ class HostKeys:
                 raise HostKeyError("unknown host key")
             if row["revoked_at"] is not None:
                 return False
-            conn.execute(
-                "UPDATE host_keys SET revoked_at = ? WHERE host_id = ? AND fingerprint = ?",
-                (now_iso(), host_id, fingerprint),
-            )
+            _revoke_key(tx, host_id, fingerprint)
             _audit(
-                conn,
+                tx,
                 actor_id=actor_id,
                 action="hosts.revoke",
                 target_id=host_id,

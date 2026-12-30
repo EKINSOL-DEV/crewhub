@@ -1,6 +1,8 @@
 """SQLite online backup: `python -m crewhub_loops.backup` writes `<state>/backup/crewhub-<UTC>.db`.
 
-Keeps the newest 7. Uses the sqlite3 backup API, so it is consistent while the API writes (WAL).
+Keeps the newest 7 of this database, and two of each other one: a database that was made anew never
+pushes out the copies with the work in it. Uses the sqlite3 backup API, so it is consistent while
+the API writes (WAL).
 The copy is written under a temporary name, integrity-checked, then renamed; a failed run leaves
 no partial file that counts as a backup.
 """
@@ -13,10 +15,17 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
+from crewhub_loops import checked_copy
 from crewhub_loops.settings import Settings
 
 KEEP = 7
 _NAME_RE = re.compile(r"^crewhub-\d{8}T\d{6}Z\.db$")
+
+
+def _births(folder: Path) -> list[tuple[Path, str | None]]:
+    """The copies of this program with the database each is of, the oldest first."""
+    found = sorted(p for p in folder.iterdir() if _NAME_RE.match(p.name))
+    return [(p, checked_copy.born(p)) for p in found]
 
 
 def backup(
@@ -59,8 +68,9 @@ def backup(
         tmp.replace(final)
     finally:
         os.umask(old_umask)
-    for old in sorted(p for p in backup_dir.iterdir() if _NAME_RE.match(p.name))[:-keep]:
-        old.unlink()
+    for old in checked_copy.spare(_births(backup_dir), checked_copy.born(final), keep):
+        if old != final:  # (the clock went back: it has the oldest name)
+            old.unlink()
     return final
 
 
@@ -72,6 +82,9 @@ def main() -> int:
         print(f"backup failed: {exc}", file=sys.stderr)
         return 1
     print(f"backup ok: {path}")
+    others = checked_copy.about_others(_births(path.parent), checked_copy.born(path))
+    if others:
+        print(f"backup: {others}")
     return 0
 
 

@@ -7,16 +7,17 @@ row would have held its lane's deliveries for ever. In memory: the real migratio
 import sqlite3
 
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import deliveries
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from world_db import migrated
 
 
 def world(open_action: bool) -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
-    db.conn.execute("PRAGMA foreign_keys = OFF")  # only the rows that matter, not the graph
+    migrated(db)
+    with db.exclusive("test: a PRAGMA is a setting of the connection") as raw:
+        raw.execute("PRAGMA foreign_keys = OFF")  # only the rows that matter, not the graph
     now = now_iso()
     with db.write() as conn:
         for pid, kind in ((OWNER_ID, "user"), ("boing", "agent")):
@@ -51,9 +52,10 @@ def due_ids(db: Database) -> list[str]:
 def test_a_delivery_is_due_with_or_without_an_old_open_action_on_its_lane() -> None:
     assert due_ids(world(open_action=False)) == ["dl_1"]
     with_open_action = world(open_action=True)
-    open_rows = with_open_action.conn.execute(
+    open_rows = with_open_action.query_one(
         "SELECT count(*) FROM agent_actions WHERE finished_at IS NULL AND attempt >= 1"
-    ).fetchone()[0]
+    )[0]
     assert open_rows == 1  # the old road's row is really there (it used to hold the delivery)
     assert due_ids(with_open_action) == ["dl_1"]  # and the postman still sees the delivery
-    assert isinstance(with_open_action.conn, sqlite3.Connection)
+    with with_open_action.exclusive("a test world: the type of the handle") as conn:
+        assert isinstance(conn, sqlite3.Connection)

@@ -23,9 +23,13 @@ from crewhub_loops.api.main import create_app
 from crewhub_loops.api.security import iter_api_routes
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.domain.agent_validation import agent_home
+from crewhub_loops.domain.write_journal import net_changes
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import now_iso
+from full_schema import full_schema  # noqa: F401  (a fixture)
 from owner_id import OWNER_ID
+
+pytestmark = pytest.mark.usefixtures("full_schema")
 
 
 def plain_doc(text: str) -> dict[str, object]:
@@ -91,6 +95,7 @@ PARAM_OF = {
 # routes whose honest answer in this world is not 200 (path -> (status for a human admin, why)); a
 # 5xx is never an answer, and any other status is a failure
 EXPECT: dict[str, tuple[int, str]] = {
+    "/api/agents/me/can": (403, "agents only"),
     "/api/agents/me/queue": (403, "agents only"),
     "/api/deliveries/dm-due": (403, "the router agent only"),
     "/api/deliveries/lane-due": (403, "the router agent only"),
@@ -111,6 +116,7 @@ EXPECT: dict[str, tuple[int, str]] = {
         "a server is not the desktop app: not_desktop (CL-248 Q2)",
     ),
     "/api/desktop/assistant": (404, "a server is not the desktop app: not_desktop (CL-350)"),
+    "/api/projects/{slug}/deploys/next": (409, "the deploy feature is off"),
     "/api/projects/{slug}/milestones": (409, "the milestones feature is off"),
     "/api/projects/{slug}/milestones/progress": (409, "the milestones feature is off"),
 }
@@ -194,13 +200,16 @@ def readonly(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
     with record_in_memory_for_module_app():
         for c in _app_client(tmp):
             assert not list(tmp.rglob("write-boundary.db*"))
-            c.app.state.seeded_changes = c.app.state.chl.db.conn.total_changes  # type: ignore[attr-defined]
+            with c.app.state.chl.db.exclusive("test: count the rows changed by the seed") as raw:
+                c.app.state.seeded_changes = net_changes(raw)  # type: ignore[attr-defined]
             yield c
 
 
 def still_untouched(c: TestClient) -> None:
     """The one assertion that fails if a write slipped into the shared app: nothing changed a row since the seed."""
-    assert c.app.state.chl.db.conn.total_changes == c.app.state.seeded_changes, (
+    with c.app.state.chl.db.exclusive("test: count the rows changed since the seed") as raw:
+        changed = net_changes(raw)
+    assert changed == c.app.state.seeded_changes, (
         "a test or a GET route WROTE through the shared read-only app"
     )  # type: ignore[attr-defined]
 
@@ -288,6 +297,9 @@ def test_every_get_route_never_fails_for_the_router_agent(readonly: TestClient, 
     still_untouched(readonly)
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at the folder the safe paths are under, which existed for every test before
 def test_an_agents_keys_say_which_scope_each_one_has(client: TestClient) -> None:
     """CL-244: the deploy lead had an agent key and an admin key and nothing showed which was which."""
     import secrets
@@ -304,6 +316,9 @@ def test_an_agents_keys_say_which_scope_each_one_has(client: TestClient) -> None
     assert sorted(k["scope"] for k in listed["keys"]) == ["admin", "agent"]
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at the folder the safe paths are under, which existed for every test before
 def test_the_crewhub_lead_removes_a_trial_lead_with_its_admin_key(client: TestClient) -> None:
     """Prod, 7/10 (CL-247): `crewhub agent remove` with the admin key got 403 before the route ran:
     DELETE /api/agents/<name> was not in the admin key's route list."""
@@ -331,6 +346,9 @@ def test_the_crewhub_lead_removes_a_trial_lead_with_its_admin_key(client: TestCl
     )
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at the folder the safe paths are under, which existed for every test before
 def test_the_admin_key_may_ask_who_it_is_and_nothing_else_new(client: TestClient) -> None:
     """CL-268: a person's shell with the crewhub lead's ADMIN key asks `GET /api/auth/me` (`agent start --worker` checks the caller is a lead). It was refused
     before the route ran (outside the admin key scope); exactly that one read is allowed now."""

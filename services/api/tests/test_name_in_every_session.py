@@ -27,6 +27,9 @@ def started(world: World) -> list[list[str]]:
     return [c for c in world.calls() if c[2:4] == ["agent", "start"] or c[2:4] == ["pane", "split"]]
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_lead_running_in_another_session_is_not_started_a_second_time(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -37,6 +40,9 @@ def test_a_lead_running_in_another_session_is_not_started_a_second_time(
     assert started(world) == []  # no pane split, no agent started
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_the_postman_of_another_installation_in_another_session_is_not_a_reason_to_refuse(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -46,6 +52,9 @@ def test_the_postman_of_another_installation_in_another_session_is_not_a_reason_
     assert answer == "ok" and pane is not None
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_stopped_session_is_ignored_and_the_start_goes_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -54,6 +63,9 @@ def test_a_stopped_session_is_ignored_and_the_start_goes_on(
     assert answer == "ok" and pane is not None
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_session_that_cannot_be_listed_is_skipped_with_one_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -67,6 +79,9 @@ def test_a_session_that_cannot_be_listed_is_skipped_with_one_line(
     assert capsys.readouterr().err.count("could not look in herdr session c") == 1
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_when_session_list_itself_fails_the_start_goes_on_with_a_line_never_silently(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

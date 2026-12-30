@@ -62,6 +62,10 @@ export function formatLong(iso: string, lang: Lang = "en", zone?: string): strin
   return `${of("weekday")} ${Number(of("day"))} ${MONTHS[Number(of("month")) - 1]} ${of("year")}, ${of("hour")}:${of("minute")} (${of("timeZoneName")})`;
 }
 
+/** A calendar day (`YYYY-MM-DD`) in words: `20 November 2026`. */
+export const formatDayInFull = (day: string, lang: Lang = "en"): string =>
+  new Intl.DateTimeFormat(localeOf(lang), { timeZone: "UTC", day: "numeric", month: "long", year: "numeric" }).format(new Date(`${day}T00:00:00Z`));
+
 export interface MomentOptions {
   now?: number;
   lang?: Lang;

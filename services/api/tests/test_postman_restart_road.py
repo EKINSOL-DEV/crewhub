@@ -212,6 +212,9 @@ def first_lane(world: World) -> None:
     assert got.status_code == 200, got.text
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_gone_postman_is_started_in_a_new_pane_without_a_lane_write(world: World) -> None:
     first_lane(world)
     before = world.lane_audit()
@@ -225,6 +228,9 @@ def test_a_gone_postman_is_started_in_a_new_pane_without_a_lane_write(world: Wor
     assert row["pane"] == "w1:p1"  # the row keeps the old pane
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 def test_a_row_that_differs_stops_before_anything_is_started(world: World) -> None:
     first_lane(world)
     before = world.lane_audit()

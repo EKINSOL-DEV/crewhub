@@ -4,48 +4,29 @@
 
 import shutil
 import sqlite3
-import tempfile
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from crewhub_loops.db.migrate import MIGRATIONS_DIR, migrate
+from migration_snapshot import restore_prefix
 from owner_id import OWNER_ID
+from world_db import on_conn
 
 LATEST = max(int(path.name.split("_")[0]) for path in MIGRATIONS_DIR.glob("*.sql"))
-_templates: dict[int, sqlite3.Connection] = {}
 
 
-def _template(version: int) -> sqlite3.Connection:
-    with tempfile.TemporaryDirectory() as tmp:
-        old = Path(tmp)
-        for path in MIGRATIONS_DIR.glob("*.sql"):
-            if int(path.name.split("_")[0]) <= version:
-                shutil.copy(path, old / path.name)
-        template = sqlite3.connect(":memory:", isolation_level=None)
-        template.execute("PRAGMA foreign_keys = ON")
-        assert migrate(template, old) == version
-        return template
-
-
-# CL-466: the real migration runner builds the database as it was at each version the tests start from ONCE, when this module is collected (70 ms per version: it was charged to the
-# first test of each); every test gets its own copy (sqlite backup).
-_templates.update({v: _template(v) for v in (50, 72, 73, LATEST)})
-
-
-def database_at(version: int, tmp_path: Path) -> sqlite3.Connection:
+def database_at(version: int) -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:", isolation_level=None)
-    _templates[version].backup(conn)
+    assert restore_prefix(conn, version) == version
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 
-def test_the_rebuild_keeps_every_row_and_the_children_point_at_the_new_table(
-    tmp_path: Path,
-) -> None:
-    conn = database_at(72, tmp_path)
+def test_the_rebuild_keeps_every_row_and_the_children_point_at_the_new_table() -> None:
+    conn = database_at(72)
     now = "2026-01-01T00:00:00.000Z"
     conn.execute(
         f"INSERT INTO principals (id, kind, display_name, created_at) VALUES ('{OWNER_ID}', 'user', 'N', ?)",
@@ -138,9 +119,7 @@ def test_a_migration_that_leaves_a_dangling_foreign_key_is_rolled_back_whole(
         if int(path.name.split("_")[0]) <= 72:
             shutil.copy(path, old / path.name)
     conn = sqlite3.connect(":memory:", isolation_level=None)
-    _templates[72].backup(
-        conn
-    )  # the database at 72, built once (the files above are what the next runs read)
+    assert restore_prefix(conn, 72) == 72
     (old / "073_dangling.sql").write_text(
         "CREATE TABLE brand_new (id INTEGER PRIMARY KEY);\n"
         "INSERT INTO automation_revisions (automation_id, version, actor_id, ts) VALUES ('au_gone', 1, 'system', 'now');\n"
@@ -169,9 +148,7 @@ def test_a_dangling_row_that_was_already_there_does_not_block_the_batch(tmp_path
         if int(path.name.split("_")[0]) <= 72:
             shutil.copy(path, old / path.name)
     conn = sqlite3.connect(":memory:", isolation_level=None)
-    _templates[72].backup(
-        conn
-    )  # the database at 72, built once (the files above are what the next runs read)
+    assert restore_prefix(conn, 72) == 72
     conn.execute(  # a row whose parent never existed (foreign_keys is OFF here), from before
         "INSERT INTO automation_revisions (automation_id, version, actor_id, ts) VALUES ('au_old', 1, 'system', 'then')"
     )
@@ -191,12 +168,10 @@ def test_a_dangling_row_that_was_already_there_does_not_block_the_batch(tmp_path
     assert conn.execute("PRAGMA user_version").fetchone()[0] == 73
 
 
-def test_075_turns_the_when_type_check_into_a_lookup_table_and_keeps_every_row(
-    tmp_path: Path,
-) -> None:
+def test_075_turns_the_when_type_check_into_a_lookup_table_and_keeps_every_row() -> None:
     """CL-312 step 7 (a), migration 075 (the LAST rebuild): `automations.when_type` is a foreign key to `automation_when_types`;
     a new trigger is an INSERT there, never a rebuild. Rows survive, the children still name `automations`, fk_check is empty."""
-    conn = database_at(73, tmp_path)
+    conn = database_at(73)
     now = "2026-01-01T00:00:00.000Z"
     conn.execute(
         f"INSERT INTO principals (id, kind, display_name, created_at) VALUES ('{OWNER_ID}', 'user', 'N', ?)",
@@ -288,10 +263,8 @@ def test_a_fresh_database_through_the_servers_own_start_keeps_no_path_of_the_mac
     from crewhub_loops.api.main import build_state
 
     fresh = build_state(_settings(tmp_path, tmp_path / "fresh.db"))
-    assert _seeded_rows(fresh.db.conn) == 0
-    assert (
-        fresh.db.conn.execute("SELECT id FROM claude_accounts").fetchall()[0][0] == 1
-    )  # the standard account stays
+    assert on_conn(fresh.db, _seeded_rows) == 0
+    assert fresh.db.query("SELECT id FROM claude_accounts")[0][0] == 1  # the standard account stays
     fresh.db.close()
 
 
@@ -304,14 +277,14 @@ def test_a_database_made_by_an_admin_tool_first_keeps_no_path_and_the_server_lat
 
     by_cli = open_db(_settings(tmp_path, tmp_path / "by_cli.db"))
     assert (
-        _seeded_rows(by_cli.conn) == 0
-        and by_cli.conn.execute("SELECT COUNT(*) FROM claude_accounts").fetchone()[0] == 1
+        on_conn(by_cli, _seeded_rows) == 0
+        and by_cli.query_one("SELECT COUNT(*) FROM claude_accounts")[0] == 1
     )
     by_cli.close()
     started = build_state(
         _settings(tmp_path, tmp_path / "by_cli.db")
     )  # the server later: version > 0, nothing to settle, still none
-    assert _seeded_rows(started.db.conn) == 0
+    assert on_conn(started.db, _seeded_rows) == 0
     started.db.close()
 
 
@@ -325,7 +298,7 @@ def test_an_existing_database_keeps_the_seeded_row_unchanged(
     from crewhub_loops.db.migrate import SEEDED_ACCOUNT
 
     path = tmp_path / name
-    source = database_at(version, tmp_path)
+    source = database_at(version)
     assert (
         tuple(
             source.execute(
@@ -338,11 +311,9 @@ def test_an_existing_database_keeps_the_seeded_row_unchanged(
     source.backup(target)
     target.close()
     kept = build_state(_settings(tmp_path, path))
-    row = kept.db.conn.execute(
-        "SELECT id, label, config_dir FROM claude_accounts WHERE id = 2"
-    ).fetchone()
+    row = kept.db.query_one("SELECT id, label, config_dir FROM claude_accounts WHERE id = 2")
     assert tuple(row) == SEEDED_ACCOUNT, name  # id, label and folder, unchanged
-    assert kept.db.conn.execute("SELECT COUNT(*) FROM claude_accounts").fetchone()[0] == 2
+    assert kept.db.query_one("SELECT COUNT(*) FROM claude_accounts")[0] == 2
     kept.db.close()
 
 

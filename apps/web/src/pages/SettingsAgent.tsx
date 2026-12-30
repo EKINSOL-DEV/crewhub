@@ -6,6 +6,7 @@ import { useAgentsInventory } from "../api/agents";
 import type { AgentDetailOut, LaneOut } from "../api/types";
 import { LaneAccount, LanePermission } from "../components/agents/LaneAccount";
 import { LaneModel } from "../components/agents/LaneModel";
+import { ExternalLimits } from "../components/agents/ExternalLimits";
 import { Members } from "../components/agents/Members";
 import { ReaderReads } from "../components/agents/ReaderReads";
 import { AgentDialogs, type OpenDialog } from "../components/agents/ActionDialog";
@@ -86,7 +87,7 @@ function AgentCard({ agent, open }: { agent: AgentDetailOut; open: (d: OpenDialo
         {agent.isCrewhubLead ? <Fact label={t("agents.lead.role")}><Chip data-testid="lead-role-chip">{t("agents.lead.holds")}</Chip></Fact> : null}
         <Fact label={t("agents.inventory.colProjects")}><span className="agent-pills">{projectsOf(agent).lead.length + projectsOf(agent).member.length ? <Projects agent={agent} /> : <span className="subtle">{t("agents.inventory.noProjects")}</span>}</span></Fact>
         <Fact label={t("users.colLastSeen")}>{agent.lastSeenAt ? <Time iso={agent.lastSeenAt} /> : t("common.never")}</Fact>
-        <Fact label={t("users.colStatus")}>{t(agent.disabled ? "users.disabled" : "users.active")}</Fact>
+        <Fact label={t("users.colStatus")}>{t(agent.disabled ? "agents.controls.isOff" : "users.active")}</Fact>
       </dl>
       <PictureControl kind="agent" name={agent.id} label={t("agents.picture")} imageUrl={agent.imageUrl} mark={<Avatar kind="agent" name={agent.displayName} size="lg" imageUrl={agent.imageUrl ?? null} />} />
       <div className="agent-actions">
@@ -94,7 +95,7 @@ function AgentCard({ agent, open }: { agent: AgentDetailOut; open: (d: OpenDialo
         <Button size="sm" onClick={() => open({ kind: "projects" })}>{t("agents.controls.projects")}</Button>
         {agent.keys !== null ? <Button size="sm" onClick={() => open({ kind: "keys" })}>{t("agents.colKeys")}</Button> : null}
         {agent.external && agent.keys !== null ? <Button size="sm" onClick={() => open({ kind: "newkey" })}>{t("agents.external.newKey")}</Button> : null}
-        {agent.revision != null ? <Button size="sm" variant={agent.disabled ? undefined : "danger"} onClick={() => open({ kind: "disable" })}>{t(agent.disabled ? "users.enable" : "users.disable")}</Button> : null}
+        {agent.revision != null ? <Button size="sm" variant={agent.disabled ? undefined : "danger"} onClick={() => open({ kind: "disable" })}>{t(agent.disabled ? "agents.controls.on" : "agents.controls.off")}</Button> : null}
       </div>
     </Card.Body>
   </Card>;
@@ -140,6 +141,7 @@ export default function SettingsAgentPage() {
       {agent && !agent.external && !lanes.length ? <Card><Card.Body><span className="subtle">{t(agent.isBuilderReader ? "role.builderReadOnly" : "agents.inventory.noLane")}</span> <Location lane={null} session={agent.herdrSession} /></Card.Body></Card> : null}
       {agent ? <AgentCard agent={agent} open={setDialog} /> : null}
       {agent ? <Members agent={agent} /> : null}
+      {agent && data ? <ExternalLimits agent={agent} agents={data.agents} /> : null}
       {agent?.reader || agent?.viewer ? <ReaderReads agentId={agent.id} /> : null}
       {agent && isLead(agent) ? <LeadHelp agent={agent} /> : null}
       <AgentDialogs dialog={dialog} agent={agent} onClose={() => setDialog(null)} />

@@ -1,17 +1,16 @@
 """CL-491 (the owner's acceptance card, step 6b): a purge left the share folder XD because the two programs the install starts from XD/bin (crewhub-launch and crewhub-backup)
 imported their siblings there without the no-bytecode switch, and Python wrote XD/bin/__pycache__, which the inventory does not know. Two rows, the bug the owner saw:
 
-1. A run of each launcher's import step leaves nothing in its folder but the files the install copies there. Proven WITHOUT starting the service: the files of
-   `service_cmd.BIN_FILES` are copied from clients/ into this test's own temp folder under their installed names, and ONE child Python (started like the units start the
-   launchers: no -B, no PYTHONDONTWRITEBYTECODE) runs each copy's module level with `runpy.run_path` under a name that is not `__main__`, so the imports run and `main()`
-   does not. Between the two, the child forgets the siblings and the switch, so each launcher proves its own line.
+1. Run each launcher's imports under the test's safe environment. Python's source loader makes the real bytecode decision for each sibling.
+   The loader sees a fresh install and records cache writes in memory. Neither the service nor a child interpreter starts.
 2. The uninstall with purge (in memory, FakeFs) then removes XD when XD/bin holds exactly what row 1 found."""
 
-import os
-import shutil
-import subprocess
+import builtins
+import runpy
 import sys
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -19,45 +18,48 @@ from test_service_commands import (  # noqa: F401  (fake_tools is an autouse fix
     fake_tools,
     service_cmd,
 )
-from test_service_remove import XD, World
+from test_service_remove import HOME, XD, World
 
 CLIENTS = Path(service_cmd.__file__).resolve().parent
 LAUNCHERS = ("crewhub-launch", "crewhub-backup")
-SIBLINGS = tuple(
-    sorted(
-        {
-            target[: -len(".py")]
-            for _source, target, _mode in service_cmd.BIN_FILES
-            if target.endswith(".py")
-        }
-    )
-)
-CHILD = (
-    "import runpy, sys\n"
-    "assert not sys.flags.dont_write_bytecode, 'the child must start like a unit: without -B'\n"
-    "for path in sys.argv[1:]:\n"
-    "    sys.dont_write_bytecode = False\n"
-    f"    for name in {SIBLINGS!r}:\n"
-    "        sys.modules.pop(name, None)\n"
-    "    runpy.run_path(path, run_name='launcher_import_only')\n"
-)
 
 
-@pytest.fixture(scope="module")
-def bin_after_a_run(tmp_path_factory: pytest.TempPathFactory) -> list[str]:
-    """The names in the copied bin folder after the child ran both launchers' import step."""
-    folder = tmp_path_factory.mktemp("xd") / "bin"
-    folder.mkdir()
-    for source, target, mode in service_cmd.BIN_FILES:
-        shutil.copyfile(CLIENTS / source, folder / target)
-        (folder / target).chmod(mode)
-    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
-    done = subprocess.run(
-        [sys.executable, "-c", CHILD, *(str(folder / name) for name in LAUNCHERS)],
-        cwd=folder.parent, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, check=False,
-    )  # fmt: skip
-    assert done.returncode == 0, done.stderr[-2000:]
-    return sorted(os.listdir(folder))
+@pytest.fixture
+def bin_after_a_run(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    sources = {target: CLIENTS / source for source, target, _mode in service_cmd.BIN_FILES}
+    files = set(sources)
+
+    class FreshSibling(SourceFileLoader):
+        def get_data(self, path: str) -> bytes:
+            if path != self.path:
+                raise FileNotFoundError(path)  # no cached bytecode on a fresh install
+            return super().get_data(path)
+
+        def set_data(self, path: str, data: bytes, **kwargs: object) -> None:
+            files.add("__pycache__")
+
+    def load(name: str, *args, **kwargs) -> ModuleType:
+        if (source := sources.get(f"{name}.py")) is None:
+            return builtins.__import__(name, *args, **kwargs)
+        # A sibling may already be in the test runner's module cache. Always load it afresh.
+        imported.add(name)
+        module = ModuleType(name)
+        FreshSibling(name, str(source)).exec_module(module)
+        return module
+
+    for launcher in LAUNCHERS:
+        imported: set[str] = set()
+        with monkeypatch.context() as patch:
+            patch.setattr(sys, "dont_write_bytecode", False)  # the units start without -B
+            patch.setattr(sys, "path", sys.path.copy())  # each launcher prepends its folder
+            patch.setattr(sys, "path_importer_cache", sys.path_importer_cache.copy())
+            runpy.run_path(
+                str(sources[launcher]),
+                init_globals={"__builtins__": {**vars(builtins), "__import__": load}},
+                run_name="launcher_import_only",
+            )
+            assert imported, f"{launcher} did not import an installed sibling"
+    return sorted(files)
 
 
 def test_a_run_of_each_launcher_leaves_no_bytecode_in_its_folder(
@@ -69,7 +71,9 @@ def test_a_run_of_each_launcher_leaves_no_bytecode_in_its_folder(
     )
 
 
-def test_the_purge_then_removes_the_share_folder(bin_after_a_run: list[str]) -> None:
+def test_the_purge_then_removes_the_share_folder(
+    bin_after_a_run: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     w = World()
     installed = {target for _s, target, _m in service_cmd.BIN_FILES}
     for name in installed:  # what the install copies is in the inventory
@@ -80,5 +84,16 @@ def test_the_purge_then_removes_the_share_folder(bin_after_a_run: list[str]) -> 
         set(bin_after_a_run) - installed
     ):  # what a run left there is not (a bytecode folder: the owner's case)
         w.fs.mkdirs(XD / "bin" / name)
-    assert w.uninstall("--purge-data") == 0
+    # The layout check also needs the fake filesystem, including for ancestors of the bin folder.
+    real_is_symlink = Path.is_symlink
+
+    def is_symlink(path: Path) -> bool:
+        if not path.is_relative_to(HOME):
+            return real_is_symlink(path)
+        entry = w.fs.lstat(path)
+        return entry is not None and entry.kind == "link"
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "is_symlink", is_symlink)
+        assert w.uninstall("--purge-data") == 0
     assert not w.left(XD / "bin") and not w.left(XD), w.text()

@@ -18,6 +18,7 @@ from test_service_commands import (
     fake_tools,  # noqa: F401  (the autouse fixture: the status cases find no real tool)
 )
 from test_service_status_probe import PROBE, WHEN, linux, main_lines, props, run_status
+from world_db import migrated
 
 
 def _settings(tmp_path: Path, owner_id: str, *, service: bool) -> Settings:
@@ -36,9 +37,7 @@ def _lines(caplog: pytest.LogCaptureFixture) -> list[str]:
 
 
 def _meta(db: Database) -> list[tuple[str, str]]:
-    return [
-        (r["key"], r["value"]) for r in db.conn.execute("SELECT key, value FROM meta ORDER BY key")
-    ]
+    return [(r["key"], r["value"]) for r in db.query("SELECT key, value FROM meta ORDER BY key")]
 
 
 def test_a_service_install_closed_by_system_with_no_owner_says_it_once_and_writes_only_the_word(
@@ -108,10 +107,9 @@ def test_a_normal_install_prints_nothing_new(
 def test_an_install_whose_setup_is_open_waits_as_before_and_says_nothing(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    from conftest import runner
 
     db = Database(":memory:")
-    runner.migrate(db.conn)  # wholly empty: migration 035 opens setup
+    migrated(db)  # wholly empty: migration 035 opens setup
     assert st.get(db, st.STATE) == "open"
     with caplog.at_level(logging.DEBUG, logger="crewhub_loops.auth.owner"):
         assert (

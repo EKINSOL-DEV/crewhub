@@ -175,6 +175,7 @@ def register(ctx: Any) -> None:
         pid = project_id(slug)
         ctx.active_project(pid)
         with ctx.write() as tx:
+            tx.ask(principal.id, "project.repos", pid)  # beside `require_admin`, not instead of it
             tx.execute(
                 "INSERT INTO p_bitbucket_repos"
                 " (project_id, workspace, repo, updated_at, updated_by)"

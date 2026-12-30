@@ -10,10 +10,10 @@ import pytest
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.lanes import LaneObservations, ObservedLane, ObservedSession
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import deliveries, lanes, notification_lines
 from crewhub_loops.timeutil import to_iso
 from owner_id import OWNER_ID
+from world_db import migrated
 
 T0 = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
 SESSION = "studio"
@@ -23,8 +23,9 @@ LANES = (("studio-1", "w1:p1"), ("solo-lead", "w1:p2"), ("chief", "w1:p3"))
 
 def world(mode: str = "nudge") -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
-    db.conn.execute("PRAGMA foreign_keys = OFF")
+    migrated(db)
+    with db.exclusive("test: a PRAGMA is a setting of the connection") as raw:
+        raw.execute("PRAGMA foreign_keys = OFF")
     with db.write() as conn:
         for pid, kind in (
             (OWNER_ID, "user"),

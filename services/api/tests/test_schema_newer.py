@@ -13,16 +13,19 @@ from crewhub_loops import serve
 from crewhub_loops.auth.cli_common import open_db
 from crewhub_loops.db.connection import Database
 from crewhub_loops.db.drain import main as drain_main
-from crewhub_loops.db.migrate import ALLOW_NEWER_ENV, SchemaNewer, discover, guard_schema, migrate
+from crewhub_loops.db.migrate import ALLOW_NEWER_ENV, SchemaNewer, discover, guard_schema
 from crewhub_loops.settings import Settings
 from public_copy import IS_PRIVATE_COPY, REPO, private_path
+from repo_files import files_in
+from world_db import migrated
 
 
 def newer_database() -> tuple[Database, int, int]:
     """A database migrated by the REAL runner, then marked as made by a newer version."""
     db = Database(":memory:")
-    known = migrate(db.conn)
-    db.conn.execute(f"PRAGMA user_version = {known + 2}")
+    known = migrated(db)
+    with db.exclusive("test: a PRAGMA is a setting of the connection") as raw:
+        raw.execute(f"PRAGMA user_version = {known + 2}")
     return db, known, known + 2
 
 
@@ -32,18 +35,18 @@ def test_the_real_runner_refuses_a_newer_database_and_the_allowance_is_exactly_o
     db, known, have = newer_database()
     monkeypatch.delenv(ALLOW_NEWER_ENV, raising=False)
     with pytest.raises(SchemaNewer) as refused:
-        migrate(db.conn)
+        migrated(db)
     sentence = str(refused.value)
     assert f"schema {have}" in sentence and f"knows schema {known}" in sentence
     assert "Nothing was changed" in sentence and "\n" not in sentence
-    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == have  # untouched
+    assert db.query_one("PRAGMA user_version")[0] == have  # untouched
     for not_one in ("true", "0", "", "1 "):  # only the exact string counts
         monkeypatch.setenv(ALLOW_NEWER_ENV, not_one)
         with pytest.raises(SchemaNewer):
-            migrate(db.conn)
+            migrated(db)
     monkeypatch.setenv(ALLOW_NEWER_ENV, "1")
     with caplog.at_level(logging.WARNING, logger="crewhub_loops.db.migrate"):
-        assert migrate(db.conn) == have  # starts, changes nothing
+        assert migrated(db) == have  # starts, changes nothing
     loud = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert len(loud) == 1 and "ONLY for a rollback" in loud[0] and "starting anyway" in loud[0]
     # the leftover setting is visible at every start, also when the database is NOT newer
@@ -117,17 +120,15 @@ def test_a_newer_database_is_refused_before_any_write_by_serve_and_by_every_tool
 
 def test_only_compose_omarchy_passes_the_allowance_into_a_container() -> None:
     named = set()
-    for path in REPO.glob("compose*.yaml"):
+    for path in files_in(REPO, "compose*.yaml"):
         if path.name == "compose.omarchy.yaml":
             path = private_path(path.name)
         if re.search(r"CHL_ALLOW_NEWER_SCHEMA", path.read_text()):
             named.add(path.name)
-    for path in REPO.glob("scripts/install*.sh"):
+    for path in files_in(REPO, "scripts/install*.sh"):
         if path.name != "install-smoke.sh":
             assert "CHL_ALLOW_NEWER_SCHEMA" not in path.read_text(), path.name
-    for path in REPO.glob("infra/**/*"):
-        if not path.is_file():
-            continue
+    for path in files_in(REPO, "infra/**/*"):
         rel = path.relative_to(REPO).as_posix()
         if rel.startswith(("infra/user/", "infra/release-job/")):
             path = private_path(rel)
@@ -149,11 +150,12 @@ def test_the_marked_empty_database_and_the_dry_run_respect_a_newer_schema(
     monkeypatch.delenv(ALLOW_NEWER_ENV, raising=False)
     # an EMPTY in-memory database marked newer is not given the template copy: the real guard runs
     marked = Database(":memory:")
-    marked.conn.execute(
-        f"PRAGMA user_version = {len(discover()) + 1}"
-    )  # one past this release (it was a fixed 99: 099 made it the head)
+    with marked.exclusive("test: a PRAGMA is a setting of the connection") as raw:
+        raw.execute(
+            f"PRAGMA user_version = {len(discover()) + 1}"
+        )  # one past this release (it was a fixed 99: 099 made it the head)
     with pytest.raises(SchemaNewer):
-        migrate(marked.conn)
+        migrated(marked)
     # `crewhub-seed --import-missing --dry-run` reads read-only and says the same sentence (exit 3)
     newer = tmp_path / "newer.db"
     conn = sqlite3.connect(newer)

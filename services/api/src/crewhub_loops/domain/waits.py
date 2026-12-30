@@ -22,16 +22,18 @@ import json
 import re
 import sqlite3
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.domain import role_asks
 from crewhub_loops.domain.activity import excerpt
 from crewhub_loops.domain.common import Reader, load_party
 from crewhub_loops.domain.projects import require_active_project
 from crewhub_loops.domain.routing import MENTION_RE
-from crewhub_loops.domain.ticket_write import change_ticket
+from crewhub_loops.domain.ticket_write import TicketChange, change_ticket
 from crewhub_loops.domain.tickets import get_ticket, require_active
 from crewhub_loops.domain.tx import Tx
+from crewhub_loops.domain.write_journal import Entry, authorize
 
 # `@a @b VRAAG ...`, `@a, QUESTION: ...`, `@a Q: ...`: mentions first, then the marker.
 _QUESTION_LINE = re.compile(
@@ -40,8 +42,8 @@ _QUESTION_LINE = re.compile(
 )
 
 
-def _is_lead(reader: Reader, actor_id: str, ticket: sqlite3.Row) -> bool:
-    lead = reader.query_one("SELECT lead_id FROM projects WHERE id = ?", (ticket["project_id"],))
+def _is_lead(reader: Reader, actor_id: str, project_id: str) -> bool:
+    lead = reader.query_one("SELECT lead_id FROM projects WHERE id = ?", (project_id,))
     return lead is not None and lead["lead_id"] == actor_id
 
 
@@ -54,7 +56,7 @@ def _is_member_agent(reader: Reader, actor_id: str, ticket: sqlite3.Row) -> bool
     """The lead or a member agent of the ticket's project, now. Only the asker's own claim to
     withdraw uses it; the assignee and the lead need no membership row (`agent_projects` is
     informational: a project may have none, CL-150)."""
-    if _is_lead(reader, actor_id, ticket):
+    if _is_lead(reader, actor_id, ticket["project_id"]):
         return True
     return (
         reader.query_one(
@@ -75,7 +77,7 @@ def may_ask(reader: Reader, actor_id: str, ticket: sqlite3.Row) -> bool:
         return False
     return (
         actor_id == ticket["assignee_id"]
-        or _is_lead(reader, actor_id, ticket)
+        or _is_lead(reader, actor_id, ticket["project_id"])
         or _is_operator(reader, actor_id)
     )
 
@@ -180,6 +182,78 @@ def _is_open(ticket: sqlite3.Row) -> bool:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class AskerIntent:
+    """The question a caller checked. A generic scope carries no such evidence."""
+
+    ticket_id: str
+    asker_id: str
+    person_id: str
+    action: Literal[
+        "comment.create", "card.ask", "ticket.progress", "ask_person", "ticket.set_wait"
+    ]
+
+    def matches(self, ticket_id: str, asker_id: str, person_id: str | None) -> bool:
+        if not person_id or person_id == asker_id:
+            return False
+        if (self.ticket_id, self.asker_id, self.person_id) != (
+            ticket_id,
+            asker_id,
+            person_id,
+        ):
+            return False
+        if asker_id == "system":
+            return self.action == "ask_person"
+        return self.action in ("comment.create", "card.ask", "ticket.progress", "ticket.set_wait")
+
+
+def _wait_intent(
+    tx: Tx,
+    ticket_id: str,
+    waiting_on: str | None,
+    action: Literal[
+        "ticket.withdraw_wait",
+        "ticket.progress",
+        "ask_person",
+        "ticket.set_wait",
+        "comment.create",
+        "card.ask",
+        "card.answer",
+        "card.withdraw",
+    ],
+    *,
+    bookkeeping: bool = False,
+) -> TicketChange | None:
+    """The wait change includes migration 046. Only a version bump needs bookkeeping."""
+    if not tx.write_journal_on:
+        return None
+    actions = (action,)
+    columns = frozenset({"wait", "bookkeeping"}) if bookkeeping else frozenset({"wait"})
+    entry = Entry("tickets", "update", ticket_id, columns=columns, actions=actions)
+    return TicketChange(tx.write_identity, entry, {"waiting_on_id": waiting_on}, bump=bookkeeping)
+
+
+def park_for_question(
+    tx: Tx,
+    ticket: sqlite3.Row,
+    actor_id: str,
+    person_id: str,
+    *,
+    action: Literal["comment.create", "card.ask", "ticket.progress"],
+) -> bool:
+    """Only the wait change bumps the version. An automation uses park_on independently."""
+    intent = (
+        AskerIntent(str(ticket["id"]), actor_id, person_id, action)
+        if tx.write_journal_on and action in ("comment.create", "card.ask", "ticket.progress")
+        else None
+    )
+    return park_on(tx, ticket, actor_id, person_id, intent=intent)
+
+
+def park_for_progress(tx: Tx, ticket: sqlite3.Row, actor_id: str, person_id: str) -> bool:
+    return park_for_question(tx, ticket, actor_id, person_id, action="ticket.progress")
+
+
 def park_on(
     tx: Tx,
     ticket: sqlite3.Row,
@@ -187,6 +261,7 @@ def park_on(
     person_id: str,
     *,
     flag: dict[str, Any] | None = None,
+    intent: AskerIntent | None = None,
 ) -> bool:
     """Set the wait on `person_id`; True when it changed. Nothing when the ticket is not open,
     already waits on that person, or waits on another person. `flag` (an automation's) goes into
@@ -196,8 +271,19 @@ def park_on(
     if is_person(tx, ticket["waiting_on_id"]):
         return False  # another person's wait, enabled or not: a person decides
     ticket_id = str(ticket["id"])
-    change_ticket(tx, ticket_id, {"waiting_on_id": person_id})
-    record_asker(tx, ticket_id, actor_id)
+    if (
+        not isinstance(intent, AskerIntent)
+        or intent.action == "ticket.set_wait"
+        or not intent.matches(ticket_id, actor_id, person_id)
+    ):
+        intent = None
+    change = (
+        _wait_intent(tx, ticket_id, person_id, intent.action, bookkeeping=True)
+        if intent is not None
+        else None
+    )
+    change_ticket(tx, ticket_id, {"waiting_on_id": person_id}, intent=change)
+    record_asker(tx, ticket_id, actor_id, person_id=person_id, intent=intent)
     tx.add_history(ticket_id, actor_id, "waiting_on", ticket["waiting_on_id"], person_id)
     tx.emit(
         "ticket.updated",
@@ -208,10 +294,31 @@ def park_on(
     return True
 
 
-def record_asker(tx: Tx, ticket_id: str, asker_id: str) -> None:
+def record_asker(
+    tx: Tx,
+    ticket_id: str,
+    asker_id: str,
+    *,
+    person_id: str | None = None,
+    intent: AskerIntent | None = None,
+) -> None:
     """Put `asker_id` on record as the asker of the ticket's wait, right after the write that set
     it (the trigger of migration 046 cleared the previous asker with the change)."""
-    tx.execute("UPDATE tickets SET waiting_asker_id = ? WHERE id = ?", (asker_id, ticket_id))
+    # Never borrow an enclosing action, even when it also covers this ticket's wait.
+    # An empty inner scope observes an unsupported write without changing its outcome.
+    actions: tuple[str, ...] = ()
+    effects: tuple[Entry, ...] = ()
+    if (
+        tx.write_journal_on
+        and isinstance(intent, AskerIntent)
+        and intent.matches(ticket_id, asker_id, person_id)
+    ):
+        actions = (intent.action,)
+        effects = (
+            Entry("tickets", "update", ticket_id, columns=frozenset({"wait"}), actions=actions),
+        )
+    with authorize(tx, actions, effects):
+        tx.execute("UPDATE tickets SET waiting_asker_id = ? WHERE id = ?", (asker_id, ticket_id))
 
 
 def check_agent_wait_change(
@@ -254,7 +361,9 @@ def ask_in_comment(
     if not may_ask(tx, actor_id, ticket):
         return False
     person = addressee_of_comment(tx, actor_id, body_text, doc)
-    return person is not None and park_on(tx, ticket, actor_id, person)
+    return person is not None and park_for_question(
+        tx, ticket, actor_id, person, action="comment.create"
+    )
 
 
 def card_addressee(reader: Reader, ticket: sqlite3.Row, addressee: str | None) -> str:
@@ -321,7 +430,7 @@ def may_withdraw(reader: Reader, actor_id: str, ticket: sqlite3.Row) -> bool:
     if (
         actor_id == ticket["assignee_id"]
         or _is_operator(reader, actor_id)
-        or _is_lead(reader, actor_id, ticket)
+        or _is_lead(reader, actor_id, ticket["project_id"])
     ):
         return True
     return actor_id == ticket["waiting_asker_id"] and _is_member_agent(reader, actor_id, ticket)
@@ -341,8 +450,33 @@ def withdraw(tx: Tx, ref: str, actor_id: str) -> sqlite3.Row:
             "Only the one who asked, the project lead, an operator, an admin or the person"
             " asked may take a wait back",
         )
+    role_asks.ask(
+        tx,
+        actor_id,
+        "ticket.withdraw_wait",
+        str(ticket["project_id"]),
+        on=("ticket", str(ticket["id"])),
+    )
+    return clear_withdrawn(tx, ticket, actor_id, action="ticket.withdraw_wait")
+
+
+def clear_withdrawn(
+    tx: Tx,
+    ticket: sqlite3.Row,
+    actor_id: str,
+    *,
+    action: Literal["ticket.withdraw_wait", "card.withdraw"],
+) -> sqlite3.Row:
+    """The ticket waits on nobody because a question was taken back: the wait, its history row and
+    a `ticket.updated` with `reason: "withdrawn"`. The caller decided that `actor_id` may."""
     ticket_id = str(ticket["id"])
-    change_ticket(tx, ticket_id, {"waiting_on_id": None})
+    # Question rounds share the clear operation, but have their own catalogue action.
+    change = (
+        _wait_intent(tx, ticket_id, None, action, bookkeeping=True)
+        if action in ("ticket.withdraw_wait", "card.withdraw")
+        else None
+    )
+    change_ticket(tx, ticket_id, {"waiting_on_id": None}, intent=change)
     tx.add_history(ticket_id, actor_id, "waiting_on", ticket["waiting_on_id"], None)
     tx.emit(
         "ticket.updated",
@@ -351,6 +485,31 @@ def withdraw(tx: Tx, ref: str, actor_id: str) -> sqlite3.Row:
         payload={"changed": ["waiting_on"], "reason": "withdrawn"},
     )
     return get_ticket(tx, ticket_id)
+
+
+def may_withdraw_round(reader: Reader, actor_id: str, ticket: sqlite3.Row, asker_id: str) -> bool:
+    """CL-813: who takes ONE round of questions back: the agent that asked it while it is still a
+    member of the project or the ticket's assignee, the project's lead, an operator, or an admin
+    person.
+    Not the assignee for a round it did not ask, and not the person asked: they answer, or leave
+    it."""
+    party = load_party(reader, actor_id)
+    if party is None:
+        return False
+    if party.kind == "user":
+        user = reader.query_one(
+            "SELECT role, disabled FROM users WHERE principal_id = ?", (actor_id,)
+        )
+        return user is not None and not user["disabled"] and user["role"] == "admin"
+    if party.kind != "agent" or party.disabled:
+        return False
+    if _is_lead(reader, actor_id, ticket["project_id"]) or _is_operator(reader, actor_id):
+        return True
+    # the asker keeps its standing while it is a member, or still the ticket's assignee (the
+    # assignment itself gives standing, CL-150)
+    return actor_id == asker_id and (
+        actor_id == ticket["assignee_id"] or _is_member_agent(reader, actor_id, ticket)
+    )
 
 
 # -- what a waiting person is asked (CL-142) -------------------------------------------------
@@ -395,8 +554,9 @@ def _latest_question_of(
     reader: Reader, ticket_id: str, person_id: str, after: str, *, inclusive: bool
 ) -> AskedQuestion | None:
     """The newest question put to `person_id` on one ticket after `after`: the latest question card
-    and the newest comment line that asks them, whichever is later. No cutoff: the comments since
-    `after` are paged newest first until one asks."""
+    and the newest comment line that asks them, whichever is later. A round has its own addressee,
+    so a marker in its question text never makes a separate ask, even after withdrawal. No cutoff:
+    the comments since `after` are paged newest first until one asks."""
     cmp = ">=" if inclusive else ">"
     best: AskedQuestion | None = None
     card = reader.query_one(
@@ -414,6 +574,7 @@ def _latest_question_of(
         rows = reader.query(
             "SELECT author_id, body_json, body_text, created_at FROM comments"  # noqa: S608
             " WHERE ticket_id = ? AND kind = 'normal' AND deleted_at IS NULL"
+            " AND NOT EXISTS (SELECT 1 FROM ticket_grill WHERE question_comment_id = comments.id)"
             f" AND created_at {cmp} ? ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
             (ticket_id, after, _PAGE, offset),
         )
@@ -471,8 +632,57 @@ def latest_questions(
     return found
 
 
+def who_asked_meanwhile(reader: Reader, ticket: sqlite3.Row, person_id: str) -> str | None:
+    """Who asked `person_id` something while the ticket waited on them by their own hand, so that
+    the wait names no asker. A card is not looked at (`card_is_open`)."""
+    ticket_id = str(ticket["id"])
+    known = reader.query_one(
+        "SELECT 1 FROM ticket_history WHERE ticket_id = ? AND field = 'waiting_on'", (ticket_id,)
+    )
+    asked = (
+        latest_questions(reader, person_id, [ticket_id]).get(ticket_id)
+        if known is not None
+        else _latest_question_of(  # it waited on them from the start
+            reader, ticket_id, person_id, str(ticket["created_at"]), inclusive=True
+        )
+    )
+    return None if asked is None else asked.author_id
+
+
+def card_is_open(reader: Reader, ticket_id: str) -> bool:
+    """A question on a card of this ticket still waits for its answer."""
+    return (
+        reader.query_one(
+            "SELECT 1 FROM ticket_grill WHERE ticket_id = ? AND sent_at IS NULL"
+            " AND withdrawn_at IS NULL LIMIT 1",
+            (ticket_id,),
+        )
+        is not None
+    )
+
+
+def works_on(reader: Reader, agent_id: str, ticket: sqlite3.Row) -> bool:
+    """A member agent or the lead of the project, now, or the assignee when that counts
+    (`given_by`): not one that was taken out of the project since. An operator is none of these by
+    its flag alone."""
+    from crewhub_loops.auth import write_boundary  # noqa: PLC0415 - import cycle
+
+    return _is_member_agent(reader, agent_id, ticket) or (
+        agent_id == ticket["assignee_id"]
+        and write_boundary.given_by(reader, agent_id, ticket, "assignee")
+        in write_boundary.GIVEN_COUNTS
+    )
+
+
 def set_wait(
-    tx: Tx, ticket: sqlite3.Row, actor_id: str, new_id: str | None, put_on_record: bool
+    tx: Tx,
+    ticket: sqlite3.Row,
+    actor_id: str,
+    new_id: str | None,
+    put_on_record: bool,
+    *,
+    explicit_move: bool = False,
+    card_action: Literal["card.answer", "card.withdraw"] | None = None,
 ) -> sqlite3.Row:
     """Write a wait that `check_agent_wait_change` already allowed, inside the caller's
     transaction (the move of `ticket done`): the row, history, one `ticket.updated`, and the asker
@@ -480,9 +690,23 @@ def set_wait(
     if ticket["waiting_on_id"] == new_id:
         return ticket
     ticket_id = str(ticket["id"])
-    change_ticket(tx, ticket_id, {"waiting_on_id": new_id}, bump=False)  # the caller's move bumps
+    # A card hands the wait back to its asking agent without a version bump or a new asker.
+    # Only an explicit board wait can also put an asker on record here.
+    change = None
+    if explicit_move and card_action is None:
+        change = _wait_intent(tx, ticket_id, new_id, "ticket.set_wait")
+    elif (
+        not explicit_move and card_action in ("card.answer", "card.withdraw") and not put_on_record
+    ):
+        change = _wait_intent(tx, ticket_id, new_id, card_action)
+    change_ticket(tx, ticket_id, {"waiting_on_id": new_id}, bump=False, intent=change)
     if put_on_record:
-        record_asker(tx, ticket_id, actor_id)
+        intent = (
+            AskerIntent(ticket_id, actor_id, new_id, "ticket.set_wait")
+            if tx.write_journal_on and explicit_move and card_action is None and new_id is not None
+            else None
+        )
+        record_asker(tx, ticket_id, actor_id, person_id=new_id, intent=intent)
     tx.add_history(ticket_id, actor_id, "waiting_on", ticket["waiting_on_id"], new_id)
     tx.emit(
         "ticket.updated",

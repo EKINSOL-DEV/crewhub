@@ -14,6 +14,7 @@ import { useBoardWithReviewSubtasks } from "../../api/board";
 import { TicketCheckLine } from "../../components/board/TicketCheckLine";
 import { UnreadDot } from "../../components/board/UnreadDot";
 import { useBoardMove } from "../../components/board/useBoardMove";
+import { DeployPanel, ReadyPutLive } from "../../components/deploy/DeployColumn";
 import { Icon, type IconName } from "../../components/Icon";
 import { Button, Chip } from "../../components/primitives";
 import { kitStatus } from "../../components/primitives/Chip";
@@ -105,6 +106,8 @@ export default function BoardPhone() {
             </Button>
           ))}
         </div>
+        {order.includes(READY) ? <DeployPanel slug={slug} /> : null}
+        {column === READY && !readOnly ? <ReadyPutLive slug={slug} count={rows.length} /> : null}
         {board.isPending ? <p className="phone-empty" role="status">{t("common.loading")}</p> : null}
         {board.isError && !board.data ? (
           <div className="phone-empty" role="alert">
@@ -121,7 +124,7 @@ export default function BoardPhone() {
           <ul className="phone-list" aria-label={label(column)} data-testid="board-column" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
             {rows.map((k) => {
               const loud = k.priority === "urgent" || k.priority === "high";
-              const meta = [k.key, k.labels[0]?.name, k.assignee?.displayName ?? t("filter.unassigned").toLowerCase(), loud ? t(`priority.${k.priority}`) : ""].filter(Boolean).join(" · ");
+              const meta = [k.key, k.pluginStatus?.title, k.labels[0]?.name, k.assignee?.displayName ?? t("filter.unassigned").toLowerCase(), loud ? t(`priority.${k.priority}`) : ""].filter(Boolean).join(" · ");
               return (
                 <li key={k.id} className="phone-row">
                   <Link className="row-stack" to={`/t/${k.key}`}>

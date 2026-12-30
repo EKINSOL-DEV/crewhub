@@ -13,10 +13,16 @@ write transaction, and pass `attachment_hook(db, principal.id, ticket_id)` to th
 
 from crewhub_loops.uploads.bind import bind, bind_dm, bind_report
 from crewhub_loops.uploads.gate import install_upload_gate
-from crewhub_loops.uploads.hook import attachment_hook, dm_attachment_hook, report_attachment_hook
+from crewhub_loops.uploads.hook import (
+    RemovedFiles,
+    attachment_hook,
+    dm_attachment_hook,
+    report_attachment_hook,
+)
 from crewhub_loops.uploads.service import UploadService, setup
 
 __all__ = [
+    "RemovedFiles",
     "UploadService",
     "attachment_hook",
     "bind",

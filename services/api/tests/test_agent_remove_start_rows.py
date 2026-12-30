@@ -9,10 +9,10 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.routers.agents import remove_agent
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain.agent_validation import agent_home
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from world_db import migrated
 
 OWNER = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
 
@@ -21,7 +21,7 @@ def test_a_leads_own_start_rows_go_with_it_and_any_other_history_refuses_and_del
     None
 ):
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     now = now_iso()
     with db.write() as conn:
         conn.execute(

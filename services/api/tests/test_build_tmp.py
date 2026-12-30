@@ -40,6 +40,9 @@ echo "after-failed: precious=$( [ -f "$PRECIOUS/keep.txt" ] && echo kept || echo
 """
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_the_private_temp_folder_is_made_by_the_script_and_only_that_folder_is_deleted(
     tmp_path: Path,
 ) -> None:
@@ -86,6 +89,9 @@ def test_the_private_temp_folder_is_made_by_the_script_and_only_that_folder_is_d
     assert lines  # parsed
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: it starts a child that inherits HOME and the safe paths
 @pytest.mark.parametrize("script", ["build-app.sh", "build-sidecar.sh"])
 def test_both_build_scripts_use_the_private_folder_and_never_delete_the_environments_tmpdir(
     script: str,
@@ -109,10 +115,16 @@ def test_both_build_scripts_use_the_private_folder_and_never_delete_the_environm
     assert text.index("build_tmp_make") < first_tool
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_the_helper_parses() -> None:
     assert subprocess.run(["/bin/bash", "-n", str(HELPER)], check=False).returncode == 0
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_an_inherited_function_cannot_point_the_cleanup_at_another_folder(tmp_path: Path) -> None:
     """The outside review, PR 703 P1: an inherited exported function `mkdir` assigned another owned folder of the accepted shape to the variable and failed; the EXIT trap deleted it."""
     base = tmp_path / "tmp"
@@ -271,6 +283,9 @@ def test_the_cleanup_never_deletes_a_folder_that_is_not_the_one_this_run_made(
         )
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_the_token_is_not_on_the_command_line_and_a_failing_helper_is_said(tmp_path: Path) -> None:
     """The outside review, PR 711: the token travels on stdin (ps shows a command line to other accounts), and a cleanup helper that fails is not swallowed: one line on stderr, the folder stays."""
     text = HELPER.read_text()
@@ -299,6 +314,9 @@ def test_the_token_is_not_on_the_command_line_and_a_failing_helper_is_said(tmp_p
     )
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: it starts a child that inherits HOME and the safe paths
 def test_the_default_base_is_the_platforms_real_temp_folder_and_a_link_is_never_followed(
     tmp_path: Path,
 ) -> None:

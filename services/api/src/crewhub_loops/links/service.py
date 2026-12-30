@@ -37,7 +37,6 @@ import threading
 import time
 from datetime import timedelta
 
-import anyio.to_thread
 import httpx
 
 from crewhub_loops.api.errors import ApiError
@@ -46,12 +45,14 @@ from crewhub_loops.contracts.common import PrincipalRef
 from crewhub_loops.contracts.links import LinkOut, LinkTypeOut
 from crewhub_loops.contracts.richtext import LinkTarget
 from crewhub_loops.domain import links as domain_links
+from crewhub_loops.domain import role_asks
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.links.base import LinkType, Resolved
 from crewhub_loops.links.config import LinksConfig, load_config
 from crewhub_loops.links.fetcher import Fetcher
 from crewhub_loops.links.plugins.ticket import TicketPlugin
 from crewhub_loops.links.registry import Match, Registry, Target
+from crewhub_loops.shutdown import WorkersClosedError
 from crewhub_loops.timeutil import now_iso, parse_iso, utcnow
 
 logger = logging.getLogger(__name__)
@@ -220,18 +221,18 @@ class LinksService:
 
         No secret (or a type that never fetches): nothing is stored and no error is raised.
         """
-        link = await anyio.to_thread.run_sync(self.get, link_id)
+        link = await self.state.db.workers.run_sync(self.get, link_id)
         outcome = await self.fetcher.fetch(link.type, link.ref)
         if outcome.skipped:
             return link
         if outcome.error is not None:
-            await anyio.to_thread.run_sync(self._store, link_id, None, None, outcome.error)
+            await self.state.db.workers.run_sync(self._store, link, None, None, outcome.error)
         else:
             resolved = outcome.resolved or Resolved(title=None)
-            await anyio.to_thread.run_sync(
-                self._store, link_id, resolved.title, resolved.status, None
+            await self.state.db.workers.run_sync(
+                self._store, link, resolved.title, resolved.status, None
             )
-        return await anyio.to_thread.run_sync(self.get, link_id)
+        return await self.state.db.workers.run_sync(self.get, link_id)
 
     async def refresh(self, link_id: str) -> LinkOut:
         """`POST /api/links/{id}/refresh`: fetch now; ApiError `link_fetch_failed` (502) on failure.
@@ -242,7 +243,7 @@ class LinksService:
         now = time.monotonic()
         last = self._last_refresh.get(link_id)
         if last is not None and now - last < REFRESH_COOLDOWN:
-            return await anyio.to_thread.run_sync(self.get, link_id)
+            return await self.state.db.workers.run_sync(self.get, link_id)
         self._last_refresh[link_id] = now
         link = await self._fetch_once(link_id)
         if link.fetch_error is not None:
@@ -261,7 +262,7 @@ class LinksService:
                 del self._inflight[link_id]
                 future.set_result(None)
         await asyncio.shield(running)
-        return await anyio.to_thread.run_sync(self.get, link_id)
+        return await self.state.db.workers.run_sync(self.get, link_id)
 
     def stale_ids(self, ticket_id: str) -> list[str]:
         """Links of the ticket never fetched or older than `stale_after_hours`."""
@@ -279,14 +280,17 @@ class LinksService:
         """For `BackgroundTasks`: never raises; concurrent calls for one link share one fetch."""
         try:
             await self._fetch_once(link_id)
-        except ApiError:  # the link was removed meanwhile
+        except (ApiError, WorkersClosedError):  # removed meanwhile, or shutdown won the race
             pass
         except Exception:
             logger.exception("link fetch crashed link=%s", link_id)
 
     async def refresh_stale_in_background(self, ticket_id: str) -> None:
         """Lazy refresh when a ticket is opened; never raises."""
-        ids = await anyio.to_thread.run_sync(self.stale_ids, ticket_id)
+        try:
+            ids = await self.state.db.workers.run_sync(self.stale_ids, ticket_id)
+        except WorkersClosedError:
+            return
         await asyncio.gather(*(self.fetch_in_background(i) for i in ids))
 
     def kick(self, link_id: str) -> None:
@@ -296,32 +300,45 @@ class LinksService:
         task.add_done_callback(self._tasks.discard)
 
     def _lookup_ticket(self, key: str) -> Resolved | None:
-        row = self.state.db.query_one("SELECT title, status FROM tickets WHERE key = ?", (key,))
+        # TicketPlugin schedules this callback itself. Refuse late entry at the DB boundary.
+        try:
+            finish = self.state.db.workers.reserve()
+        except WorkersClosedError:
+            return None
+        try:
+            row = self.state.db.query_one("SELECT title, status FROM tickets WHERE key = ?", (key,))
+        finally:
+            finish()
         return None if row is None else Resolved(title=row["title"], status=row["status"])
 
     def _store(
-        self, link_id: str, title: str | None, status: str | None, error: str | None
+        self, link: LinkOut, title: str | None, status: str | None, error: str | None
     ) -> None:
         """Write the outcome. An error keeps the old title and status; `changed` is decided
-        against the row inside the transaction, so two racing fetches emit one event."""
+        against the row inside the transaction, so two racing fetches emit one event. Only on the
+        link that was fetched: one that is gone since, or points elsewhere, is left alone."""
         with write_tx(self.state.db, self.state.bus) as tx:
-            row = tx.query_one("SELECT * FROM links WHERE id = ?", (link_id,))
+            row = tx.query_one(
+                "SELECT * FROM links WHERE id = ? AND type = ? AND ref = ?",
+                (link.id, link.type, link.ref),
+            )
             if row is None:
-                return  # removed while the fetch ran
+                return
+            role_asks.asks_nothing(tx, "link title")
             if error is not None:
                 title, status = row["title"], row["status"]
             changed = (title, status, error) != (row["title"], row["status"], row["fetch_error"])
             tx.execute(
                 "UPDATE links SET title = ?, status = ?, fetch_error = ?, fetched_at = ?"
                 " WHERE id = ?",
-                (title, status, error, now_iso(), link_id),
+                (title, status, error, now_iso(), link.id),
             )
             if changed:
                 tx.emit(
                     "link.updated",
                     actor_id=SYSTEM,
                     ticket_id=row["ticket_id"],
-                    payload={"linkId": link_id, "type": row["type"], "ref": row["ref"]},
+                    payload={"linkId": link.id, "type": row["type"]},
                 )
 
 

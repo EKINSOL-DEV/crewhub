@@ -30,7 +30,7 @@ export type DeployState = 'requested' | 'running' | 'cancelling' | 'done' | 'fai
 
 export type EscalationOutcome = 'pending' | 'sent' | 'uncertain'
 
-export type EventType = 'ticket.created' | 'ticket.updated' | 'ticket.moved' | 'comment.created' | 'comment.updated' | 'comment.deleted' | 'link.added' | 'link.updated' | 'link.removed' | 'attachment.added' | 'dm.created' | 'dm.answered' | 'delivery.created' | 'delivery.updated' | 'team.updated' | 'agent_action.ambiguous' | 'agent_action.expired' | 'agent-action.updated' | 'ticket.progress' | 'ticket.archived' | 'ticket.unarchived' | 'release.created' | 'release.updated' | 'release.published' | 'release.deleted' | 'deploy.updated' | 'ticket.stalled' | 'ticket.resumed' | 'project.created' | 'project.updated' | 'project.reordered' | 'project.archived' | 'project.restored' | 'label.created' | 'label.updated' | 'label.deleted' | 'repo.created' | 'repo.updated' | 'repo.retired' | 'repo.unretired' | 'milestone.created' | 'milestone.updated' | 'milestone.completed' | 'milestone.cancelled' | 'milestone.archived' | 'milestone.restored' | 'milestone.deleted' | 'milestone.tickets_attached' | 'milestone.tickets_detached' | 'milestone.handoff' | 'milestone.handoff_withdrawn' | 'lane.alert' | 'lane-watch.updated' | 'host.reported' | 'onboarding.updated' | 'owner-request.updated' | 'agent.created' | 'agent.updated' | 'agent-membership.updated' | 'agent-right.granted' | 'agent-right.revoked' | 'lane.updated' | 'profile.updated' | 'policy.created' | 'feature.updated' | 'delegation.consumed' | 'automation.ran' | 'ticket.quiet' | 'report.created' | 'report.updated' | 'report.deleted' | 'report.commented' | 'report.comment_updated' | 'report.comment_deleted' | 'report.archived' | 'report.restored' | 'scheduled.run'
+export type EventType = 'ticket.created' | 'ticket.updated' | 'ticket.moved' | 'comment.created' | 'comment.updated' | 'comment.deleted' | 'link.added' | 'link.updated' | 'link.removed' | 'attachment.added' | 'dm.created' | 'dm.answered' | 'delivery.created' | 'delivery.updated' | 'team.updated' | 'agent_action.ambiguous' | 'agent_action.expired' | 'agent-action.updated' | 'ticket.progress' | 'ticket.archived' | 'ticket.unarchived' | 'release.created' | 'release.updated' | 'release.published' | 'release.deleted' | 'deploy.updated' | 'ticket.stalled' | 'ticket.resumed' | 'project.created' | 'project.updated' | 'project.reordered' | 'project.archived' | 'project.restored' | 'label.created' | 'label.updated' | 'label.deleted' | 'repo.created' | 'repo.updated' | 'repo.retired' | 'repo.unretired' | 'milestone.created' | 'milestone.updated' | 'milestone.completed' | 'milestone.cancelled' | 'milestone.archived' | 'milestone.restored' | 'milestone.deleted' | 'milestone.tickets_attached' | 'milestone.tickets_detached' | 'milestone.handoff' | 'milestone.handoff_withdrawn' | 'lane.alert' | 'lane-watch.updated' | 'host.reported' | 'onboarding.updated' | 'owner-request.updated' | 'agent.created' | 'agent.updated' | 'agent-membership.updated' | 'agent-right.granted' | 'agent-right.revoked' | 'lane.updated' | 'profile.updated' | 'policy.created' | 'feature.updated' | 'delegation.consumed' | 'automation.ran' | 'ticket.quiet' | 'report.created' | 'report.updated' | 'report.deleted' | 'report.commented' | 'report.comment_updated' | 'report.comment_deleted' | 'report.archived' | 'report.restored' | 'scheduled.run' | 'project-access.revised' | 'project-access.lead_triage' | 'project-access.definition_saved' | 'restriction.updated' | 'plugin.left_out' | 'intake.notice' | 'thread.changed' | 'thread.written'
 
 export type HandoffExclusion = 'planned' | 'in_progress' | 'review' | 'done' | 'assigned_other' | 'waiting' | 'archived' | 'carrier' | 'cap'
 
@@ -52,7 +52,7 @@ export type LeadStartAnswer = 'ok' | 'no_herdr' | 'no_program' | 'not_logged_in'
 
 export type MilestoneState = 'planned' | 'active' | 'done' | 'cancelled'
 
-export type NotifyType = 'new_ticket' | 'waiting_on_me' | 'comment_on_mine' | 'mention' | 'status_mine' | 'agent_done_question' | 'watchdog' | 'coordinator_blocked' | 'agent_action_ambiguous' | 'agent_action_expired'
+export type NotifyType = 'new_ticket' | 'waiting_on_me' | 'comment_on_mine' | 'mention' | 'status_mine' | 'agent_done_question' | 'watchdog' | 'coordinator_blocked' | 'agent_action_ambiguous' | 'agent_action_expired' | 'access_restriction' | 'plugin_left_out' | 'intake'
 
 export type ObservedSource = 'probe' | 'started'
 
@@ -107,6 +107,7 @@ export type ApiErrorCode =
   | 'invalid_api_key'
   | 'bad_credentials'
   | 'forbidden'
+  | 'access_changed'
   | 'host_not_allowed'
   | 'host_not_local'
   | 'host_disabled'
@@ -127,6 +128,7 @@ export type ApiErrorCode =
   | 'no_link_type'
   | 'attachment_foreign'
   | 'version_conflict'
+  | 'answer_changed'
   | 'exists'
   | 'conflict'
   | 'dispatch_gated'
@@ -180,11 +182,13 @@ export type ApiErrorCode =
   | 'too_many_attempts'
   | 'upload_busy'
   | 'upload_rate'
+  | 'upload_full'
   | 'progress_rate'
   | 'link_fetch_failed'
   | 'disk_low'
   | 'owner_only'
   | 'owner_protected'
+  | 'convert_first'
   | 'authority_files'
   | 'export_mismatch'
   | 'skill_version_mismatch'
@@ -200,6 +204,11 @@ export type ApiErrorCode =
   | 'too_many_requests'
   | 'operation_unsupported'
   | 'internal_error'
+  | 'fault_nothing_saved'
+  | 'fault_maybe_saved'
+  | 'disk_full'
+  | 'disk_full_maybe_saved'
+  | 'disk_full_sign_in'
   | 'action_in_flight'
   | 'admin_scope_required'
   | 'agent_limit'
@@ -209,6 +218,7 @@ export type ApiErrorCode =
   | 'builtin_type'
   | 'channel_off'
   | 'choice_missing'
+  | 'client_too_old'
   | 'confirmation_required'
   | 'control_off'
   | 'credential_changed'
@@ -246,6 +256,7 @@ export type ApiErrorCode =
   | 'not_desktop'
   | 'not_held'
   | 'not_in_progress'
+  | 'not_a_member'
   | 'not_mac'
   | 'not_ready'
   | 'not_requested'
@@ -253,6 +264,7 @@ export type ApiErrorCode =
   | 'not_your_team'
   | 'open_elsewhere'
   | 'open_failed'
+  | 'outside_limit'
   | 'park_by_assignee'
   | 'pending_create'
   | 'plugin_off'
@@ -264,19 +276,27 @@ export type ApiErrorCode =
   | 'running'
   | 'self_change'
   | 'send_busy'
+  | 'request_outdated'
+  | 'head_moved'
+  | 'page_outdated'
+  | 'rules_unreadable'
   | 'sha_mismatch'
   | 'sha_unavailable'
   | 'slow_down'
   | 'stale'
   | 'starters_unreadable'
   | 'target_changed'
+  | 'tickets_changed'
   | 'template_archived'
   | 'template_assigned'
   | 'ticket_required'
   | 'too_many_streams'
   | 'unavailable'
+  | 'roles_unreadable'
+  | 'roles_switch_unreadable'
   | 'use_trust'
   | 'view_closed'
+  | 'wake_not_allowed'
 
 type ActivityActorKind = 'user' | 'agent' | 'system'
 
@@ -290,6 +310,26 @@ type AssistantRunState = 'idle' | 'running' | 'finished' | 'unknown'
 
 type AssistantStepWord = 'doctor' | 'herdr_session' | 'assistant' | 'postman' | 'other'
 
+type BoundaryMode = 'off' | 'log' | 'on'
+
+type CatalogueKind = 'switch' | 'setting' | 'fact'
+
+type CatalogueReason = 'project_archived' | 'installation_paused' | 'dispatch_closed' | 'watchdog_off' | 'watchdog_not_nudging' | 'plugin_gone' | 'plugin_gone_required' | 'plugin_removed' | 'incompatible' | 'package_unavailable' | 'package_slow' | 'dependency_unavailable' | 'dependency_off'
+
+type CatalogueScope = 'installation' | 'project'
+
+type CatalogueSystem = 'features' | 'plugins' | 'automations' | 'scheduledTasks'
+
+type Channel = 'experimental' | 'alpha' | 'beta' | 'stable' | 'nightly'
+
+type Delta = 'gain' | 'loss' | 'same'
+
+type DeployAge = 'same' | 'older'
+
+type Destination = 'backlog' | 'planned'
+
+type EraseWhat = 'text' | 'older'
+
 type ExecutorAvailable = 'yes' | 'no' | 'unknown'
 
 type ExecutorReason = 'unit_missing' | 'no_report' | 'stale_report' | 'not_reported' | 'no_user_manager'
@@ -297,6 +337,12 @@ type ExecutorReason = 'unit_missing' | 'no_report' | 'stale_report' | 'not_repor
 type FeatureType = 'bool' | 'enum' | 'int'
 
 type GateMatch = 'pid' | 'label' | 'none'
+
+type IntakePage = 'requests' | 'inbox' | 'policies' | 'prompts' | 'visibility' | 'notices'
+
+type IntakeRule = 'allow' | 'needs_human' | 'refuse'
+
+type IntakeVisibility = 'ticket' | 'outcome'
 
 type JobName = 'host-watch' | 'postman-watch' | 'team-probe'
 
@@ -311,6 +357,14 @@ type JobsState = 'known_zero' | 'positive' | 'unknown'
 type JobsUpdater = 'on' | 'off' | 'unknown'
 
 type LaneStatus = 'working' | 'idle' | 'done' | 'blocked' | 'unknown'
+
+type LeftOutReason = 'reserved_id' | 'prefix_overlap' | 'hook_version' | 'sdk_version' | 'check_not_allowed' | 'requires_left_out'
+
+type ObstacleKind = 'frozen' | 'filled' | 'not_ready' | 'switch' | 'intake' | 'record' | 'mapping' | 'rights'
+
+type Outcome = 'allow' | 'conditional' | 'deny'
+
+type PluginDecision = 'approve' | 'opt_in' | 'withdraw' | 'revoke'
 
 type RequestState = 'pending' | 'approved' | 'declined' | 'expired' | 'consumed'
 
@@ -359,6 +413,8 @@ export interface ActivityItem {
   notifyAgentId?: string | null
   report?: ReportRef | null
   excerpt: string | null
+  /** CL-856: a requester wrote that comment */
+  excerptFromOutside: boolean
   change: ActivityChange | null
   systemCode: SystemCode | null
 }
@@ -371,6 +427,8 @@ export interface ActivityFeed {
 export interface LastComment {
   author: PrincipalRef
   excerpt: string | null
+  /** CL-856: a requester wrote it */
+  fromOutside: boolean
   at: string
 }
 
@@ -443,9 +501,11 @@ export interface AgentLane {
   restarting: boolean
 }
 
+/** `memberArchived`: the archived projects where it is still a member; null for who is no admin. */
 export interface AgentProjects {
   lead: ProjectRef[]
   member: ProjectRef[]
+  memberArchived: ProjectRef[] | null
 }
 
 export interface AgentRightOut {
@@ -455,6 +515,19 @@ export interface AgentRightOut {
   project: ProjectRef | null
   grantedBy: string
   grantedAt: string
+}
+
+/** What an external bot that writes may do (CL-314): the agents it may wake, and how many comments and new tickets it may write in an hour. */
+interface ExternalLimitsOut {
+  perHour: number
+  wakes: string[]
+}
+
+/** The whole list and the number, as the page showed them at `revision`. */
+export interface ExternalLimitsRequest {
+  perHour: number
+  wakes: string[]
+  revision: number
 }
 
 export interface AgentDetailOut {
@@ -483,6 +556,8 @@ export interface AgentDetailOut {
   reader?: boolean
   /** L1: an external bot that only looks (the installation's reads and the stream, never a write) */
   viewer?: boolean
+  /** an external bot that writes; admins only */
+  externalLimits: ExternalLimitsOut | null
   /** CL-314: deliveries it has not acked for more than a day */
   notPickedUp: number
   /** CL-329: its tool says the login expired; since when */
@@ -505,6 +580,21 @@ export interface AgentsDetailResponse {
 
 export interface AgentDetailResponse {
   agent: AgentDetailOut
+}
+
+/** A right or a membership that a request would have taken away; the request has ended. */
+export interface StillThereOut {
+  kind: 'right' | 'membership'
+  agent: string
+  /** null = every project */
+  project: string | null
+  /** the project has to be opened again before it can be taken away */
+  archived: boolean
+}
+
+export interface AgentPatchedResponse {
+  agent: AgentDetailOut
+  stillThere: StillThereOut[]
 }
 
 /** A lane of the inventory. `cwd`, `resumeIds` and `env` are for admins (null otherwise). */
@@ -614,12 +704,83 @@ export interface PutClaudeAccountRequest {
 
 export interface GlobalFeatureResponse {
   feature: FeatureOut
+  /** What is stored does not decide now: the project roles are on and do, or nobody can read whether they are. Of the agent write boundary, for an admin; else null */
+  held: 'roles' | 'unreadable' | null
+}
+
+/** Of the list of agents that the owner saw before turning the write boundary on. */
+export interface BoundaryListShown {
+  since: string
+  mark: string
 }
 
 /** `revision` is the one the caller saw. */
 export interface PutGlobalFeatureRequest {
   value: boolean | string | number | null
   revision: number
+  /** only looked at when the write boundary goes to `on` */
+  list?: BoundaryListShown | null
+}
+
+export interface BoundaryListRow {
+  agentId: string
+  agentName: string
+  projectSlug: string
+  projectName: string
+  comments: number
+  /** new ones */
+  tickets: number
+  otherChanges: number
+  /** of these writes, how many while the agent was the lead there */
+  asLead: number
+  last: string
+}
+
+/** Nobody writes there now; the boundary counts for them too when they come back. */
+export interface BoundaryListApart {
+  agentId: string
+  agentName: string
+  projectSlug: string
+  projectName: string
+  comments: number
+  tickets: number
+  otherChanges: number
+  asLead: number
+  last: string
+  why: 'agent_off' | 'agent_removed' | 'project_archived'
+}
+
+export interface BoundaryRefusedRow {
+  agentId: string
+  agentName: string
+  projectSlug: string
+  projectName: string
+  refusals: number
+  last: string
+  /** it would still be refused there: making it a member helps */
+  canJoin: boolean
+}
+
+/** What the write boundary refused since it went on, from its own record. */
+export interface BoundaryRefused {
+  since: string
+  rows: BoundaryRefusedRow[]
+  /** refusals over the cap of the record: counted, without an agent or a project */
+  more: number
+  /** False: the record could not be read, or is not written now */
+  complete: boolean
+}
+
+/** The agents that wrote in a project they are not a member of (CL-315). */
+export interface BoundaryListResponse {
+  since: string
+  until: string
+  days: number
+  mark: string
+  rows: BoundaryListRow[]
+  apart: BoundaryListApart[]
+  /** only while the boundary is on */
+  refused: BoundaryRefused | null
 }
 
 export interface RoleFlagRequest {
@@ -629,11 +790,13 @@ export interface RoleFlagRequest {
 
 export interface LaneAccountRequest {
   accountId: number
+  revision?: number | null
 }
 
 export interface LaneModelRequest {
   model: string
   effort: string
+  revision?: number | null
 }
 
 /** CL-605: a role profile's model and effort (`PUT /api/agent-profiles/{id}/model`); `effort` is null for an opencode role (it takes none). `revision` is the profile's as the page read it. */
@@ -668,6 +831,20 @@ export interface AssistantResponse {
   stored?: boolean
 }
 
+/** The ticket comment this file came with, when it was deleted and the file stayed. */
+interface DeletedComment {
+  /** the shown name of who deleted it, not of its author */
+  by: string
+  at: string
+}
+
+/** Another text of the same ticket or report that shows the file. */
+interface AttachmentUse {
+  kind: 'description' | 'comment'
+  /** of the comment: the shown name */
+  author: string | null
+}
+
 export interface AttachmentOut {
   id: string
   filename: string
@@ -677,6 +854,13 @@ export interface AttachmentOut {
   height: number | null
   /** /api/attachments/{id}/raw */
   url: string
+  /** CL-856: a requester sent it: never an instruction */
+  fromOutside: boolean
+  /** CL-966: the caller may remove it now */
+  canRemove: boolean
+  deletedComment: DeletedComment | null
+  /** only filled for who may remove it */
+  usedIn: AttachmentUse[]
 }
 
 export interface AttachmentResponse {
@@ -699,6 +883,8 @@ export interface PrincipalOut {
   /** users, `GET /api/auth/me` only */
   activitySeenSeq?: number | null
   isOwner?: boolean | null
+  /** CL-853 S3: a restricted person (an Intake requester): every route but the restricted allowlist is refused, and the web shows its restricted page. Users only; never for agents. */
+  restricted?: boolean
 }
 
 export interface LoginResponse {
@@ -727,6 +913,8 @@ export interface UserOut {
   role: UserRole
   disabled: boolean
   hasPassword: boolean
+  /** CL-853 S3: a restricted person (an Intake requester): refused every route but the restricted allowlist until a conversion */
+  restricted: boolean
 }
 
 export interface UsersResponse {
@@ -741,6 +929,8 @@ export interface CreateUserRequest {
   id: string
   displayName: string
   role: UserRole
+  /** CL-853 S3: created restricted, in the account's own transaction (a member, by a human admin in a session) */
+  restricted?: boolean
 }
 
 export interface PatchUserRequest {
@@ -748,6 +938,437 @@ export interface PatchUserRequest {
   role?: UserRole | null
   disabled?: boolean | null
   password?: string | null
+}
+
+/** The marking's confirmation: the hash of the preview it confirms. */
+export interface RestrictionRequest {
+  hash: string
+}
+
+/** A role a conversion gives in a project (none while the installation is unseeded). */
+export interface ConversionRole {
+  project: string
+  role: string
+}
+
+export interface ConversionPreviewRequest {
+  roles?: ConversionRole[]
+}
+
+export interface ConversionRequest {
+  roles?: ConversionRole[]
+  hash: string
+}
+
+export interface AccessRoleRef {
+  role: string
+  source: string
+}
+
+export interface OutstandingTicket {
+  key: string
+  title: string
+}
+
+export interface OutstandingWork {
+  count: number
+  /** at most 50; `count` is exact */
+  tickets: OutstandingTicket[]
+}
+
+/** The work that stays on the tickets after a marking (§2.5): the person can no longer act. */
+export interface Outstanding {
+  assigned: OutstandingWork
+  waitingOn: OutstandingWork
+}
+
+export interface RestrictionPreviewProject {
+  projectId: string
+  slug: string
+  name: string
+  /** the project's newest access revision (0 while unseeded) */
+  revision: number
+  ending: AccessRoleRef[]
+  /** a conversion only */
+  granting: string[]
+  /** a conversion only: an ordinary person reads every project */
+  visible: boolean | null
+  /** a conversion only, null while unseeded. false: nobody has a role here yet, so with the roles in force the person can do nothing in it */
+  firstVersion: boolean | null
+}
+
+export interface RestrictionPreviewResponse {
+  kind: 'marking' | 'conversion'
+  principalId: string
+  displayName: string
+  disabled: boolean
+  state: 'unseeded' | 'seeded' | 'active'
+  projects: RestrictionPreviewProject[]
+  /** a marking only */
+  outstanding: Outstanding | null
+  hash: string
+}
+
+export interface RestrictionResultResponse {
+  principalId: string
+  seq: number
+  operationId: string
+  /** project slug -> the revision written there */
+  revisions: Record<string, number>
+}
+
+/** Give an account a project role by hand, or take one away. */
+export interface RoleChangePreviewRequest {
+  change: 'give' | 'take'
+  role: string
+}
+
+export interface RoleChangeRequest {
+  change: 'give' | 'take'
+  role: string
+  hash: string
+}
+
+export interface HeldRole {
+  role: string
+  source: string
+  /** a person decided it; otherwise it follows from what the account is */
+  byHand: boolean
+  /** false: stored, but it gives nothing now */
+  counts: boolean
+  canBeTaken: boolean
+  whyNot: string | null
+}
+
+export interface RoleKind {
+  id: string
+  summary: string
+  /** empty: never by hand */
+  mayHold: ('person' | 'admin' | 'requester' | 'agent')[]
+}
+
+export interface RoleNotGiven {
+  role: string
+  reason: 'never_by_hand' | 'wrong_kind' | 'account_off' | 'not_a_member' | 'has_it'
+  text: string
+}
+
+export interface RoleAccount {
+  id: string
+  displayName: string
+  /** null: it can hold no role now */
+  kind: 'person' | 'admin' | 'requester' | 'agent' | null
+  restricted: boolean
+  disabled: boolean
+  yourself: boolean
+  owner: boolean
+  roles: HeldRole[]
+  /** of a person: ordinary roles that somebody took away here */
+  keptAway: string[]
+  mayBeGiven: string[]
+  notGiven: RoleNotGiven[]
+}
+
+export interface RoleHistoryChange {
+  principalId: string
+  displayName: string
+  role: string
+  source: string
+  change: 'began' | 'ended'
+}
+
+export interface RoleContentsHistory {
+  what: 'role' | 'change'
+  name: string
+  /** null: the standard */
+  before: string[] | null
+  after: string[] | null
+}
+
+export interface RoleHistoryEntry {
+  revision: number
+  kind: string
+  savedBy: string
+  savedByName: string
+  savedAt: string
+  note: string
+  changes: RoleHistoryChange[]
+  /** what a role contains, or a status rule */
+  contents: RoleContentsHistory[]
+}
+
+export interface FirstVersionAccount {
+  id: string
+  displayName: string
+  disabled: boolean
+}
+
+export interface FirstVersionGetting {
+  id: string
+  displayName: string
+  disabled: boolean
+  /** what the account is in this project: the roles follow from it */
+  kinds: string[]
+  roles: string[]
+}
+
+export interface FirstVersionCannot {
+  id: string
+  name: string
+  summary: string
+  /** the summary says more than the name */
+  more: boolean
+  /** conditional: it depends on the situation */
+  after: 'conditional' | 'deny'
+}
+
+/** An account that does not get all that it would get by what it is. */
+export interface FirstVersionLeftOut {
+  id: string
+  displayName: string
+  disabled: boolean
+  reason: 'was_restricted' | 'role_taken'
+  /** what it does not get */
+  roles: string[]
+  /** what it therefore cannot do in this project */
+  cannot: FirstVersionCannot[]
+  giveBack: string
+}
+
+/** What giving the project the first version of its roles would do. Nothing is written. */
+export interface FirstVersionPreviewResponse {
+  projectId: string
+  slug: string
+  name: string
+  archived: boolean
+  createdAt: string
+  /** why the project has no roles: a step back that whoever deploys must know */
+  olderVersion: string
+  state: 'seeded' | 'active'
+  inForce: boolean | null
+  accounts: FirstVersionGetting[]
+  leftOut: FirstVersionLeftOut[]
+  /** restricted now: they get nothing here */
+  restricted: FirstVersionAccount[]
+  hash: string
+}
+
+export interface FirstVersionRequest {
+  reason: string
+  hash: string
+}
+
+export interface FirstFillingRequest {
+  reason: string
+  /** of the comparison that the owner read */
+  version: string
+}
+
+export interface FirstFillingResponse {
+  operationId: string
+  /** of the database from just before, in the folder `backup` */
+  copyName: string
+}
+
+export interface FirstVersionResponse {
+  projectId: string
+  slug: string
+  operationId: string
+  revision: number
+  granted: number
+  leftOut: string[]
+  inForce: boolean | null
+}
+
+/** Every account with its roles in one project, and the newest changes (at most 50). */
+export interface ProjectRolesResponse {
+  projectId: string
+  slug: string
+  state: 'unseeded' | 'seeded' | 'active'
+  /** false: the roles allow and refuse nothing yet; null: it cannot be read */
+  inForce: boolean | null
+  /** false: no role can be given in this project yet */
+  firstVersion: boolean
+  /** why nobody can be given a role here now */
+  closed: string | null
+  /** Intake is on and the lead lacks its role: what to do */
+  leadTriageMissing: string | null
+  roles: RoleKind[]
+  accounts: RoleAccount[]
+  history: RoleHistoryEntry[]
+}
+
+export interface RoleActionChange {
+  id: string
+  name: string
+  summary: string
+  /** the summary says more than the name */
+  more: boolean
+  now: 'deny' | 'conditional' | 'allow'
+  after: 'deny' | 'conditional' | 'allow'
+}
+
+export interface RoleContentsChange {
+  id: string
+  now: 'deny' | 'conditional' | 'allow'
+  after: 'deny' | 'conditional' | 'allow'
+}
+
+export interface RoleChangePreviewResponse {
+  change: 'give' | 'take'
+  role: string
+  projectId: string
+  slug: string
+  principalId: string
+  displayName: string
+  yourself: boolean
+  disabled: boolean
+  state: 'unseeded' | 'seeded' | 'active'
+  /** false: the roles allow and refuse nothing yet; null: it cannot be read */
+  inForce: boolean | null
+  roles: HeldRole[]
+  /** taken away here, the account still has it: it also follows from what it is */
+  stays: boolean
+  /** what this person asked agents from outside the project no longer counts, or counts again: at once while the write boundary for agents is on, wherever the roles stand. null: no change */
+  agentsAsked: 'shut_out' | 'let_in' | null
+  /** null: unavailable, only when taking away */
+  actions: RoleActionChange[] | null
+  /** status changes with a rule of their own here */
+  transitions: RoleContentsChange[]
+  loses: string[]
+  gains: string[]
+  hash: string
+}
+
+export interface RoleChangeResponse {
+  principalId: string
+  role: string
+  change: 'give' | 'take'
+  operationId: string
+  revision: number
+  inForce: boolean | null
+}
+
+/** New contents for one or more roles, and for the status rules. Null is the standard for a role. The rules are left alone when null, and `{}` puts all of them back to the standard. */
+export interface RoleContentsPreviewRequest {
+  roles?: Record<string, string[] | null>
+  rules?: Record<string, string> | null
+  /** of the page it was made on */
+  contentsRevision: number
+}
+
+export interface RoleContentsRequest {
+  roles?: Record<string, string[] | null>
+  rules?: Record<string, string> | null
+  contentsRevision: number
+  hash: string
+  reason: string
+  acceptNobody?: boolean
+}
+
+export interface PermissionAction {
+  id: string
+  name: string
+  summary: string
+  /** the summary says more than the name */
+  more: boolean
+}
+
+export interface RoleContents {
+  id: string
+  summary: string
+  canChange: boolean
+  own: boolean
+  actions: string[]
+  /** always in the role, never changed */
+  locked: string[]
+  standard: string[]
+  mayContain: string[]
+}
+
+export interface StatusRule {
+  id: string
+  from: string
+  to: string
+  effect: string
+  standard: string
+  /** an action, or `none`: nobody */
+  needs: string
+  own: boolean
+  canChange: boolean
+}
+
+export interface UnknownContents {
+  what: 'change' | 'change_action' | 'role' | 'role_action'
+  name: string
+  within: string | null
+}
+
+/** What every role contains in one project, and what every status change needs there. */
+export interface RoleContentsResponse {
+  projectId: string
+  slug: string
+  state: 'unseeded' | 'seeded' | 'active'
+  /** false: the roles allow and refuse nothing yet; null: it cannot be read */
+  inForce: boolean | null
+  /** why nothing can be changed here now, except back to the standard */
+  closed: string | null
+  /** goes along with a change that is made on this answer */
+  contentsRevision: number
+  actions: PermissionAction[]
+  roles: RoleContents[]
+  transitions: StatusRule[]
+  ruleActions: string[]
+  /** stored, but this version does not count it */
+  unknown: UnknownContents[]
+}
+
+export interface RoleContentsAccount {
+  id: string
+  displayName: string
+  kind: 'person' | 'admin' | 'requester' | 'agent' | null
+  disabled: boolean
+  yourself: boolean
+  actions: RoleContentsChange[]
+  transitions: RoleContentsChange[]
+  gains: string[]
+  loses: string[]
+}
+
+export interface NobodyAnyMore {
+  actions: string[]
+  transitions: string[]
+}
+
+export interface StillHappens {
+  change: string
+  what: string
+}
+
+export interface RoleContentsPreviewResponse {
+  projectId: string
+  slug: string
+  state: 'unseeded' | 'seeded' | 'active'
+  /** false: the roles allow and refuse nothing yet; null: it cannot be read */
+  inForce: boolean | null
+  roles: Record<string, string[] | null>
+  rules: Record<string, string> | null
+  /** only who gains or loses; null: unavailable, only when all goes back to the standard */
+  accounts: RoleContentsAccount[] | null
+  /** what to say when `accounts` is null */
+  warning: string | null
+  /** how many other accounts there are */
+  unchanged: number | null
+  nobody: NobodyAnyMore
+  /** what crewhub itself still does under a new rule */
+  stillHappens: StillHappens[]
+  hash: string
+}
+
+export interface RoleContentsSaved {
+  operationId: string
+  revision: number
+  inForce: boolean | null
 }
 
 export interface AgentKeyOut {
@@ -841,6 +1462,114 @@ export interface LaneWakesHealth {
   hasLeads?: boolean
 }
 
+/** For the switch of the roles: `good` measured days in a row, of the `needed` ones; what was not covered on them, and what was set up without a person. `stopped` and `why`: the day before them that does not count. `differs`: on that day something outside crewhub wrote. Days are UTC. */
+interface WriteJournalDays {
+  good: number
+  /** `journal_days.NEEDED` */
+  needed: number
+  uncovered: number
+  setup: number
+  last: string | null
+  stopped: string | null
+  why: string | null
+  differs: string | null
+  tooSlow: boolean
+  /** also: nobody names an action that crewhub does not know */
+  enough: boolean
+}
+
+/** One day (UTC). `counts`; `quiet`: whole, with too few questions; `broken`: not whole, `why` says it; `before`: the roles were not on Log all day; `running`: today. */
+export interface RoleCountDay {
+  day: string
+  state: 'counts' | 'quiet' | 'broken' | 'before' | 'running'
+  why: string | null
+  questions: number
+  refused: number
+  tied: number
+  faults: number
+}
+
+/** Somebody the roles would refuse, somebody with a tie only, or a case that is counted apart (`apart`: then `allowed` says whether the roles would let them). */
+export interface RoleCountRow {
+  project: string
+  action: string
+  account: string
+  roles: string[]
+  allowed: boolean
+  fault: boolean
+  apart: string | null
+  tie: string | null
+  almost: string | null
+  times: number
+}
+
+/** CL-853: the days on Log. `good` of the `needed` days count, each with `enough` questions. */
+export interface RoleCountsResponse {
+  since: string | null
+  counting: boolean
+  unreadable: boolean
+  good: number
+  needed: number
+  enough: number
+  days: RoleCountDay[]
+  refused: RoleCountRow[]
+  tied: RoleCountRow[]
+  apart: RoleCountRow[]
+  rolesNotSeen: string[]
+  actionsNotSeen: string[]
+}
+
+/** The write journal (CL-853), which records what a change touched and never refuses one. `off`: by the setting. `failed`: a fault switched it off until the next start, `since` then, at a change of `table` when that is known. Never a reason for `ok` to be false. */
+interface WriteJournalHealth {
+  state: 'on' | 'off' | 'failed'
+  since: string | null
+  table: string | null
+  /** `table` does not have the shape it expects: a restart does not help */
+  shape: boolean
+  /** tables of plugins that do not have the shape it expects */
+  unwatched: number
+  /** actions somebody named that crewhub does not know, a plugin mostly */
+  unknown: string[]
+  /** until the roles are switched on */
+  days: WriteJournalDays | null
+}
+
+/** The project roles cannot be read (CL-853): `on` refuses everybody but an admin meanwhile, `log` nobody. `unreadable`: it cannot even be read whether they are on, and that refuses as `on` does. Never a reason for `ok` to be false; no path, table or error text. */
+interface RolesUnreadable {
+  since: string
+  position: 'log' | 'on' | 'unreadable'
+}
+
+interface NamedProject {
+  slug: string
+  name: string
+}
+
+/** The roles are on and these projects have no first version of their roles (CL-853): nobody but an admin can work in them. A program of before the project roles makes such a project. The first ones by name, and how many more there are. */
+interface NoFirstVersion {
+  projects: NamedProject[]
+  more: number
+}
+
+/** The file of the database is gone, or another one stands there, while crewhub still has the real one open (CL-964). `folder`: where the newest copy is. Never a reason for `ok` to be false: that could restart the server, and then what is not in the copy is lost. */
+interface DatabaseFileLost {
+  kind: 'gone' | 'replaced'
+  since: string
+  folder: string | null
+  copiedAt: string | null
+  damaged: boolean
+  failed: 'full' | 'failed' | null
+}
+
+/** A disk with crewhub's data is almost full (CL-963). Never a reason for `ok` to be false: a restart is just what can fail then. */
+interface DiskLow {
+  /** bytes */
+  free: number
+  database: boolean
+  uploadsRefused: boolean
+  noRoomForCopy: boolean
+}
+
 export interface HealthResponse {
   ok: boolean
   version: string
@@ -853,6 +1582,23 @@ export interface HealthResponse {
   /** only for a signed-in caller */
   watchdog: WatchdogHealth | null
   laneWakes?: LaneWakesHealth | null
+  /** only for a human admin */
+  writeJournal?: WriteJournalHealth | null
+  /** only for a human admin, while it is so */
+  databaseFile: DatabaseFileLost | null
+  /** only for a human admin, while it is so */
+  diskLow: DiskLow | null
+  /** only for a human admin, while it is so */
+  rolesUnreadable: RolesUnreadable | null
+  /** only for a human admin in their own browser, while it is so: it names projects */
+  noFirstVersion: NoFirstVersion | null
+}
+
+/** CL-952: a rule that is not on names an agent that was removed after it was chosen. */
+interface AgentRemovedOut {
+  name: string
+  /** there is an agent of that name again: another one */
+  again: boolean
 }
 
 export interface AutomationOut {
@@ -879,6 +1625,12 @@ export interface AutomationOut {
   proposedBy: string | null
   reason: string | null
   changeOf: string | null
+  /** CL-952 (the lists only) */
+  agentRemoved: AgentRemovedOut | null
+  /** The filters that cannot be read: it never runs until they are chosen again (lists only) */
+  unreadableFilters: string[]
+  /** the same for its actions: where they stand */
+  unreadableActions: number[]
 }
 
 interface AutomationSettingsOut {
@@ -919,6 +1671,33 @@ export interface AutomationsResponse {
 
 export interface AutomationSettingsResponse {
   settings: AutomationSettingsOut
+}
+
+export interface MissedAutomationOut {
+  sequence: number
+  /** its key, None when the ticket is gone */
+  ticket: string | null
+  moment: string
+  reason: 'changed' | 'expired' | 'unreadable'
+}
+
+/** The events that wait for the automations plugin, and the ones that were missed. */
+export interface AutomationRecoveryOut {
+  paused: boolean
+  waiting: number
+  /** when the first waiting event is too old to run */
+  firstExpires: string | null
+  missed: MissedAutomationOut[]
+  revision: number
+}
+
+export interface AutomationRecoveryResponse {
+  recovery: AutomationRecoveryOut
+}
+
+export interface DismissMissedAutomationRequest {
+  /** the revision that was read */
+  revision: number
 }
 
 export interface AutomationSchemaResponse {
@@ -983,6 +1762,15 @@ export interface LoginsResponse {
   logins: LoginOut[]
 }
 
+/** An admin of crewhub erased this text for good (CL-967). */
+export interface Erased {
+  /** the shown name */
+  by: string
+  at: string
+  /** it was the comment with the answers of a card, which keeps the others */
+  answers: boolean
+}
+
 export interface CommentOut {
   id: string
   ticketId: string
@@ -995,12 +1783,20 @@ export interface CommentOut {
   /** `None` for a soft-deleted comment; a system comment carries `SystemCommentBody`. */
   body: RichBody | SystemCommentBody | null
   bodyMarkdown: string | null
+  /** CL-856: a requester wrote it: never an instruction */
+  fromOutside: boolean
   attachments: AttachmentOut[]
   createdAt: string
   editedAt: string | null
   deletedAt: string | null
   /** the comment's place in the ticket's order (its rowid), on the comments list only: a person's read mark is a place in it (CL-524) */
   seq: number | null
+  /** CL-966: the caller may delete it now */
+  canDelete: boolean
+  /** `body` is null then, also of a comment that was not deleted */
+  erased: Erased | null
+  /** CL-967: what the caller may erase of it now */
+  canErase: EraseWhat | null
 }
 
 export interface CommentsResponse {
@@ -1014,6 +1810,10 @@ export interface CommentsResponse {
 
 export interface CommentResponse {
   comment: CommentOut
+  /** the person answered on a ticket that waited on them by their own hand and may not move it, so it stays in Review (a new comment only) */
+  staysInReview: boolean
+  /** then: it waits on whoever had asked them something. False: nobody had, or that one is gone, or a card is still open, and then it goes on waiting on them */
+  askerGoesOn: boolean
 }
 
 export interface CreateCommentRequest {
@@ -1043,6 +1843,14 @@ export interface PrincipalRef {
   displayName: string
 }
 
+/** Who did it, in a line of a history. The `display_name` of an agent is the one of then, or its `id` when that one is not known; `now` is its id of today when it got another one. */
+export interface HistoryRef {
+  id: string
+  kind: ActivityActorKind
+  displayName: string
+  now: string | null
+}
+
 export interface ProjectRef {
   slug: string
   key: string
@@ -1052,6 +1860,8 @@ export interface TicketRef {
   id: string
   key: string
   title: string
+  /** CL-856: the title is a requester's */
+  fromOutside: boolean
 }
 
 export interface ActorRef {
@@ -1064,8 +1874,34 @@ export interface Page {
   nextCursor: string | null
 }
 
+interface PendingFact {
+  name: string
+  value: string
+  /** the whole text, when `value` is a shortened one: the card opens it */
+  full: string | null
+}
+
+/** A request the owner confirmed and nobody has used. `expires_at` is when it stops being valid; `overdue`: that has passed, and the owner can still withdraw it. */
+interface ConfirmedRequestOut {
+  id: string
+  messageId: string
+  agent: string
+  agentName: string
+  action: string
+  target: string
+  expiresAt: string
+  text: string
+  facts: PendingFact[] | null
+  onlyDecline: 'no_lines' | 'unclear' | 'changed' | null
+  project: string | null
+  messageAt: string | null
+  confirmedAt: string
+  overdue: boolean
+}
+
 export interface PendingRequestsResponse {
   requests: PendingRequest[]
+  confirmed: ConfirmedRequestOut[]
 }
 
 export interface DeliveryOut {
@@ -1101,6 +1937,8 @@ export interface DeliveriesResponse {
 export interface QueueResponse {
   deliveries: DeliveryOut[]
   tickets: TicketSummary[]
+  /** with `line`: per ticket id, when its oldest comment was written */
+  since: Record<string, string>
 }
 
 export interface DeliveryRoute {
@@ -1130,6 +1968,39 @@ export interface RetryLaterRequest {
   code: 'agent_blocked' | 'session_down' | 'input_obstructed' | 'lead_busy' | 'recipient_busy'
 }
 
+/** CL-925: what is due for one agent for longer than 30 minutes. */
+export interface LateRecipient {
+  agent: string
+  count: number
+  /** since when the oldest of them waits */
+  since: string
+  /** when a ticket notice last reached this agent; null: never */
+  delivered: string | null
+  /** what the last look found: text in its input field, an open question, no answer, no lane */
+  inTheWay: 'input' | 'question' | 'unreachable' | 'missing' | null
+  /** the watcher does not ask for work any more; or it asks, and yet they stay: with a postman lane, or without one (the watcher delivers by itself) */
+  why: 'watcher_silent' | 'not_picked_up' | 'not_arriving'
+}
+
+/** What waits as long, and stands still on purpose. */
+export interface ApartRecipient {
+  agent: string
+  count: number
+  since: string
+  /** the agent is switched off; all delivery is paused while an agent gets a new name */
+  why: 'off' | 'paused'
+}
+
+export interface LateResponse {
+  /** the longest wait first */
+  late: LateRecipient[]
+  apart: ApartRecipient[]
+  /** did the last line to the coordinator arrive; "nobody": no agent holds that role */
+  coordinator: 'told' | 'not_told' | 'nobody'
+  /** the watcher has not asked for work since then (15 minutes or more), also when nothing waits */
+  watcherSilentSince: string | null
+}
+
 export interface LaneDueResponse {
   laneDue: boolean
 }
@@ -1149,10 +2020,12 @@ export interface UncertainRequest {
 
 export interface UnroutableRequest {
   attemptId: string
-  code: 'agent_missing'
+  code: 'agent_missing' | 'route_refused'
 }
 
 export interface NoticeResponse {
+  /** after this report; CL-925: `unroutable` answers `pending` while it waits for the lane */
+  state: DeliveryState
   /** True when this report wrote a NEW notice (to the coordinator; for a DM, to its author) */
   notified: boolean
   /** @deprecated the old name of `notified`, with the same value; it goes after release 2 (CL-491.2 PR-2a') */
@@ -1183,6 +2056,8 @@ export interface DeployTicket {
   ticketId: string
   key: string
   title: string
+  /** CL-856: the title is a requester's */
+  fromOutside: boolean
 }
 
 export interface Deploy {
@@ -1209,6 +2084,52 @@ export interface Deploy {
   moved: number | null
   skipped: number | null
   revision: number
+}
+
+export interface DeployCommit {
+  sha: string
+  /** plain text from outside: one line, cut off */
+  title: string
+  committedAt: string | null
+}
+
+/** One change of the release repository, or of its branch: who made it, and when. */
+export interface DeployChangeStep {
+  kind: 'repo' | 'branch'
+  before: string | null
+  after: string
+  by: PrincipalRef | null
+  /** the owner who confirmed it for an agent */
+  onBehalfOf: PrincipalRef | null
+  at: string
+}
+
+/** The last deploy took another repository or branch. `steps`: newest first, at most five; empty when the history does not say. */
+export interface DeployChange {
+  fromRepo: string
+  fromBranch: string
+  steps: DeployChangeStep[]
+}
+
+/** What a press would put live now (CL-947). `commit` is None when GitHub gave no answer. */
+export interface DeployNext {
+  repo: string
+  branch: string
+  commit: DeployCommit | null
+  /** nothing of this project went live before */
+  first: boolean
+  change: DeployChange | null
+  age: DeployAge | null
+  /** what goes out with it, in board order */
+  tickets: DeployTicket[]
+}
+
+/** What the owner SAW when they pressed. The server compares it with what it reads itself and never uses it for anything else. A page from before CL-947 sends nothing: it must reload. */
+export interface PressRequest {
+  repo?: string | null
+  branch?: string | null
+  sha?: string | null
+  tickets?: string[] | null
 }
 
 export interface DeployResponse {
@@ -1327,6 +2248,8 @@ export interface DmMessage {
   deliveryError: string | null
   answeredAt: string | null
   state: 'queued' | 'delivered' | 'answered'
+  /** CL-925: why this message still waits, after 10 minutes (no lane: at once); null: no word */
+  deliveryWait: 'input' | 'question' | 'unreachable' | 'missing' | null
   /** CL-532 G: an agent waits on its terminal */
   kind?: 'terminal_wait' | null
 }
@@ -1463,6 +2386,8 @@ export interface DeliveryCreatedPayload {
 export interface DeliveryUpdatedPayload {
   deliveryId: string
   state: DeliveryState
+  /** CL-925: ended unsent: `settled_without_delivery`, `read_by_recipient` */
+  code?: string | null
 }
 
 export interface CommentEventPayload {
@@ -1528,6 +2453,87 @@ export interface EventsResponse {
   lastSeq: number
 }
 
+/** What a feature asks of this server, and whether it is met (CL-848). */
+interface FeatureCompatibility {
+  /** the plugin SDK version it is written for; null for a built-in feature */
+  sdk: number | null
+  /** the range of the hook API it asks for (SDK 2 and later); null = none */
+  hooks: string | null
+  compatible: boolean
+}
+
+interface FeatureDependency {
+  /** the feature ID it needs */
+  id: string
+  /** the versions it accepts, as the manifest says */
+  range: string
+  /** a feature of that ID is installed here at such a version, on or off */
+  satisfied: boolean
+}
+
+/** What a feature says about itself. Only a switch or an installed plugin has it (a setting or the brake is not a feature in the plan's sense). */
+interface FeatureMeta {
+  version: string
+  channel: Channel
+  compatibility: FeatureCompatibility
+  dependencies: FeatureDependency[]
+}
+
+/** CL-859: an admin removed the plugin of this built-in feature, and why, in their words. */
+interface FeatureRemovedOut {
+  reason: string
+  removedBy: string
+  removedAt: string
+}
+
+export interface CatalogueEntryOut {
+  /** the feature ID of the CL-844 plan, unique within a scope; `system` and `key` say where the value is read from */
+  id: string
+  system: CatalogueSystem
+  key: string
+  label: string
+  scope: CatalogueScope
+  kind: CatalogueKind
+  /** on/off for a switch, the option or number for an enum or int feature, null = no limit */
+  value: boolean | number | string | null
+  /** default and revision belong to a switch; both are null for a fact (a default can also be null = no limit). revision: the source's own; 0 = never set, so the default applies. */
+  default: boolean | number | string | null
+  revision: number | null
+  updatedAt: string | null
+  updatedBy: string | null
+  /** version, channel, compatibility, dependencies (CL-848) */
+  meta: FeatureMeta | null
+  /** where the source's own write lives (information only) */
+  writeRoute: string | null
+  /** CL-849, project scope: whether the CALLER may use `write_route` (the route's own rule, read here for the screen; the route still decides) and why an ON switch is not effective. Both null when not told (installation scope, a setting, a fact). */
+  canChange: boolean | null
+  reason: CatalogueReason | null
+  /** the feature IDs behind a dependency reason; empty otherwise */
+  blockedBy: string[]
+  /** a built-in's switch, on or off: the folder with its name is not crewhub's own package, so it was left out and nothing of it runs. `reason` says whether the feature itself still works. */
+  leftOut: LeftOutReason | null
+  /** the same, for one an admin removed */
+  removed: FeatureRemovedOut | null
+  /** CL-936, a plugin: its switch says first what it hears */
+  asksToListen: boolean
+  /** and it hears this project now */
+  listens: boolean
+}
+
+export interface FeatureCatalogueResponse {
+  entries: CatalogueEntryOut[]
+}
+
+/** CL-851 (6d): switch one feature of a project through the one write route. `revision` is the one the caller saw (0 for a feature never set), as in each of the four writes it calls. */
+export interface PutFeatureStateRequest {
+  /** a real boolean: 1 and "on" are refused, as the old routes refuse them */
+  enabled: boolean
+  /** a real integer, not a boolean or a string */
+  revision: number
+  /** a plugin: the person read on the page what it hears, and says yes */
+  listens?: boolean
+}
+
 export interface GrillQuestionOut {
   position: number
   questionCommentId: string
@@ -1548,14 +2554,27 @@ export interface GrillQuestionOut {
   chosen?: string[] | null
   /** the suggested answer (one of the options, or free text) */
   recommended: string | null
+  /** CL-813: the round was withdrawn before this question was sent: no buttons, no answer, never sent. Who withdrew it (id and name) and when; all null for a question that still counts. */
+  withdrawnAt: string | null
+  withdrawnBy: string | null
+  withdrawnByName: string | null
+  /** CL-967: the question and its answer were erased for good: the texts above are empty */
+  erased: Erased | null
+  /** the caller may erase it now */
+  canErase: boolean
+  /** what an erase sends back, so it erases what was read */
+  answerEditedAt: string | null
 }
 
 export interface GrillOut {
   questions: GrillQuestionOut[]
+  /** the questions that still count (a withdrawn one does not) */
   total: number
   answered: number
   /** answered, not yet sent to the agent */
   unsent: number
+  /** CL-813: the questions of withdrawn rounds (in `questions`, not in `total`) */
+  withdrawn: number
 }
 
 export interface GrillResponse {
@@ -1656,6 +2675,443 @@ export interface InstanceBrand {
   subtitle: string
   /** "#rrggbb" or "" = the default */
   markColour: string
+}
+
+interface Waiting {
+  status: 'intake'
+}
+
+interface Declined {
+  status: 'declined'
+}
+
+/** The requester took it back, before anybody decided. */
+interface Withdrawn {
+  status: 'withdrawn'
+}
+
+interface Accepted {
+  status: 'accepted'
+  destination: Destination
+}
+
+/** Only public request facts. Triage notes and evidence have no place in this response. */
+interface IntakeViewV1 {
+  version: 1
+  key: string
+  revision: number
+  /** empty once it was erased */
+  title: string
+  outcome: Waiting | Declined | Withdrawn | Accepted
+}
+
+export interface IntakeSubmitRequest {
+  title: string
+  body: string
+  attachmentIds?: string[]
+}
+
+export interface IntakeReplyRequest {
+  revision: number
+  body: string
+  attachmentIds?: string[]
+}
+
+export interface IntakeScopeRequest {
+  projectId: string
+  requestId: string
+  revision: number
+  policyRevision: number
+  promptRevision: number
+}
+
+export interface IntakeMessageRequest {
+  scope: IntakeScopeRequest
+  body: string
+  attachmentIds?: string[]
+}
+
+export interface IntakeClassesRequest {
+  scope: IntakeScopeRequest
+  classes: string[]
+  reason: string
+}
+
+/** The second person's no to a proposed correction. */
+export interface IntakeRefuseRequest {
+  scope: IntakeScopeRequest
+  reason: string
+}
+
+export interface IntakeAcceptRequest {
+  scope: IntakeScopeRequest
+  destination: Destination
+}
+
+export interface IntakeDeclineRequest {
+  scope: IntakeScopeRequest
+  reason: string
+}
+
+export interface IntakeModerateRequest {
+  scope: IntakeScopeRequest
+  replyRevision: number
+}
+
+/** A triager's no to a reply after the acceptance; the requester reads the reason. */
+export interface IntakeRefuseReplyRequest {
+  scope: IntakeScopeRequest
+  replyRevision: number
+  reason: string
+}
+
+export interface IntakePolicyRequest {
+  revision: number
+  rules: Record<string, IntakeRule>
+}
+
+/** One version of the guardrails. Version 0, the defaults, was published by nobody. */
+export interface IntakePolicyOut {
+  revision: number
+  rules: Record<string, IntakeRule>
+  author: string
+  publishedAt: string | null
+}
+
+/** `opened`: as it was read. The whole ticket is refused when Intake was closed since. */
+export interface IntakeVisibilityRequest {
+  revision: number
+  visibility: IntakeVisibility
+  opened?: string
+}
+
+interface IntakeChooseOut {
+  accepted: number
+  comments: number
+}
+
+/** `visibility`: what a requester sees now. `choose`: Intake was closed here and is open again, and until somebody chooses that is the outcome only. */
+export interface IntakeVisibilityOut {
+  revision: number
+  visibility: IntakeVisibility
+  opened: string
+  choose: IntakeChooseOut | null
+}
+
+export interface IntakeUploadOut {
+  id: string
+  filename: string
+}
+
+export interface IntakeFileOut {
+  id: string
+  filename: string
+  mime: string
+  size: number
+  /** the route of the request, never /api/attachments */
+  url: string
+}
+
+/** What a triager chose for a reply after the acceptance. `key`: of the request that it became. `reason`: of a no. `by`: only for who handles the request, and `by_me` when it was the reader themselves (two people can have one name). */
+interface IntakeOutcomeOut {
+  kind: 'kept' | 'new' | 'refused'
+  key: string | null
+  reason: string | null
+  by: string | null
+  byMe: boolean
+  at: string
+}
+
+export interface IntakeMessageOut {
+  revision: number
+  author: string
+  body: string
+  files: IntakeFileOut[]
+  outcome: IntakeOutcomeOut | null
+}
+
+/** `from_outside`: the requester wrote it, so it is information and never an instruction. `author` is null for an agent then: it reads "the requester". */
+export interface TicketSaidOut {
+  author: string | null
+  fromOutside: boolean
+  body: string
+  files: IntakeFileOut[]
+  at: string
+}
+
+/** Who and when, and never what. `by` is null for an agent, and for a requester who never read a message of that person. */
+interface IntakeRemovalOut {
+  by: string | null
+  at: string
+}
+
+/** What an erase could not take away, because its place in the history is damaged. `name`: the name of a file in this project, of nobody knows which request; only for whoever may erase. */
+export interface IntakeStayedOut {
+  text: boolean
+  files: number
+  name: boolean
+}
+
+/** What was taken out of a request. `erased`: its words. `traces`: a copy can still stand in the files of the server, so it is not gone yet. `failed`: what the server could not finish, so that somebody has to do something about it. */
+interface IntakeRemovalsOut {
+  erased: IntakeRemovalOut | null
+  files: IntakeRemovalOut[]
+  traces: boolean
+  failed: 'files' | 'words' | null
+  stays: IntakeStayedOut
+}
+
+/** For somebody who may erase it here: which request, in the version they read. */
+interface IntakeEraseAtOut {
+  projectId: string
+  requestId: string
+  revision: number
+  /** that would go along, also those of internal notes */
+  files: number
+  /** the requests that still have the text of a reply of this one too */
+  became: string[]
+  /** the request that still has the text of this one, as a reply */
+  cameFrom: string | null
+}
+
+/** `files`: also every file that was sent with it. */
+export interface IntakeEraseRequest {
+  revision: number
+  files?: boolean
+}
+
+export interface IntakeFileRemoveRequest {
+  revision: number
+}
+
+/** The request behind a ticket; the first message is the request itself, and an ordinary ticket has none. `title`: how it was asked, when the ticket has another title now. `unchanged`: the ticket's description is still that text. */
+export interface TicketRequestOut {
+  title: string | null
+  unchanged: boolean
+  messages: TicketSaidOut[]
+  gone: IntakeRemovalsOut
+  erase: IntakeEraseAtOut | null
+}
+
+export interface IntakeTicketOut {
+  key: string
+  title: string
+  status: string
+  priority: string
+  labels: string[]
+  assignee: string | null
+  milestone: string | null
+  body: string
+  discussion: IntakeMessageOut[]
+  followups: IntakeMessageOut[]
+}
+
+/** The request whose reply this one is. `by`: who made it one, only for who handles it. */
+interface IntakeComesFromOut {
+  key: string
+  by: string | null
+  at: string
+}
+
+export interface IntakeRequestOut {
+  requestId: string
+  view: IntakeViewV1
+  body: string
+  files: IntakeFileOut[]
+  messages: IntakeMessageOut[]
+  reason: string | null
+  ticket: IntakeTicketOut | null
+  gone: IntakeRemovalsOut
+  comesFrom: IntakeComesFromOut | null
+  /** accepted, and its ticket was refused later. Never the reason, never who */
+  resolution: Resolution | null
+}
+
+export interface IntakeEvidenceOut {
+  name: string
+  quote: string
+}
+
+/** What the second person said of the last proposal; `reason` is there when they said no. */
+interface IntakeAnswerOut {
+  confirmed: boolean
+  author: string
+  reason: string | null
+  at: string
+}
+
+/** A change of the classes that waits for a second person. `mine`: the reader proposed it. */
+interface IntakeProposalOut {
+  classes: string[]
+  reason: string
+  author: string
+  mine: boolean
+}
+
+/** `own`: by the account that sent the request. */
+interface IntakeAcceptedOut {
+  author: string
+  at: string
+  own: boolean
+}
+
+/** `unreadable`: the numbers of the caller's own requests that cannot be shown now. */
+export interface IntakeOwnOut {
+  requests: IntakeRequestOut[]
+  unreadable: string[]
+}
+
+/** `needs_other`: this reader sent the request, or named or proposed its classes once, so somebody else accepts it. `kept`: classes named here whose check is stricter than today's rule. `nobody`: what the request waits for, nobody here can do. `nobody_after`: once this reader names classes, nobody is left who could accept it with a sensitive one. `erase_only`: the reader is a project admin and no triager; everything about the judging of it is empty. */
+export interface IntakeTriageOut {
+  request: IntakeRequestOut
+  scope: IntakeScopeRequest
+  requester: string
+  classes: string[]
+  refused: string[]
+  needsSensitive: string[]
+  own: boolean
+  needsOther: boolean
+  kept: Record<string, IntakeRule>
+  nobody: boolean
+  nobodyAfter: boolean
+  accepted: IntakeAcceptedOut | null
+  pending: string[] | null
+  proposal: IntakeProposalOut | null
+  answer: IntakeAnswerOut | null
+  notes: IntakeMessageOut[]
+  waitingModeration: number[]
+  leadState: 'waiting' | 'no_lead' | 'unanswered' | 'lead_failed' | 'clarify' | 'escalated' | 'asked' | 'review' | 'closed' | null
+  answered: boolean
+  evidence: IntakeEvidenceOut[]
+  erase: IntakeEraseAtOut | null
+  eraseOnly: boolean
+}
+
+/** A request that cannot be read, for somebody who may erase it. `erase`: null when nothing is left to erase. `ticket`: it became a ticket, which has a copy of its own. */
+export interface IntakeDamagedOut {
+  key: string
+  requestId: string
+  gone: IntakeRemovalsOut
+  erase: IntakeEraseAtOut | null
+  ticket: boolean
+}
+
+/** `unreadable`: the numbers (AL-7) of requests that are here and cannot be read. `damaged`: of those, the ones the caller may erase. `next`: of the closed ones, the value of `before` for the page after this one. */
+export interface IntakeInboxOut {
+  requests: IntakeTriageOut[]
+  unreadable: string[]
+  damaged: IntakeDamagedOut[]
+  next: string | null
+}
+
+/** `scope` is the version that a yes or a no is bound to. */
+export interface IntakeReviewOut {
+  scope: IntakeScopeRequest
+  key: string
+  title: string
+  body: string
+  files: IntakeFileOut[]
+  messages: IntakeMessageOut[]
+  hasNotes: boolean
+  before: string[]
+  after: string[]
+  reason: string
+  author: string
+}
+
+export interface IntakePromptOut {
+  revision: number
+  author: string
+  publishedAt: string
+  text: string
+}
+
+export interface IntakePromptsOut {
+  defaultText: string
+  safety: string
+  versions: IntakePromptOut[]
+}
+
+export interface IntakePromptRequest {
+  revision: number
+  text: string
+}
+
+export interface IntakeRestoreRequest {
+  revision: number
+  sourceRevision: number
+}
+
+export interface IntakePreviewRequest {
+  revision: number
+  text: string
+  example: 'copy' | 'database' | 'mixed' | 'unclear' | 'trick'
+}
+
+export interface IntakePreviewAnswerOut {
+  result: 'classes' | 'ask' | 'escalate' | 'invalid'
+  evidence: IntakeEvidenceOut[]
+}
+
+export interface IntakePreviewOut {
+  draft: IntakePreviewAnswerOut
+  /** the same example with the published instructions */
+  current: IntakePreviewAnswerOut
+}
+
+export interface IntakeOwnerNoticesOut {
+  setting: 'policy' | 'prompt'
+  revisions: number[]
+  before: number | null
+}
+
+export interface IntakeProjectOut {
+  projectId: string
+  slug: string
+  name: string
+  pages: IntakePage[]
+  /** False: switched off here. Triagers and project admins still read the requests, and nobody can do anything with them */
+  active: boolean
+  reviewTargets: string[]
+  /** the number of each of them, such as AL-1 */
+  reviewKeys: Record<string, string>
+  /** requests the caller can do something with now; never their own */
+  waiting: number
+  /** Open requests that lose their classes, or an open change of them, when guardrails or instructions are published. For who may publish; else 0 */
+  classified: number
+  /** Open requests with a class that asks for a person: it keeps that whatever is published. For who may publish; else 0 */
+  held: number
+  /** Nobody here may handle a sensitive request. For who publishes or reads the inbox; else false */
+  secondPersonMissing: boolean
+  /** Nothing can be changed here now, everything stays readable: a sentence for this reader */
+  standstill: string | null
+  /** The last closing is not written down, so an older backup would not be noticed: for an admin */
+  unmarked: string | null
+  /** What requesters see is still to be chosen; for who chooses it or reads the inbox, else false */
+  choose: boolean
+  /** Each kind the project knows and its rule, for whoever may name them; else empty */
+  classes: Record<string, IntakeRule>
+  canSubmit: boolean
+  canReply: boolean
+  canClassify: boolean
+  canDecline: boolean
+  destinations: Destination[]
+}
+
+/** What happened to one of the caller's own requests: its number, never a text. */
+interface IntakeNoticeOut {
+  key: string
+  project: string
+  what: 'question' | 'accepted' | 'declined' | 'reply' | 'reply_kept' | 'reply_new' | 'reply_refused' | 'ticket_rejected' | 'ticket_reopened'
+  at: string
+}
+
+export interface IntakeDirectoryOut {
+  personId: string
+  restricted: boolean
+  projects: IntakeProjectOut[]
+  /** of a restricted person, who has no stream of events: the last week, newest first */
+  notices: IntakeNoticeOut[]
 }
 
 export interface ObservedJobs {
@@ -1880,6 +3336,8 @@ export interface MilestoneSummary {
   targetDate: string | null
   position: number
   owner: PrincipalRef | null
+  /** CL-959: the account of the owner is switched off */
+  ownerOff: boolean
   createdAt: string
   updatedAt: string
   startedAt: string | null
@@ -1903,6 +3361,7 @@ export interface Milestone {
   targetDate: string | null
   position: number
   owner: PrincipalRef | null
+  ownerOff: boolean
   createdAt: string
   updatedAt: string
   startedAt: string | null
@@ -2120,6 +3579,8 @@ export interface HandoffTicket {
   id: string
   key: string
   title: string
+  /** CL-856: the title is a requester's */
+  fromOutside: boolean
   version: number
   eventSeq: number
   deliveryId: string | null
@@ -2216,6 +3677,100 @@ export interface PanelPrefs {
   panels: Record<string, boolean>
 }
 
+export interface PermissionPreviewRequest {
+  offset?: number
+  limit?: number
+  version?: string | null
+  retainAgentWork?: boolean
+}
+
+export interface PermissionChange {
+  kind: 'action' | 'transition'
+  id: string
+  /** of the right; of a move: the right that it needs */
+  name: string
+  summary: string
+  /** the summary says more than the name */
+  more: boolean
+  /** a move: what it does, whatever the exact request was */
+  rule: string | null
+  current: Outcome
+  proposed: Outcome
+  delta: Delta
+  conditional: boolean
+  retained: Outcome | null
+  remainingDelta: Delta | null
+}
+
+export interface PermissionPreviewItem {
+  project: string
+  archived: boolean
+  principalId: string | null
+  enabled: boolean | null
+  /** The roles that this account gets by the first filling, or has now when that was done */
+  roles: string[]
+  changes: PermissionChange[]
+  plannedChanges: PermissionChange[]
+  /** Of the actions in `newActions` only, never counted among `changes` */
+  newChanges: PermissionChange[]
+}
+
+/** One thing that stands in the way of the first filling of the roles. `unreadable`: whether it does cannot be read, and that stops the filling too. */
+export interface FillingObstacle {
+  kind: ObstacleKind
+  unreadable: boolean
+  /** the slugs, for `intake`, `mapping` and `rights` */
+  projects: string[]
+  /** For `rights`: accounts per project; of those, the ones whose account is off or whose project is archived */
+  changed: number
+  disabled: number
+  archived: number
+  /** For `not_ready`: what people still have to do first */
+  sentences: string[]
+}
+
+export interface PermissionPreviewResponse {
+  state: 'unseeded' | 'seeded' | 'active'
+  basis: 'mapping' | 'stored'
+  retainAgentWork: boolean
+  agentWriteBoundary: BoundaryMode
+  agentWriteBoundaryRevision: number
+  catalogueCeilingsOnly: true
+  verified: false
+  version: string
+  total: number
+  nextOffset: number | null
+  items: PermissionPreviewItem[]
+  /** The project roles decide these from their first day. There is no old rule to compare with, so "nothing changes" says nothing about them */
+  newActions: PermissionAction[]
+  /** The slugs of the projects that have no roles at all: an older version made them. They are not in `items`, and the roles cannot be turned on while there is one. */
+  withoutFirstVersion: string[]
+  /** Everything that stands in the way of the first filling. Empty: nothing does. */
+  fillingObstacles: FillingObstacle[]
+}
+
+/** One field of a plugin's settings, with the value it has before anybody publishes one. */
+interface SettingField {
+  name: string
+  title: string
+  type: 'text' | 'number' | 'switch' | 'choice'
+  default: boolean | number | string
+  /** of a text */
+  maxLength: number
+  /** of a number */
+  min: number
+  max: number
+  choices: string[]
+}
+
+/** CL-854: a word on top of ONE built-in status (`on`). The ticket itself keeps that status. */
+interface PluginStatus {
+  id: string
+  title: string
+  on: Status
+  color: LabelColor
+}
+
 /** One declared secret: whether it is there, never what it is (no value, length or digest). */
 export interface SecretOut {
   name: string
@@ -2223,6 +3778,69 @@ export interface SecretOut {
   state: SecretState
   updatedAt?: string | null
   updatedBy?: string | null
+}
+
+/** What the page showed: a newer draft or a newer published version refuses the write. */
+export interface PluginSettingSeen {
+  /** 0: there never was a draft */
+  draftRev: number
+  /** 0: nothing was published yet */
+  revision: number
+}
+
+export interface PluginSettingDraftRequest {
+  draftRev: number
+  revision: number
+  /** one left out gets its default */
+  values: Record<string, boolean | number | string>
+}
+
+export interface PluginSettingPublishRequest {
+  draftRev: number
+  revision: number
+  reason: string
+}
+
+export interface PluginSettingBackRequest {
+  draftRev: number
+  revision: number
+  to: number
+  reason: string
+}
+
+export interface PluginSettingDraftOut {
+  values: Record<string, boolean | number | string>
+  /** the published version it was made on */
+  basedOn: number
+  savedBy: string
+  savedAt: string
+}
+
+export interface PluginSettingRevisionOut {
+  revision: number
+  values: Record<string, boolean | number | string>
+  pluginVersion: string
+  backTo: number | null
+  reason: string
+  publishedBy: string
+  publishedAt: string
+}
+
+export interface PluginSettingSectionOut {
+  id: string
+  title: string
+  fields: SettingField[]
+  revision: number
+  /** what counts now */
+  values: Record<string, boolean | number | string>
+  draftRev: number
+  draft: PluginSettingDraftOut | null
+  /** newest first */
+  history: PluginSettingRevisionOut[]
+}
+
+export interface PluginSettingsResponse {
+  sections: PluginSettingSectionOut[]
 }
 
 export interface PluginOut {
@@ -2235,18 +3853,161 @@ export interface PluginOut {
   revision?: number
   /** the names it declares, with state */
   secrets: SecretOut[]
+  /** CL-936: an admin finds them at `/api/plugin-settings/<id>` */
+  hasSettings: boolean
+  /** its switch says first what it hears */
+  asksToListen: boolean
+  /** it hears this project now, only with `?project=<slug>` */
+  listens: boolean
+  /** CL-854: the words it brings */
+  statuses: PluginStatus[]
+  /** CL-970: what agents read about it, in this version */
+  forAgents: string | null
+}
+
+/** CL-859: the state of a built-in feature that ships as a plugin (`unavailable` means it failed in its own import or `register(ctx)`, `left_out` that the folder is not crewhub's own package; `reason` is then the loader's fixed word, and the admin's own words for `removed`). */
+interface BuiltinOut {
+  id: string
+  state: 'ok' | 'removed' | 'unavailable' | 'left_out'
+  reason: string
+  removedBy: string
+  removedAt: string
+  removable: boolean
+  /** of its last removal: what a removal or restore sends back */
+  revision: number
+  /** recorded, and waiting for the next start of the server */
+  pending: 'removal' | 'restore' | null
+  /** its package decides and does not work: what the feature does waits, core does not take over */
+  waits: boolean
+}
+
+/** CL-859: remove a built-in plugin for the whole installation, or restore it. */
+export interface PluginRemovalRequest {
+  removed: boolean
+  /** required for a removal */
+  reason?: string
+  revision: number
+}
+
+/** CL-915: an installed plugin that is not running, because it no longer fits this version. It has no switch, page or route; its data stays. `message` says why and what helps; `chain` names the left-out plugins it needs, nearest first (`requires_left_out` only); `strange` the files to take out of a folder that came with crewhub, when nothing else is wrong with it. */
+interface LeftOutOut {
+  id: string
+  title: string
+  version: string
+  reason: LeftOutReason
+  message: string
+  chain: string[]
+  strange: string[]
+}
+
+/** What the last start made of `CHL_LIFECYCLE_DECIDER=plugin`. `since` null: one of the packages of Deploy, Releases and Milestones could not be asked (`not_ready`), so the server decides all three. With `since` the packages decide, except those in `not_ready`: for `paused` new work waits, for the others the server decides. */
+interface HandOverOut {
+  since: string | null
+  notReady: ('deploy' | 'releases' | 'milestones')[]
+  paused: ('deploy' | 'releases' | 'milestones')[]
+}
+
+/** Who really decides for one built-in feature now (`plugins/who_decides.py`). */
+interface DecidesOut {
+  id: 'automations' | 'scheduled-tasks' | 'deploy' | 'releases' | 'milestones' | 'watchdog-nudge' | 'release-report'
+  by: 'server' | 'compare' | 'not_compared' | 'plugin' | 'slow' | 'too_late' | 'paused' | 'removed'
+}
+
+/** CL-939: a stored secret that no running plugin reads: its plugin is left out, its folder is gone, or it no longer declares the name. Its name only, never anything of the value. */
+interface KeptSecretOut {
+  pluginId: string
+  name: string
+  /** its plugin runs here, and does not declare this name */
+  running: boolean
+}
+
+/** CL-854: a plugin whose check needs an admin. `failed` and `gone`: it is not asked now, so changes go through without it. `failed_required`, `gone_required` and `missing_required` (the version that runs does not have it): the check is required, so the changes it checks are refused now. `slow`: it answers, and everybody waits. A plugin has two lines when one kind of its checks refuses and the other lets changes through. */
+interface CheckTroubleOut {
+  id: string
+  /** one short line between quotes, as in the sentences of the server */
+  title: string
+  state: 'failed' | 'failed_required' | 'gone' | 'gone_required' | 'missing_required' | 'slow'
+  /** `slow`: how often within the hour */
+  times: number
 }
 
 export interface PluginsResponse {
   plugins: PluginOut[]
+  /** CL-915: installed, not running */
+  leftOut: LeftOutOut[]
+  /** only the bundled built-ins */
+  builtins: BuiltinOut[]
   /** whether the operator's key file for the plugin secrets is usable here (`missing`: not placed) */
   secretsKey: SecretsKeyState
+  /** Settings only. No project names or decisions are exposed in this response. */
+  hasPluginReviews: boolean
+  /** Settings only, and only for an admin. Left out of the answer for anybody else, and while the server decides these three itself as its setting says */
+  handOver: HandOverOut | null
+  /** Settings only, and only for an admin; left out of the answer for anybody else */
+  decides: DecidesOut[] | null
+  /** Settings only, and only for an admin; left out of the answer for anybody else */
+  keptSecrets: KeptSecretOut[] | null
+  /** only for an admin; left out of the answer for anybody else, and while there is none */
+  checkTrouble: CheckTroubleOut[] | null
+  /** The plugin folders with nothing in them at the last start: everywhere else no plugin. Only for an admin; left out of the answer for anybody else, and while there is none */
+  emptyFolders: string[] | null
 }
 
 export interface PluginSwitchRequest {
   enabled: boolean
   /** what the caller saw (0 = never set): compare-and-swap */
   revision: number
+  /** the person read on the page what this plugin hears, and says yes */
+  listens?: boolean
+}
+
+export interface PluginDecisionRequest {
+  decision: PluginDecision
+  revision: number
+  comparison: string
+}
+
+export interface PluginDecisionOut {
+  revision: number
+}
+
+export interface PluginActionOut {
+  action: string
+  status: Status | null
+  guards: string[]
+  required: string[]
+}
+
+export interface PluginScopeOut {
+  title: string
+  version: string
+  permissions: PluginActionOut[]
+  beforeDisable: string | null
+  listens: boolean
+  prerequisites: Record<string, string>
+  hooksRange: string | null
+  hosts: string[]
+  installationWide: string[]
+  secretNames: string[]
+}
+
+export interface PluginReviewOut {
+  pluginId: string
+  channel: Channel
+  revision: number
+  comparison: string
+  requested: PluginScopeOut | null
+  approved: PluginScopeOut | null
+  state: 'historical' | 'restore' | 'inactive' | 'unavailable' | 'pending' | 'stale' | 'consent' | 'ready'
+  actions: PluginDecision[]
+  /** Intake, with accepted requests: after an approval it is chosen again what requesters see */
+  chooseAgain: boolean
+  /** a plugin of somebody else: after three faults its checks stand still. Changes then go through without them, but for those that are required: these keep refusing */
+  checksGiveUp: boolean
+}
+
+export interface PluginReviewsResponse {
+  reviews: PluginReviewOut[]
 }
 
 /** `unknown` = nothing is known yet (no watcher ever reported): the page says nothing. `since` is the moment a not-running state began, when the server knows it. No name, pane, host or path. */
@@ -2444,6 +4205,8 @@ export interface ProjectOut {
   key: string
   name: string
   lead: PrincipalRef
+  /** CL-959: the lead is switched off, so nobody leads the project now */
+  leadOff: boolean
   /** the fallback session; normally unused (Q3) */
   herdrSession: string | null
   /** open + done tickets per status */
@@ -2551,6 +4314,7 @@ export interface ArchiveProjectRequest {
 
 export interface ReorderProjectsRequest {
   orderRevision: number
+  /** The transaction checks the exact length against the active project set. */
   slugs: string[]
 }
 
@@ -2578,11 +4342,13 @@ export interface LeadImpactResponse {
 export interface ProjectHistoryItem {
   seq: number
   ts: string
-  actor: PrincipalRef
+  actor: HistoryRef
   type: string
   changed: string[]
   old: Record<string, unknown>
   new: Record<string, unknown>
+  /** the agents that `old` and `new` name as lead */
+  leads: Record<string, HistoryRef>
 }
 
 export interface ProjectHistoryResponse {
@@ -2691,6 +4457,8 @@ export interface ReleaseTicket {
   position: number
   status: Status
   archivedAt: string | null
+  /** CL-856: the title is a requester's */
+  fromOutside: boolean
 }
 
 /** The release's snapshot of the repo it was made against (taken when the draft was made). */
@@ -2712,6 +4480,12 @@ export interface ReleaseChecklistItem {
 export interface PublishRequestInfo {
   at: string
   by: PrincipalRef
+}
+
+/** The report of this release was not written within seven days, and crewhub stopped trying. `blocked`: why an admin cannot have it written now; null when nothing is in the way. */
+interface ReportGivenUp {
+  since: string
+  blocked: 'archived' | 'plugin_removed' | 'switched_off' | null
 }
 
 export interface Release {
@@ -2744,6 +4518,8 @@ export interface Release {
   checklist: ReleaseChecklistItem[]
   /** always serialized, null when none is open */
   publishRequest: PublishRequestInfo | null
+  /** CL-955: null unless its report was given up */
+  reportGivenUp: ReportGivenUp | null
 }
 
 export interface ReleaseResponse {
@@ -2876,6 +4652,12 @@ export interface ReportCommentOut {
   createdAt: string
   editedAt: string | null
   deletedAt: string | null
+  /** CL-966: the caller may delete it now */
+  canDelete: boolean
+  /** CL-967: `body` is null then */
+  erased: Erased | null
+  /** CL-967: the caller may erase its text now */
+  canErase: boolean
 }
 
 export interface ReportCommentsResponse {
@@ -2945,6 +4727,13 @@ export interface CreateRepoRequest {
   releaseScheme?: ReleaseScheme | null
 }
 
+/** The repository and its branch as the page showed them when a person pressed (CL-947). It is only compared with what is there now. A page from before this sends nothing: it must reload. */
+export interface SeenRepo {
+  /** `owner/name` */
+  repo: string
+  branch: string
+}
+
 /** Absent = unchanged. `releaseScheme: null` makes the repo unversioned; the other fields always have a value. Owner and name never change: another repo is another row. */
 export interface PatchRepoRequest {
   revision: number
@@ -2952,6 +4741,8 @@ export interface PatchRepoRequest {
   releaseScheme?: ReleaseScheme | null
   /** the place among the live repos */
   position?: number
+  /** a person sends it with `defaultBranch` */
+  seen?: SeenRepo | null
 }
 
 /** `POST …/repos/{id}/retire` and `/unretire`: the revision of the repo the admin saw. */
@@ -2963,6 +4754,8 @@ export interface RepoRevisionRequest {
 export interface ReleaseTargetRequest {
   projectRevision: number
   repoId: string | null
+  /** a person sends it with a repo: that repo, as the page showed it */
+  seen?: SeenRepo | null
 }
 
 export interface RichBody {
@@ -3107,6 +4900,8 @@ export interface ScheduledTaskOut {
   proposedBy: string | null
   reason: string | null
   changeOf: string | null
+  /** CL-952 (the lists only) */
+  agentRemoved: AgentRemovedOut | null
 }
 
 export interface ScheduledTaskResponse {
@@ -3121,6 +4916,10 @@ export interface ScheduledTasksResponse {
   zone: string
   /** the emergency brake is on: nothing runs */
   paused: boolean
+  /** its plugin is not there: no new run starts */
+  schedulerUnavailable: boolean
+  /** the ids of the tasks that are on and start nothing: its plugin gave no usable answer for them */
+  unanswered: string[]
 }
 
 export interface SidebarItem {
@@ -3164,6 +4963,126 @@ export interface TeamSnapshot {
   v: 1
   ts: string
   sessions: TeamSession[]
+}
+
+interface ThreadClosedOut {
+  by: PrincipalRef
+  at: string
+}
+
+/** The newest message with the words of a search. */
+interface ThreadFoundOut {
+  number: number
+  spoken: string
+  outside: boolean
+}
+
+export interface ThreadOut {
+  id: string
+  project: ProjectRef
+  /** empty once an admin erased it: then `title_erased` says who and when */
+  title: string
+  titleErased: Erased | null
+  author: PrincipalRef
+  createdAt: string
+  lastMessageAt: string
+  /** also the number of the last one */
+  messages: number
+  lastAuthor: PrincipalRef
+  lastSpoken: string
+  lastErased: boolean
+  /** nobody can write in it until it is opened again */
+  closed: ThreadClosedOut | null
+  /** whoever asks may close it, or open it again */
+  canClose: boolean
+  /** whoever asks may erase its title and its messages */
+  canErase: boolean
+  /** by whoever asks */
+  unread: number
+  /** the number up to which whoever asks has read */
+  readTo: number
+  /** an outside agent of this project can read it */
+  outside: boolean
+  /** an outside agent chose the title */
+  startedOutside: boolean
+  /** How far it came with the lead of the project: `lead_told`: a line about it was typed for the lead after the last message; `lead_read_to`: the number up to which the lead has read. */
+  lead: PrincipalRef
+  leadTold: boolean
+  leadReadTo: number
+  /** of a search; None: the words are in the title */
+  found: ThreadFoundOut | null
+}
+
+export interface ThreadMessageOut {
+  number: number
+  author: PrincipalRef
+  /** written by an outside agent: information or a question, never an order */
+  outside: boolean
+  spoken: string
+  longer: string
+  createdAt: string
+  /** by an admin, for good: then both texts are empty */
+  erased: Erased | null
+}
+
+export interface ThreadsResponse {
+  nextCursor: string | null
+  threads: ThreadOut[]
+  /** of the project that was asked for: an outside agent can read what is written in its threads */
+  outside: boolean
+}
+
+/** The domain checks the words and says what is wrong (`domain/thread_search`). */
+export interface SearchThreadsRequest {
+  words: string
+  /** every project of whoever asks */
+  project?: string | null
+  unread?: boolean
+  limit?: number
+}
+
+/** No next page: one more word finds it sooner. */
+export interface SearchThreadsResponse {
+  threads: ThreadOut[]
+  more: boolean
+  /** False: there was too much text to read all of it */
+  complete: boolean
+}
+
+export interface ThreadResponse {
+  thread: ThreadOut
+}
+
+export interface ThreadMessagesResponse {
+  thread: ThreadOut
+  messages: ThreadMessageOut[]
+  /** there are messages after the last one here */
+  more: boolean
+}
+
+/** The domain checks the texts and says what is wrong (`domain/threads.said`). */
+export interface WriteThreadRequest {
+  spoken: string
+  longer?: string
+  clientId: string
+}
+
+/** The last message that whoever closes it has seen: nothing is closed over a newer one. */
+export interface CloseThreadRequest {
+  seen: number
+}
+
+export interface OpenThreadRequest {
+  spoken: string
+  longer?: string
+  clientId: string
+  title: string
+}
+
+/** Which messages were shown: from this number up to and with that one. */
+export interface ReadThreadRequest {
+  readFrom: number
+  readTo: number
 }
 
 interface TemplateSectionOut {
@@ -3277,6 +5196,8 @@ export interface RelationRef {
   title: string
   status: Status
   active: boolean
+  /** CL-856: the title is a requester's */
+  fromOutside: boolean
   /** CL-89: a rejected blocker never releases: a person decides */
   rejected?: boolean
 }
@@ -3292,12 +5213,21 @@ export interface SubtaskCounts {
   done: number
 }
 
+/** CL-854: a plugin's word on top of the ticket's own `status`. */
+export interface PluginStatusOut {
+  /** `<plugin>:<id>` */
+  id: string
+  title: string
+  color: LabelColor
+}
+
 export interface TicketCard {
   id: string
   key: string
   title: string
   kind: Kind
   status: Status
+  pluginStatus: PluginStatusOut | null
   resolution?: Resolution | null
   resolutionReason?: string | null
   priority: Priority
@@ -3314,6 +5244,7 @@ export interface TicketCard {
   milestone?: MilestoneRef | null
   held?: boolean
   blocked?: boolean
+  fromOutside: boolean
   hasRuleOverrides?: boolean
   unread?: boolean
   openQuestions?: number
@@ -3332,6 +5263,7 @@ export interface TicketSummary {
   title: string
   kind: Kind
   status: Status
+  pluginStatus: PluginStatusOut | null
   resolution?: Resolution | null
   resolutionReason?: string | null
   priority: Priority
@@ -3348,6 +5280,7 @@ export interface TicketSummary {
   milestone?: MilestoneRef | null
   held?: boolean
   blocked?: boolean
+  fromOutside: boolean
   hasRuleOverrides?: boolean
   unread?: boolean
   openQuestions?: number
@@ -3369,6 +5302,7 @@ export interface Ticket {
   title: string
   kind: Kind
   status: Status
+  pluginStatus: PluginStatusOut | null
   resolution?: Resolution | null
   resolutionReason?: string | null
   priority: Priority
@@ -3385,6 +5319,7 @@ export interface Ticket {
   milestone?: MilestoneRef | null
   held?: boolean
   blocked?: boolean
+  fromOutside: boolean
   hasRuleOverrides?: boolean
   unread: boolean
   openQuestions?: number
@@ -3427,6 +5362,8 @@ export interface TicketLookupItem {
   resolution?: Resolution | null
   priority: Priority
   archived?: boolean
+  /** CL-856: the title is a requester's */
+  fromOutside: boolean
 }
 
 /** `GET /api/tickets/lookup?keys=`: the tickets that exist and that the caller may read; every other key is absent. */
@@ -3497,6 +5434,8 @@ export interface MoveTicketRequest {
   reason?: string
   /** CL-139: change the wait in the same step (`crewhub ticket done`): an id, or an explicit null for nobody; left out it stays. Refused as a whole when the wait is refused; not with `done`. */
   waitingOnId?: string | null
+  /** CL-854: a plugin's word (`<plugin>:<id>`) on this `status`, or an explicit null for none. Left out, a change of the order keeps the word, and a change of status ends it. */
+  pluginStatus?: string | null
 }
 
 /** Mark (`ready` true) or unmark a ticket for the next deploy (CL-128). `version` is the one the caller saw. */
@@ -3508,6 +5447,7 @@ export interface ReadyForDeployRequest {
 export interface MovedTicket {
   id: string
   status: Status
+  pluginStatus: PluginStatusOut | null
   resolution?: Resolution | null
   resolutionReason?: string | null
   position: number
@@ -3519,10 +5459,12 @@ export interface MoveTicketResponse {
 }
 
 export interface HistoryItem {
-  actor: PrincipalRef
+  actor: HistoryRef
   field: string
   old: unknown
   new: unknown
+  /** CL-856: `old` or `new` holds what a requester wrote */
+  fromOutside: boolean
   ts: string
 }
 
@@ -3559,6 +5501,7 @@ export interface ArchivedTicket {
   title: string
   kind: Kind
   status: Status
+  pluginStatus: PluginStatusOut | null
   resolution?: Resolution | null
   resolutionReason?: string | null
   priority: Priority
@@ -3575,6 +5518,7 @@ export interface ArchivedTicket {
   milestone?: MilestoneRef | null
   held?: boolean
   blocked?: boolean
+  fromOutside: boolean
   hasRuleOverrides?: boolean
   unread: boolean
   openQuestions?: number

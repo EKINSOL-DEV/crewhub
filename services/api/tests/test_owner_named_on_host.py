@@ -25,6 +25,7 @@ from test_service_commands import (
     install,
     service_cmd,
 )
+from world_db import migrated
 
 SECRET = "a-password-typed-at-the-prompt-7f3c"
 NO_ADMIN = "no enabled admin of this install has a password: set one first (the test's sentence)"
@@ -68,10 +69,8 @@ def _run(db: Database, user_id: str, *words: str) -> tuple[int, list[str], list[
 
 
 def _written(db: Database) -> tuple[list[tuple[str, str]], int]:
-    meta = [
-        (r["key"], r["value"]) for r in db.conn.execute("SELECT key, value FROM meta ORDER BY key")
-    ]
-    audits = db.conn.execute("SELECT COUNT(*) AS n FROM audit_entries").fetchone()["n"]
+    meta = [(r["key"], r["value"]) for r in db.query("SELECT key, value FROM meta ORDER BY key")]
+    audits = db.query_one("SELECT COUNT(*) AS n FROM audit_entries")["n"]
     return meta, audits
 
 
@@ -104,7 +103,7 @@ def test_an_enabled_admin_with_their_password_becomes_the_owner_one_key_one_audi
         sorted(set(meta_after) - set(meta_before)) == [(owner.OWNER_NAMED, "ada")]
         and audits_after == audits_before + 1
     )
-    row = none_db.conn.execute("SELECT * FROM audit_entries ORDER BY id DESC LIMIT 1").fetchone()
+    row = none_db.query_one("SELECT * FROM audit_entries ORDER BY id DESC LIMIT 1")
     assert (row["actor_id"], row["action"], row["target_id"]) == ("ada", "owner.named", "ada")
     assert json.loads(row["evidence"]) == {"before": "none", "proof": "password", "via": "host"}
     assert _state(none_db) == "present"
@@ -229,9 +228,9 @@ def test_the_password_reaches_no_output_log_audit_or_meta(
     everything = (
         caplog.text
         + "\n".join(shown)
-        + json.dumps([dict(r) for r in none_db.conn.execute("SELECT * FROM audit_entries")])
+        + json.dumps([dict(r) for r in none_db.query("SELECT * FROM audit_entries")])
     )
-    everything += json.dumps([dict(r) for r in none_db.conn.execute("SELECT key, value FROM meta")])
+    everything += json.dumps([dict(r) for r in none_db.query("SELECT key, value FROM meta")])
     assert SECRET not in everything
 
 
@@ -344,10 +343,9 @@ def test_a_named_owner_who_is_disabled_or_demoted_is_brought_back_by_the_host_to
 ) -> None:
     """The coordinator's condition (round 1): the way out REALLY exists while the install says none. The web cannot (`domain/user_access.py`: any
     change to the owner's account, and re-enabling or promoting an admin, is owner-only), so it is the host tool, with its real functions."""
-    from conftest import runner
 
     db = Database(str(tmp_path / "crewhub.db"))
-    runner.migrate(db.conn)
+    migrated(db)
     with db.write() as conn:
         for who in ("ada", "bo"):  # the host tool refuses to take away the LAST enabled admin
             conn.execute(
@@ -386,14 +384,13 @@ def _host(
     lock_file: bool = True,
     no_install_key: bool = False,
 ) -> tuple[Path, object, Path]:
-    from conftest import runner
 
     home, run, _deps, lay, manifest = install(tmp_path)
     state = lay.xs / "state"
     state.mkdir(parents=True, exist_ok=True)
     os.chmod(state, 0o700)
     db = Database(str(state / "crewhub.db"))
-    runner.migrate(db.conn)
+    migrated(db)
     with db.write() as conn:
         conn.execute(
             "INSERT INTO principals (id, kind, display_name, created_at) VALUES ('ada', 'user', 'Ada', 'now')"

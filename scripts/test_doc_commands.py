@@ -70,6 +70,65 @@ class DocCommandTests(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertNotIn(" 0 command(s)", out)
 
+    def test_refused_forms_fail_before_zsh_starts(self):
+        """Each form is refused with its reason; the zsh path does not exist, so a run would raise."""
+        rows = {
+            "a # word": ("curl https://dl.example.invalid/a # note", "not a comment in an interactive zsh"),
+            "backticks": ("curl `id` https://dl.example.invalid/a", "command substitution"),
+            "$(...)": ("curl $(id) https://dl.example.invalid/a", "command substitution"),
+            "sh -c": ("curl https://dl.example.invalid/a | sh -c 'cat'", "a shell with -c"),
+            "bash -c": ("curl https://dl.example.invalid/a | bash -ec x", "a shell with -c"),
+            "zsh -c": ("curl https://dl.example.invalid/a | zsh -c x", "a shell with -c"),
+            "$VAR as a command": ("$CURL https://dl.example.invalid/a", "variable in command position"),
+            "$(mktemp -d)": ('d=$(mktemp -d) && curl https://dl.example.invalid/a -o "$d/x"', "command substitution"),
+            "$'...' quoting": ("curl -d $'a\\nb' https://dl.example.invalid/a", "cannot be read for certain"),
+            "bash -o NAME -c": ("curl https://dl.example.invalid/a | bash -o pipefail -c x", "a shell with -c"),
+            "bash -euo NAME -c": ("curl https://dl.example.invalid/a | bash -euo pipefail -c x", "a shell with -c"),
+            "|&": ("curl https://dl.example.invalid/a |& sh", "an operator this check does not know (|&)"),
+            "&&(": ('curl https://dl.example.invalid/a &&("$x")', "an operator this check does not know (&&()"),
+            "<(...)": ("bash <(curl https://dl.example.invalid/a)", "process substitution"),
+            "-c after a redirection": ("curl https://dl.example.invalid/a && bash 2>/dev/null -c 'id'", "a shell with -c"),
+            "-c after --rcfile FILE": ("curl https://dl.example.invalid/a && bash --rcfile /dev/null -c 'id'", "a shell with -c"),
+            "<<<": ("curl https://dl.example.invalid/a && bash <<< 'id'", "here-document or here-string"),
+            "a shell fed by printf": ("curl https://dl.example.invalid/a && printf 'id\\n' | sh", "may only run what curl pipes into it"),
+            "=(...)": ("bash =(curl https://dl.example.invalid/a)", "process substitution"),
+        }
+        for name, (line, reason) in rows.items():
+            with self.subTest(name):
+                reasons = checker.check(checker.Command(Path("x.md"), 1, line), "/nonexistent/zsh")
+                self.assertTrue(any(reason in r for r in reasons), reasons)
+
+    def test_a_variable_command_is_extracted_and_refused(self):
+        class Notes:  # the markdown in memory: extract only reads the text
+            def read_text(self, encoding):
+                return (
+                    '# Notes\n\n```sh\ncurl https://dl.example.invalid/a && "$x"\n```\n\n'
+                    "```sh\ntrue |& curl https://dl.example.invalid/a\n```\n"
+                )
+
+        commands = checker.extract(Notes())
+        self.assertEqual([c.line for c in commands], [4, 8])
+        reasons = checker.check(commands[0], "/nonexistent/zsh")
+        self.assertTrue(any("variable in command position" in r for r in reasons), reasons)
+        reasons = checker.check(commands[1], "/nonexistent/zsh")
+        self.assertTrue(any("does not know (|&)" in r for r in reasons), reasons)
+
+    def test_mktemp_as_in_the_readme_is_the_one_allowed_substitution(self):
+        line = (
+            "script=$(mktemp) && curl -q -fsS --proto '=https' https://dl.example.invalid/install.sh"
+            ' -o "$script" && bash "$script"'
+        )
+        self.assertEqual(checker.refusals(line), [])
+
+    def test_a_hash_inside_quotes_is_no_comment(self):
+        for line in (
+            "curl -s -o /dev/null -w '%{http_code}\\n' https://dl.example.invalid/a",
+            "curl -d 'a # b' https://dl.example.invalid/a",
+            "curl -d '' https://dl.example.invalid/a",
+        ):
+            with self.subTest(line):
+                self.assertEqual(checker.refusals(line), [])
+
     def test_missing_zsh_fails_loudly(self):
         with patch.object(checker.shutil, "which", return_value=None):
             rc, out = self.run_main()

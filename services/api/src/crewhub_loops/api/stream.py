@@ -21,10 +21,21 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.cursor import CursorBox
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain.event_visibility import Viewer, stream_clause
+from crewhub_loops.domain.event_visibility import Viewer, reads_history, sent_payload, stream_clause
 from crewhub_loops.domain.event_visibility import event_visibility_sql as event_visibility_sql
-from crewhub_loops.domain.notifications import COORDINATOR_BLOCKED, owner_notices, relevance
+from crewhub_loops.domain.notifications import (
+    ACCESS_RESTRICTION,
+    COORDINATOR_BLOCKED,
+    INTAKE,
+    PLUGIN_LEFT_OUT,
+    admin_plugin_notices,
+    intake_notices,
+    owner_access_notices,
+    owner_notices,
+    relevance,
+)
 from crewhub_loops.settings import Settings
+from crewhub_loops.shutdown import WorkersClosedError
 from crewhub_loops.timeutil import now_iso
 
 BATCH = 500
@@ -54,11 +65,24 @@ MAX_STREAMS_TOTAL = 64
 
 
 class StreamLimiter:
-    """Open-stream slots per principal and in total. Single event loop: no locking needed."""
+    """Open-stream slots per principal and in total. Single event loop: no locking needed.
+
+    CL-853 S3: also the registry that ENDS a principal's open streams at once (a marking): each
+    stream keeps the principal's generation from when it opened and ends when it changes. `kick`
+    runs in a write's `after_commit` (a worker thread); it only replaces one int in a dict, which a
+    stream's check reads whole, and the commit's bus notification that follows wakes the stream."""
 
     def __init__(self) -> None:
         self.by_principal: dict[str, int] = {}
         self.total = 0
+        self.generations: dict[str, int] = {}
+
+    def generation(self, principal_id: str) -> int:
+        return self.generations.get(principal_id, 0)
+
+    def kick(self, principal_id: str) -> None:
+        """End every stream of the principal that is open now (a later one is not touched)."""
+        self.generations[principal_id] = self.generation(principal_id) + 1
 
     def acquire(self, principal_id: str) -> bool:
         if (
@@ -193,9 +217,14 @@ def _where(after: int, flt: EventFilter) -> tuple[str, dict[str, Any]]:
 
 
 def _envelope(
-    row: sqlite3.Row, recipients: list[str], notify: str | None, opens: str | None = None
+    row: sqlite3.Row,
+    recipients: list[str],
+    notify: str | None,
+    opens: str | None = None,
+    *,
+    history: bool,
 ) -> dict[str, Any]:
-    payload = json.loads(row["payload"])
+    payload = sent_payload(row, history=history)
     if row["type"] == "delivery.created" and isinstance(payload.get("recipientId"), str):
         recipients = sorted({*recipients, payload["recipientId"]})
     env: dict[str, Any] = {
@@ -227,24 +256,44 @@ def fetch_events(
     where, params = _where(after, flt)
     # `where` is built from fixed fragments with named placeholders; values are always bound.
     sql = _SELECT.replace("@WHERE@", where)
-    with db.lock:
-        rows = db.conn.execute(sql, {**params, "limit": limit}).fetchall()
+    with db.reading() as reader:
+        rows = reader.query(sql, {**params, "limit": limit})
+        # through the world's own origin a person reads their conversation, not the installation
+        history = bool(rows) and not flt.own_chat and reads_history(reader, flt.viewer_id)
         recipients: dict[int, list[str]] = {}
         if rows:
             marks = ", ".join("?" for _ in rows)
-            for r in db.conn.execute(
-                _RECIPIENTS.replace("@MARKS@", marks), [r["seq"] for r in rows]
+            for r in reader.query(
+                _RECIPIENTS.replace("@MARKS@", marks), tuple(r["seq"] for r in rows)
             ):
                 recipients.setdefault(r["event_seq"], []).append(r["recipient_id"])
-        notes = relevance(db.conn, flt.notify_for, rows) if flt.notify_for and rows else {}
+        edits = not flt.types or "comment.updated" in flt.types
+        notes = (
+            relevance(reader, flt.notify_for, rows, edits_sent=edits)
+            if flt.notify_for and rows
+            else {}
+        )
         opens: dict[int, str] = {}
         if flt.notify_for and rows:  # CL-772: the owner's ticketless notice (else nothing is read)
             owner = flt.owner_settings.owner_user_id if flt.owner_settings else None
             # CL-774: the notice carries the coordinator's id, the page its click opens
             opens = owner_notices(db, flt.notify_for, owner, rows)
             notes |= dict.fromkeys(opens, COORDINATOR_BLOCKED)
+            # CL-853 S3: a marking or a conversion, the owner's ticketless notice too
+            notes |= dict.fromkeys(
+                owner_access_notices(db, flt.notify_for, owner, rows), ACCESS_RESTRICTION
+            )
+            # CL-915: the server started without an installed plugin, for every human admin
+            notes |= dict.fromkeys(admin_plugin_notices(db, flt.notify_for, rows), PLUGIN_LEFT_OUT)
+            notes |= dict.fromkeys(intake_notices(db, flt.notify_for, rows), INTAKE)  # CL-856
     events = [
-        _envelope(r, recipients.get(r["seq"], []), notes.get(r["seq"]), opens.get(r["seq"]))
+        _envelope(
+            r,
+            recipients.get(r["seq"], []),
+            notes.get(r["seq"]),
+            opens.get(r["seq"]),
+            history=history,
+        )
         for r in rows
     ]
     return events, (int(events[-1]["seq"]) if events else after)
@@ -322,6 +371,7 @@ async def stream_events(
     revalidate: Callable[[], None] | None,
     scan_from: int | None = None,
     box: CursorBox | None = None,
+    ended: Callable[[], bool] | None = None,
 ) -> AsyncIterator[bytes]:
     """NDJSON lines until the caller disconnects, `revalidate` raises `ApiError`, `max_age`, or the
     server stops (`bus.closing`: the stream just ends, no error line).
@@ -335,6 +385,9 @@ async def stream_events(
     the scan position. With a `box` the heartbeat also carries a fresh sealed `cursor` for
     `(last_sent, scan)`: `scan` moves up to the tail read BEFORE an empty query (so an event
     committed meanwhile is above it and is found next time).
+
+    CL-853 S3: `ended` (the limiter's kick) is checked before every event and every wait, like the
+    deadlines: a marked person's stream ends at the commit's wake-up, not at the revalidation.
     """
     timing = TIMING
     clock = timing.clock
@@ -348,13 +401,16 @@ async def stream_events(
         nonlocal last_check
         if bus.closing:  # the server stops: end at once, a client reconnects with `after=<seq>`
             return True
+        if ended is not None and ended():  # CL-853 S3: the principal was kicked (a marking)
+            return True
         now = clock()
         if now - started >= timing.max_age:
             return True
         if revalidate is not None and now - last_check >= timing.revalidate:
             try:
-                await anyio.to_thread.run_sync(revalidate)
-            except ApiError:
+                # Resolving the caller can also refresh a session's timestamp.
+                await db.workers.run_sync(revalidate)
+            except (ApiError, WorkersClosedError):
                 return True
             last_check = clock()
         return False

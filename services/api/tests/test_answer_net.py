@@ -116,3 +116,82 @@ def test_the_net_leaves_a_cli_error_as_it_was(
         == crewhub.EXIT_USAGE
     )
     assert capsys.readouterr() == ("", "crewhub: a plain refusal\n")
+
+
+def test_a_write_refused_because_the_roles_cannot_be_read_is_sent_once(
+    crewhub: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The server answered, so the command line says its sentence and does not try again (CL-853)."""
+    said = (
+        "The roles of this project cannot be read, so nothing was saved. Tell an admin of crewhub."
+    )
+    url, sent = "/api/tickets/X-1/comments", []
+
+    class Answer:
+        status = 503
+
+        def read(self, _: int) -> bytes:
+            return json.dumps({"error": {"code": "roles_unreadable", "message": said}}).encode()
+
+    class Line:
+        def request(self, method: str, path: str, **_: Any) -> None:
+            sent.append((method, path))
+
+        def getresponse(self) -> Answer:
+            return Answer()
+
+        def close(self) -> None: ...
+
+    monkeypatch.setattr(crewhub, "api_connection", lambda _: Line())
+    monkeypatch.setattr(crewhub, "_sleep", lambda _: pytest.fail("it waits to try again"))
+    with pytest.raises(crewhub.CliError, match="Tell an admin of crewhub") as told:
+        crewhub.Api("worker", bearer=None).request("POST", url, {})
+    assert (told.value.status, sent) == (503, [("POST", url)])
+
+
+@pytest.mark.parametrize(
+    ("asked", "back", "said"), [(90, 30, True), (7, 7, False), (90, None, False)]
+)
+def test_the_write_boundary_list_says_when_it_looks_back_less_than_asked(
+    crewhub: Any, capsys: pytest.CaptureFixture[str], asked: int, back: int | None, said: bool
+) -> None:
+    answer = {"mode": "log", "rows": []} | ({} if back is None else {"days": back})
+    api = SimpleNamespace(request=lambda *_: answer)
+    assert crewhub.cmd_write_boundary(api, SimpleNamespace(days=asked, json=False)) == 0
+    sentence = "This looks back 30 days, not 90: older lines are removed from this record."
+    assert (sentence in capsys.readouterr().out.splitlines()) is said
+
+
+@pytest.mark.parametrize(
+    ("mode", "first"),
+    [
+        (
+            "off",
+            "The write boundary is off: it checks, refuses and records nothing now."
+            " Lines below are from before it was turned off.",
+        ),
+        (
+            "log",
+            "The write boundary only records: it refuses nothing now."
+            " Lines below are writes that it would refuse if it were on.",
+        ),
+        (
+            "on",
+            "The write boundary is on: it refuses a write that an agent may not do there."
+            " Lines below from before it was turned on were only recorded.",
+        ),
+        ("later", "mode later  (what it does is not known here)"),
+    ],
+)
+def test_the_write_boundary_list_says_what_its_mode_does_and_when_it_could_not_be_read(
+    crewhub: Any, capsys: pytest.CaptureFixture[str], mode: str, first: str
+) -> None:
+    for failed in (False, True):
+        answer = {"mode": mode, "rows": [], "readFailed": failed}
+        api = SimpleNamespace(request=lambda *_, answer=answer: answer)
+        assert crewhub.cmd_write_boundary(api, SimpleNamespace(days=7, json=False)) == 0
+        said = capsys.readouterr().out.splitlines()
+        assert said[0] == first
+        assert ("nothing recorded in this period" in said) is not failed
+        unread = "The record could not be read, so this list may miss lines."
+        assert (unread in said) is failed

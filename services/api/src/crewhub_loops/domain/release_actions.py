@@ -12,14 +12,24 @@ only go into events; notes never do.
 """
 
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import urlsplit
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, revision_conflict
+from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import body_revisions, ticket_kind
+from crewhub_loops.domain import (
+    audit,
+    body_revisions,
+    lifecycle,
+    plugin_permissions,
+    report_input,
+    role_asks,
+    ticket_kind,
+)
+from crewhub_loops.domain.agent_access import require_human_admin
 from crewhub_loops.domain.archive import archive_ticket_tx, new_batch_id
 from crewhub_loops.domain.common import (
     Reader,
@@ -30,7 +40,11 @@ from crewhub_loops.domain.common import (
 )
 from crewhub_loops.domain.deliveries import settle_obsolete
 from crewhub_loops.domain.features import REGISTRY, RELEASES
-from crewhub_loops.domain.labels import AWAITING_DEPLOY_NAME, clear_awaiting_deploy
+from crewhub_loops.domain.labels import (
+    AWAITING_DEPLOY_NAME,
+    ReadyRemoval,
+    clear_awaiting_deploy,
+)
 from crewhub_loops.domain.projects import require_active_project
 from crewhub_loops.domain.relations import releasing
 from crewhub_loops.domain.releases import (
@@ -46,15 +60,23 @@ from crewhub_loops.domain.releases import (
     release_members,
 )
 from crewhub_loops.domain.routing import Party, route_release
-from crewhub_loops.domain.ticket_write import change_assignee, change_ticket
+from crewhub_loops.domain.ticket_write import (
+    Assignment,
+    TicketChange,
+    change_assignee,
+    change_ticket,
+)
 from crewhub_loops.domain.tickets import get_ticket, top_position
 from crewhub_loops.domain.tx import Tx, dumps, write_tx
 from crewhub_loops.domain.waits import enabled_person, is_person
+from crewhub_loops.domain.write_journal import Entry, authorize
 from crewhub_loops.richtext.profiles import href as valid_href
 from crewhub_loops.richtext.sanitize import Sanitized
 from crewhub_loops.timeutil import now_iso
 
 _MAX_URL = 2048
+_EDIT_ACTIONS = ("release.edit",)
+_PUBLISH_ACTIONS = ("release.publish",)
 
 
 def _live(tx: Tx, release_id: str) -> sqlite3.Row:
@@ -73,6 +95,13 @@ def _cas(release: sqlite3.Row, revision: int) -> None:
 
 def _request_open(release: sqlite3.Row) -> bool:
     return release["publish_requested_at"] is not None and release["published_at"] is None
+
+
+def _require_package(db: Database, release: sqlite3.Row) -> None:
+    """A draft that nobody asked to publish is new work, and new work waits for the package of
+    Releases. What was asked goes on, and so does the care of a release that is published."""
+    if release["state"] == "draft" and not _request_open(release):
+        lifecycle.require_started(db, "releases")
 
 
 def _made_a_delivery(tx: Tx, carrier_id: str) -> bool:
@@ -156,7 +185,7 @@ def _change_members(tx: Tx, release: sqlite3.Row, actor_id: str, want: Sequence[
     label = {"id": release_id, "label": _member_label(int(release["number"]), release["version"])}
     for tid in removed:
         if get_ticket(tx, tid)["archived_at"] is not None:
-            _unarchive_member(tx, tid, actor_id, release, label)
+            _unarchive_member(tx, tid, actor_id, release, label, action="release.edit")
         tx.execute("DELETE FROM release_tickets WHERE ticket_id = ?", (tid,))
     batch_id = new_batch_id()
     for tid in added:
@@ -173,6 +202,7 @@ def _change_members(tx: Tx, release: sqlite3.Row, actor_id: str, want: Sequence[
             reason="release",
             batch_id=batch_id,
             batch_size=len(added),
+            release_action="release.edit",
             release_id=release_id,
         )
         tx.add_history(tid, actor_id, "release", None, label)
@@ -181,6 +211,11 @@ def _change_members(tx: Tx, release: sqlite3.Row, actor_id: str, want: Sequence[
             "UPDATE release_tickets SET position = ? WHERE ticket_id = ?",
             (position, member["ticket_id"]),
         )
+
+
+def _edit_effects(ticket_id: str, *groups: str) -> tuple[Entry, ...]:
+    entry = Entry("tickets", "update", ticket_id, columns=frozenset(groups), actions=_EDIT_ACTIONS)
+    return (entry,)
 
 
 def _sync_carrier(
@@ -197,15 +232,26 @@ def _sync_carrier(
     carrier = get_ticket(tx, str(release["ticket_id"]))
     new_title = _carrier_title(int(release["number"]), version, title)
     now = now_iso()
+    # Keep the two text changes and the single version bump in distinct scopes.
+    ticket_id = str(carrier["id"])
+    text_effects = _edit_effects(ticket_id, "text")
     if new_title != carrier["title"]:
-        tx.execute("UPDATE tickets SET title = ? WHERE id = ?", (new_title, carrier["id"]))
+        with authorize(tx, _EDIT_ACTIONS, text_effects):
+            tx.execute("UPDATE tickets SET title = ? WHERE id = ?", (new_title, carrier["id"]))
         tx.add_history(str(carrier["id"]), actor_id, "title", carrier["title"], new_title)
     if members_changed:
         members = release_members(tx, str(release["id"]))
         url = f"{public_url.rstrip('/')}/p/{_slug(tx, release)}/releases/{release['id']}"
         body, text = _carrier_body(url, members, _carrier_label(int(release["number"]), version))
-        body_revisions.replace_body(tx, carrier, actor_id, body, text)
-    change_ticket(tx, str(carrier["id"]), now=now)
+        with authorize(tx, _EDIT_ACTIONS, text_effects):
+            body_revisions.replace_body(tx, carrier, actor_id, body, text)
+    (bookkeeping,) = _edit_effects(ticket_id, "bookkeeping")
+    change_ticket(
+        tx,
+        str(carrier["id"]),
+        now=now,
+        intent=TicketChange(tx.write_identity, bookkeeping, now=now),
+    )
 
 
 def _slug(reader: Reader, release: sqlite3.Row) -> str:
@@ -303,6 +349,12 @@ def patch_release(
             changed.append("requestedLeadId")
         if not changed:
             return release
+        role_asks.ask(
+            tx, actor_id, "release.edit", str(release["project_id"]), on=("release", release_id)
+        )
+        _require_package(db, release)
+        if ticket_ids is not None or lead_id is not None:
+            lifecycle.require_started(db, "releases")
         new_revision = int(release["revision"]) + 1
         _bump(tx, release_id, new_revision, sets)
         fresh = get_release(tx, release_id)
@@ -313,7 +365,18 @@ def patch_release(
             )  # fmt: skip
         if lead is not None:
             carrier = get_ticket(tx, str(release["ticket_id"]))
-            change_assignee(tx, str(carrier["id"]), actor_id, lead.id)  # CL-616: the kept note
+            # A manual reassignment may already have put the requested lead on the carrier.
+            changes_hands = carrier["assignee_id"] != lead.id
+
+            assignment = Assignment(
+                tx.write_identity,
+                str(carrier["id"]),
+                actor_id,
+                lead.id,
+                _EDIT_ACTIONS,
+                changes_hands=changes_hands,
+            )
+            change_assignee(tx, str(carrier["id"]), actor_id, lead.id, assignment=assignment)
         seq = _emit_updated(tx, release, actor_id, new_revision, changed)
         if lead is not None and _made_a_delivery(tx, str(release["ticket_id"])):
             _deliver(
@@ -328,8 +391,84 @@ def patch_release(
 # -- publish request ------------------------------------------------------------------------------
 
 
+def release_facts(
+    tx: Tx, release: sqlite3.Row, operation: str, *, admin_force: bool = False
+) -> dict[str, object]:
+    """What decides one step of a release (`ReleaseFacts`): yes or no, never notes, a version, a
+    name or a repository."""
+    lead = load_party(tx, str(release["requested_lead_id"]))
+    return {
+        "operation": operation,
+        "published": release["state"] == "published",
+        "open_request": _request_open(release),
+        # a smoke release wakes no lane
+        "silent": not _made_a_delivery(tx, str(release["ticket_id"])),
+        "can_deliver": lead is not None and lead.receives_deliveries,
+        "admin_force": admin_force,
+        "has_notes": bool(str(release["notes_text"]).strip()),
+        "has_members": bool(release_members(tx, str(release["id"]))),
+        "version_required": release["repo_release_scheme"] is not None,
+        "has_version": release["version"] is not None,
+    }
+
+
+def release_choices(facts: Mapping[str, Any]) -> lifecycle.Choices:
+    """Core's own rules for one step, the first refusal first."""
+    if facts["published"]:
+        if facts["operation"] == "publish":
+            return lifecycle.Choices("unchanged")
+        return lifecycle.Choices("", ("release_published",))
+    if facts["operation"] == "withdraw":
+        return lifecycle.Choices("withdraw" if facts["open_request"] else "unchanged")
+    if facts["operation"] == "request":
+        if facts["open_request"]:
+            return lifecycle.Choices("unchanged")
+        if facts["silent"]:
+            return lifecycle.Choices("request_silently")
+        return lifecycle.Choices("request", () if facts["can_deliver"] else ("no_release_lead",))
+    refusals = []
+    if not (facts["open_request"] or facts["admin_force"]):
+        refusals.append("publish_not_requested")
+    if not facts["has_notes"]:
+        refusals.append("notes_required")
+    if not facts["has_members"]:
+        refusals.append("nothing_to_release")
+    if facts["version_required"] and not facts["has_version"]:
+        refusals.append("version_required")
+    return lifecycle.Choices("publish", tuple(refusals))
+
+
+_REFUSED = {
+    "release_published": "The release is already published",
+    "no_release_lead": "The release has no lead agent to publish it",
+    "publish_not_requested": "No person has asked for this publish",
+    "notes_required": "Write the release notes first",
+    "nothing_to_release": "The release has no tickets",
+    "version_required": "This project needs a version to publish",
+}
+
+
+def _decide(
+    db: Database, tx: Tx, release: sqlite3.Row, facts: dict[str, object], *, new_work: bool
+) -> str:
+    """The step to take, or its refusal. Asked after the rights, the revision and every answer that
+    changes nothing; those are core's."""
+    own = release_choices(facts)
+    refusal = lifecycle.decide(
+        db, tx, "releases", str(release["project_id"]), facts, own, new_work=new_work
+    )
+    if refusal is not None:
+        raise ApiError(refusal, _REFUSED[refusal])
+    return own.action
+
+
 def request_publish(
-    db: Database, bus: Bus | None, release_id: str, *, actor_id: str, revision: int
+    db: Database,
+    bus: Bus | None,
+    release_id: str,
+    *,
+    actor_id: str,
+    revision: int,
 ) -> sqlite3.Row:
     """A person asks the requested lead to publish: one `release` delivery (event code
     `publish_requested`). Already open: nothing changes. 409 `release_published` once published;
@@ -342,11 +481,11 @@ def request_publish(
         if _request_open(release):
             return release
         _cas(release, revision)
+        role_asks.ask(tx, actor_id, "release.draft", str(release["project_id"]))
+        lifecycle.require_started(db, "releases")
         carrier_id = str(release["ticket_id"])
         lead = load_party(tx, str(release["requested_lead_id"]))
-        silent = not _made_a_delivery(tx, carrier_id)  # a smoke release wakes no lane
-        if not silent and (lead is None or not lead.receives_deliveries):
-            raise ApiError("no_release_lead", "The release has no lead agent to publish it")
+        action = _decide(db, tx, release, release_facts(tx, release, "request"), new_work=True)
         new_revision = int(release["revision"]) + 1
         _bump(
             tx,
@@ -357,7 +496,7 @@ def request_publish(
         seq = _emit_updated(
             tx, release, actor_id, new_revision, ["publishRequest"], code="publish_requested"
         )
-        if not silent:
+        if action == "request":
             _deliver(tx, seq, carrier_id, route_release(actor=actor, lead=lead))
         return get_release(tx, release_id)
 
@@ -374,6 +513,9 @@ def withdraw_publish_request(
         if not _request_open(release):
             return release
         _cas(release, revision)
+        project_id = str(release["project_id"])
+        role_asks.ask(tx, actor_id, "release.draft", project_id, takes_back=True)
+        _decide(db, tx, release, release_facts(tx, release, "withdraw"), new_work=False)
         withdraw_publish_request_tx(tx, release, actor_id)
         return get_release(tx, release_id)
 
@@ -400,6 +542,28 @@ def withdraw_publish_request_tx(tx: Tx, release: sqlite3.Row, actor_id: str) -> 
 # -- publish --------------------------------------------------------------------------------------
 
 
+def _review_effects(tx: Tx, carrier: sqlite3.Row, new_wait: str | None) -> tuple[Entry, ...]:
+    if not tx.write_journal_on:
+        return ()
+    tid = str(carrier["id"])
+    # Publication always stamps status_changed_at. Migration 046 clears the asker
+    # only if the wait actually changes. A preserved question keeps both parties.
+    groups = {"move", "position", "bookkeeping"}
+    if carrier["waiting_on_id"] != new_wait:
+        groups.add("wait")
+    if carrier["status"] != "review" and carrier["parked_until"] is not None:
+        groups.add("park")
+    entry = Entry(
+        "tickets",
+        "update",
+        tid,
+        columns=frozenset(groups),
+        value="review",
+        actions=_PUBLISH_ACTIONS,
+    )
+    return (entry,)
+
+
 def _to_review(tx: Tx, carrier: sqlite3.Row, actor_id: str, requester_id: str) -> None:
     """The carrier ticket goes to Review, waiting on the requester: the state of any finished agent
     work. A person sets Done later. Written like a move (`ticket.moved`), so the requester is
@@ -415,14 +579,20 @@ def _to_review(tx: Tx, carrier: sqlite3.Row, actor_id: str, requester_id: str) -
         new_wait = requester_id if enabled_person(tx, requester_id) else None
     now = now_iso()
     position = top_position(tx, str(carrier["project_id"]), "review")
-    tx.execute(
-        "UPDATE tickets SET status = 'review', position = ?, waiting_on_id = ?, closed_at = NULL,"
-        " resolution = NULL, resolution_reason = NULL,"  # CL-89: out of Done, a rejection goes
-        " version = version + 1, updated_at = ?, status_changed_at = ? WHERE id = ?",
-        (position, new_wait, now, now, ticket_id),
-    )
+    with authorize(tx, _PUBLISH_ACTIONS, _review_effects(tx, carrier, new_wait)):
+        tx.execute(
+            "UPDATE tickets SET status = 'review', position = ?, waiting_on_id = ?,"
+            " closed_at = NULL, resolution = NULL, resolution_reason = NULL,"
+            " version = version + 1, updated_at = ?, status_changed_at = ? WHERE id = ?",
+            (position, new_wait, now, now, ticket_id),
+        )
     # leaving In progress ends "awaiting deploy" here too (a publish is a way out of In progress)
-    cleared = carrier["status"] == "in_progress" and clear_awaiting_deploy(tx, ticket_id, actor_id)
+    cleared = False
+    if carrier["status"] == "in_progress":
+        removal = (
+            ReadyRemoval(ticket_id, "publish", _PUBLISH_ACTIONS) if tx.write_journal_on else None
+        )
+        cleared = clear_awaiting_deploy(tx, ticket_id, actor_id, removal=removal)
     if carrier["status"] != "review":
         tx.add_history(ticket_id, actor_id, "status", carrier["status"], "review")
     if carrier["waiting_on_id"] != new_wait:
@@ -449,6 +619,7 @@ def publish_release(
     is_admin: bool,
     revision: int,
     force: bool = False,
+    target: report_input.ReportInput | None = None,
 ) -> sqlite3.Row:
     """Publish. The requested lead agent, only while a publish request is open (else 403
     `publish_not_requested`); or an admin with `force` (the lead is down). Needs notes (409
@@ -456,7 +627,10 @@ def publish_release(
     against a versioned repo (its snapshot), a version (409 `version_required`). An already
     published release answers 200 with no event. The carrier goes to Review, waiting on the
     requester."""
-    with write_tx(db, bus) as tx:
+    with (
+        report_input.pending(db, target) as pending,
+        write_tx(db, bus, after_commit=pending) as tx,
+    ):
         party = load_party(tx, actor_id)
         release = _live(tx, release_id)
         if party is None:
@@ -474,14 +648,15 @@ def publish_release(
         if party.kind != "user" and not _request_open(release):
             raise ApiError("publish_not_requested", "No person has asked for this publish")
         _cas(release, revision)
+        role_asks.ask(
+            tx, actor_id, "release.publish", str(release["project_id"]), on=("release", release_id)
+        )
+        _require_package(db, release)
         project = tx.query_one("SELECT * FROM projects WHERE id = ?", (release["project_id"],))
         assert project is not None
-        if not str(release["notes_text"]).strip():
-            raise ApiError("notes_required", "Write the release notes first")
-        if not release_members(tx, release_id):
-            raise ApiError("nothing_to_release", "The release has no tickets")
-        if release["repo_release_scheme"] is not None and release["version"] is None:
-            raise ApiError("version_required", "This project needs a version to publish")
+        facts = release_facts(tx, release, "publish", admin_force=party.kind == "user")
+        # what a person asked for is work under way; a forced publication is new
+        _decide(db, tx, release, facts, new_work=not _request_open(release))
         now = now_iso()
         new_revision = int(release["revision"]) + 1
         sets: dict[str, object] = {
@@ -510,7 +685,42 @@ def publish_release(
             release_report_after_publish,  # noqa: PLC0415 - cycle
         )
 
-        release_report_after_publish(tx, release_id)  # CL-498: a report, when the project wants one
+        written = release_report_after_publish(tx, release_id)
+        if pending is not None:
+            pending.capture(written)
+        return get_release(tx, release_id)
+
+
+def write_given_up_report(
+    db: Database,
+    bus: Bus | None,
+    release_id: str,
+    *,
+    principal: Principal,
+    target: report_input.ReportInput | None = None,
+) -> sqlite3.Row:
+    """CL-955: an admin, signed in here, has the report written that was given up after seven days.
+    Never a key and never an agent; audited. A release that has a report by now changes nothing."""
+    from crewhub_loops.domain.reports import write_given_up_in_tx  # noqa: PLC0415 - cycle
+
+    with report_input.pending(db, target) as pending, write_tx(db, bus, after_commit=pending) as tx:
+        plugin_permissions.require_session(tx, principal)
+        require_human_admin(tx, principal.id)
+        release = _live(tx, release_id)
+        written = write_given_up_in_tx(tx, release)
+        if written is None:
+            return release
+        report = written[1]
+        audit.record(
+            tx,
+            actor_id=principal.id,
+            action="releases.report.write",
+            target_id=release_id,
+            evidence={"report": str(report["id"]), "number": int(report["number"])},
+            outcome="written",
+        )
+        if pending is not None:
+            pending.capture(written)
         return get_release(tx, release_id)
 
 
@@ -592,6 +802,8 @@ def record_tag(
                 return release
             raise ApiError("conflict", "This release is already tagged with other values")
         _cas(release, revision)
+        role_asks.ask(tx, actor_id, "release.tag", str(release["project_id"]))
+        _require_package(db, release)
         new_revision = int(release["revision"]) + 1
         now = now_iso()
         _bump(
@@ -662,6 +874,8 @@ def record_app_note(
         if (release["app_note_url"], release["app_note_skipped"]) == (good_url, reason):
             return release
         _cas(release, revision)
+        role_asks.ask(tx, actor_id, "release.app_note", str(release["project_id"]))
+        _require_package(db, release)
         new_revision = int(release["revision"]) + 1
         _bump(
             tx,

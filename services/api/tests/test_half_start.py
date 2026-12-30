@@ -119,6 +119,7 @@ def trust_step(run: Run) -> Any:
     return step
 
 
+@pytest.mark.usefixtures("private_home")  # CL-836: the lead's folder is the home, which must exist
 def test_a_retry_of_the_same_request_finishes_its_own_half_started_start_and_every_other_pane_is_name_taken(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -206,6 +207,7 @@ def orphan(
     )
 
 
+@pytest.mark.usefixtures("private_home")  # CL-836: the lead's folder is the home, which must exist
 def test_a_bare_shell_pane_of_this_request_is_named_in_a_true_sentence_and_nothing_is_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

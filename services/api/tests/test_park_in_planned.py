@@ -34,7 +34,7 @@ def planned(db: Database, title: str) -> str:
 
 
 def park_it(db: Database, ticket: str, *, at: datetime, until: datetime) -> None:
-    version = db.conn.execute("SELECT version FROM tickets WHERE id = ?", (ticket,)).fetchone()[0]
+    version = db.query_one("SELECT version FROM tickets WHERE id = ?", (ticket,))[0]
     park(
         db,
         None,
@@ -97,7 +97,7 @@ def test_the_park_in_planned_ends_as_it_ends_in_progress() -> None:
                 "UPDATE tickets SET status = ?, status_changed_at = ? WHERE id = ?",
                 (status, to_iso(T0 + timedelta(minutes=40)), by_move),
             )
-    gone = db.conn.execute("SELECT parked_until FROM tickets WHERE id = ?", (by_move,)).fetchone()
+    gone = db.query_one("SELECT parked_until FROM tickets WHERE id = ?", (by_move,))
     assert gone[0] is None  # the trigger cleared it (migration 109)
     assert told_at(db, project, 71) == {by_move}  # 31 min into its new stay, no park
     assert told_at(db, project, 105) == {

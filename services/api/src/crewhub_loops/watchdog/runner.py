@@ -15,28 +15,58 @@ import logging
 import sqlite3
 import threading
 import time
+from contextlib import suppress
 from datetime import datetime
+from typing import Any, Protocol
 
 from crewhub_loops.api.bus import Bus
-from crewhub_loops.db.connection import Database
+from crewhub_loops.db.connection import Database, commit_guard
 from crewhub_loops.domain import (
     automation_quiet,
+    automation_recovery,
     consistency,
     reader_log,
     report_archive,
+    reports,
     scheduled_tasks,
 )
 from crewhub_loops.domain import watchdog as domain
+from crewhub_loops.domain.report_input import ReportInput
+from crewhub_loops.domain.watchdog_shadow import Shadow
 from crewhub_loops.settings import Settings
 from crewhub_loops.timeutil import utcnow
+from crewhub_loops.watchdog.shadow_setup import items_of
 
 log = logging.getLogger(__name__)
 
 
+class ReportRound(Protocol):
+    """What the watchdog's round needs of the report comparison (CL-859)."""
+
+    report_input: ReportInput | None
+
+    def tick(self) -> None: ...
+
+    def close(self, *, stopped: bool, deadline: float) -> None: ...
+
+
 class Watchdog:
-    def __init__(self, db: Database, bus: Bus, settings: Settings) -> None:
+    def __init__(
+        self,
+        db: Database,
+        bus: Bus,
+        settings: Settings,
+        shadow: Shadow | None = None,
+        decider: scheduled_tasks.Decider | None = None,
+        builtins: ReportRound | None = None,
+    ) -> None:
         self._db = db
+        self._builtins = builtins  # CL-859: None (the default) = no report is compared
+        self._shadow = (
+            shadow  # CL-859 W3e-2: None (the default and the switch off) = nothing is collected
+        )
         self._bus = bus
+        self._decider = decider  # CL-861: None = core judges the scheduled tasks alone
         self.cfg = domain.WatchdogConfig.from_settings(settings)
         self._settings = settings  # the owner id is read per call, never copied (CL-327)
         self.started_at: datetime = utcnow()
@@ -64,13 +94,21 @@ class Watchdog:
         self._thread.start()
         self._fast_thread.start()
 
-    def close(self) -> None:
+    def close(self, deadline: float | None = None) -> bool:
+        """Stop both threads. `deadline` (a `time.monotonic()` value): wait no longer than that in
+        all, instead of 5 s for each; True when both have ended (the shadow's shutdown needs it)."""
         self._stop.set()
         scheduled_tasks.FAST_WANTED.set()  # release the fast loop so it can see the stop
-        if self._thread.is_alive():
-            self._thread.join(timeout=5)
-        if self._fast_thread.is_alive():
-            self._fast_thread.join(timeout=5)
+        for thread in (self._thread, self._fast_thread):
+            if thread.is_alive():
+                left = 5.0 if deadline is None else max(0.0, deadline - time.monotonic())
+                thread.join(timeout=left)
+        ended = not (self._thread.is_alive() or self._fast_thread.is_alive())
+        builtins = getattr(self, "_builtins", None)
+        if builtins is not None:
+            until = time.monotonic() + 1.0 if deadline is None else deadline
+            builtins.close(stopped=ended, deadline=until)
+        return ended
 
     def run_once(self, *, now: datetime | None = None) -> None:
         """One tick; the first after a start is a `clock_reset` or a short restart. Never raises."""
@@ -88,6 +126,7 @@ class Watchdog:
             return
         except Exception:
             self._intent = True
+        sink: list[Any] | None = None if self._shadow is None else []
         try:
             result = domain.tick(
                 self._db,
@@ -96,7 +135,12 @@ class Watchdog:
                 cfg=self.cfg,
                 first_tick=self._first,
                 force_reset=self._intent,
+                sink=sink,
             )
+            if (
+                self._shadow is not None and sink
+            ):  # committed: now, and only now, the shadow may ask
+                self._shadow.submit(items_of(sink, self.cfg, self._shadow.lost))
             if self._first and result.outcome != "clock_reset":
                 log.info("watchdog: short restart, continuity kept")
             self._first = False  # only a committed tick has applied the reset (restart or not)
@@ -106,7 +150,13 @@ class Watchdog:
             self._report_retention(moment)
             reader_log.flush(self._db)  # F4: the viewer keys' counted minute, one transaction
             automation_quiet.tick(self._db, self._bus, now=moment)  # CL-312 7a: never raises
+            self._waiting_automations()  # CL-860: never raises
             self._scheduled(moment)  # CL-497 S4: never raises
+            # Finish the ordinary round even during shutdown. Recovery can wait
+            # for another tick and must yield the daily quota to current work.
+            self._retry_release_report(moment)
+            if self._builtins is not None:
+                self._builtins.tick()  # CL-859: never raises
         except sqlite3.ProgrammingError:  # the database closed under us: shutting down
             self._stop.set()
         except Exception as exc:
@@ -118,12 +168,20 @@ class Watchdog:
             except Exception:
                 log.exception("watchdog could not record its error")
 
+    def _waiting_automations(self) -> None:
+        try:
+            automation_recovery.tick(self._db, self._bus)
+        except sqlite3.ProgrammingError:
+            self._stop.set()
+        except Exception:
+            log.warning("automations: the waiting events were not looked at", exc_info=True)
+
     def _scheduled(self, moment: datetime) -> None:
         """CL-497 S4: the normal cadence of the scheduled tasks (every tick of 120 s): the sweep,
         the question whether the fast loop is needed (it is woken, never polled), and hourly the
         prune of old runs. A failure here never fails the tick."""
         try:
-            scheduled_tasks.tick(self._db, self._bus, now=moment)
+            scheduled_tasks.tick(self._db, self._bus, now=moment, decider=self._decider)
             if scheduled_tasks.fast_needed(self._db):
                 scheduled_tasks.FAST_WANTED.set()
             now = time.monotonic()
@@ -148,7 +206,7 @@ class Watchdog:
                 if not scheduled_tasks.fast_needed(self._db):
                     continue
                 scheduled_tasks.FAST_WANTED.set()
-                scheduled_tasks.tick(self._db, self._bus, now=utcnow())
+                scheduled_tasks.tick(self._db, self._bus, now=utcnow(), decider=self._decider)
             except sqlite3.ProgrammingError:
                 self._stop.set()
                 break
@@ -169,6 +227,39 @@ class Watchdog:
             self._stop.set()
         except Exception:
             log.warning("reader read log retention failed", exc_info=True)
+
+    def _retry_release_report(self, moment: datetime) -> None:
+        """One due publication per ordinary tick, independent of the archive sweep and fast loop."""
+        # A request guard may silently roll back a tick that returned normally.
+        # Only the unguarded background loop should attempt recovery.
+        if self.cfg.mode == "off" or self._stop.is_set() or commit_guard.get() is not None:
+            return
+        try:
+            if reports.release_report_due(self._db, now=moment) and not self._stop.is_set():
+                target = None if self._builtins is None else self._builtins.report_input
+                reports.retry_due_release_report(
+                    self._db,
+                    self._bus,
+                    stopping=self._stop.is_set,
+                    target=target,
+                )
+        except Exception as exc:
+            if isinstance(exc, sqlite3.ProgrammingError):
+                # A bad binding in recovery must not stop unrelated work on an open database.
+                try:
+                    self._db.query_one("SELECT 1")
+                except Exception as probe:
+                    if isinstance(probe, sqlite3.ProgrammingError):
+                        self._stop.set()
+                        with suppress(Exception):
+                            log.warning("watchdog stopped after a failed database probe")
+                        return
+            # Keep report contents out of the log. Even a failed handler must stay local.
+            with suppress(Exception):
+                if isinstance(exc, sqlite3.Error):
+                    log.warning("release report retry failed (database)")
+                else:
+                    log.warning("release report retry failed (processing)")
 
     def _report_retention(self, moment: datetime) -> None:
         """CL-498 S9: the daily sweep that ARCHIVES (never deletes) old reports. The day of each

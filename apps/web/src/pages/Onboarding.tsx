@@ -5,7 +5,7 @@
    steps are in components/onboarding/steps.tsx. A member sees the forbidden state and no request is made. */
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { ApiError } from "../api/client";
+import { ApiError, failureKey } from "../api/client";
 import { firstPending, parseStep, STEP_NAMES, useOnboarding, usePutStep, type OnboardingStep, type StepName } from "../api/onboarding";
 import { Icon, type IconName } from "../components/Icon";
 import { Frame } from "../components/onboarding/Frame";
@@ -65,7 +65,7 @@ export function useWizard() {
   const onboarding = useOnboarding(true);
   const put = usePutStep();
   const [refused, setRefused] = useState<{ step: StepName; codes: string[] } | null>(null);
-  const [saveError, setSaveError] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const assistantNamed = useSetupStatus().data?.leadChosen !== false; // CL-341: before the assistant is named, naming it is the one primary action
   const tutorialRunning = openRun(useTutorial(params.get("step") === "tutorial").data) !== null;
   /* Finish (or Skip) on the last step with other steps still pending: the server closes the setup only when none is pending, so the
@@ -111,14 +111,14 @@ export function useWizard() {
   const go = (to: StepName) => {
     setFinishing(false);
     setRefused(null);
-    setSaveError(false);
+    setSaveError(null);
     setParams(stepParams(to));
   };
   const next = STEP_NAMES[index + 1];
 
   async function move(state: "done" | "skipped") {
     setRefused(null);
-    setSaveError(false);
+    setSaveError(null);
     try {
       await put.mutateAsync({ step: current, state });
       if (next) go(next);
@@ -127,18 +127,18 @@ export function useWizard() {
     } catch (error) {
       const detail = error instanceof ApiError && error.code === "step_not_ready" ? (error.detail as { missing?: unknown } | null)?.missing : null;
       if (Array.isArray(detail)) setRefused({ step: current, codes: detail.filter((c): c is string => typeof c === "string") });
-      else setSaveError(true); // a network error, a 403, a 500: said, never swallowed
+      else setSaveError(failureKey(error, "onboarding.saveError")); // a network error, a 403, a 500: said, never swallowed
     }
   }
   /* What stands in the way: what the server just refused (while that is still true for THIS step), else the step's live facts while it is
      still to do. A step that is skipped or done shows nothing. */
   const openSteps = finishing ? steps.filter((s) => s.state === "pending") : [];
   async function skipOpen(name: StepName) {
-    setSaveError(false);
+    setSaveError(null);
     try {
       await put.mutateAsync({ step: name, state: "skipped" });
-    } catch {
-      setSaveError(true);
+    } catch (error) {
+      setSaveError(failureKey(error, "onboarding.saveError"));
     }
   }
   /* A fresh host report can replace no_report with a different unmet requirement. An old refusal
@@ -180,7 +180,7 @@ export function WizardNotices({ w }: { w: ReturnType<typeof useWizard> }) {
           </Card.Body>
         </Card>
       ) : null}
-      {saveError ? <Card variant="notice" state="attention" role="alert" data-testid="step-save-error"><Card.Body><p className="notice-text"><span className="notice-title"><Icon name="alert" size="sm" />{t("onboarding.saveError")}</span></p></Card.Body></Card> : null}
+      {saveError ? <Card variant="notice" state="attention" role="alert" data-testid="step-save-error"><Card.Body><p className="notice-text"><span className="notice-title"><Icon name="alert" size="sm" />{t(saveError)}</span></p></Card.Body></Card> : null}
     </>
   );
 }

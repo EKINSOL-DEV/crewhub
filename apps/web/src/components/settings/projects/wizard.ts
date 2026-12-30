@@ -1,6 +1,6 @@
 /* The New project wizard's rules (CL-79a), pure: what the form accepts and how a refusal of the server is read. The server owns every
    rule (it answers 400/409); these only say the same thing next to the field before the request, and name what a refusal was about. */
-import { ApiError } from "../../../api/client";
+import { ApiError, faultOf, type Fault } from "../../../api/client";
 import { startRefusal } from "../../../api/desktopAssistant";
 import { rootProblem } from "./folders";
 import { branchOk, splitPasted } from "./repoRules";
@@ -74,7 +74,7 @@ export function stepOneProblems(v: StepOneValues, check: Parameters<typeof keyPr
 export const stepOneOk = (p: StepOneProblems) => !p.name && p.key === null && p.slug === null && !p.root && !p.rootRequired && p.repo === null && !p.branch;
 
 /** What a refused create was about: the step to go back to and the message key. `other` is anything else (try again). */
-export type CreateFailure = { kind: "key" | "slug" | "reserved" | "lead" | "keyBad" | "slugBad" | "root" | "projectName" | "startRepo" | "startBranch" | "rate" | "forbidden" | "other" } | { kind: "effort"; sentence: string }; // `effort`: the server refused the lead's effort and its own sentence says which are offered (CL-665)
+export type CreateFailure = { kind: "key" | "slug" | "reserved" | "lead" | "keyBad" | "slugBad" | "root" | "projectName" | "startRepo" | "startBranch" | "rate" | "forbidden" | Fault | "other" } | { kind: "effort"; sentence: string }; // `effort`: the server refused the lead's effort and its own sentence says which are offered (CL-665)
 
 /** The place a 400 or 409 names, as a path without `body`: the domain's `{field}` is one name, a request-schema (Pydantic) refusal is a list of
     `{loc: ["body", "rootFolder"]}`; the first problem counts. */
@@ -88,7 +88,7 @@ function placeOf(detail: unknown): string[] {
 }
 
 export function createFailure(error: unknown): CreateFailure {
-  if (!(error instanceof ApiError)) return { kind: "other" };
+  if (!(error instanceof ApiError)) return { kind: "fault_maybe_saved" };
   const field = placeOf(error.detail)[0];
   const refusal = startRefusal(error);
   if ("sentence" in refusal) return { kind: "effort", sentence: refusal.sentence };
@@ -106,7 +106,7 @@ export function createFailure(error: unknown): CreateFailure {
   }
   if (error.status === 429) return { kind: "rate" };
   if (code === "forbidden" || code === "human_only") return { kind: "forbidden" };
-  return { kind: "other" };
+  return { kind: faultOf(error) ?? "other" };
 }
 
 /** CL-341: the frame's Continue of the New project wizard is the primary button except on the lead step before a lead is chosen: there "Create the lead" is the one primary action. */

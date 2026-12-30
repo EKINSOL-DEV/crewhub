@@ -13,6 +13,7 @@ import pytest
 import service_fs  # noqa: E402  (loaded by test_service_commands' sys.path)
 import service_purge  # noqa: E402
 
+from crewhub_loops.domain import intake_mark
 from fake_service_fs import Node
 from test_service_commands import Recorder, fake_tools  # noqa: F401  (an autouse fixture)
 from test_service_remove import HOME, IID, UNITS, XC, XS, World, service_cmd
@@ -93,6 +94,23 @@ def data_world() -> World:
     w.put(XS / "state/crewhub.db-wal", "wal")
     w.put(XC / "secrets/host-x.key", "never printed")
     return w
+
+
+def test_every_database_file_the_server_makes_is_known_to_the_removal() -> None:
+    """The list of the other database files is complete by its own check, so a new file there is red here."""
+    root = Path(service_purge.__file__).resolve().parents[1]
+    listed = (root / "scripts/write-other-databases.txt").read_text(encoding="utf-8").splitlines()
+    others = {line.split("|")[-1].strip() for line in listed if "|" in line}
+    assert others and others | {"crewhub.db"} == set(service_purge.DATABASES)
+    for name in service_purge.DATABASES:  # each one is really deleted, its log and index first
+        w = World()
+        for tail in ("", "-wal", "-shm"):
+            w.put(XS / "state" / f"{name}{tail}", "x")
+        w.put(XS / "state" / intake_mark.NAME, "")  # the empty file beside them goes too
+        assert delete(w)[0] == 0, w.text()
+        assert not w.left(XS / "state" / intake_mark.NAME)
+        mine = [Path(p).name for p in w.fs.removed if Path(p).name.startswith(name)]
+        assert mine == [f"{name}-wal", f"{name}-shm", name]
 
 
 def test_the_list_names_the_four_groups_with_sizes_and_deletes_nothing() -> None:
@@ -270,9 +288,10 @@ def test_a_failed_stop_a_lock_that_is_not_the_proof_a_holder_or_docker_removes_n
     w.fs.unlink(XS / "state/.owner.lock")
     assert delete(w)[0] == 6 and "owner lock file is missing" in capsys.readouterr().err
     w = data_with_keys()
-    assert delete(w, holders=[4242])[0] == 6
+    holder = os.getpid() + 1  # never our own pid: the purge drops that one from the holders
+    assert delete(w, holders=[holder])[0] == 6
     assert (
-        "(pid 4242): nothing was removed (the service was stopped and is left stopped"
+        f"(pid {holder}): nothing was removed (the service was stopped and is left stopped"
         in capsys.readouterr().err
     )
     w = data_with_keys()
@@ -302,8 +321,9 @@ def test_the_full_run_deletes_exactly_the_list_in_order_and_leaves_the_service_s
     }
     code, asked = delete(w)
     assert code == 0, w.text()
-    removed = w.fs.removed
     state = XS / "state"
+    *removed, last = w.fs.removed
+    assert last == str(state / "removed-on-purpose")  # CL-962: made by this run, gone at its end
     assert removed[:5] == [
         str(state / n) for n in ("crewhub.db-wal", "crewhub.db", "write-boundary.db")
     ] + [str(XC / "secrets/host-x.key"), str(XS / "adopt.log")]
@@ -566,3 +586,42 @@ def test_a_touch_or_rewrite_between_the_hash_and_the_delete_leaves_the_file_name
             and path not in asked
         )
     assert str(XS / "adopt.log") in w.fs.removed and str(XS / "state/crewhub.db") in w.fs.removed
+
+
+@pytest.mark.parametrize("folder", ["before-anew-20261220T101112Z", "crewhub-rescued-20261220-1"])
+def test_an_older_copy_of_the_database_that_stays_is_said(folder: str) -> None:
+    """crewhub does not start beside it, so the person never hears "removed" or "empty database"."""
+    w = World()
+    older = XS / "state" / folder / "crewhub.db"
+    w.put(older, "an older database")
+    plain, asked_at = w.deps, []
+
+    def deps() -> service_cmd.Deps:
+        made = plain()
+        made.ran_before = lambda _lay, release: asked_at.append(release) or "it ran here: PATH."
+        return made
+
+    w.deps = deps  # type: ignore[method-assign]
+    assert delete(w)[0] == 1 and w.left(older) and len(asked_at) == 1
+    text = w.text()
+    assert "crewhub data is only PARTLY removed" in text and "with an empty database" not in text
+    assert (
+        f"An older copy of a database is still in {older.parent}. crewhub does not start beside"
+        " it. Remove that folder yourself, or run crewhub service begin-anew."
+    ) in text
+
+
+def test_after_a_purge_the_answer_of_a_start_is_said_when_there_is_no_such_folder() -> None:
+    w = World()
+    plain = w.deps
+
+    def deps() -> service_cmd.Deps:
+        made = plain()
+        made.ran_before = lambda _lay, _release: "crewhub cannot see whether it is there."
+        return made
+
+    w.deps = deps  # type: ignore[method-assign]
+    assert delete(w)[0] == 1
+    text = w.text()
+    assert "crewhub does not start now: crewhub cannot see whether it is there." in text
+    assert "PARTLY" in text and "with an empty database" not in text

@@ -8,3 +8,10 @@
 .sheet-dialog { margin: auto 0 0; padding: 0; border: 0; background: transparent; width: 100%; max-width: none; max-height: 100dvh; overflow: visible; color: var(--text); }
 .sheet-dialog::backdrop { background: var(--scrim); }
 .sheet-dialog .menu { flex: 1; overflow-y: auto; }
+
+/* While somebody types in a field of the page, no bar lies over it: the bars go to the end of the page, where they stand without sticking. The same field scrolls clear of them.
+   `data-bars-held` (heldBars.ts): they stay there until the tap that ends the typing has landed. */
+.phone-shell:is([data-bars-held], :has(> .main :is(textarea, [contenteditable="true"], input:not([type="checkbox"], [type="radio"], [type="button"], [type="submit"])):focus)) > .menu-bar,
+.phone-shell:is([data-bars-held], :has(> .main :is(textarea, [contenteditable="true"], input:not([type="checkbox"], [type="radio"], [type="button"], [type="submit"])):focus)) .phone-flow-actions { position: static; }
+.phone-shell:is([data-bars-held], :has(> .main :is(textarea, [contenteditable="true"], input:not([type="checkbox"], [type="radio"], [type="button"], [type="submit"])):focus)) .phone-bar { display: none; }
+.phone-shell[data-bars-held] .latest-dock { display: none; } /* the line with the latest activity hides by itself while somebody types (LatestStrip.tsx) */

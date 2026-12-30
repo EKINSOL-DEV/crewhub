@@ -18,7 +18,8 @@ byte what it was (the Docker installs keep nginx). Two ASGI middlewares, install
   be framed by itself and by a page on this computer, by nobody else).
 
 * `BodyLimit` (outermost of the three guards): the request body caps nginx has today:
-  `client_max_body_size` 1m for `/api/`, 21m for `/api/attachments` and `/api/attachments/...`, 8k
+  `client_max_body_size` 1m for `/api/`, 21m for `/api/attachments` and `/api/attachments/...`,
+  11m for `/api/intake/<project>/files`, 8k
   for `/api/setup/` and `/api/auth/`: 413 `payload_too_large`.
 
 Confinement: the path is split into plain segments (no empty, `.`, `..`, NUL or backslash
@@ -36,6 +37,7 @@ import email.utils
 import hashlib
 import json
 import os
+import re
 import stat
 from pathlib import Path
 from typing import NamedTuple
@@ -265,6 +267,8 @@ def body_cap(path: str) -> int:
     normal = "/" + path.lstrip("/").lower()
     if normal == "/api/attachments" or normal.startswith("/api/attachments/"):
         return 21 * 1024 * 1024
+    if re.fullmatch(r"/api/intake/[^/]+/files", normal):
+        return 11 * 1024 * 1024
     if normal.startswith(("/api/setup/", "/api/auth/")):
         return 8 * 1024
     return 1024 * 1024

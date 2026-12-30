@@ -10,6 +10,8 @@ export interface SetupStatusResponse {
   needsSetup: boolean;
   /** CL-303: false only while a fresh installation waits for its first lead to be named (the owner does it in the lead step). */
   leadChosen?: boolean;
+  /** CL-962: the day (`YYYY-MM-DD`, UTC) of the newest copy of a database from before this one. Only while there is no account. */
+  earlierCopy?: string | null;
 }
 
 export interface SetupLeadRequest {

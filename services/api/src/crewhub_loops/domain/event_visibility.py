@@ -5,10 +5,56 @@ function is the rule; it moved here unchanged from `api/stream.py` (CL-654 step 
 re-exports the name.
 """
 
+import json
+import sqlite3
 from dataclasses import dataclass
 from typing import Any
 
 from crewhub_loops.contracts.events import ADMIN_EVENT_TYPES, EVENT_TYPES
+from crewhub_loops.domain.common import Reader
+
+# The groups that the project history shows (`projects._HISTORY_TYPES`), and what their events say
+# to a reader who may not open it: which fields changed, and ids. A new field stays out until
+# somebody lists it here.
+HISTORY_GROUPS = ("project.", "repo.", "label.")
+SAID_TO_ALL = frozenset(
+    {"changed", "slug", "slugs", "key", "repoId", "labelId", "onBehalfOf", "delegationId"}
+    | {"viaRight", "via"}
+)
+
+
+def reads_history(reader: Reader, viewer_id: str | None) -> bool:
+    """May this reader open the project history (`GET /api/projects/{slug}/history`,
+    `require_admin`)? Read again for each page, so it follows the account as it is now."""
+    return (
+        viewer_id is not None
+        and reader.query_one(
+            "SELECT 1 FROM users WHERE principal_id = ? AND role = 'admin' AND disabled = 0",
+            (viewer_id,),
+        )
+        is not None
+    )
+
+
+def sent_payload(row: sqlite3.Row, *, history: bool) -> dict[str, Any]:
+    """The payload of an `events` row as its reader gets it: the one place every road uses (the
+    list, the stream, the activity feed). `history`: `reads_history` of that reader.
+
+    The names an edited comment newly mentions stay on the server (`notifications.relevance` reads
+    them from the row): they can come from a person's answer, which a viewer key may not read. So do
+    the agent that left a project (`left_asker`) and the people that are told that a ticket lies
+    there (`takes_over`)."""
+    payload: dict[str, Any] = json.loads(row["payload"])
+    payload.pop("tells", None)
+    if row["type"] == "comment.updated":
+        payload.pop("newMentions", None)
+    elif row["type"] == "comment.created":
+        payload.pop("askerLeft", None)
+    elif row["type"] == "link.updated":  # older rows hold the address, also of a link that is gone
+        payload.pop("ref", None)
+    if not history and str(row["type"]).startswith(HISTORY_GROUPS):
+        return {name: value for name, value in payload.items() if name in SAID_TO_ALL}
+    return payload
 
 
 def event_visibility_sql(
@@ -104,6 +150,12 @@ def event_visibility_sql(
         f" = {viewer_parameter} AND EXISTS (SELECT 1 FROM users u"
         f" WHERE u.principal_id = {viewer_parameter} AND u.disabled = 0)))"
     )
+    # Intake (CL-856): only the person it is for: no agent, no operator and no other admin.
+    intake_event = (
+        "(e.type != 'intake.notice' OR (json_extract(e.payload, '$.recipientId')"  # noqa: S608
+        f" = {viewer_parameter} AND EXISTS (SELECT 1 FROM users u"
+        f" WHERE u.principal_id = {viewer_parameter} AND u.disabled = 0)))"
+    )
     # Agent and rights administration (CL-124): human admins only (ids, never credentials).
     admin_types = ", ".join(f"'{t}'" for t in ADMIN_EVENT_TYPES)  # constants
     admin_event = f"(e.type NOT IN ({admin_types}) OR {admin})"  # noqa: S608
@@ -118,12 +170,33 @@ def event_visibility_sql(
         "e.type NOT IN ('agent_action.ambiguous', 'agent_action.expired', 'agent-action.updated')"
         f" OR {admin}"
     )
-    base = f"({known_event}) AND ({action_event}) AND ({chat_participant})"
+    # Threads (CL-969), as `threads.may_read` and its routes: people who are not restricted to
+    # Intake; of the agents a member of the project, its lead and an operator, but no key that only
+    # reads (a viewer, a reader, the builders' one). And for nobody while Threads is off there: its
+    # events are kept, and are back when it is on again. By the first word of the type, so a new
+    # kind of event of Threads falls under it too.
+    thread_event = (
+        "(e.type NOT LIKE 'thread.%' OR (EXISTS (SELECT 1 FROM project_plugins pp"  # noqa: S608
+        " WHERE pp.project_id = e.project_id AND pp.plugin_id = 'threads' AND pp.enabled = 1)"
+        " AND NOT EXISTS (SELECT 1 FROM agents ra"
+        f" WHERE ra.principal_id = {viewer_parameter}"
+        " AND (ra.viewer = 1 OR ra.reader = 1 OR ra.is_builder_reader = 1))"
+        " AND (EXISTS (SELECT 1 FROM users u"
+        f" WHERE u.principal_id = {viewer_parameter} AND u.disabled = 0"
+        " AND COALESCE((SELECT re.event FROM restriction_events re"
+        f" WHERE re.principal_id = {viewer_parameter} ORDER BY re.seq DESC LIMIT 1), '') != 'set')"
+        f" OR {operator_parameter} = 1"
+        " OR EXISTS (SELECT 1 FROM agent_projects ap WHERE ap.project_id = e.project_id"
+        f" AND ap.agent_id = {viewer_parameter})"
+        " OR EXISTS (SELECT 1 FROM projects tp WHERE tp.id = e.project_id"
+        f" AND tp.lead_id = {viewer_parameter}))))"
+    )
+    base = f"({known_event}) AND ({action_event}) AND ({chat_participant}) AND {thread_event}"
     if feed:  # the activity feed: lane events are hidden there by type
         return base
     return (
         f"{base} AND ({lane_event}) AND ({lane_delivery}) AND ({onboarding_event})"
-        f" AND ({owner_request_event}) AND ({admin_event})"
+        f" AND ({owner_request_event}) AND ({admin_event}) AND ({intake_event})"
     )
 
 

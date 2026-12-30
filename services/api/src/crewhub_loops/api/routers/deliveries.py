@@ -7,7 +7,9 @@ the lease sweep (`claimed`, started, lease expired -> `uncertain`), so a crashed
 the next request of anyone who asks, without a background task.
 """
 
-from typing import Annotated, Literal
+import logging
+from collections import Counter
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query
 from fastapi import Response as HttpResponse
@@ -15,6 +17,7 @@ from fastapi import Response as HttpResponse
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.api.serializers import delivery_out
 from crewhub_loops.api.state import AppState, StateDep
+from crewhub_loops.auth import still
 from crewhub_loops.auth.deps import (
     Principal,
     PrincipalDep,
@@ -24,30 +27,47 @@ from crewhub_loops.auth.deps import (
 )
 from crewhub_loops.contracts.common import DeliveryReason, DeliveryState, Response
 from crewhub_loops.contracts.deliveries import (
+    ApartRecipient,
     AttemptRequest,
     ClaimResponse,
     DeliveriesResponse,
     DeliveryOut,
     DeliveryRoute,
     DmDueResponse,
+    HaveReadRequest,
+    HaveReadResponse,
     LaneDueResponse,
+    LateRecipient,
+    LateResponse,
     NoticeResponse,
     NotificationOut,
     NotificationSentRequest,
     RetryLaterRequest,
     RetryLaterResponse,
+    SettleRequest,
+    SettleResponse,
     UncertainRequest,
     UnroutableRequest,
 )
 from crewhub_loops.domain import deliveries as delivery_service
-from crewhub_loops.domain import lane_health, notification_lines
+from crewhub_loops.domain import (
+    delivery_wait,
+    lane_health,
+    late_deliveries,
+    notification_lines,
+    plugin_answers,
+)
+from crewhub_loops.domain import tickets as ticket_service
 from crewhub_loops.domain.watchdog import WatchdogConfig
 from crewhub_loops.timeutil import utcnow
+
+logger = logging.getLogger(__name__)
 
 MOUNT_ORDER = 510  # CL-592.1: where create_app mounts this router (today's order)
 BOUNDARY_EXEMPT = {  # CL-592.1: write routes the boundary does not judge, by reason
     "system_role": [
         ("POST", "/api/deliveries/claim"),
+        ("POST", "/api/deliveries/settle"),
         ("POST", "/api/deliveries/{delivery_id}/forwarded"),
         ("POST", "/api/deliveries/{delivery_id}/requeue"),
         ("POST", "/api/deliveries/{delivery_id}/retry-later"),
@@ -58,9 +78,11 @@ BOUNDARY_EXEMPT = {  # CL-592.1: write routes the boundary does not judge, by re
         ("POST", "/api/notifications/{notification_id}/sent"),
     ],
     "own_object": [
+        ("POST", "/api/deliveries/have-read"),
         ("POST", "/api/deliveries/{delivery_id}/seen"),
     ],
 }
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api")
 
 RouterDep = Annotated[Principal, Depends(require_agent_role("router"))]
@@ -103,7 +125,9 @@ class NotificationDetails(Response):
 
 
 def _sweep(state: AppState) -> None:
-    delivery_service.sweep(state.db, state.bus)
+    cfg = WatchdogConfig.from_settings(state.settings)
+    with still.tidying():
+        delivery_service.sweep(state.db, state.bus, watchdog_cfg=cfg)
 
 
 def _reader_or_operator(principal: PrincipalDep) -> Principal:
@@ -125,6 +149,7 @@ def list_deliveries(
     due: Annotated[int, Query(ge=0, le=1)] = 0,
     limit: Annotated[int, Query(ge=1, le=20)] = 20,
     reason: Annotated[DeliveryReason | None, Query()] = None,
+    newest: Annotated[int, Query(ge=0, le=1)] = 0,
 ) -> DeliveriesResponse:
     _sweep(state)
     rows = delivery_service.list_deliveries(
@@ -134,6 +159,7 @@ def list_deliveries(
         limit=limit,
         viewer_id=principal.id,
         reason=reason,
+        newest_first=bool(newest),
     )
     return DeliveriesResponse(deliveries=[delivery_out(r) for r in rows])
 
@@ -143,8 +169,31 @@ def dm_due(_: RouterDep, state: StateDep) -> DmDueResponse:
     """Is a DM claimable now? One boolean: no id, no count, no timestamp. The event stream does not
     carry chat events to the postman, so its watcher asks this instead. RouterDep like the claim: it
     reveals less than the claim already does to the same principals."""
+    state.watcher_asked_at = utcnow()  # CL-928: the watcher lives
     _sweep(state)
     return DmDueResponse(dm_due=delivery_service.dm_due(state.db))
+
+
+@router.get("/deliveries/late")
+def late(principal: OperatorDep, state: StateDep) -> LateResponse:
+    """CL-928: who has waited longer than 30 minutes, and since when the watcher itself is
+    silent, for the notice above every page of an admin. A
+    read: it needs no watcher and no postman, and it types nothing. An operator agent gets no chat:
+    not in the count, and no name that has only chat waiting."""
+    now, asked = utcnow(), state.watcher_asked_at
+    cfg = WatchdogConfig.from_settings(state.settings)
+    found = late_deliveries.page(state.db, now, asked, chat=principal.is_admin, cfg=cfg)
+    return LateResponse(
+        late=[
+            LateRecipient(**{k: v for k, v in one.items() if k != "chat"}) for one in found["late"]
+        ],
+        apart=[
+            ApartRecipient(**{k: v for k, v in one.items() if k != "chat"})
+            for one in found["apart"]
+        ],
+        coordinator=found["coordinator"],
+        watcher_silent_since=late_deliveries.silent_since(state.db, now, asked),
+    )
 
 
 @router.get("/deliveries/lane-due", response_model=LaneDueResponse)
@@ -226,23 +275,80 @@ def uncertain(
     notify = delivery_service.uncertain(
         state.db, state.bus, delivery_id, body.attempt_id, body.code, principal.id
     )
-    return NoticeResponse(notified=notify, notify_gman=notify)
+    return NoticeResponse(state="uncertain", notified=notify, notify_gman=notify)
 
 
 @router.post("/deliveries/{delivery_id}/unroutable")
 def unroutable(
     delivery_id: str, body: UnroutableRequest, principal: RouterDep, state: StateDep
 ) -> NoticeResponse:
-    notify = delivery_service.unroutable(
-        state.db, state.bus, delivery_id, body.attempt_id, body.code, principal.id
+    new_state, notify = delivery_service.unroutable(
+        state.db,
+        state.bus,
+        delivery_id,
+        body.attempt_id,
+        body.code,
+        principal.id,
+        watchdog_cfg=WatchdogConfig.from_settings(state.settings),
     )
-    return NoticeResponse(notified=notify, notify_gman=notify)
+    return NoticeResponse(state=new_state, notified=notify, notify_gman=notify)  # type: ignore[arg-type]
 
 
 @router.post("/deliveries/{delivery_id}/requeue", status_code=204)
 def requeue(delivery_id: str, principal: OperatorDep, state: StateDep) -> HttpResponse:
     delivery_service.requeue(state.db, state.bus, delivery_id, principal.id)
     return NO_CONTENT
+
+
+@router.post("/deliveries/settle")
+def settle(body: SettleRequest, principal: OperatorDep, state: StateDep) -> SettleResponse:
+    if body.confirm is None:
+        with state.db.reading() as reader:
+            found = delivery_service.find_settlement(reader, body.recipient_id, body.before)
+    else:
+        found = delivery_service.settle_comment_notices(
+            state.db,
+            state.bus,
+            body.recipient_id,
+            body.before,
+            body.confirm.count,
+            body.confirm.code,
+            principal.id,
+        )
+    return SettleResponse(
+        count=len(found.chosen),
+        code=found.code,
+        limit=delivery_service.SETTLE_LIMIT,
+        settled=body.confirm is not None,
+        left=found.left,
+        old_names=found.old_names,
+    )
+
+
+@router.post("/deliveries/have-read")
+def have_read(body: HaveReadRequest, principal: AgentDep, state: StateDep) -> HaveReadResponse:
+    """The caller's own notices only: whose they are comes from its key."""
+    try:
+        read = (str(ticket_service.get_ticket(state.db, body.ticket)["id"]), body.through)
+    except ApiError as exc:  # the same words as for the comment: the answer tells nobody which
+        raise ApiError("not_found", "No such ticket, or no such comment on it") from exc
+    who, sure = principal.id, body.confirm
+    if sure is None:
+        with state.db.reading() as reader:
+            found = delivery_service.find_settlement(reader, who, utcnow(), read)
+    else:
+        found = delivery_service.settle_comment_notices(
+            state.db, state.bus, who, utcnow(), sure.count, sure.code, who, read
+        )
+    return HaveReadResponse(
+        count=len(found.chosen),
+        kinds=Counter(str(row["reason"]) for row in found.chosen),
+        code=found.code,
+        limit=delivery_service.SETTLE_LIMIT,
+        settled=sure is not None,
+        left=found.left,
+        old_names=found.old_names,
+    )
 
 
 @router.post("/deliveries/{delivery_id}/seen", status_code=204)
@@ -260,6 +366,17 @@ def _lane_watch_notice(state: AppState) -> None:
         return
 
 
+def _late_notice(state: AppState) -> None:
+    """CL-925: each drain read forgets a hold that is over and looks at what waits too long. Never
+    fails the read."""
+    try:
+        now, cfg = utcnow(), WatchdogConfig.from_settings(state.settings)
+        delivery_wait.check(state.db, now)
+        late_deliveries.check(state.db, now, cfg)
+    except Exception:  # noqa: BLE001 - informational
+        logger.warning("the check of late deliveries failed", exc_info=True)
+
+
 @router.get("/notifications")
 def list_notifications(
     _: RouterDep,
@@ -270,8 +387,31 @@ def list_notifications(
 ) -> NotificationDetails:
     _sweep(state)
     _lane_watch_notice(state)
-    rows = delivery_service.list_notifications(state.db, due=bool(due), limit=limit, kinds=kinds)
-    now = utcnow()
+    _late_notice(state)
+    now, page = utcnow(), plugin_answers.Page(state.db)
+    rows: list[tuple[dict[str, Any], str | None]] = []
+    last: dict[str, tuple[dict[str, Any], str | None]] = {}  # by recipient, one each
+    # Who asks for all of them (`due` off) is no sender: nothing is left out, so it reads no more.
+    for r in delivery_service.list_notifications(
+        state.db, due=bool(due), limit=None if due else limit, kinds=kinds
+    ):
+        if len(rows) == limit:
+            break
+        waited = bool(due) and delivery_service.goes_last(r, now)
+        if waited and r["recipient_id"] in last:
+            continue
+        # A notice whose words are not there yet is not in the list: the sender closes a notice
+        # without a line, and this one is still due. It never hides what comes behind it.
+        try:
+            line = notification_lines.line_for(page, r, now)
+        except plugin_answers.NotYetError:
+            if due:
+                continue
+            line = None
+        if waited and line is not None:
+            last[r["recipient_id"]] = (r, line)
+        else:
+            rows.append((r, line))
     return NotificationDetails(
         notifications=[
             NotificationDetail(
@@ -287,10 +427,10 @@ def list_notifications(
                 last_error=r["last_error"],
                 delivery_reason=r["delivery_reason"],
                 dm_message_id=r["dm_message_id"],
-                line=notification_lines.line_for(state.db, r, now),
+                line=line,
                 recipient_session=notification_lines.recipient_session(state.db, r["recipient_id"]),
             )
-            for r in rows
+            for r, line in [*rows, *last.values()][:limit]
         ]
     )
 
@@ -300,6 +440,15 @@ def notification_claim(notification_id: str, _: RouterDep, state: StateDep) -> N
     """Exclusive right to prompt the coordinator for this notification (409 for every other
     drain)."""
     _sweep(state)
+    page, line = plugin_answers.Page(state.db), None
+    asks = plugin_answers.decides(plugin_answers.NUDGES) and notification_lines.plugins_words(
+        page, notification_id
+    )
+    if asks:  # before the claim: once claimed, a notice without a line is closed
+        try:
+            line = notification_lines.claimed_line(page, notification_id, utcnow())
+        except plugin_answers.NotYetError:
+            raise ApiError("conflict", "The nudge has no text now") from None
     claim_id = delivery_service.claim_notification(
         state.db, notification_id, WatchdogConfig.from_settings(state.settings)
     )
@@ -313,7 +462,7 @@ def notification_claim(notification_id: str, _: RouterDep, state: StateDep) -> N
         recipient_session=(
             None if recipient is None else notification_lines.recipient_session(state.db, recipient)
         ),
-        line=notification_lines.claimed_line(state.db, notification_id, utcnow()),
+        line=line if asks else notification_lines.claimed_line(state.db, notification_id, utcnow()),
     )
 
 

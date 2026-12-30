@@ -20,6 +20,7 @@ from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.store import UserRow
 from crewhub_loops.domain.agent_access import is_human_admin, is_owner
 from crewhub_loops.domain.common import Reader
+from crewhub_loops.domain.project_access import is_restricted
 
 
 def _owner_only() -> ApiError:
@@ -74,5 +75,13 @@ def authorize_update(
         if not owner and not (target.id == actor_id and role is None and disabled is None):
             raise _owner_only()
         return
+    if role == "admin" and is_restricted(reader, target.id):
+        # CL-853 S3 (§2.4): a restricted person is never made an admin; conversion is the only way
+        # out (the database refuses it too, migration 117)
+        raise ApiError(
+            "convert_first",
+            "Convert this person first: a restricted person is no admin",
+            status=409,
+        )
     if role == "admin" and not owner:
         raise _owner_only()  # a promotion

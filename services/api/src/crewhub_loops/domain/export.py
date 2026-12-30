@@ -341,7 +341,8 @@ def read_texts(
     )  # CL-446: the home of THIS install, not the pc's
     scratch = Database(":memory:")
     try:
-        migrate(scratch.conn)
+        with scratch.exclusive("a private in-memory database: its own migration") as scratch_conn:
+            migrate(scratch_conn)
         with scratch.write() as conn:
             conn.execute("DELETE FROM claude_accounts")
             for account in accounts:

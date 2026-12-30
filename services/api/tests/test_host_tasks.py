@@ -13,16 +13,19 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
-from crewhub_loops.api.main import create_app
 from crewhub_loops.auth.deps import Principal, current_principal
 from crewhub_loops.auth.hosts import HostKeys, host_key_digest
+from crewhub_loops.contracts.plugins import PluginManifest
 from crewhub_loops.plugins.errors import PluginError
-from crewhub_loops.plugins.loader import PluginRegistry, discover_plugins
-from crewhub_loops.settings import Settings
+from crewhub_loops.plugins.fit import LeftOut
+from crewhub_loops.plugins.loader import PluginRegistry, discover_plugins, read_manifest
 from crewhub_loops.timeutil import now_iso
 from other_host import record_other_host
 from owner_id import OWNER_ID
+from sdk2_context import clicked, on_everywhere, opened_sdk2_context
+from shared_app import served, shared_app
 
 ADMIN = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
 LEAD = Principal(
@@ -45,7 +48,16 @@ SECRET_MARK = "Zq9-marker-never-echoed"
 def make_plugin(directory: Path, plugin_id: str, manifest: dict[str, object]) -> None:
     folder = directory / plugin_id
     folder.mkdir(parents=True)
-    body = {"id": plugin_id, "version": "0.1.0", "title": plugin_id, "sdk": 1, **manifest}
+    body = {
+        "id": plugin_id,
+        "version": "0.1.0",
+        "title": plugin_id,
+        "sdk": 2,
+        "requires": {"hooks": ">=2.0.0 <3.0.0"},
+        **manifest,
+    }
+    if manifest.get("hostTasks"):
+        body["commands"] = ["host_task.ask"]
     (folder / "plugin.json").write_text(json.dumps(body))
     (folder / "plugin.py").write_text("def register(ctx):\n    pass\n")
 
@@ -91,22 +103,47 @@ class World:
         return self.db.query_one("SELECT state FROM host_tasks WHERE id = ?", (task_id,))["state"]
 
 
-@pytest.fixture
-def world(tmp_path: Path) -> Iterator[World]:
+def door_settings(tmp_path: Path) -> dict[str, Any]:
     plugins = tmp_path / "plugins"
     make_plugin(plugins, "bbplug", {"hostTasks": [TASK]})
     make_plugin(plugins, "quiet", {})
-    settings = Settings(
-        state_dir=tmp_path,
-        db_path=Path(":memory:"),
-        uploads_dir=tmp_path / "u",
-        config_dir=ROOT / "config",
-        plugins_dir=plugins,
-        watchdog_mode="off",
-    )
-    app: FastAPI = create_app(settings)
-    with TestClient(app, base_url="http://localhost") as client:
-        yield World(client, settings.public_url)
+    return {"plugins_dir": plugins}
+
+
+@pytest.fixture
+def app(real_door: object, monkeypatch: pytest.MonkeyPatch) -> Iterator[FastAPI]:
+    """One app for the module (tests/shared_app.py): before every test its database is put back."""
+    yield from shared_app(real_door, monkeypatch)
+
+
+@pytest.fixture
+def world(app: FastAPI) -> Iterator[World]:
+    with served(app) as client:
+        made = World(client, app.state.chl.settings.public_url)
+        on_everywhere(made.bb)
+        with clicked("bbplug", ADMIN.id):
+            yield made
+
+
+def test_the_task_of_a_plugin_that_is_left_out_is_not_handed_out(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Asked before an update that the plugin does not fit (CL-941)."""
+    done = world.ask(repo="done")
+    world.read()
+    assert world.answer(done["id"], {"word": "failed", "version": 1}).status_code == 204
+    waiting = world.ask(repo="waiting")
+    with world.db.write() as conn:  # crewhub's own task
+        conn.execute(
+            "INSERT INTO host_tasks (id, host_id, plugin, task, task_values, asked_by, state, requested_at)"
+            " VALUES ('ht_core', ?, 'crewhub-core', 'git.gh.rate', '{}', ?, 'open', ?)",
+            (world.host_a, OWNER_ID, now_iso()),
+        )
+    registry = world.client.app.state.chl.services["plugins"]  # type: ignore[attr-defined]
+    out = tuple(LeftOut(i, i, "1", "hook_version", "x") for i in ("bbplug", "crewhub-core"))
+    monkeypatch.setattr(registry, "left_out", out)
+    assert [t["id"] for t in world.read()] == ["ht_core"]
+    assert (world.state(waiting["id"]), world.state(done["id"])) == ("open", "answered")
 
 
 def test_a_task_is_asked_read_once_and_answered_and_the_audit_holds_no_result(world: World) -> None:
@@ -171,6 +208,63 @@ def test_a_folders_only_host_key_reads_and_answers_nothing_of_it(world: World) -
         world.answer("ht_" + "0" * 12, {"word": "failed", "version": 1}, folders, key).status_code
         == 403
     )
+
+
+def test_the_real_bitbucket_sdk2_context_asks_only_what_it_declared_for_a_person_on_this_computer(
+    project_db: Any,
+) -> None:
+    """CL-858 (S5): the SDK 2 context of the real bitbucket manifest (`host_task.ask`, one task). It
+    asks its own task, on the enrolled local computer, for a person. Every other task is refused
+    (another plugin's, one the core does not know, a core-only one), also after the plugin widens
+    the manifest it can see; an agent is refused; an unknown host and a registered computer that is
+    not this one are `not_found`; another plugin's result is not readable."""
+    db = project_db
+    local, _, _ = HostKeys(db).enroll("mac-a", host_key_digest(KEY_A), local=True)
+    elsewhere, _ = record_other_host(db, "mac-b", host_key_digest(KEY_B))
+    bb = opened_sdk2_context(read_manifest(ROOT / "plugins" / "bitbucket"), db, Bus())
+    other = opened_sdk2_context(
+        PluginManifest.model_validate(
+            {
+                "id": "other",
+                "version": "0.1.0",
+                "title": "Other",
+                "sdk": 2,
+                "requires": {"hooks": ">=2.1.0 <3.0.0"},
+                "commands": ["host_task.ask"],
+                "hostTasks": ["git.gh.commits"],
+            }
+        ),
+        db,
+        Bus(),
+    )
+    values = {"workspace": "ws", "repo": "repo"}
+    ada = Principal(id="ada", kind="user", display_name="ada", via="session", role="admin")
+    leader = Principal(
+        id="leader", kind="agent", display_name="leader", via="key", agent_role="lead"
+    )
+    with clicked("bitbucket", "ada"):
+        asked = bb.host_task(TASK, values, asked_by=ada)  # this computer, a person: asked
+    assert asked["values"] == values and bb.host_task_result(asked["id"]) is not None
+    assert (
+        db.query_one("SELECT host_id FROM host_tasks WHERE id = ?", (asked["id"],))["host_id"]
+        == local
+    )  # type: ignore[index]
+    assert other.host_task_result(asked["id"]) is None  # another plugin's result is not its own
+    bb.manifest.host_tasks.append(
+        "git.gh.commits"
+    )  # what the plugin sees is a copy: nothing widens
+    for task in ("git.gh.commits", "twg.jira.issues", "git.clone"):
+        with pytest.raises(PluginError, match="not a host task it declares"):
+            bb.host_task(task, {}, asked_by=ada)
+    with pytest.raises(PluginError, match="not a host task it declares"):
+        other.host_task(TASK, values, asked_by=ada)  # the other plugin did not declare it
+    with pytest.raises(ApiError) as agent:
+        bb.host_task(TASK, values, asked_by=leader)
+    assert agent.value.status == 403
+    for host in ("hs_" + "0" * 12, elsewhere):  # no such host; a registered one that is not local
+        with pytest.raises(ApiError) as wrong, clicked("bitbucket", "ada"):
+            bb.host_task(TASK, values, host, asked_by=ada)
+        assert wrong.value.code == "not_found", host
 
 
 def test_only_a_declared_task_of_the_closed_list_a_person_and_checked_values(
@@ -439,18 +533,18 @@ def test_a_member_sees_no_computer_on_a_session_or_an_agent(
         id="member-c", kind="user", display_name="Member C", via="session", role="member"
     )
     agent = world.db.query_one("SELECT principal_id FROM agents LIMIT 1")["principal_id"]
-    world.db.conn.execute(
-        "UPDATE agents SET herdr_session = 'acme' WHERE principal_id = ?", (agent,)
-    )
+    with world.db.write() as w:
+        w.execute("UPDATE agents SET herdr_session = 'acme' WHERE principal_id = ?", (agent,))
     snap = {
         "v": 1,
         "ts": now_iso(),
         "sessions": [{"name": "windows", "agents": []}, {"name": "acme", "agents": []}],
     }
-    world.db.conn.execute(
-        "INSERT OR REPLACE INTO team_snapshot (id, ts, received_at, payload) VALUES (1, ?, ?, ?)",
-        (snap["ts"], now_iso(), json.dumps(snap)),
-    )
+    with world.db.write() as w:
+        w.execute(
+            "INSERT OR REPLACE INTO team_snapshot (id, ts, received_at, payload) VALUES (1, ?, ?, ?)",
+            (snap["ts"], now_iso(), json.dumps(snap)),
+        )
     app.dependency_overrides[current_principal] = lambda: member
     try:
         team = world.client.get("/api/team")

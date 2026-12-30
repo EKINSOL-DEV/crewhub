@@ -45,7 +45,7 @@ def list_history(
         hidden = reader_hidden_ids(reader, str(ticket["id"]))
         keep = [
             not (
-                r["field"] in ("comment.edited", "comment.deleted")
+                r["field"] in ("comment.edited", "comment.deleted", "comment.erased")
                 and any(
                     isinstance(v, dict)
                     and (v.get("commentId") in hidden or hides_answer_text(v.get("text")))

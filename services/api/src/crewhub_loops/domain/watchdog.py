@@ -24,16 +24,18 @@ from urllib.parse import urlsplit
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import delivery_wait, nudge_policy, nudge_switch, plugin_answers
 from crewhub_loops.domain.common import NOT_DELIVERED, Reader, create_deliveries, load_party
 from crewhub_loops.domain.coordinator import coordinator_id
 from crewhub_loops.domain.deliveries import notify, notify_coordinator
-from crewhub_loops.domain.features import WATCHDOG_NUDGE
+from crewhub_loops.domain.features import DEPLOY, REGISTRY, WATCHDOG_NUDGE, feature_enabled
 from crewhub_loops.domain.progress import (
     key_pattern,
     snapshot_is_fresh,
     worker_leads,
 )
 from crewhub_loops.domain.routing import SMOKE_LABEL, Route, route_stalled
+from crewhub_loops.domain.shadow_tap import ShadowLost
 from crewhub_loops.domain.subtasks import open_children
 from crewhub_loops.domain.tx import Tx, write_tx
 from crewhub_loops.settings import Settings
@@ -304,6 +306,9 @@ _HELD_FAMILY = (
     "t.parent_id IS NOT NULL AND EXISTS (SELECT 1 FROM tickets pr WHERE pr.id = t.parent_id"
     " AND pr.held_at IS NOT NULL)"
 )
+# The label says "waiting for the deploy" only where the project has Deploy on; elsewhere nobody
+# rolls the ticket out from here, so it stays watched.
+_DEPLOY_ON = "t.project_id IN (SELECT value FROM json_each(:deploying))"
 _EXCLUSION_CASE = """CASE
     WHEN t.status != 'in_progress' THEN 'not_in_progress'
     WHEN t.archived_at IS NOT NULL THEN 'archived'
@@ -319,7 +324,8 @@ _EXCLUSION_CASE = """CASE
     WHEN {BLOCKED_ENDORSED} AND t.id NOT IN (SELECT value FROM json_each(:unhealthy))
         THEN 'blocked_by'
     WHEN EXISTS (SELECT 1 FROM ticket_labels tl JOIN labels l ON l.id = tl.label_id
-                 WHERE tl.ticket_id = t.id AND l.id = 'lb_awaiting_deploy') THEN 'awaiting_deploy'
+                 WHERE tl.ticket_id = t.id AND l.id = 'lb_awaiting_deploy')
+        AND {DEPLOY_ON} THEN 'awaiting_deploy'
     WHEN {SMOKE_LABELLED} THEN 'smoke'
     WHEN t.parent_id IS NOT NULL AND {ROOT_SMOKE} THEN 'smoke'
     WHEN {HELD_FAMILY} THEN 'held'
@@ -330,7 +336,60 @@ _EXCLUSION_CASE = (
     .replace("{SMOKE_LABELLED}", _SMOKE_LABELLED)
     .replace("{ROOT_SMOKE}", _ROOT_SMOKE)
     .replace("{HELD_FAMILY}", _HELD_FAMILY)
+    .replace("{DEPLOY_ON}", _DEPLOY_ON)
 )
+
+# in `meta`: the first tick with that rule, and the last one while Deploy was on by default
+LABEL_WATCHED_SINCE = "watchdog_label_watched_since"
+DEPLOY_DEFAULT_ON = "watchdog_deploy_default_on"
+
+
+def _deploying(reader: Reader) -> str:
+    """The projects with Deploy on, asked as the button asks it (the default included), as JSON.
+    Only those with a labelled ticket In progress: for no other project does it matter."""
+    found = reader.query(
+        "SELECT DISTINCT t.project_id FROM tickets t JOIN ticket_labels tl ON tl.ticket_id = t.id"
+        " WHERE t.status = 'in_progress' AND tl.label_id = 'lb_awaiting_deploy'"
+    )
+    ids = [str(r["project_id"]) for r in found]
+    return json.dumps([i for i in ids if feature_enabled(reader, i, DEPLOY)])
+
+
+def _watched_again(tx: Tx, ids: Iterable[str], now: datetime) -> dict[str, datetime]:
+    """The tickets of `ids` with the label in a project without Deploy, and since when they are
+    watched: the first tick that watched them at all, or the moment Deploy was switched off. What
+    was quiet before that was never watched, so it does not count and nothing is told at once."""
+    tx.execute(
+        "INSERT OR IGNORE INTO meta (key, value, updated_at) VALUES (?, ?, ?)",
+        (LABEL_WATCHED_SINCE, to_iso(now), to_iso(now)),
+    )
+    if REGISTRY[DEPLOY].default:
+        tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value, updated_at) VALUES (?, ?, ?)",
+            (DEPLOY_DEFAULT_ON, to_iso(now), to_iso(now)),
+        )
+    moments = {
+        str(r["key"]): parse_iso(str(r["value"]))
+        for r in tx.query(
+            "SELECT key, value FROM meta WHERE key IN (?, ?)",
+            (LABEL_WATCHED_SINCE, DEPLOY_DEFAULT_ON),
+        )
+    }
+    first = moments[LABEL_WATCHED_SINCE]
+    no_row = max(moments.values())  # no switch of its own: off since the default is off
+    out: dict[str, datetime] = {}
+    for chunk in _chunks(ids):
+        for r in tx.query(
+            "SELECT t.id, (SELECT f.updated_at FROM project_features f"  # noqa: S608
+            " WHERE f.project_id = t.project_id AND f.key = :deploy) AS off_since"
+            " FROM tickets t JOIN ticket_labels tl ON tl.ticket_id = t.id"
+            " WHERE t.id IN (SELECT value FROM json_each(:ids))"
+            f" AND tl.label_id = 'lb_awaiting_deploy' AND NOT {_DEPLOY_ON}",
+            {"deploy": DEPLOY, "ids": chunk, "deploying": _deploying(tx)},
+        ):
+            off = _opt(r["off_since"])
+            out[str(r["id"])] = no_row if off is None else max(first, off)
+    return out
 
 
 MAX_CHAIN = 12  # hops down a chain of blockers the health check looks (never the whole graph)
@@ -426,14 +485,19 @@ def exclusions(
         if unhealthy is not None
         else unhealthy_blocked(reader, at, cfg or WatchdogConfig(), wanted)
     )
-    marked = json.dumps(sorted(health))
+    marked, deploying = json.dumps(sorted(health)), _deploying(reader)
     out: dict[str, str | None] = {}
     for chunk in _chunks(wanted):
         for r in reader.query(
             f"SELECT t.id, {_EXCLUSION_CASE} AS reason FROM tickets t"  # noqa: S608
             " JOIN projects p ON p.id = t.project_id"
             " WHERE t.id IN (SELECT value FROM json_each(:ids))",
-            {"ids": chunk, "park_now": to_iso(at), "unhealthy": marked},
+            {
+                "ids": chunk,
+                "park_now": to_iso(at),
+                "unhealthy": marked,
+                "deploying": deploying,
+            },
         ):
             out[str(r["id"])] = None if r["reason"] is None else str(r["reason"])
     return out
@@ -464,7 +528,12 @@ def candidates(
         f" WHERE t.status = 'in_progress' AND {_EXCLUSION_CASE} IS NULL"
         " ORDER BY w.observed_at IS NOT NULL, w.observed_at, t.status_changed_at, t.id"
         " LIMIT :limit",
-        {"limit": limit, "park_now": to_iso(at), "unhealthy": json.dumps(sorted(health))},
+        {
+            "limit": limit,
+            "park_now": to_iso(at),
+            "unhealthy": json.dumps(sorted(health)),
+            "deploying": _deploying(reader),
+        },
     )
 
 
@@ -771,26 +840,29 @@ def restart_hold(reader: Reader, now: datetime) -> str | None:
 # -- send_blocked (§1.4) -------------------------------------------------------------------------
 
 OPEN_DELIVERY_STATES = ("pending", "claimed", "uncertain")
-TICKET_COOLDOWN = timedelta(minutes=30)
 
 
 def open_delivery_tickets(reader: Reader, ids: Iterable[str]) -> set[str]:
-    """Tickets with a delivery still in `pending`/`claimed`/`uncertain` (any reason)."""
+    """Tickets with a delivery still in `pending`/`claimed`/`uncertain` (any reason). Not one that
+    waits long for a recipient that is in the way (CL-925): that may last for days."""
+    waits = json.dumps(delivery_wait.outwaited(reader, utcnow()))
     marks = ", ".join("?" for _ in OPEN_DELIVERY_STATES)
     found: set[str] = set()
     for chunk in _chunks(ids):
         for r in reader.query(
             f"SELECT DISTINCT ticket_id FROM deliveries WHERE state IN ({marks})"  # noqa: S608
-            " AND ticket_id IS NOT NULL AND ticket_id IN (SELECT value FROM json_each(?))",
-            (*OPEN_DELIVERY_STATES, chunk),
+            " AND ticket_id IS NOT NULL AND ticket_id IN (SELECT value FROM json_each(?))"
+            " AND id NOT IN (SELECT value FROM json_each(?))",
+            (*OPEN_DELIVERY_STATES, chunk, waits),
         ):
             found.add(str(r["ticket_id"]))
         # a grouped nudge (CL-76) is one delivery on its owner ticket; the other tickets it carries
         # are attached through `ticket_watch.delivery_id`
         for r in reader.query(
             "SELECT w.ticket_id FROM ticket_watch w JOIN deliveries d ON d.id = w.delivery_id"  # noqa: S608
-            f" WHERE d.state IN ({marks}) AND w.ticket_id IN (SELECT value FROM json_each(?))",
-            (*OPEN_DELIVERY_STATES, chunk),
+            f" WHERE d.state IN ({marks}) AND w.ticket_id IN (SELECT value FROM json_each(?))"
+            " AND d.id NOT IN (SELECT value FROM json_each(?))",
+            (*OPEN_DELIVERY_STATES, chunk, waits),
         ):
             found.add(str(r["ticket_id"]))
     return found
@@ -821,23 +893,19 @@ def send_block_reasons(
     joins_group: bool = False,
     group_full: bool = False,
 ) -> tuple[str, ...]:
-    """Why a nudge must wait; empty = free to send. Detection and the visible state never wait.
-
-    `joins_group`: the lead already has a nudge in this tick (CL-76), and this ticket rides in that
-    same message. The two caps count messages, so it adds none; the ticket's own rules still
-    hold."""
-    reasons: list[str] = []
-    if open_delivery:
-        reasons.append("open_delivery")
-    if group_full:
-        reasons.append("group_full")
-    if last_stall_nudge_at is not None and now - last_stall_nudge_at < TICKET_COOLDOWN:
-        reasons.append("ticket_cooldown")
-    if not joins_group and agent_nudges_last_hour >= cfg.agent_cap_per_hour:
-        reasons.append("agent_cap")
-    if not joins_group and tick_nudges >= cfg.tick_cap:
-        reasons.append("tick_cap")
-    return tuple(reasons)
+    """Why a nudge must wait; empty = free to send (the rules are `nudge_policy`'s, pure; this
+    only hands them the caps of the configuration)."""
+    return nudge_policy.send_block_reasons(
+        open_delivery=open_delivery,
+        last_stall_nudge_at=last_stall_nudge_at,
+        agent_nudges_last_hour=agent_nudges_last_hour,
+        tick_nudges=tick_nudges,
+        now=now,
+        agent_cap_per_hour=cfg.agent_cap_per_hour,
+        tick_cap=cfg.tick_cap,
+        joins_group=joins_group,
+        group_full=group_full,
+    )
 
 
 # -- the decision table (§2.3) -------------------------------------------------------------------
@@ -879,13 +947,24 @@ class Decision:
 NONE = Decision()
 
 
+def _last_nudge_at(w: sqlite3.Row | None, waited: sqlite3.Row | None) -> datetime | None:
+    """`waited`: the delivery of a nudge that can have waited for the plugin that decides. The time
+    to the next one then starts when it went, not when it was made."""
+    made = _opt(None if w is None else w["last_nudge_at"])
+    if made is None or waited is None or waited["state"] not in ("forwarded", "uncertain"):
+        return made
+    return max(made, _opt(waited["updated_at"]) or made)
+
+
 def _may_nudge(f: Facts) -> bool:
-    if f.cfg.mode != "nudge" or f.send_blocked or f.nudges >= f.cfg.max_nudges:
-        return False
-    if f.nudges == 0:
-        return True
-    return f.last_nudge_at is None or f.now - f.last_nudge_at >= timedelta(
-        minutes=f.cfg.renudge_min
+    return nudge_policy.may_nudge(
+        mode=f.cfg.mode,
+        send_blocked=f.send_blocked,
+        nudges=f.nudges,
+        max_nudges=f.cfg.max_nudges,
+        now=f.now,
+        last_nudge_at=f.last_nudge_at,
+        renudge_min=f.cfg.renudge_min,
     )
 
 
@@ -917,20 +996,20 @@ def decide(f: Facts) -> Decision:
             if unattended and quiet:
                 return Decision("onset_stalled", nudge=_may_nudge(f))
         return NONE
-    if f.state == "stalled" and f.cfg.mode == "nudge":
-        if (
-            f.nudges < f.cfg.max_nudges
-        ):  # 8; never into an approval dialog (Q3): blocked = attention
-            return Decision("nudge") if f.verdict.kind == "unattended" and _may_nudge(f) else NONE
-        if (  # 9
-            f.nudges >= f.cfg.max_nudges
-            and f.nudge_delivery_state == "forwarded"
-            and f.nudge_delivery_updated_at is not None
-            and f.now - f.nudge_delivery_updated_at
-            >= timedelta(minutes=f.cfg.escalate_after_nudge_min)
-            and not f.escalated
-        ):
-            return Decision("escalate")
+    if f.state == "stalled" and f.cfg.mode == "nudge":  # 8 and 9: `nudge_policy`'s (pure)
+        step = nudge_policy.stalled_step(
+            unattended=f.verdict.kind == "unattended",  # never into an approval dialog (Q3)
+            may=lambda: _may_nudge(f),  # asked only when rule 8 needs it (as it always was)
+            nudges=f.nudges,
+            max_nudges=f.cfg.max_nudges,
+            now=f.now,
+            delivery_state=f.nudge_delivery_state,
+            delivery_updated_at=f.nudge_delivery_updated_at,
+            escalate_after_min=f.cfg.escalate_after_nudge_min,
+            escalated=f.escalated,
+        )
+        if step != "none":
+            return Decision(step)
     return NONE  # 10
 
 
@@ -1000,17 +1079,6 @@ def _opt(value: object) -> datetime | None:
     return None if value is None else parse_iso(str(value))
 
 
-def nudge_projects(reader: Reader) -> set[str]:
-    """Projects that switched the `watchdog_nudge` feature on (default off: no row = off)."""
-    return {
-        str(r["project_id"])
-        for r in reader.query(
-            "SELECT project_id, value FROM project_features WHERE key = ?", (WATCHDOG_NUDGE,)
-        )
-        if json.loads(str(r["value"])) is True
-    }
-
-
 def _child_attended(
     children: Iterable[sqlite3.Row],
     groups: dict[str, Group],
@@ -1070,6 +1138,7 @@ def tick(
     first_tick: bool = False,
     force_reset: bool = False,
     grace: bool = False,
+    sink: list[Any] | None = None,
 ) -> TickResult:
     """One pass in one `write_tx` (§2.2). A failed tick rolls back whole; `record_error` writes
     its row afterwards. Never calls herdr.
@@ -1083,7 +1152,13 @@ def tick(
     sent while `restart_hold` says so (the grace window, and until a snapshot received after the
     restart is there); a resolution still is applied. The window and the start are in the
     database, not in the caller: a restart cannot renew them. `grace` holds this one tick
-    whatever the database says."""
+    whatever the database says.
+
+    `sink` (CL-859 W3e-2): the shadow's list. When given, the tick only APPENDS to it what the
+    shadow will ask the built-in later (the question and core's own answer); it reads and changes
+    nothing else, and an item that cannot be built is dropped. Whoever passes it hands it over
+    after the commit; a rolled-back tick's list is thrown away. What the shadow wants to know of
+    Planned tickets that are not due yet is read here after the commit (CL-917)."""
     began = time.perf_counter()
     _persist_reset_intent(db, now=now, cfg=cfg, first_tick=first_tick, force_reset=force_reset)
     with write_tx(db, bus) as tx:
@@ -1094,12 +1169,118 @@ def tick(
             first_tick=first_tick,
             force_reset=force_reset,
             grace=grace,
+            sink=sink,
         )
         took = timedelta(seconds=time.perf_counter() - began)
         _record_run(
             tx, result, finished_at=now + took
         )  # the real duration: finished_at > started_at
+    if sink is not None:
+        _look_up_early(db, sink)
     return result
+
+
+@dataclass(frozen=True)
+class ShadowRaw:
+    """What the tick hands the shadow for one ticket, as plain frozen values (CL-859 W3e-2a): the
+    facts the decision was made from, core's decision, and the send gate as it stood. The shadow
+    turns it into its question after the commit (`watchdog/shadow_setup.py`); this module knows
+    nothing of the hooks."""
+
+    ticket_key: str
+    project_id: str
+    facts: Facts
+    decision: Decision
+    gate: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class ShadowGrouping:
+    """A tick's flat candidates before partitioning and the ordered groups core formed.
+    No transaction, rows or send operation travels with this comparison."""
+
+    kind: str
+    now: datetime
+    recipient: str  # coordinator role for coordinator notices, otherwise per member
+    members: tuple[tuple[str, str, str | None, str | None], ...]  # key, lead, project, delivery
+    groups: tuple[tuple[str, tuple[str, ...]], ...]  # recipient and ordered keys, including repeats
+
+
+_GroupMember = tuple[str, str, str | None, str | None]
+
+
+def _delivery_members(rows: list[tuple[sqlite3.Row, str | None]]) -> Iterator[_GroupMember]:
+    for row, delivery in rows:
+        yield str(row["key"]), str(row["assignee_id"]), str(row["project_id"]), delivery
+
+
+def _shadow_grouping(
+    sink: list[Any],
+    now: datetime,
+    kind: str,
+    recipient: str,
+    candidates: Iterable[_GroupMember],
+    groups: Iterable[tuple[str, Iterable[sqlite3.Row]]],
+) -> None:
+    """Only multi-ticket batches exercise grouping. Compare at the queue boundary, before
+    dispatch, notification deduplication or Planned windows can suppress a group. The line
+    comparison remains separate and uses the tickets still live when the line is rendered."""
+    try:
+        members = tuple(candidates)
+        if len(members) < 2:
+            return
+        answer = tuple((who, tuple(str(r["key"]) for r in part)) for who, part in groups)
+        sink.append(ShadowGrouping(kind, now, recipient, members, answer))
+    except Exception:  # noqa: BLE001 - count a lost comparison, never fail the tick
+        sink.append(ShadowLost("compose_nudge", f"group_{kind}"))
+
+
+def shadow_observation_kind(facts: Facts, action: Action) -> str:
+    """Only a live pass through rules 8 and 9 can prove a held intervention.
+    Older `none` counts also include observe-only projects and missing observations."""
+    if (
+        action == "none"
+        and facts.state == "stalled"
+        and facts.cfg.mode == "nudge"
+        and facts.verdict.kind in ("unattended", "attention")
+    ):
+        return "stalled_held"
+    return action
+
+
+def _shadow_observation(
+    sink: list[Any], t: Any, facts: Facts, decision: Decision, gate: dict[str, Any]
+) -> None:
+    """Keep the original gate even when an open episode gets no intervention.
+    Skip idle candidates with no open state. A lost comparison never fails the tick."""
+    if decision.action == "none" and facts.state is None:
+        return
+    try:
+        sink.append(ShadowRaw(str(t["key"]), str(t["project_id"]), facts, decision, dict(gate)))
+    except Exception:  # noqa: BLE001 - never a tick's problem, but never silent: a counted loss
+        sink.append(ShadowLost("on_observation", shadow_observation_kind(facts, decision.action)))
+
+
+def _plugins_step(
+    tx: Tx, t: Any, facts: Facts, decision: Decision, gate: dict[str, Any]
+) -> Decision:
+    """CL-859: what the plugin does about this stall, once it decides. Core has found the stall
+    and still opens and closes its state; only rules 7 (does the nudge go at once), 8 and 9 are
+    the plugin's. No answer: nothing is sent, the state stays."""
+    onset = decision.action == "onset_stalled"
+    held = shadow_observation_kind(facts, decision.action) == "stalled_held"
+    if not (onset or held or decision.action in ("nudge", "escalate")):
+        return decision
+    answer = plugin_answers.ask(
+        plugin_answers.NUDGES,
+        lambda: ShadowRaw(str(t["key"]), str(t["project_id"]), facts, decision, dict(gate)),
+        tx,
+    )
+    if onset:
+        return replace(decision, nudge=answer == "nudge")
+    if answer == "nudge":
+        return Decision("nudge")
+    return Decision("escalate") if answer == "escalate" else NONE
 
 
 def reset_detected(
@@ -1143,6 +1324,7 @@ def _tick(
     first_tick: bool,
     force_reset: bool = False,
     grace: bool = False,
+    sink: list[Any] | None = None,
 ) -> TickResult:
     base_cfg = cfg
     result = TickResult(started_at=now)
@@ -1174,6 +1356,7 @@ def _tick(
     watch = _rows_by_id(tx, "ticket_watch", "ticket_id", ids)
     excluded = exclusions(tx, ids, now=now, cfg=cfg, unhealthy=health)
     activity = last_activity_many(tx, ids)
+    again = _watched_again(tx, ids, now)
     leads = {str(t["assignee_id"]) for t in tickets.values() if t["assignee_id"] is not None}
     # CL-111 S3: a parent is attended while the lane of a lead that holds one of its In-progress
     # subtasks attends that subtask; their leads are observed too.
@@ -1199,8 +1382,11 @@ def _tick(
         tx, "deliveries", "id", [str(w["delivery_id"]) for w in watch.values() if w["delivery_id"]]
     )
 
-    nudging = nudge_projects(tx)
+    nudging = nudge_switch.intervening_projects(tx)
     observe_only = replace(cfg, mode="observe")
+    plugins_turn = plugin_answers.decides(plugin_answers.NUDGES)
+    if plugins_turn and sink is None:
+        sink = []  # the plugin is asked from the same values a shadow collects; nobody reads this
     # CL-76: what one lead is told in this tick is one message, so the nudges and the attention
     # notices are collected per lead here and applied after the loop.
     # Keyed by (lead, project): the send-time checks and the `watchdog_nudge` switch are the owner
@@ -1209,6 +1395,10 @@ def _tick(
     nudge_chars: dict[tuple[str, str], int] = {}  # characters of keys in each group so far
     attention_groups: dict[tuple[str, str], list[_Ctx]] = {}
     escalations: dict[str, list[_Ctx]] = {}  # by delivery: its tickets that reach rule 9 together
+    # Keep the actual visit order, before setdefault can bring interleaved tickets together.
+    stall_rows: list[tuple[sqlite3.Row, str | None]] | None = [] if sink is not None else None
+    attention_rows: list[tuple[sqlite3.Row, str | None]] | None = [] if sink is not None else None
+    unanswered_rows: list[tuple[sqlite3.Row, str | None]] | None = [] if sink is not None else None
 
     def waiting_since(ticket_id: str) -> tuple[str, int, str]:
         return _waiting_key(watch.get(ticket_id), str(tickets[ticket_id]["key"]), to_iso(now))
@@ -1217,7 +1407,8 @@ def _tick(
         t, w = tickets[ticket_id], watch.get(ticket_id)
         # CHL_WATCHDOG_MODE=nudge acts only for a project that switched `watchdog_nudge` on. Every
         # other project behaves as observe (states visible, nothing sent), also mid-episode.
-        cfg = base_cfg if str(t["project_id"]) in nudging else observe_only
+        enabled = str(t["project_id"]) in nudging
+        cfg = base_cfg if enabled else observe_only
         lead = None if t["assignee_id"] is None else str(t["assignee_id"])
         why = excluded.get(ticket_id)
         group = groups.get(lead) if lead is not None and why is None else None
@@ -1236,8 +1427,16 @@ def _tick(
             )
         if group is not None and v.kind == "attended" and _keyless_only(group, str(t["key"])):
             result.suppressed_keyless += 1
+        before = _opt(None if w is None else w["unattended_since"])
+        start = again.get(ticket_id)
+        if start is not None:
+            activity[ticket_id] = max(activity[ticket_id], start)
+            before = None if before is not None and before < start else before
+            fresh = now - start < timedelta(minutes=cfg.quiet_min)
+            if fresh and v.kind == "attention" and (w is None or w["state"] is None):
+                v = Verdict("attended")  # its lane may have waited long before: not on sight
         since = next_unattended_since(
-            _opt(None if w is None else w["unattended_since"]),
+            before,
             prev_session=None if w is None else w["observed_session"],
             prev_pane=None if w is None else w["observed_pane"],
             prev_assignee=None if w is None else w["observed_assignee"],
@@ -1261,15 +1460,34 @@ def _tick(
         delivery = (
             None if w is None or not w["delivery_id"] else deliveries.get(str(w["delivery_id"]))
         )
-        blocked = bool(
-            send_block_reasons(
+        gate: dict[str, Any] | None = None
+        # on_observation is project-scoped. Use this tick's switch snapshot: a project that
+        # opted out has no hook to compare, but a missing hook for an enabled project must count.
+        if sink is None or not enabled:
+            blocked = bool(
+                send_block_reasons(
+                    open_delivery=ticket_id in with_delivery,
+                    last_stall_nudge_at=_opt(None if w is None else w["last_stall_nudge_at"]),
+                    agent_nudges_last_hour=sent_last_hour.get(lead or "", 0)
+                    + sum(1 for k in nudge_groups if k[0] == lead),
+                    tick_nudges=result.nudged + len(nudge_groups),
+                    now=now,
+                    cfg=cfg,
+                    joins_group=(lead, str(t["project_id"])) in nudge_groups,
+                    group_full=nudge_chars.get((str(lead), str(t["project_id"])), 0)
+                    + len(str(t["key"]))
+                    + 1
+                    > KEYS_BUDGET
+                    and (str(lead), str(t["project_id"])) in nudge_groups,
+                )
+            )
+        else:  # a shadow collects: the SAME values, kept for it (a test pins that they agree)
+            gate = dict(
                 open_delivery=ticket_id in with_delivery,
                 last_stall_nudge_at=_opt(None if w is None else w["last_stall_nudge_at"]),
                 agent_nudges_last_hour=sent_last_hour.get(lead or "", 0)
                 + sum(1 for k in nudge_groups if k[0] == lead),
                 tick_nudges=result.nudged + len(nudge_groups),
-                now=now,
-                cfg=cfg,
                 joins_group=(lead, str(t["project_id"])) in nudge_groups,
                 group_full=nudge_chars.get((str(lead), str(t["project_id"])), 0)
                 + len(str(t["key"]))
@@ -1277,32 +1495,33 @@ def _tick(
                 > KEYS_BUDGET
                 and (str(lead), str(t["project_id"])) in nudge_groups,
             )
+            blocked = bool(send_block_reasons(now=now, cfg=cfg, **gate))
+        facts = Facts(
+            now=now,
+            cfg=cfg,
+            verdict=v,
+            last_activity=activity[ticket_id],
+            state=state,
+            excluded=why,
+            reassigned=reassigned,
+            unattended_since=since,
+            detected_at=_opt(None if w is None else w["detected_at"]),
+            nudges=0 if w is None else int(w["nudges"]),
+            last_nudge_at=_last_nudge_at(w, delivery if plugins_turn else None),
+            nudge_delivery_state=None if delivery is None else str(delivery["state"]),
+            nudge_delivery_updated_at=None if delivery is None else _opt(delivery["updated_at"]),
+            escalated=w is not None and w["escalated_at"] is not None,
+            send_blocked=blocked,
         )
-        decision = decide(
-            Facts(
-                now=now,
-                cfg=cfg,
-                verdict=v,
-                last_activity=activity[ticket_id],
-                state=state,
-                excluded=why,
-                reassigned=reassigned,
-                unattended_since=since,
-                detected_at=_opt(None if w is None else w["detected_at"]),
-                nudges=0 if w is None else int(w["nudges"]),
-                last_nudge_at=_opt(None if w is None else w["last_nudge_at"]),
-                nudge_delivery_state=None if delivery is None else str(delivery["state"]),
-                nudge_delivery_updated_at=None
-                if delivery is None
-                else _opt(delivery["updated_at"]),
-                escalated=w is not None and w["escalated_at"] is not None,
-                send_blocked=blocked,
-            )
-        )
+        decision = decide(facts)
+        if sink is not None and gate is not None:
+            _shadow_observation(sink, t, facts, decision, gate)
         if grace and decision.action != "resume":
             # W9: the picture may predate the restart. Continuity is kept and a resolution is
             # applied, but nothing opens and nothing is sent while the restart holds it.
             continue
+        if plugins_turn and gate is not None:
+            decision = _plugins_step(tx, t, facts, decision, gate)
         episode = 0 if w is None else int(w["episode"])
         ctx = _Ctx(tx, t, w, group, episode, activity[ticket_id], now, cfg)
         if decision.action == "resume" and decision.resolution is not None:
@@ -1312,16 +1531,22 @@ def _tick(
             opened, seq = _onset(ctx, "stalled", nudge=bool(routes))
             result.opened += opened
             if opened and routes and seq is not None:  # the nudge shares the onset event
+                if stall_rows is not None:
+                    stall_rows.append((t, None))
                 _queue_nudge(nudge_groups, nudge_chars, _Nudge(ctx, episode + 1, routes, seq))
         elif decision.action == "onset_attention":
             opened = _onset(ctx, "attention")[0]
             result.opened += opened
             if opened and cfg.mode == "nudge":
+                if attention_rows is not None:
+                    attention_rows.append((t, None))
                 attention_groups.setdefault((str(lead), str(t["project_id"])), []).append(
                     replace(ctx, episode=episode + 1)
                 )
         elif decision.action == "escalate" and ESCALATION:
             if w is not None and _escalation_due(ctx, delivery):
+                if unanswered_rows is not None:
+                    unanswered_rows.append((t, str(w["delivery_id"])))
                 escalations.setdefault(str(w["delivery_id"]), []).append(ctx)
         elif (
             ESCALATION
@@ -1332,17 +1557,50 @@ def _tick(
         elif decision.action == "nudge":
             routes = _stall_routes(ctx)
             if routes:
+                if stall_rows is not None:
+                    stall_rows.append((t, None))
                 _queue_nudge(nudge_groups, nudge_chars, _Nudge(ctx, episode, routes))
 
+    chunks: list[list[_Ctx]] | None = [] if sink is not None else None
     for nudges in nudge_groups.values():
         result.nudged += _send_group_nudge(tx, nudges)
     for members in attention_groups.values():
-        _notify_attention(tx, members)
+        _notify_attention(tx, members, chunks)
     for members in escalations.values():
         result.escalated += _notify_unanswered(tx, members)
+    if sink is not None and stall_rows:
+        _shadow_grouping(
+            sink,
+            now,
+            "stall",
+            "",
+            _delivery_members(stall_rows),
+            (
+                (part[0].routes[0].recipient_id, (n.ctx.ticket for n in part))
+                for part in nudge_groups.values()
+            ),
+        )
+    if sink is not None and attention_rows and chunks is not None:
+        _shadow_grouping(
+            sink,
+            now,
+            "attention",
+            "coordinator",
+            _delivery_members(attention_rows),
+            (("coordinator", (c.ticket for c in chunk)) for chunk in chunks),
+        )
+    if sink is not None and unanswered_rows:
+        _shadow_grouping(
+            sink,
+            now,
+            "unanswered",
+            "coordinator",
+            _delivery_members(unanswered_rows),
+            (("coordinator", (c.ticket for c in part)) for part in escalations.values()),
+        )
     if not reset and not grace:
         result.planned_agent, result.planned_coordinator = planned_pass(
-            tx, now=now, cfg=base_cfg, nudging=nudging
+            tx, now=now, cfg=base_cfg, nudging=nudging, sink=sink
         )
     else:
         _prune_planned_notices(tx)
@@ -1417,8 +1675,80 @@ _PLANNED_DUE = """SELECT t.id, t.key, t.assignee_id, t.status_changed_at AS sinc
 )
 
 
+# The two levels have independent cutoffs and eligibility. The extra row
+# records overflow without counting an excluded ticket towards either limit.
+MAX_EARLY = 200
+# Bound comparison work even if every candidate is parked.
+# An incomplete scan is always recorded as lost and cannot qualify a switch.
+_MAX_EARLY_PAGES = 4
+# Filter already notified tickets by their exact episode and recipient before
+# ordering. They can otherwise fill many pages after a threshold change.
+_EARLY_AGENT = """NOT EXISTS (
+    SELECT 1 FROM planned_notice n WHERE n.ticket_id = t.id AND n.since = t.status_changed_at
+    AND n.level = 'agent' AND n.recipient_id = t.assignee_id)"""
+_EARLY_COORD = """:lead != '' AND t.assignee_id != :lead AND NOT EXISTS (
+    SELECT 1 FROM planned_notice n WHERE n.ticket_id = t.id AND n.since = t.status_changed_at
+    AND n.level = 'coordinator' AND n.recipient_id = :lead)"""
+
+# The more expensive exclusions run on one ordered page at a time. Return
+# excluded rows too, so a page with no eligible tickets still has a cursor.
+_EARLY_PAGE = """SELECT t.id, t.key, t.assignee_id, t.status_changed_at AS since,
+        (EXISTS (SELECT 1 FROM principals ap WHERE ap.id = t.assignee_id AND ap.kind = 'agent')
+         AND {EXCLUSION} IS NULL AND {TELLABLE}) AS eligible
+    FROM (
+        SELECT t.id, t.status_changed_at FROM tickets t
+        WHERE t.status = 'planned' AND t.archived_at IS NULL AND t.held_at IS NULL
+          AND t.assignee_id IS NOT NULL AND {BOUND}
+          AND t.project_id IN (SELECT p.id FROM projects p JOIN json_each(:nudging) j
+                               ON p.id = j.value WHERE p.archived_at IS NULL)
+          AND {UNTOLD}
+        ORDER BY t.status_changed_at, t.id LIMIT :page_size
+    ) AS ordered CROSS JOIN tickets t ON t.id = ordered.id
+    ORDER BY ordered.status_changed_at, ordered.id""".replace("{EXCLUSION}", _PLANNED_EXCLUSION)
+_AGENT_PAGE = _EARLY_PAGE.replace("{UNTOLD}", _EARLY_AGENT).replace("{TELLABLE}", _TELLABLE)
+_COORD_PAGE = _EARLY_PAGE.replace("{UNTOLD}", _EARLY_COORD).replace("{TELLABLE}", "1")
+# `:park_now` is the time of the tick. This is read after its commit: a ticket that came into
+# Planned since then is not of this pass.
+_EARLY_FIRST = "t.status_changed_at > :cut AND t.status_changed_at <= :park_now"
+_EARLY_NEXT = (
+    "(t.status_changed_at, t.id) > (:since, :after_id) AND t.status_changed_at <= :park_now"
+)
+
+
+def _early_rows(db: Database, params: dict[str, object], *, coordinator: bool) -> list[sqlite3.Row]:
+    """Collect the first eligible tickets and one overflow row, even across empty pages. Every page
+    is a read of its own, so a write never waits for more than one."""
+    page = _COORD_PAGE if coordinator else _AGENT_PAGE
+    most = MAX_EARLY + 1
+    bound = _EARLY_FIRST
+    bindings = {**params, "page_size": most}
+    eligible: list[sqlite3.Row] = []
+    for _ in range(_MAX_EARLY_PAGES):
+        rows = db.query(page.replace("{BOUND}", bound), bindings)
+        for row in rows:
+            if row["eligible"]:
+                eligible.append(row)
+                if len(eligible) == most:
+                    return eligible
+        if len(rows) < most:
+            return eligible
+        # The last raw row advances the cursor even if every row was excluded.
+        bindings.update(since=rows[-1]["since"], after_id=rows[-1]["id"])
+        bound = _EARLY_NEXT
+    raise _IncompleteEarlyScanError
+
+
+class _IncompleteEarlyScanError(Exception):
+    """Comparison budget exhausted before the last candidate."""
+
+
 def planned_pass(
-    tx: Tx, *, now: datetime, cfg: WatchdogConfig, nudging: set[str]
+    tx: Tx,
+    *,
+    now: datetime,
+    cfg: WatchdogConfig,
+    nudging: set[str],
+    sink: list[Any] | None = None,
 ) -> tuple[int, int]:
     """Tickets that sit in Planned without moving to In progress: the assigned agent is told after
     `planned_agent_min` (30), the coordinator after `planned_coordinator_min` (120). Returns the
@@ -1447,7 +1777,10 @@ def planned_pass(
     tick's clock). The due tickets are chosen in SQL (oldest entry first, at most `MAX_PLANNED`),
     so tickets that need nothing never fill the pass. The time counted is the time in Planned, not
     the time the ticket could be acted on. The coordinator is told about a ticket assigned to
-    itself only once, as the agent."""
+    itself only once, as the agent.
+
+    `sink` (CL-859 W3e-2b): the shadow's list; the pass only APPENDS to it what the built-in would
+    be asked (`ShadowPlanned`), and reads nothing that decides."""
     _prune_planned_notices(tx)
     drop_stale_planned_notices(tx, now=to_iso(now))
     if cfg.mode != "nudge" or not nudging:
@@ -1467,27 +1800,289 @@ def planned_pass(
     )
     by_agent: dict[str, list[sqlite3.Row]] = {}
     late: list[sqlite3.Row] = []
+    agent_rows: list[_GroupMember] = []
+    late_rows: list[_GroupMember] = []
     told = _planned_told(tx, [str(r["id"]) for r in due])
     for r in due:
         tid, since, who = str(r["id"]), str(r["since"]), str(r["assignee_id"])
+        # Capture a single immutable member for both levels in the original SQL order.
+        if sink is not None:
+            member = (str(r["key"]), who, None, None)
         if r["tellable"] and (tid, since, "agent", who) not in told:
+            if sink is not None:
+                agent_rows.append(member)
             by_agent.setdefault(who, []).append(r)
         if since <= cut and lead and who != lead and (tid, since, "coordinator", lead) not in told:
+            if sink is not None:
+                late_rows.append(member)
             late.append(r)
+    if plugin_answers.decides(plugin_answers.NUDGES):
+        return _planned_by_plugin(tx, now=now, cfg=cfg, by_agent=by_agent, late=late, lead=lead)
     recent = _planned_recent(tx, now, timedelta(minutes=cfg.planned_window_min))
+    # read BEFORE this pass writes its own notices; nothing at all without a shadow
+    windows = None if sink is None else _shadow_windows(tx, sink)
     made_agent = 0
-    for who, items in sorted(by_agent.items()):
+    # (level, the tickets) of each notice core made: references only, the shadow reads them
+    made_parts: list[tuple[str, list[Any]]] | None = None if sink is None else []
+    agent_groups = sorted(by_agent.items())
+    for who, items in agent_groups:
         stored = _resolved(tx, who)
         if stored not in recent:
             made = _planned_notice(tx, now, who, PLANNED_AGENT_CODE, "agent", items)
             made_agent += made
             if made:
                 recent.add(stored)
+                if made_parts is not None:
+                    made_parts.append(("agent", items))
     made_late = 0
     coordinator = _resolved(tx, lead) if lead else ""
     if late and coordinator and coordinator not in recent:
         made_late += _planned_notice(tx, now, lead, PLANNED_COORDINATOR_CODE, "coordinator", late)
+        if made_late and made_parts is not None:
+            made_parts.append(("coordinator", late))
+    if sink is not None and windows is not None and made_parts is not None:
+        _shadow_planned(
+            tx, sink, now=now, cfg=cfg, by_agent=by_agent, made_parts=made_parts, late=late,
+            lead=lead, windows=windows, nudging=nudging,
+        )  # fmt: skip
+    if sink is not None and agent_rows:
+        _shadow_grouping(sink, now, "planned_agent", "", agent_rows, agent_groups)
+    if sink is not None and late_rows:
+        _shadow_grouping(sink, now, "planned_coordinator", lead, late_rows, [(lead, late)])
     return made_agent, made_late
+
+
+def _planned_by_plugin(
+    tx: Tx,
+    *,
+    now: datetime,
+    cfg: WatchdogConfig,
+    by_agent: dict[str, list[sqlite3.Row]],
+    late: list[sqlite3.Row],
+    lead: str,
+) -> tuple[int, int]:
+    """CL-859: the notices of this pass once the plugin decides. Core found the tickets that are
+    due and can be told; the plugin picks those that are said now (the window and the one notice
+    per recipient are its rules). Only a ticket core offered can be picked. No answer, or a
+    history that cannot be read: no notice, and the tickets stay due."""
+    windows = _shadow_windows(tx, [])
+    if windows is None or not (by_agent or late):
+        return 0, 0
+    groups = [("agent", PLANNED_AGENT_CODE, who, rows) for who, rows in sorted(by_agent.items())]
+    if late:
+        groups.append(("coordinator", PLANNED_COORDINATOR_CODE, lead, late))
+
+    def question() -> ShadowPlanned:
+        rows: dict[str, list[tuple[str, str, str]]] = {"agent": [], "coordinator": []}
+        for level, _, who, items in groups:
+            stored = _resolved(tx, who)
+            rows[level] += [(str(r["key"]), str(r["since"]), stored) for r in items]
+        return ShadowPlanned(
+            now=now,
+            agent_min=cfg.planned_agent_min,
+            coordinator_min=cfg.planned_coordinator_min,
+            window_min=cfg.planned_window_min,
+            agent=tuple(rows["agent"]),
+            coordinator=tuple(rows["coordinator"]),
+            windows=windows,
+            made=frozenset(),
+        )
+
+    answer = plugin_answers.ask(plugin_answers.NUDGES, question, tx)
+    picked = answer if isinstance(answer, frozenset) else frozenset()
+    made = {"agent": 0, "coordinator": 0}
+    for level, code, who, items in groups:
+        said = [r for r in items if (str(r["key"]), level) in picked]
+        if said:
+            made[level] += _planned_notice(tx, now, who, code, level, said)
+    return made["agent"], made["coordinator"]
+
+
+@dataclass(frozen=True)
+class ShadowPlanned:
+    """What the Planned pass hands the shadow (CL-859 W3e-2b), plain frozen values: the tickets
+    that were due for each notice (key, the entry into Planned, the recipient as `notify` stores
+    it), each recipient's last Planned notice and whether one still waits, and which notices core
+    made. The shadow turns it into its question after the commit."""
+
+    now: datetime
+    agent_min: int
+    coordinator_min: int
+    window_min: int
+    agent: tuple[tuple[str, str, str], ...]  # (key, since, recipient)
+    coordinator: tuple[tuple[str, str, str], ...]
+    windows: dict[str, tuple[str | None, bool]]  # recipient -> (last tried at, one still waits)
+    made: frozenset[tuple[str, str]]  # (ticket key, level) of every ticket core made a notice for
+    # W3g-2b: the candidates BEFORE their threshold, same shape; the built-in must pass them over
+    early_agent: tuple[tuple[str, str, str], ...] = ()
+    early_coordinator: tuple[tuple[str, str, str], ...] = ()
+    early_kinds: tuple[str, ...] = ()  # evidence from this pass, never additional comparisons
+
+
+def _shadow_windows(tx: Tx, sink: list[Any] | None) -> dict[str, tuple[str | None, bool]] | None:
+    """Each recipient's last Planned notice, as `_planned_recent` reads it (the SAME query), only
+    when a shadow is collecting. Never raises, and never answers `{}` for history it could not
+    read: that would say "nobody was told" and make the built-in's window wrong. A failed read is
+    a counted loss and None (the pass then offers nothing)."""
+    if sink is None:
+        return None
+    try:
+        return {
+            str(r["recipient_id"]): (None if r["at"] is None else str(r["at"]), bool(r["waiting"]))
+            for r in tx.query(PLANNED_LAST_SQL, (PLANNED_AGENT_CODE, PLANNED_COORDINATOR_CODE))
+        }
+    except Exception:  # noqa: BLE001 - the shadow is never worth a tick
+        sink.append(ShadowLost("on_planned_scan", "planned"))
+        return None
+
+
+def _shadow_planned(
+    tx: Tx,
+    sink: list[Any],
+    *,
+    now: datetime,
+    cfg: WatchdogConfig,
+    by_agent: dict[str, list[sqlite3.Row]],
+    made_parts: list[tuple[str, list[Any]]],
+    late: list[sqlite3.Row],
+    lead: str,
+    windows: dict[str, tuple[str | None, bool]],
+    nudging: set[str],
+) -> None:
+    try:
+        resolved: dict[str, str] = {}  # one alias lookup per distinct person, not per ticket
+
+        def who_is(person: str) -> str:
+            if person not in resolved:
+                resolved[person] = _resolved(tx, person)
+            return resolved[person]
+
+        agent_groups = [(who_is(who), items) for who, items in sorted(by_agent.items())]
+        agent = tuple(
+            (str(r["key"]), str(r["since"]), recipient)
+            for recipient, items in agent_groups
+            for r in items
+        )
+        coordinator = who_is(lead) if lead else ""
+        coordinator_due = tuple((str(r["key"]), str(r["since"]), coordinator) for r in late)
+        made = frozenset((str(r["key"]), level) for level, rows in made_parts for r in rows)
+        base = ShadowPlanned(
+            now=now,
+            agent_min=cfg.planned_agent_min,
+            coordinator_min=cfg.planned_coordinator_min,
+            window_min=cfg.planned_window_min,
+            agent=agent,
+            coordinator=coordinator_due,
+            windows=windows,
+            made=made,
+        )
+        sink.append(_EarlyLater(base, lead, coordinator, _ids_json(nudging)))
+    except Exception:  # noqa: BLE001 - counted, never raised
+        sink.append(ShadowLost("on_planned_scan", "planned"))
+
+
+@dataclass(frozen=True)
+class _EarlyLater:
+    """The question of a Planned pass that still lacks the tickets that are not due yet: `tick`
+    reads them after its commit (CL-917), for that can be many pages."""
+
+    base: ShadowPlanned
+    lead: str
+    coordinator: str  # the lead as `notify` stores it
+    nudging: str  # the projects of the pass, as JSON
+
+
+def _look_up_early(db: Database, sink: list[Any]) -> None:
+    """Puts the whole question where the pass left an `_EarlyLater`. Never raises: a question that
+    cannot be completed is a counted loss, as it was inside the pass."""
+    for at in reversed(range(len(sink))):
+        if isinstance(later := sink[at], _EarlyLater):
+            try:
+                sink[at : at + 1] = _with_early(db, later)
+            except _IncompleteEarlyScanError:
+                sink[at] = ShadowLost("on_planned_scan", "planned_early_overflow")
+            except Exception:  # noqa: BLE001 - counted, never raised
+                sink[at] = ShadowLost("on_planned_scan", "planned")
+
+
+def _with_early(db: Database, later: _EarlyLater) -> list[Any]:
+    base = later.base
+    shared = {"nudging": later.nudging, "park_now": to_iso(base.now)}
+    young_agent = _early_rows(
+        db,
+        {**shared, "cut": to_iso(base.now - timedelta(minutes=base.agent_min))},
+        coordinator=False,
+    )
+    young_coord = _early_rows(
+        db,
+        {
+            **shared,
+            "cut": to_iso(base.now - timedelta(minutes=base.coordinator_min)),
+            "lead": later.lead,
+        },
+        coordinator=True,
+    )
+    # one alias lookup per distinct person, not per ticket
+    people = {str(r["assignee_id"]) for r in young_agent[:MAX_EARLY]}
+    with db.reading() as reader:
+        stored = {person: _resolved(reader, person) for person in people}
+    early_agent = tuple(
+        (str(r["key"]), str(r["since"]), stored[str(r["assignee_id"])])
+        for r in young_agent[:MAX_EARLY]
+    )
+    early_coordinator = tuple(
+        (str(r["key"]), str(r["since"]), later.coordinator) for r in young_coord[:MAX_EARLY]
+    )
+    # A blocked recipient hides the threshold from the built-in. Keep the eligible
+    # levels on the same question so each pass asks the built-in exactly once.
+    early_kinds = tuple(
+        kind
+        for kind, rows, reserved in (
+            ("planned_early_agent", early_agent, set()),
+            ("planned_early_coord", early_coordinator, {r for _, _, r in base.agent}),
+        )
+        if any(_free(r, base.windows, base.window_min, base.now, reserved) for _, _, r in rows)
+    )
+    whole: list[Any] = [
+        replace(
+            base,
+            early_agent=early_agent,
+            early_coordinator=early_coordinator,
+            early_kinds=early_kinds,
+        )
+    ]
+    if len(young_agent) > MAX_EARLY or len(young_coord) > MAX_EARLY:
+        # more than the cap: the comparison is incomplete, so the boot is not clean
+        whole.append(ShadowLost("on_planned_scan", "planned_early_overflow"))
+    return whole
+
+
+def _free(
+    recipient: str,
+    windows: dict[str, tuple[str | None, bool]],
+    window_min: int,
+    now: datetime,
+    reserved: set[str],
+) -> bool:
+    """Whether the recipient could be told now: no notice waiting, none inside its window, and (for
+    the coordinator) not just given an agent notice in this pass. Core's own rule, read the same."""
+    if recipient in reserved:
+        return False
+    at, waiting = windows.get(recipient, (None, False))
+    if waiting:
+        return False
+    if at is None:
+        return True
+    age = now - parse_iso(at)
+    return not timedelta(0) <= age < timedelta(minutes=window_min)
+
+
+# ONE query for "the last Planned notice by recipient": the pass's window and the shadow's copy
+PLANNED_LAST_SQL = (
+    "SELECT recipient_id, max(COALESCE(claimed_at, created_at)) AS at,"
+    " max(sent_at IS NULL AND claimed_at IS NULL) AS waiting FROM notifications"
+    " WHERE code IN (?, ?) GROUP BY recipient_id"
+)
 
 
 def _planned_recent(tx: Tx, now: datetime, window: timedelta) -> set[str]:
@@ -1500,22 +2095,17 @@ def _planned_recent(tx: Tx, now: datetime, window: timedelta) -> set[str]:
     ahead, counts as old. Keyed by the recipient as `notify` stored it (a renamed agent's
     successor)."""
     recent: set[str] = set()
-    for r in tx.query(
-        "SELECT recipient_id, max(COALESCE(claimed_at, created_at)) AS at,"
-        " max(sent_at IS NULL AND claimed_at IS NULL) AS waiting FROM notifications"
-        " WHERE code IN (?, ?) GROUP BY recipient_id",
-        (PLANNED_AGENT_CODE, PLANNED_COORDINATOR_CODE),
-    ):
+    for r in tx.query(PLANNED_LAST_SQL, (PLANNED_AGENT_CODE, PLANNED_COORDINATOR_CODE)):
         age = now - parse_iso(str(r["at"]))
         if r["waiting"] or timedelta(0) <= age < window:
             recent.add(str(r["recipient_id"]))
     return recent
 
 
-def _resolved(tx: Tx, agent_id: str) -> str:
+def _resolved(reader: Reader, agent_id: str) -> str:
     from crewhub_loops.domain import identity_migration  # it reaches back into this package
 
-    return identity_migration.resolve_alias(tx, agent_id) or agent_id
+    return identity_migration.resolve_alias(reader, agent_id) or agent_id
 
 
 def drop_stale_planned_notices(tx: Tx, *, now: str | None = None) -> int:
@@ -1533,12 +2123,6 @@ def drop_stale_planned_notices(tx: Tx, *, now: str | None = None) -> int:
             tx.execute("DELETE FROM notifications WHERE id = ?", (r["id"],))
             dropped += 1
     return dropped
-
-
-def forget_planned_records(tx: Tx, notification_id: str) -> None:
-    """A Planned notice that was not said (its outcome is not `sent`): its tickets are not reported,
-    so they can be reported again."""
-    tx.execute("DELETE FROM planned_notice WHERE notification_id = ?", (notification_id,))
 
 
 def _planned_told(tx: Tx, ids: list[str]) -> set[tuple[str, str, str, str]]:
@@ -1576,7 +2160,7 @@ def _planned_notice(
         return 0
     stamp = to_iso(now)
     tx.execute("UPDATE notifications SET created_at = ? WHERE id = ?", (stamp, note))
-    tx.conn.executemany(
+    tx.executemany(
         "INSERT OR IGNORE INTO planned_notice"
         " (ticket_id, since, level, recipient_id, notification_id, created_at)"
         " VALUES (?, ?, ?, ?, ?, ?)",
@@ -1595,7 +2179,8 @@ def _prune_planned_notices(tx: Tx) -> None:
     )
 
 
-_PLANNED_MEMBERS = """SELECT t.id, t.key, t.assignee_id, n.since FROM planned_notice n
+_PLANNED_MEMBERS = (
+    """SELECT t.id, t.key, t.assignee_id, n.since FROM planned_notice n
     JOIN tickets t ON t.id = n.ticket_id JOIN projects p ON p.id = t.project_id
     WHERE n.notification_id = :notification AND t.status = 'planned'
       AND t.status_changed_at = n.since
@@ -1608,9 +2193,10 @@ _PLANNED_MEMBERS = """SELECT t.id, t.key, t.assignee_id, n.since FROM planned_no
         OR (n.level = 'coordinator' AND t.assignee_id != :recipient)
       )
       AND EXISTS (SELECT 1 FROM project_features f WHERE f.project_id = t.project_id
-                  AND f.key = :feature AND json_extract(f.value, '$') = 1)
-    ORDER BY n.since, t.key""".replace("{EXCLUSION}", _PLANNED_EXCLUSION).replace(
-    "{TELLABLE}", _TELLABLE
+                  AND f.key = :feature AND {NUDGE_ON})
+    ORDER BY n.since, t.key""".replace("{EXCLUSION}", _PLANNED_EXCLUSION)
+    .replace("{TELLABLE}", _TELLABLE)
+    .replace("{NUDGE_ON}", nudge_switch.on_sql("f.value"))
 )
 
 
@@ -1636,16 +2222,17 @@ def planned_members(
     )
 
 
-def prune_planned_members(tx: Tx, notification_id: str, recipient_id: str) -> int:
+def prune_planned_members(tx: Tx, notification_id: str, recipient_id: str) -> list[sqlite3.Row]:
     """At the claim: drop the tickets that no longer qualify from the notice, and with them their
-    records (so a ticket that qualifies again later is reported again). Returns how many remain."""
+    records (so a ticket that qualifies again later is reported again). Returns the ones that remain
+    (each with its own project)."""
     valid = planned_members(tx, notification_id, recipient_id)
     tx.execute(
         "DELETE FROM planned_notice WHERE notification_id = ?"
         " AND ticket_id NOT IN (SELECT value FROM json_each(?))",
         (notification_id, _ids_json(str(r["id"]) for r in valid)),
     )
-    return len(valid)
+    return valid
 
 
 def _reset_continuity(tx: Tx) -> None:
@@ -1877,13 +2464,15 @@ def _make_group_delivery(tx: Tx, won: list[tuple[_Nudge, int]]) -> int:
     return 1
 
 
-def _notify_attention(tx: Tx, members: list[_Ctx]) -> None:
+def _notify_attention(tx: Tx, members: list[_Ctx], chunks: list[list[_Ctx]] | None = None) -> None:
     """The coordinator's notices for the attention episodes one lead opened in this tick (CL-76):
     one per `KEYS_BUDGET` of keys. A notice sits on its first ticket; every ticket of it points at
     it through `ticket_watch.escalation_notification_id`, which is what the line lists. Every tick
     makes its own: the line is built when the drain lists the notice, so a ticket must never join
     one that may have been listed already."""
     for chunk in _pack(members, lambda c: str(c.ticket["key"])):
+        if chunks is not None:
+            chunks.append(chunk)
         first = chunk[0]
         tid = str(first.ticket["id"])
         note = notify_coordinator(

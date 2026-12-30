@@ -12,6 +12,9 @@ from typing import Any
 
 import pytest
 
+from crewhub_loops.domain.routing import comment_mention_handles
+from crewhub_loops.richtext.markdown_in import markdown_to_doc
+from crewhub_loops.richtext.sanitize import doc_text
 from crewhub_loops.uploads.intake import receive_upload
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -144,6 +147,26 @@ def test_an_attached_image_is_written_as_an_image_and_a_file_as_a_file_in_one_co
         "\n[file2](/api/attachments/at_000000000002/raw)" in write["bodyMarkdown"]
     )  # a file: a chip
     assert "commented cm_1" in said
+
+
+@pytest.fixture(scope="module")
+def attach_cli() -> Any:
+    return cli()
+
+
+@pytest.mark.parametrize("message", [None, "Please check @member-a"])
+def test_an_attached_filename_cannot_address_someone(
+    attach_cli: Any, monkeypatch: pytest.MonkeyPatch, message: str | None
+) -> None:
+    name = "draft `v1` @member-a.txt"
+    monkeypatch.setattr(attach_cli, "read_attachment_file", lambda path: (name, b"abc"))
+    api = FakeApi(["text/plain"])
+    run(attach_cli.cmd_ticket_attach, api, files=[name], message=message)
+    doc = markdown_to_doc(api.calls[-1][2]["bodyMarkdown"])
+    assert doc["content"][-1]["type"] == "fileAttachment"
+    assert comment_mention_handles("", {"doc": doc}) == (["member-a"] if message else [])
+    if not message:
+        assert doc_text(doc) == f"attached: {name}"
 
 
 def test_a_failed_bind_takes_the_drafts_away_again_and_says_so(tmp_path: Path) -> None:

@@ -6,15 +6,17 @@ gap to the next ticket is under 1e-6 the target column is renumbered in the same
 """
 
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta
 from typing import Any
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, version_conflict
-from crewhub_loops.contracts.common import RESOLUTION_REASON_MAX, STATUSES
+from crewhub_loops.auth.permission_transitions import actions_for_move, what_it_does
+from crewhub_loops.contracts.common import STATUSES
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import waits
+from crewhub_loops.domain import plugin_status, role_asks, status_rules, waits
 from crewhub_loops.domain.common import (
     Reader,
     auto_assign_lead,
@@ -26,7 +28,16 @@ from crewhub_loops.domain.common import (
     require_party,
 )
 from crewhub_loops.domain.features import DEPLOY, feature_enabled
-from crewhub_loops.domain.labels import AWAITING_DEPLOY_NAME, clear_awaiting_deploy
+from crewhub_loops.domain.labels import (
+    AWAITING_DEPLOY_NAME,
+    ReadyRemoval,
+    clear_awaiting_deploy,
+)
+from crewhub_loops.domain.move_resolution import (  # the move's resolution rule (a leaf)
+    KEEP_RESOLUTION,
+    resolution_after_move,
+)
+from crewhub_loops.domain.move_resolution import check_resolution as _check_resolution
 from crewhub_loops.domain.projects import get_project, require_active_project
 from crewhub_loops.domain.ready_for_deploy import COLUMN as READY_COLUMN
 from crewhub_loops.domain.ready_for_deploy import ready_ids
@@ -40,6 +51,7 @@ from crewhub_loops.domain.subtasks import (
     require_room_to_reopen,
     require_subtasks_closed,
 )
+from crewhub_loops.domain.ticket_write import Assignment
 from crewhub_loops.domain.tickets import (
     POSITION_GAP,
     TicketFilter,
@@ -50,7 +62,7 @@ from crewhub_loops.domain.tickets import (
     top_position,
 )
 from crewhub_loops.domain.tx import Tx, write_tx
-from crewhub_loops.textsafe import clean_text, has_key
+from crewhub_loops.domain.write_journal import Entry, authorize, note_unsupported
 from crewhub_loops.timeutil import now_iso, utcnow
 
 MIN_GAP = 1e-6
@@ -80,6 +92,7 @@ def _renumber(
     ticket_id: str,
     anchor_id: str,
     parent_id: str | None = None,
+    scope_for: Callable[[list[str]], AbstractContextManager[None]] | None = None,
 ) -> float:
     """Renumber the column (versions untouched) with `ticket_id` right after `anchor_id`."""
     ids = [
@@ -91,14 +104,12 @@ def _renumber(
         )
     ]
     ids.insert(ids.index(anchor_id) + 1, ticket_id)
-    for index, tid in enumerate(ids, start=1):
-        tx.execute("UPDATE tickets SET position = ? WHERE id = ?", (index * POSITION_GAP, tid))
+    with scope_for(ids) if scope_for is not None else nullcontext():
+        for index, tid in enumerate(ids, start=1):
+            tx.execute("UPDATE tickets SET position = ? WHERE id = ?", (index * POSITION_GAP, tid))
     return len(ids) and (ids.index(ticket_id) + 1) * POSITION_GAP
 
 
-# `resolution` of a move that does not say: a reorder inside Done keeps how the ticket closed, any
-# other move sets it to none. `None` says "plain Done" out loud.
-KEEP_RESOLUTION = "__keep__"
 KEEP_WAIT = "__keep__"  # a move that says nothing about the wait leaves it (CL-139)
 
 
@@ -114,6 +125,7 @@ def move_ticket(
     resolution: str | None = KEEP_RESOLUTION,
     reason: str | None = None,
     waiting_on_id: str | None = KEEP_WAIT,
+    word: str | None = plugin_status.KEEP,
 ) -> sqlite3.Row:
     """Move to `status` below `after_id` (`None` = top). 409 stale version, 400 `bad_anchor`.
 
@@ -126,6 +138,9 @@ def move_ticket(
     writes history. `resolution="rejected"` (CL-89, only with Done) closes it as won't do: the
     reason is required, and a move out of Done clears both. `resolution=None` on a ticket that is
     already Done makes it a plain Done; left out (`KEEP_RESOLUTION`) a reorder keeps it.
+
+    `word` (CL-854) lays a plugin's word on `status`, `None` takes it off (`plugin_status`). On the
+    status the ticket has, without `after_id`, it keeps its place.
     """
     if status not in STATUSES:
         raise ApiError("validation_error", "Unknown status")
@@ -146,7 +161,14 @@ def move_ticket(
                 "waitingOnId",
             )
             if before["waiting_on_id"] != waiting_on_id:
+                on = ("ticket", str(before["id"]))
+                role_asks.ask(tx, actor_id, "ticket.set_wait", str(before["project_id"]), on=on)
                 record = waits.check_agent_wait_change(tx, actor_id, before, waiting_on_id)
+        stood = get_ticket(tx, ref)
+        words = plugin_status.words_of(db)
+        speaks = word != plugin_status.KEEP
+        had = plugin_status.current(tx, words, str(stood["id"])) if speaks else None
+        stays = speaks and after_id is None and stood["status"] == status
         ticket, _ = move_ticket_in_tx(
             tx,
             ref,
@@ -156,33 +178,21 @@ def move_ticket(
             after_id=after_id,
             resolution=resolution,
             reason=reason,
+            place=float(stood["position"]) if stays else None,
+            word_only=stays,
         )
+        closing = ("resolution", "resolution_reason")
+        word_only = stays and all(stood[c] == ticket[c] for c in closing)
+        if word_only:  # nothing moves and the place stays: no question about the order
+            plugin_status.require_change(tx, actor_id, stood)
+        else:
+            status_rules.require_move(tx, actor_id, stood, ticket)
+        if speaks:
+            before_it = (stood, had)
+            plugin_status.follow_move(tx, words, actor_id, before_it, ticket, word, asked=word_only)
         if waiting_on_id != KEEP_WAIT:
-            ticket = waits.set_wait(tx, ticket, actor_id, waiting_on_id, record)
+            ticket = waits.set_wait(tx, ticket, actor_id, waiting_on_id, record, explicit_move=True)
         return ticket
-
-
-def _check_resolution(status: str, resolution: str | None, reason: str | None) -> str | None:
-    """The cleaned reason. A resolution needs Done and a 1-280 character reason; a reason alone
-    is refused."""
-    if resolution is None or resolution == KEEP_RESOLUTION:
-        if reason is not None:
-            raise ApiError("validation_error", "A reason needs a resolution", {"field": "reason"})
-        return None
-    if status != "done":
-        raise ApiError(
-            "validation_error", "A resolution goes with the Done status", {"field": "resolution"}
-        )
-    cleaned = clean_text(reason or "")
-    if not 1 <= len(cleaned) <= RESOLUTION_REASON_MAX:
-        raise ApiError(
-            "validation_error",
-            f"A rejected ticket needs a reason of 1-{RESOLUTION_REASON_MAX} characters",
-            {"field": "reason"},
-        )
-    if has_key(cleaned):
-        raise ApiError("validation_error", "The reason looks like a key", {"field": "reason"})
-    return cleaned
 
 
 def move_ticket_in_tx(
@@ -197,6 +207,8 @@ def move_ticket_in_tx(
     extra: Mapping[str, Any] | None = None,
     resolution: str | None = KEEP_RESOLUTION,
     reason: str | None = None,
+    place: float | None = None,
+    word_only: bool = False,
 ) -> tuple[sqlite3.Row, int]:
     """`move_ticket` inside the caller's transaction: the moved ticket and the seq of its
     `ticket.moved` event.
@@ -204,6 +216,11 @@ def move_ticket_in_tx(
     `route=False` writes no deliveries (the caller adds its own, e.g. a milestone hand-off) and
     `extra` joins the event's payload (`code`, ids). Rows, history and the event are those of
     `move_ticket`; a caller that raises rolls all of them back with its own writes.
+
+    `place` is the position itself, for a caller that moves many tickets in one write and chose
+    free places for all of them first: `after_id` is then not looked at and nothing is renumbered.
+    `word_only`: the ticket keeps status and place for a plugin's word; when its resolution stays
+    too, the write is journalled under the right on the fields, not as a change of the order.
     """
     require_human_for_done(tx, actor_id, status)
     ticket = get_ticket(tx, ref)
@@ -226,7 +243,10 @@ def move_ticket_in_tx(
         require_parent_open(tx, ticket)  # ... and a closed subtask of a closed parent stays closed
         require_room_to_reopen(tx, ticket)  # a reopened subtask is open work: the limit holds
     renumbered = False
-    if after_id is None:
+    renumber_after: str | None = None
+    if place is not None:
+        position = place
+    elif after_id is None:
         position = top_position(tx, project_id, status, parent_id)
         # the ticket itself may be the current top: it then stays where it is
         if ticket["status"] == status:
@@ -246,7 +266,8 @@ def move_ticket_in_tx(
         if nxt is None or nxt["p"] is None:
             position = float(anchor["position"]) + POSITION_GAP
         elif float(nxt["p"]) - float(anchor["position"]) < MIN_GAP:
-            position = _renumber(tx, project_id, status, ticket_id, str(anchor["id"]), parent_id)
+            renumber_after = str(anchor["id"])  # done below, once the stored resolution is known
+            position = 0.0
             renumbered = True
         else:
             position = (float(anchor["position"]) + float(nxt["p"])) / 2
@@ -258,31 +279,60 @@ def move_ticket_in_tx(
         raise ApiError("carrier_ticket", "A release's carrier ticket cannot be rejected")
     now = now_iso()
     changed = ticket["status"] != status
-    # CL-89: a reorder inside Done keeps how the ticket closed; any other move sets or clears it
-    if resolution == KEEP_RESOLUTION:
-        if status == "done" and ticket["status"] == "done":
-            resolution, reason = ticket["resolution"], ticket["resolution_reason"]
-        else:
-            resolution, reason = None, None
+    resolution, reason = resolution_after_move(
+        str(ticket["status"]),
+        (ticket["resolution"], ticket["resolution_reason"]),
+        status,
+        (resolution, reason),
+    )
+    if renumber_after is not None:  # the column's tickets get new positions: its own scope
+        position = _renumber(
+            tx,
+            project_id,
+            status,
+            ticket_id,
+            renumber_after,
+            parent_id,
+            lambda ids: _renumber_scope(tx, ticket, status, (resolution, reason), ids),
+        )
     # a person's move to Done is their "it's OK": the wait on them goes (CL-28)
     clears_wait = changed and status == "done" and ticket["waiting_on_id"] is not None
-    with releasing(tx, ticket, actor_id):  # reaching Review frees what it blocked (T64)
-        seq = _apply_move(
-            tx,
-            ticket,
-            actor_id,
-            status,
-            position,
-            now,
-            changed,
-            clears_wait,
-            renumbered,
-            route=route,
-            extra=extra,
-            resolution=(resolution, reason),
-        )
+    result = (resolution, reason)
+    actions = _move_actions(ticket, status, result) if tx.write_journal_on else ()
+    if actions == ("ticket.reorder",) and word_only:
+        actions = ("ticket.set_fields",)
+    removal = None
+    if tx.write_journal_on and changed and ticket["status"] == "in_progress":
+        stored = (ticket["resolution"], ticket["resolution_reason"])
+        effect = what_it_does("in_progress", stored, status, result)
+        removal = ReadyRemoval(ticket_id, f"move:in_progress>{status}:{effect}", actions)
+    with _move_scope(tx, ticket, status, result, actions=actions):
+        with releasing(tx, ticket, actor_id):  # reaching Review frees what it blocked (T64)
+            seq = _apply_move(
+                tx,
+                ticket,
+                actor_id,
+                status,
+                position,
+                now,
+                changed,
+                clears_wait,
+                renumbered,
+                route=route,
+                extra=extra,
+                resolution=result,
+                removal=removal,
+            )
+    from crewhub_loops.domain import intake_notices  # noqa: PLC0415 - import cycle
+
+    intake_notices.turned(tx, ticket, resolution, actor_id)
     if changed:  # a reorder inside a column does not claim the ticket
-        if auto_assign_lead(tx, ticket, actor_id, bump_version=False) and is_subtask(ticket):
+        # A successful lead claim uses the same checked move and no second version bump.
+        assignment = Assignment(
+            tx.write_identity, ticket_id, actor_id, actor_id, actions, bump=False, status=status
+        )
+        claimed = auto_assign_lead(tx, ticket, actor_id, bump_version=False, assignment=assignment)
+        if claimed and is_subtask(ticket):
             note_change(  # the claim is an assignment: the parent hears of it too
                 tx,
                 actor_id,
@@ -293,6 +343,68 @@ def move_ticket_in_tx(
                 actor_id,
             )
     return get_ticket(tx, ticket_id), seq
+
+
+def _move_actions(
+    ticket: sqlite3.Row, status: str, result: tuple[str | None, str | None]
+) -> tuple[str, ...]:
+    """What S1's table says the move needs. A move the table has no row for gets NO action, so its
+    writes are counted uncovered (and said once): it is never covered by an empty list."""
+    old = str(ticket["status"])
+    try:
+        return actions_for_move(
+            old, status, (ticket["resolution"], ticket["resolution_reason"]), result
+        )
+    except (KeyError, ValueError):
+        note_unsupported(f"{old}->{status}")
+        return ()
+
+
+def _move_scope(
+    tx: Tx,
+    ticket: sqlite3.Row,
+    status: str,
+    result: tuple[str | None, str | None],
+    *,
+    actions: tuple[str, ...] = (),
+) -> AbstractContextManager[None]:
+    """Only the ticket update and its triggers. Leaving In progress clears Ready in a separate
+    scope with the same checked actions. An old schema may lack the journal-only columns."""
+    if not tx.write_journal_on:
+        return nullcontext()
+    tid, old = str(ticket["id"]), str(ticket["status"])
+    groups = {"bookkeeping", "position"}
+    changed = old != status
+    # A reorder normally keeps the resolution and closing time. _closed_at also fills a
+    # missing time on a Done ticket and clears a stale one on an open ticket.
+    fixes_time = not ticket["closed_at"] if status == "done" else ticket["closed_at"] is not None
+    if changed or result != (ticket["resolution"], ticket["resolution_reason"]) or fixes_time:
+        groups.add("move")
+    if changed and status == "done" and ticket["waiting_on_id"] is not None:
+        groups.add("wait")  # includes the trigger clearing the asker, never an explicit wait
+    if changed and ticket["parked_until"] is not None:
+        groups.add("park")
+    entry = Entry(
+        "tickets", "update", tid, columns=frozenset(groups), value=status, actions=actions
+    )
+    return authorize(tx, actions, (entry,))
+
+
+def _renumber_scope(
+    tx: Tx,
+    ticket: sqlite3.Row,
+    status: str,
+    result: tuple[str | None, str | None],
+    ids: list[str],
+) -> AbstractContextManager[None]:
+    """The renumbering of a column: the `position` column of exactly the tickets renumbered."""
+    if not tx.write_journal_on:
+        return nullcontext()
+    actions = _move_actions(ticket, status, result)
+    entries = tuple(
+        Entry("tickets", "update", i, columns=frozenset({"position"}), actions=actions) for i in ids
+    )
+    return authorize(tx, actions, entries)
 
 
 def _apply_move(
@@ -309,6 +421,7 @@ def _apply_move(
     route: bool = True,
     extra: Mapping[str, Any] | None = None,
     resolution: tuple[str | None, str | None] = (None, None),
+    removal: ReadyRemoval | None = None,
 ) -> int:
     """The writes of a move: the row, the label clearing, history, the event and its deliveries
     (none with `route=False`). Returns the seq of the `ticket.moved` event."""
@@ -331,7 +444,7 @@ def _apply_move(
     )
     # leaving In progress ends "awaiting deploy": the label goes, with a history row
     cleared = (
-        clear_awaiting_deploy(tx, ticket_id, actor_id)
+        clear_awaiting_deploy(tx, ticket_id, actor_id, removal=removal)
         if changed and ticket["status"] == "in_progress"
         else False
     )

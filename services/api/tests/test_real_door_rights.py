@@ -10,7 +10,6 @@ Denied cases run first (they change nothing), the success case last."""
 
 # ruff: noqa: E731  (a one-line `send` per route reads better than a def each)
 
-import json
 import os
 import secrets
 
@@ -18,24 +17,13 @@ import pytest
 
 from crewhub_loops.domain import features
 from owner_id import OWNER_ID
+from sdk2_context import seed_secret_owner
 
 ORIGIN = "origin"
 
 
 def door_settings(tmp_path):  # type: ignore[no-untyped-def]
-    """One plugin that declares one secret (what `PUT /api/plugins/{id}/secrets/{name}` needs) and a key file made here."""
-    folder = tmp_path / "plugins" / "vault"
-    folder.mkdir(parents=True)
-    manifest = {
-        "id": "vault",
-        "version": "0.1.0",
-        "title": "vault",
-        "sdk": 1,
-        "secrets": ["token"],
-        "hosts": ["api.example.test"],
-    }
-    (folder / "plugin.json").write_text(json.dumps(manifest))
-    (folder / "plugin.py").write_text("def register(ctx):\n    pass\n")
+    """Prepare a fresh test store for retained plugin secret inventory."""
     key = tmp_path / "plugin-secrets.key"
     key.write_bytes(os.urandom(32))
     key.chmod(0o400)
@@ -225,6 +213,7 @@ def test_a_plugin_secret_is_set_by_a_human_admin_and_never_comes_back(real_door)
     owner = door.session(OWNER_ID, "admin")
     refused = _secret_clients(door, owner)
     value = secrets.token_urlsafe(24)  # made here: never printed, never in an asserted expression
+    seed_secret_owner(door.state)
     put = lambda c: c.put("/api/plugins/vault/secrets/token", json={"value": value}, headers=origin)
     _denied(put, {"anonymous": door.anonymous()}, 401, "unauthenticated")
     _denied(put, refused, 403, {})
@@ -239,6 +228,7 @@ def test_a_plugin_secret_is_removed_by_a_human_admin(real_door) -> None:  # type
     door, origin = real_door, {ORIGIN: real_door.origin}
     owner = door.session(OWNER_ID, "admin")
     refused = _secret_clients(door, owner)
+    seed_secret_owner(door.state)
     remove = lambda c: c.delete("/api/plugins/vault/secrets/token", headers=origin)
     _denied(remove, {"anonymous": door.anonymous()}, 401, "unauthenticated")
     _denied(remove, refused, 403, {})

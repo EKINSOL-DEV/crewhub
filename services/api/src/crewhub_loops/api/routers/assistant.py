@@ -3,7 +3,6 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.concurrency import run_in_threadpool
 
 from crewhub_loops.api.body_cap import parse_capped
 from crewhub_loops.api.state import StateDep
@@ -46,7 +45,7 @@ async def put_assistant(
 ) -> AssistantResponse:
     """The owner chooses the assistant or clears the choice (403 `owner_only` for anyone else)."""
     body = await parse_capped(request, PutAssistantRequest, MAX_BODY_BYTES)
-    found = await run_in_threadpool(
+    found = await state.db.workers.run_in_threadpool(
         assistant_service.set_assistant,
         state.db,
         state.bus,

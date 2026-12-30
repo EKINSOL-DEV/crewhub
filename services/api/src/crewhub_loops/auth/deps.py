@@ -63,6 +63,11 @@ class Principal:
     bound_user: str | None = None
     session_id: str | None = None
     login_expires_at: str | None = None
+    # CL-853 S3: a RESTRICTED person (an Intake requester, §2.4), read with the user row on every
+    # resolve (never cached across requests). The boundary in `api/security.py` refuses every
+    # route but `RESTRICTED_ROUTES`; `current_principal` is the second lock. A principal built by
+    # hand (a test) is not restricted unless it says so.
+    restricted: bool = False
 
     @property
     def is_human(self) -> bool:
@@ -199,7 +204,7 @@ def _principal_from_key(request: Request, service: AuthService, header: str) -> 
         limiter.record_failure()
         raise ApiError("invalid_api_key", "Invalid API key")
     if identity.disabled:
-        raise ApiError("agent_disabled", "This agent is disabled")
+        raise ApiError("agent_disabled", "This agent is switched off")
     if identity.reader or identity.viewer:
         pace_reader(request, service, identity)
     service.keys.touch(identity)
@@ -256,6 +261,8 @@ def resolve_principal(request: Request) -> Principal:
     user = resolved.row
     if user.disabled:
         raise ApiError("user_disabled", "This account is disabled")
+    from crewhub_loops.domain.project_access import is_restricted  # the domain imports this module
+
     return Principal(
         id=user.id,
         kind="user",
@@ -263,6 +270,7 @@ def resolve_principal(request: Request) -> Principal:
         via="session",
         role=user.role,  # type: ignore[arg-type]
         theme=user.theme,  # type: ignore[arg-type]
+        restricted=is_restricted(service.store.db, user.id),  # CL-853 S3: read on every request
     )
 
 
@@ -276,6 +284,19 @@ def login_read_routes() -> frozenset[tuple[str, str]]:
     return frozenset((method, path) for method, path in access_tables()["login_read"])
 
 
+# CL-853 S3 (§2.5): the ONLY routes a restricted person reaches, by exact method and route template,
+# declared in `ACCESS["restricted"]` of the router that owns each route. `api/security.py` refuses
+# every other route before it runs; `current_principal` below is the second lock.
+@cache
+def restricted_routes() -> frozenset[tuple[str, str]]:
+    from crewhub_loops.api.declare import access_tables
+
+    return frozenset((method, path) for method, path in access_tables()["restricted"])
+
+
+RESTRICTED_REFUSAL = "This account has limited access"
+
+
 def _login_reads_here(request: Request) -> bool:
     route = request.scope.get("route")
     return (request.method, getattr(route, "path", None)) in login_read_routes()
@@ -284,6 +305,12 @@ def _login_reads_here(request: Request) -> bool:
 def current_principal(request: Request) -> Principal:
     """Session (S) or agent key (K); 401 `unauthenticated` when there is neither."""
     principal = _resolved(request)
+    if principal.restricted:
+        # CL-853 S3: the boundary (`api/security.py`) refused every route but the restricted ones
+        # before any route ran; this is the second lock, by the route's own template
+        route = request.scope.get("route")
+        if (request.method, getattr(route, "path", None)) not in restricted_routes():
+            raise ApiError("forbidden", RESTRICTED_REFUSAL, status=403)
     if principal.kind == "pairing" and _login_reads_here(request):
         return principal  # `require_reader_or_login` decides what the owner's login is there
     if principal.kind == "pairing":
@@ -529,6 +556,36 @@ def _is_builder_run_route(request: Request) -> bool:
     return (request.method, getattr(route, "path", "") or "") in builder_run_routes()
 
 
+def key_scope_refusal(
+    principal: Principal, method: str, path: str, *, builder_run: bool = False
+) -> None:
+    """The scope of a KEY, once: an admin-scoped key reaches only the admin routes, the probe key
+    writes only the team snapshot (and the builder run routes it also holds), the lane-watch key
+    only its own route. `scoped_principal` applies it to a request; a feature's `comment.create`
+    command applies it to the path of the comment route. Raises the same 403s."""
+    if principal.kind == "agent" and principal.key_scope == "admin":
+        from crewhub_loops.auth.authorize import admin_route_allowed
+
+        if not admin_route_allowed(method, path):
+            raise ApiError("forbidden", "This route is outside the admin key scope")
+    if (
+        principal.kind == "agent"
+        and principal.agent_role == "probe"
+        and method not in SAFE_METHODS
+        and (method, path) not in probe_writes()
+        and not (principal.builder_reader and builder_run)
+    ):
+        raise ApiError("forbidden", "The probe key may only write the team snapshot")
+    if (
+        principal.kind == "agent"
+        and principal.id == lane_watch_write()[0]
+        and method not in SAFE_METHODS
+        and (method, path) != lane_watch_write()[1]
+    ):
+        # the lane-watch key shares the role `probe`: it writes its own route only
+        raise ApiError("forbidden", "The lane-watch key may only post lane observations")
+
+
 def scoped_principal(
     request: Request, principal: Annotated[Principal, Depends(current_principal)]
 ) -> Principal:
@@ -543,27 +600,9 @@ def scoped_principal(
         )
     ):
         raise ApiError("identity_frozen", "This identity is being migrated", status=409)
-    if principal.kind == "agent" and principal.key_scope == "admin":
-        from crewhub_loops.auth.authorize import admin_route_allowed
-
-        if not admin_route_allowed(request.method, request.url.path):
-            raise ApiError("forbidden", "This route is outside the admin key scope")
-    if (
-        principal.kind == "agent"
-        and principal.agent_role == "probe"
-        and request.method not in SAFE_METHODS
-        and (request.method, request.url.path) not in probe_writes()
-        and not (principal.builder_reader and _is_builder_run_route(request))
-    ):
-        raise ApiError("forbidden", "The probe key may only write the team snapshot")
-    if (
-        principal.kind == "agent"
-        and principal.id == lane_watch_write()[0]
-        and request.method not in SAFE_METHODS
-        and (request.method, request.url.path) != lane_watch_write()[1]
-    ):
-        # the lane-watch key shares the role `probe`: it writes its own route only
-        raise ApiError("forbidden", "The lane-watch key may only post lane observations")
+    key_scope_refusal(
+        principal, request.method, request.url.path, builder_run=_is_builder_run_route(request)
+    )
     ticket = None
     if principal.kind == "agent" and principal.key_scope == "admin":
         ticket = request.headers.get("crewhub-owner-ticket")
@@ -587,9 +626,13 @@ async def bound_principal(
     It is async on purpose: a context variable set here reaches the endpoint (a sync endpoint runs
     in a copy of this context) and the background tasks it starts, so every write transaction of
     the request is checked right before COMMIT. A refused write of a GET is dropped silently."""
+    from crewhub_loops.auth import caller
     from crewhub_loops.auth.agents import frozen_guard
     from crewhub_loops.db.connection import commit_guard
 
+    caller.current.set(principal)  # CL-853: for who has only the id, not the key
+    request.state.seen = caller.Seen()
+    caller.seen.set(request.state.seen)
     commit_guard.set(
         frozen_guard(
             principal.id,

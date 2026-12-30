@@ -1,0 +1,196 @@
+{
+  "$defs": {
+    "Contributes": {
+      "additionalProperties": false,
+      "description": "The places a plugin adds to (ids; the web part names each one in its own `web/index.tsx`).",
+      "properties": {
+        "projectTabs": {
+          "items": {
+            "pattern": "^[a-z0-9-]{1,24}$",
+            "type": "string"
+          },
+          "title": "Projecttabs",
+          "type": "array"
+        },
+        "ticketCards": {
+          "items": {
+            "pattern": "^[a-z0-9-]{1,24}$",
+            "type": "string"
+          },
+          "title": "Ticketcards",
+          "type": "array"
+        }
+      },
+      "title": "Contributes",
+      "type": "object"
+    },
+    "Requires": {
+      "additionalProperties": false,
+      "description": "What a plugin needs: a range of the hook API (`hooks`, SDK 2 and later) and of other\nfeatures, by feature ID.",
+      "properties": {
+        "features": {
+          "additionalProperties": false,
+          "maxProperties": 16,
+          "patternProperties": {
+            "^[a-z0-9-]{2,24}$": {
+              "pattern": "^ *(?:>=|<=|>|<|=)?(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?:(?:0|[1-9][0-9]*)|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:(?:0|[1-9][0-9]*)|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?: +(?:>=|<=|>|<|=)?(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?:(?:0|[1-9][0-9]*)|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:(?:0|[1-9][0-9]*)|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?)* *$",
+              "type": "string"
+            }
+          },
+          "title": "Features",
+          "type": "object"
+        },
+        "hooks": {
+          "pattern": "^ *(?:>=|<=|>|<|=)?(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?:(?:0|[1-9][0-9]*)|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:(?:0|[1-9][0-9]*)|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?: +(?:>=|<=|>|<|=)?(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?:(?:0|[1-9][0-9]*)|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:(?:0|[1-9][0-9]*)|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?)* *$",
+          "title": "Hooks",
+          "type": "string"
+        }
+      },
+      "required": [
+        "hooks"
+      ],
+      "title": "Requires",
+      "type": "object"
+    }
+  },
+  "$id": "crewhub-plugin-manifest-sdk-2",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "commands": {
+            "contains": {
+              "const": "host_task.ask"
+            }
+          }
+        },
+        "required": [
+          "commands"
+        ]
+      },
+      "then": {
+        "properties": {
+          "hostTasks": {
+            "minItems": 1
+          }
+        },
+        "required": [
+          "hostTasks"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "hostTasks": {
+            "minItems": 1
+          }
+        },
+        "required": [
+          "hostTasks"
+        ]
+      },
+      "then": {
+        "properties": {
+          "commands": {
+            "contains": {
+              "const": "host_task.ask"
+            }
+          }
+        },
+        "required": [
+          "commands"
+        ]
+      }
+    }
+  ],
+  "description": "`plugin.json`. Unknown fields are refused: a plugin cannot ask for what the core does not\nknow.",
+  "properties": {
+    "channel": {
+      "default": "stable",
+      "enum": [
+        "experimental",
+        "alpha",
+        "beta",
+        "stable",
+        "nightly"
+      ],
+      "title": "Channel",
+      "type": "string"
+    },
+    "commands": {
+      "items": {
+        "enum": [
+          "comment.create",
+          "host_task.ask"
+        ],
+        "type": "string"
+      },
+      "maxItems": 8,
+      "title": "Commands",
+      "type": "array",
+      "uniqueItems": true
+    },
+    "contributes": {
+      "$ref": "#/$defs/Contributes"
+    },
+    "hostTasks": {
+      "items": {
+        "enum": [
+          "git.gh.commits",
+          "git.gh.issues",
+          "git.gh.prs",
+          "git.gh.rate",
+          "git.gh.search",
+          "twg.bitbucket.prs"
+        ],
+        "type": "string"
+      },
+      "maxItems": 8,
+      "title": "Hosttasks",
+      "type": "array",
+      "uniqueItems": true
+    },
+    "id": {
+      "not": {
+        "const": "crewhub-core"
+      },
+      "pattern": "^[a-z0-9-]{2,24}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "requires": {
+      "$ref": "#/$defs/Requires"
+    },
+    "sdk": {
+      "enum": [
+        2
+      ],
+      "title": "Sdk",
+      "type": "integer"
+    },
+    "title": {
+      "maxLength": 60,
+      "minLength": 1,
+      "pattern": "\\S",
+      "title": "Title",
+      "type": "string"
+    },
+    "version": {
+      "pattern": "^(?:(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?:(?:0|[1-9][0-9]*)|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:(?:0|[1-9][0-9]*)|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?|\\d+\\.\\d+\\.\\d+)$",
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "version",
+    "title",
+    "sdk",
+    "requires"
+  ],
+  "title": "PluginManifest",
+  "type": "object"
+}

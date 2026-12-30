@@ -10,10 +10,10 @@ from pathlib import Path
 import pytest
 
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import desktop_assistant as assistant
 from owner_id import OWNER_ID
 from test_service_profile_domain import release_tree
+from world_db import migrated
 
 
 def test_a_mac_setup_child_gets_the_users_own_names_and_homebrew_and_the_answer_is_shown_and_logged(
@@ -38,7 +38,7 @@ def test_a_mac_setup_child_gets_the_users_own_names_and_homebrew_and_the_answer_
     }, "nothing else changes, and no shell file is read"
     # the answer: written, read back as the page reads it, and logged with its sentence and the first refusing step
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     steps = [{"step": "doctor", "answer": "not_logged_in"}]
     (assistant.data_dir(settings)).mkdir(parents=True, exist_ok=True)
     with caplog.at_level(logging.INFO, logger=assistant.log.name):

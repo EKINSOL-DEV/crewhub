@@ -15,6 +15,7 @@ import { HandoffSlot } from "./HandoffSlot";
 import { canBecome, isOpen, isOverdue, STATES } from "./format";
 import { OverdueChip } from "./MilestoneRow";
 import { usePatchMilestone } from "../../api/milestones";
+import { nameOrOff } from "../leadName";
 
 /** A whole target date: YYYY-MM-DD, a real day, year 2000 or later (a date input reports "" while a part is missing). */
 export const isWholeDate = (v: string): boolean => {
@@ -50,6 +51,7 @@ export function MilestoneHeader({ milestone: m, counts, slug }: { milestone: Mil
   const onError = (e: unknown) => {
     if (e instanceof ApiError && e.code === "version_conflict") toast(t("milestones.conflict"));
     else if (e instanceof ApiError && e.code === "validation_error" && (e.detail as { reason?: string } | null)?.reason === "not_owner") toast(t("milestones.owner.invalid"));
+    else if (e instanceof ApiError && e.code === "validation_error" && (e.detail as { reason?: string } | null)?.reason === "owner_off") toast(t("milestones.owner.isOff"));
     else toastError(e);
   };
   const save = (changes: { title?: string; targetDate?: string | null; ownerId?: string | null; state?: Milestone["state"] }, then?: () => void) =>
@@ -71,7 +73,8 @@ export function MilestoneHeader({ milestone: m, counts, slug }: { milestone: Mil
     onSelect: () => (s !== m.state ? save({ state: s }) : undefined),
   }));
   /* A person, or the project's lead agent: the server only takes a person or a lead agent. */
-  const lead = projects.data?.projects.find((p) => p.slug === slug)?.lead;
+  const project = projects.data?.projects.find((p) => p.slug === slug);
+  const lead = project?.leadOff ? undefined : project?.lead;
   const candidates = [
     ...(principals.data?.principals ?? []).filter((p) => p.kind === "user"),
     ...(lead ? [lead] : []),
@@ -79,8 +82,9 @@ export function MilestoneHeader({ milestone: m, counts, slug }: { milestone: Mil
   ].filter((p, i, all) => all.findIndex((q) => q.id === p.id) === i);
   const ownerItems: MenuItem[] = [
     { label: t("milestones.owner.none"), value: "", checked: m.owner === null, onSelect: () => (m.owner ? save({ ownerId: null }) : undefined) },
-    ...candidates.map((p) => ({ label: p.displayName, value: p.id, checked: p.id === m.owner?.id, onSelect: () => (p.id !== m.owner?.id ? save({ ownerId: p.id }) : undefined) })),
+    ...candidates.map((p) => ({ label: p.id === m.owner?.id ? nameOrOff(t, p.displayName, m.ownerOff) : p.displayName, value: p.id, checked: p.id === m.owner?.id, onSelect: () => (p.id !== m.owner?.id ? save({ ownerId: p.id }) : undefined) })),
   ];
+  const ownerName = m.owner ? nameOrOff(t, m.owner.displayName, m.ownerOff) : t("milestones.owner.none");
   const stateLabel = t(`milestone.state.${m.state}`);
   const overdue = isOverdue(m);
   const openTickets = m.state === "done" ? counts.scope - counts.completed : 0;
@@ -128,8 +132,8 @@ export function MilestoneHeader({ milestone: m, counts, slug }: { milestone: Mil
           <Menu
             trigger={{
               variant: "chip",
-              label: m.owner?.displayName ?? t("milestones.owner.none"),
-              ariaLabel: t("milestones.header.setOwner", { owner: m.owner?.displayName ?? t("milestones.owner.none") }),
+              label: ownerName,
+              ariaLabel: t("milestones.header.setOwner", { owner: ownerName }),
               icon: m.owner ? <Avatar kind={m.owner.kind} name={m.owner.displayName} size="xs" /> : undefined,
               disabled: locked,
               data: { testid: "owner-menu" },
@@ -165,6 +169,7 @@ export function MilestoneHeader({ milestone: m, counts, slug }: { milestone: Mil
             </Chip>
           ) : null}
         </div>
+        {m.owner && m.ownerOff ? <p className="hint" data-testid="owner-off">{t("milestones.owner.off", { name: m.owner.displayName })}</p> : null}
       </div>
       <HandoffSlot />
     </header>

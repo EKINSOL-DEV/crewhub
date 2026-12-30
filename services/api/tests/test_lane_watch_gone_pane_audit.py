@@ -5,17 +5,17 @@ key-shaped. In memory."""
 
 from crewhub_loops.auth.token_shapes import TOKEN_PREFIXES
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import lanes
 from crewhub_loops.domain.agent_validation import key_like
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.timeutil import now_iso
+from world_db import migrated
 
 
 def test_a_lane_with_a_key_shaped_session_name_is_cleared_and_audited() -> None:
     for prefix in TOKEN_PREFIXES.values():
         db = Database(":memory:")
-        migrate(db.conn)
+        migrated(db)
         session = prefix + "abcdefgh"
         with db.write() as conn:
             conn.execute(

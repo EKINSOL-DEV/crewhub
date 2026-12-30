@@ -27,12 +27,15 @@ door guard's process fakes (`_door_guard`) and the live-path guard apply by them
 import json
 from datetime import timedelta
 
+import httpx
 import lane_sweep
 import pytest
 
+from crewhub_loops.api.errors import ApiError
 from crewhub_loops.contracts.deploys import FORCE_PHRASE
 from crewhub_loops.contracts.lanes import LaneObservations, ObservedLane, ObservedSession
-from crewhub_loops.domain import deploys, lanes
+from crewhub_loops.domain import deploy_head, deploys, lanes
+from crewhub_loops.domain.deploy_head import Head
 from crewhub_loops.timeutil import to_iso, utcnow
 from door_checks import (
     EXTRA_KEYS,
@@ -44,6 +47,7 @@ from door_checks import (
     error_code,
     half_door,
 )
+from lifecycle_world import package_gone, watch_answers
 from owner_id import OWNER_ID
 
 HUMAN_ADMINS = ("another admin",)  # the owner is a caller of the successes too
@@ -55,6 +59,7 @@ DEPLOYS = "/api/deploys"
 WATCH = "/api/lane-watch"
 JSON = {"content-type": "application/json"}
 SHA = "a" * 40
+PROJECT_SLUG = "crewhub-loops"
 # Worker lanes share the stem of the lead observed in the same session.
 WORKER = PROJECT_LEAD.removesuffix("-lead") + "-door"
 SKEW = timedelta(minutes=30)  # past the operator's 15-minute lease
@@ -66,6 +71,7 @@ NEVER_CALLED = (
     "socket.socket.connect_ex",
     "socket.create_connection",
 )
+GITHUB_HEAD = deploy_head.github_head  # the real one, held before the fixture replaces it
 CALLS: list[str] = []
 CLOCK = {
     "skew": timedelta(0)
@@ -97,9 +103,9 @@ def _module_state(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatc
     assert not CALLS, CALLS
 
 
-def _pressed(door, owner, o, i):  # type: ignore[no-untyped-def]
-    """One deploy REQUESTED by the owner's press, on a project of its own (one open deploy per project): the deploy feature on, a release repo, an In progress
-    ticket marked ready, then the press. The commit read goes through the documented seam and returns a fixed sha."""
+def _ready(door, owner, o, i):  # type: ignore[no-untyped-def]
+    """A project of its own that can be deployed: the deploy feature on, a release repo, an In progress ticket marked ready. The commit read goes through the
+    documented seam and returns a fixed sha. Returns the slug, what the owner sees (the body of a press) and the repo."""
     slug = f"dep{i}"
     made = owner.post(
         "/api/projects",
@@ -127,7 +133,11 @@ def _pressed(door, owner, o, i):  # type: ignore[no-untyped-def]
     revision = owner.get(f"/api/projects/{slug}").json()["project"]["revision"]
     target = owner.put(
         f"/api/projects/{slug}/release-target",
-        json={"projectRevision": revision, "repoId": repo.json()["repo"]["id"]},
+        json={
+            "projectRevision": revision,
+            "repoId": repo.json()["repo"]["id"],
+            "seen": {"repo": f"acme/app{i}", "branch": "main"},
+        },
         headers=o,
     )
     assert target.status_code == 200, (target.status_code, target.text[:200])
@@ -146,10 +156,17 @@ def _pressed(door, owner, o, i):  # type: ignore[no-untyped-def]
         headers=o,
     )
     assert ready.status_code == 200, (ready.status_code, ready.text[:200])
-    door.services["deploy_head"] = lambda owner_, name, branch: (
-        SHA
+    door.services["deploy_head"] = lambda owner_, name, branch: Head(
+        SHA, "Ship it"
     )  # the seam `deploy_head` documents for a test
-    pressed = owner.post(f"/api/projects/{slug}/deploys", headers=o)
+    seen = {"repo": f"acme/app{i}", "branch": "main", "sha": SHA, "tickets": [ticket["id"]]}
+    return slug, seen, repo.json()["repo"]
+
+
+def _pressed(door, owner, o, i):  # type: ignore[no-untyped-def]
+    """One deploy REQUESTED by the owner's press, on a project of its own (one open deploy per project)."""
+    slug, seen, _ = _ready(door, owner, o, i)
+    pressed = owner.post(f"/api/projects/{slug}/deploys", json=seen, headers=o)
     assert pressed.status_code == 201, (pressed.status_code, pressed.text[:200])
     deploy = pressed.json()["deploy"]
     return {"id": deploy["id"], "revision": deploy["revision"]}
@@ -421,6 +438,224 @@ def test_the_payload_the_host_builds_is_the_one_the_route_takes(real_door) -> No
     )
     assert got.status_code == 200, (got.status_code, got.text[:200])
     assert got.json()["accepted"] == 2
+
+
+# -- CL-947: the owner sees the commit, and exactly that one goes live --------------------------------------------------------------------------------------------
+
+
+def _refused(owner, o, slug, body) -> str:  # type: ignore[no-untyped-def]
+    got = owner.post(f"/api/projects/{slug}/deploys", json=body, headers=o)
+    assert got.status_code == 409, (got.status_code, got.text[:200])
+    assert owner.get(f"{DEPLOYS}?project={slug}").json()["deploys"] == []  # nothing recorded
+    return str(error_code(got))
+
+
+def test_a_press_takes_the_commit_that_was_shown_or_nothing(real_door) -> None:  # type: ignore[no-untyped-def]
+    """The branch moves while the window is open: refused, nothing recorded, and the window can read the new commit; a press on that one takes it."""
+    owner, origin, _ = half_door(real_door, "owner")
+    slug, seen, _ = _ready(real_door, owner, origin, 0)
+    real_door.services["deploy_head"] = lambda *_: Head("b" * 40, "Another change", None)
+    assert _refused(owner, origin, slug, seen) == "head_moved"
+    shown = owner.get(f"/api/projects/{slug}/deploys/next").json()
+    assert (shown["repo"], shown["branch"]) == (seen["repo"], "main")
+    assert shown["commit"] == {"sha": "b" * 40, "title": "Another change", "committedAt": None}
+    got = owner.post(
+        f"/api/projects/{slug}/deploys",
+        json={**seen, "sha": shown["commit"]["sha"]},
+        headers=origin,
+    )
+    assert (got.status_code, got.json()["deploy"]["sha"]) == (201, "b" * 40)
+
+
+def test_a_press_that_saw_another_branch_or_nothing_is_refused(real_door) -> None:  # type: ignore[no-untyped-def]
+    """The same commit on another branch is another target; a page from before the update sends no body and is told to reload."""
+    owner, origin, _ = half_door(real_door, "owner")
+    slug, seen, _ = _ready(real_door, owner, origin, 0)
+    assert _refused(owner, origin, slug, {**seen, "branch": "release"}) == "target_changed"
+    assert _refused(owner, origin, slug, {**seen, "repo": "acme/other"}) == "target_changed"
+    assert _refused(owner, origin, slug, {}) == "page_outdated"
+    assert _refused(owner, origin, slug, {**seen, "tickets": None}) == "page_outdated"
+
+
+def test_a_branch_that_changes_while_its_commit_is_read_is_not_put_live(real_door) -> None:  # type: ignore[no-untyped-def]
+    """The commit that was read is the old branch's: nothing is recorded, also when that commit is the one that was shown."""
+    owner, origin, _ = half_door(real_door, "owner")
+    slug, seen, repo = _ready(real_door, owner, origin, 0)
+
+    def read(*_: str) -> Head:
+        with real_door.db.write() as conn:
+            conn.execute(
+                "UPDATE project_repos SET default_branch = 'release' WHERE id = ?", (repo["id"],)
+            )
+        return Head(SHA, "x", None)
+
+    real_door.services["deploy_head"] = read
+    assert _refused(owner, origin, slug, seen) == "target_changed"
+
+
+def test_the_settings_choose_the_branch_that_was_shown_or_nothing(real_door) -> None:  # type: ignore[no-untyped-def]
+    """The branch of the other repository changes while the page is open: choosing it is refused, and the list shows the new one. A page that says nothing must reload."""
+    owner, o, _ = half_door(real_door, "owner")
+    slug, _, _ = _ready(real_door, owner, o, 0)
+    base = f"/api/projects/{slug}"
+    made = owner.post(f"{base}/repos", json={"owner": "acme", "name": "two"}, headers=o)
+    two = made.json()["repo"]
+    shown = {"repo": two["fullName"], "branch": two["defaultBranch"]}
+    row = f"{base}/repos/{two['id']}"
+
+    def choose(**more):  # type: ignore[no-untyped-def]
+        revision = owner.get(base).json()["project"]["revision"]
+        ask = {"projectRevision": revision, "repoId": two["id"], **more}
+        return owner.put(f"{base}/release-target", json=ask, headers=o)
+
+    def branch(revision, **more):  # type: ignore[no-untyped-def]
+        ask = {"revision": revision, "defaultBranch": "dev", **more}
+        return owner.patch(row, json=ask, headers=o)
+
+    assert error_code(branch(1)) == error_code(choose()) == "page_outdated"
+    assert branch(1, seen=shown).status_code == 200
+    assert error_code(choose(seen=shown)) == "target_changed"
+    assert error_code(branch(2, seen=shown)) == "target_changed"
+    now = {r["id"]: r for r in owner.get(f"{base}/repos").json()["repos"]}[two["id"]]
+    assert (now["defaultBranch"], now["isReleaseTarget"]) == ("dev", False)  # nothing was done
+    assert choose(seen={**shown, "branch": "dev"}).status_code == 200
+
+
+def test_a_press_takes_the_tickets_that_were_shown_or_nothing(real_door) -> None:  # type: ignore[no-untyped-def]
+    """A ticket becomes ready, or stops being ready, while the window is open: refused, nothing recorded, and the window can read the new list."""
+    owner, origin, _ = half_door(real_door, "owner")
+    slug, seen, _ = _ready(real_door, owner, origin, 0)
+    late = {"project": slug, "title": "Late", "kind": "task", "status": "in_progress"}
+    ticket = owner.post("/api/tickets", json=late, headers=origin).json()["ticket"]
+    mark = f"/api/tickets/{ticket['key']}/ready-for-deploy"
+    body = {"version": ticket["version"], "ready": True}
+    marked = owner.post(mark, json=body, headers=origin)
+    assert marked.status_code == 200, marked.text[:200]
+    assert _refused(owner, origin, slug, seen) == "tickets_changed"  # one was added
+    shown = owner.get(f"/api/projects/{slug}/deploys/next").json()["tickets"]
+    assert sorted(t["title"] for t in shown) == ["Late", "Ship it"]
+    both = {**seen, "tickets": [t["ticketId"] for t in shown]}
+    body = {"version": marked.json()["ticket"]["version"], "ready": False}
+    assert owner.post(mark, json=body, headers=origin).status_code == 200
+    assert _refused(owner, origin, slug, both) == "tickets_changed"  # one left
+    got = owner.post(f"/api/projects/{slug}/deploys", json=seen, headers=origin)
+    assert got.status_code == 201, got.text[:200]
+    assert [t["title"] for t in got.json()["deploy"]["tickets"]] == ["Ship it"]
+
+
+def test_no_answer_from_github_shows_the_branch_without_a_commit(real_door) -> None:  # type: ignore[no-untyped-def]
+    owner, origin, _ = half_door(real_door, "owner")
+    slug, seen, _ = _ready(real_door, owner, origin, 0)
+
+    def silent(*_: str) -> Head:
+        raise ApiError("sha_unavailable", "no answer", status=503)
+
+    real_door.services["deploy_head"] = silent
+    shown = owner.get(f"/api/projects/{slug}/deploys/next").json()
+    assert (shown["repo"], shown["branch"], shown["commit"]) == ("acme/app0", "main", None)
+    got = owner.post(f"/api/projects/{slug}/deploys", json=seen, headers=origin)
+    assert (got.status_code, error_code(got)) == (503, "sha_unavailable")
+
+
+def test_the_owner_sees_what_changed_since_the_last_deploy(real_door) -> None:  # type: ignore[no-untyped-def]
+    """The branch changed after the last deploy, and its newest commit was made before the one that is live: from what to what, by whom, when, and that it is older."""
+    owner, origin, _ = half_door(real_door, "owner")
+    slug, seen, repo = _ready(real_door, owner, origin, 0)
+    url = f"/api/projects/{slug}/deploys/next"
+    first = owner.get(url).json()
+    assert (first["first"], first["change"], first["age"]) == (True, None, None)
+    last = {"repo": seen["repo"], "branch": "main", "sha": SHA}
+    with (
+        real_door.db.write() as conn
+    ):  # a finished deploy: its own road is in the table above, and is too slow for one more case
+        conn.execute(
+            "INSERT INTO deploys (id, project_id, state, repo, branch, sha, requested_by, requested_at, finished_at, outcome)"
+            " SELECT 'dep_last', id, 'done', :repo, :branch, :sha, :owner, :at, :at, 'check_ok' FROM projects WHERE slug = :slug",
+            {**last, "owner": OWNER_ID, "at": to_iso(utcnow()), "slug": slug},
+        )
+    same = owner.get(url).json()
+    assert (same["first"], same["change"], same["age"]) == (False, None, "same")
+    body = {
+        "revision": repo["revision"] + 1,
+        "defaultBranch": "release",
+        "seen": {"repo": seen["repo"], "branch": "main"},
+    }  # +1: it became the target
+    changed = owner.patch(f"/api/projects/{slug}/repos/{repo['id']}", json=body, headers=origin)
+    assert changed.status_code == 200, changed.text[:200]
+    days = {SHA: "2026-12-21T13:05:00Z", "release": "2026-12-20T13:05:00Z"}
+    real_door.services["deploy_head"] = lambda _o, _n, ref: Head(
+        SHA if ref == SHA else "b" * 40, "x", days[ref]
+    )
+    now = owner.get(url).json()
+    assert (now["branch"], now["age"], now["change"]["fromBranch"]) == ("release", "older", "main")
+    [step] = now["change"]["steps"]
+    assert (step["kind"], step["before"], step["after"]) == ("branch", "main", "release")
+    assert (step["by"]["id"], step["onBehalfOf"]) == (OWNER_ID, None) and step["at"]
+
+
+def test_only_the_owner_reads_what_would_go_live(real_door) -> None:  # type: ignore[no-untyped-def]
+    _, _, member = half_door(real_door, "member")
+    url = f"/api/projects/{PROJECT_SLUG}/deploys/next"
+    denied(lambda c: c.get(url), {"member": member}, 403, "owner_only")
+    lead = real_door.key(PROJECT_LEAD, "lead")
+    denied(lambda c: c.get(url), {"project lead key": lead}, 403, "forbidden")
+
+
+@pytest.mark.parametrize("gone", [False, True], ids=["package", "package gone"])
+@pytest.mark.parametrize("real_door", [{"lifecycle_decider": "plugin"}], ids=[""], indirect=True)
+def test_a_whole_deploy_where_the_package_decides(real_door, monkeypatch, gone) -> None:  # type: ignore[no-untyped-def]
+    """CL-862: the package judges the claim and the reports. When it is gone after the press, the deploy that was asked for still runs to its end, and only
+    a new one waits, for whoever may ask for it."""
+    owner, o, member = half_door(real_door, "member")
+    lead = real_door.key(PROJECT_LEAD, "lead")
+    chl = real_door.app.state.chl
+    answers = watch_answers(chl, "deploy", monkeypatch)
+    slug, seen, _ = _ready(real_door, owner, o, 0)
+    press = lambda who: who.post(f"/api/projects/{slug}/deploys", json=seen, headers=o)
+    deploy = press(owner).json()["deploy"]
+    if gone:
+        package_gone(chl, "deploy", monkeypatch)
+    end = ("failed", "check_red") if gone else ("done", "check_ok")
+    for what, body in (
+        ("claim", {}),
+        ("report", {"state": "running", "report": "gate passed"}),
+        ("report", {"state": end[0], "outcome": end[1], "deployedSha": None if gone else SHA}),
+    ):
+        got = lead.post(
+            f"{DEPLOYS}/{deploy['id']}/{what}", json={"revision": deploy["revision"], **body}
+        )
+        assert got.status_code == 200, (what, got.status_code, got.text[:200])
+        deploy = got.json()["deploy"]
+    shown = _deploy(owner, deploy)
+    assert (shown["state"], shown["outcome"]) == end
+    assert [refusal for _, refusal in answers] == [None] * (0 if gone else 3)
+    if gone:
+        denied(press, {"member": member}, 403, "owner_only")
+        denied(press, {"owner": owner}, 503, "unavailable")
+
+
+def _github(status: int, body: object, asked: list[httpx.Request]) -> httpx.MockTransport:
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        return httpx.Response(status, json=body)
+
+    return httpx.MockTransport(answer)
+
+
+def test_the_commit_of_a_branch_is_one_plain_line(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """The title is text from outside: the first line only, no control or direction characters, cut off. Anything that is not one commit is no commit."""
+    message = "Fix\tthe \u202ebug\x1b[0m " + "x" * 200 + "\n\nbody"
+    commit = {"message": message, "committer": {"date": "2026-12-21T13:05:00Z"}}
+    asked: list[httpx.Request] = []
+    read = GITHUB_HEAD(tmp_path, _github(200, [{"sha": SHA, "commit": commit}], asked))
+    head = read("acme", "app", "feat/a&b")
+    assert (head.sha, head.committed_at) == (SHA, "2026-12-21T13:05:00Z")
+    assert head.title.startswith("Fix the bug[0m xxx") and len(head.title) == 120
+    assert asked[0].url.path == "/repos/acme/app/commits"
+    assert dict(asked[0].url.params) == {"sha": "feat/a&b", "per_page": "1"}
+    for status, body in ((404, {}), (200, []), (200, [{"sha": "main", "commit": commit}])):
+        with pytest.raises(ApiError, match="could not read"):
+            GITHUB_HEAD(tmp_path, _github(status, body, asked))("acme", "app", "main")
 
 
 def test_the_failing_fakes_bite(real_door) -> None:  # type: ignore[no-untyped-def]

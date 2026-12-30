@@ -6,11 +6,11 @@ import pytest
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import delegations
 from crewhub_loops.domain.tx import write_tx
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from world_db import migrated
 
 OWNER = OWNER_ID
 OWNER_P = Principal(id=OWNER, kind="user", display_name="Owner", via="session", role="admin")
@@ -26,7 +26,7 @@ LEAD = Principal(
 
 def world() -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     now = now_iso()
     with db.write() as conn:
         for pid, kind in ((OWNER, "user"), ("ops-lead", "agent")):
@@ -63,7 +63,15 @@ def bind(db: Database) -> str:
             action="agents.create",
             target_id="fs-x",
             target_name="fs-x",
-            payload={"name": "fs-x"},
+            payload={
+                "name": "fs-x",
+                "display_name": "fs-x",
+                "herdr_session": "s",
+                "role": "lead",
+                "external": False,
+                "reader": False,
+                "viewer": False,
+            },
             revision=None,
         )
         return str(row["id"])

@@ -10,12 +10,16 @@ import type { CapacityResponse, FeatureOut, GlobalFeatureKey, GlobalFeatureRespo
 export const globalFeaturePath = (key: GlobalFeatureKey) => `/api/features/global/${key}`;
 export const globalFeatureKey = (key: GlobalFeatureKey) => featureKeys.global(key);
 
+/** The setting as it is stored, and why it does not decide now (`held`), when that is so. */
+export type StoredFeature = FeatureOut & Partial<Pick<GlobalFeatureResponse, "held">>;
+export const storedFeature = ({ feature, held }: GlobalFeatureResponse): StoredFeature => (held ? { ...feature, held } : feature);
+
 /** One global feature, read with its 404 as "this older installation has no such setting" (`null`), never as an error. */
 export const globalFeatureQuery = (key: GlobalFeatureKey) => ({
   queryKey: globalFeatureKey(key),
   retry: shouldRetry,
-  queryFn: async (): Promise<FeatureOut | null> => {
-    try { return (await api.get<GlobalFeatureResponse>(globalFeaturePath(key))).feature; }
+  queryFn: async (): Promise<StoredFeature | null> => {
+    try { return storedFeature(await api.get<GlobalFeatureResponse>(globalFeaturePath(key))); }
     catch (error) { if (error instanceof ApiError && error.status === 404) return null; throw error; }
   },
 });

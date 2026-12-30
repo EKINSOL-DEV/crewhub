@@ -96,7 +96,7 @@ function LatestDock({ ticketRef, ticket, onShowAll, onJumpNewest }: StripProps) 
               <strong>{comment.author.displayName}</strong>
               <span>{comment.excerpt ?? ""}</span>
             </Button>
-          ) : latest ? <LatestItem latest={latest} ticketKey={ticket.key} /> : null}
+          ) : latest ? <LatestItem latest={latest} ticketKey={ticket.key} short /> : null}
         </div>
         <Button size="sm" aria-label={t("ticket.latest.showAll")} onClick={() => go(latest)}>{t("ticket.latest.allShort")}</Button>
         {ticket.commentCount > 0 ? <Button size="sm" variant="ghost" aria-label={t("ticket.latest.newest")} onClick={() => { setOpen(false); onJumpNewest(); }}>{t("ticket.latest.newestShort")}</Button> : null}

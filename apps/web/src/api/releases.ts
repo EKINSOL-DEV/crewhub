@@ -108,6 +108,16 @@ export function useWithdrawPublishRequest(slug: string, id: string) {
   });
 }
 
+/** CL-955: an admin has the report written that was given up. The answer is the release, without that notice. */
+export function useWriteReleaseReport(slug: string, id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.post<ReleaseResponse>(`/api/releases/${enc(id)}/report`, {}),
+    onSuccess: (data) => qc.setQueryData(releaseKeys.one(id), data),
+    onSettled: () => invalidateRelease(qc, slug, id),
+  });
+}
+
 export function useDeleteRelease(slug: string, id: string) {
   const qc = useQueryClient();
   return useMutation({

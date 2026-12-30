@@ -42,9 +42,25 @@ export function useBubblesData() {
    owner) and a 409 `owner_unavailable` (no enabled admin owner, with its reason) are errors of this query, and the chat and the lead hand-off say them in one plain sentence (`PendingRefusal`). */
 export const pendingKey = ["delegations", "pending"] as const;
 
+const requestsQuery = { queryKey: pendingKey, retry: shouldRetry, refetchInterval: 15_000,
+  queryFn: () => api.get<PendingRequestsResponse>("/api/delegations/pending") };
+
 export function usePendingRequests(enabled: boolean) {
-  return useQuery({ queryKey: pendingKey, enabled, retry: shouldRetry, refetchInterval: 15_000,
-    queryFn: async () => (await api.get<PendingRequestsResponse>("/api/delegations/pending")).requests });
+  return useQuery({ ...requestsQuery, enabled, select: (all) => all.requests });
+}
+
+/** CL-949: what the owner confirmed and nobody used yet; from the same answer. */
+export function useConfirmedRequests(enabled = true) {
+  return useQuery({ ...requestsQuery, enabled, select: (all) => all.confirmed ?? [] });
+}
+
+export type WithdrawOutcome = "withdrawn" | "used" | "expired";
+export function useWithdrawRequest() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.post<{ outcome: WithdrawOutcome }>(`/api/delegations/${encodeURIComponent(id)}/withdraw`),
+    onSettled: () => void qc.invalidateQueries({ queryKey: pendingKey }),
+  });
 }
 
 /** The sentence key (and the reason words) for a refused pending list; null for any other error. */

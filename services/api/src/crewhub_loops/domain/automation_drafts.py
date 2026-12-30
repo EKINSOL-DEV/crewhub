@@ -19,7 +19,7 @@ from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import automations, delegations
+from crewhub_loops.domain import automations, delegations, role_asks
 from crewhub_loops.domain.common import Reader
 from crewhub_loops.domain.labels import DEFAULT_LABEL_COLOR, LABEL_NAME_MAX, is_reserved
 from crewhub_loops.domain.projects import require_active_project
@@ -124,9 +124,13 @@ def install(
     # same lock, so two overlapping installs cannot both see a draft as missing (the outside review
     # r1).
     with write_tx(db, bus) as tx:
-        return install_in_tx(
+        done = install_in_tx(
             tx, principal=principal, slug=slug, config_dir=config_dir, skills_dir=skills_dir
         )
+        if done["created"]:
+            project = automations.get_project(tx, slug)
+            role_asks.ask(tx, principal.id, "project.automations", str(project["id"]))
+        return done
 
 
 def install_in_tx(

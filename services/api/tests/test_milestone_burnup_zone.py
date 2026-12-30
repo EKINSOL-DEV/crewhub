@@ -10,11 +10,11 @@ from datetime import UTC, date, datetime
 import pytest
 
 from crewhub_loops.db.connection import Database, WriteDropped, commit_guard
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import features, milestone_burnup, milestones
 from crewhub_loops.domain.projects import create_project
 from crewhub_loops.domain.tickets import create_ticket
 from crewhub_loops.timeutil import to_iso
+from world_db import migrated
 
 NOW = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
 START = date(2026, 6, 1)
@@ -38,7 +38,7 @@ def set_zone(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str], None]]
 
 def seeded() -> tuple[Database, str]:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     now = to_iso(datetime(2026, 1, 1, tzinfo=UTC))
     with db.write() as conn:
         conn.execute(

@@ -18,6 +18,7 @@ import "../components/settings/table.css";
 import { ProjectMark } from "../components/ProjectMark";
 import { usePageLayout } from "../mobile/layout";
 import ProjectsPhone from "../mobile/pages/Projects";
+import { nameOrOff } from "../components/leadName";
 
 function ProjectRow({ project, first, last, busy, onMove }: { project: ProjectOut; first: boolean; last: boolean; busy: boolean; onMove: (slug: string, by: -1 | 1) => void }) {
   const { t } = useT();
@@ -31,7 +32,7 @@ function ProjectRow({ project, first, last, busy, onMove }: { project: ProjectOu
         </span>
       </td>
       <td className="cell-mono">{project.key}</td>
-      <td><span className="actor"><Avatar kind="agent" name={project.lead.displayName} size="xs" /><span className="actor-name">{project.lead.displayName}</span></span></td>
+      <td><span className="actor"><Avatar kind="agent" name={project.lead.displayName} size="xs" /><span className="actor-name">{nameOrOff(t, project.lead.displayName, project.leadOff)}</span></span></td>
       <td className="col-hide-narrow">{routeCell(t, project.effectiveRoute)}</td>
       <td className="col-hide-narrow">{project.repoCount}</td>
       <td className="col-hide-narrow">{project.ticketTotal}</td>

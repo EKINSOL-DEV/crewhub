@@ -12,9 +12,9 @@ import pytest
 
 from crewhub_loops import service_provision as sp
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
+from world_db import migrated
 
 
 class FakeStore:
@@ -73,7 +73,7 @@ class FakeStore:
 
 def database(*, lead: bool, owner: bool) -> Database:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     now = now_iso()
     with db.write() as conn:
         names = ["builder", "postman", "team-probe"] + (["crewhub-lead"] if lead else [])

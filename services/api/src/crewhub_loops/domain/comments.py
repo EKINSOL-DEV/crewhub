@@ -1,14 +1,17 @@
 """Comments: threads on one ticket, edit/soft-delete with history, server-made system comments."""
 
 import json
+import logging
 import sqlite3
 from collections.abc import Callable
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Literal, get_args
 
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError
+from crewhub_loops.auth import write_boundary
 from crewhub_loops.db.connection import Database
-from crewhub_loops.domain import waits
+from crewhub_loops.domain import role_asks, status_rules, takes_over, waits
 from crewhub_loops.domain.common import (
     CheckTyped,
     Reader,
@@ -22,15 +25,36 @@ from crewhub_loops.domain.common import (
     snippet,
 )
 from crewhub_loops.domain.projects import require_active_project
-from crewhub_loops.domain.routing import extract_mention_handles, route_comment
+from crewhub_loops.domain.routing import (
+    Route,
+    comment_mention_handles,
+    extract_mention_handles,
+    mark_copied_handles,
+    retain_copied_handles,
+    route_comment,
+)
 from crewhub_loops.domain.subtasks import is_subtask, note_change
-from crewhub_loops.domain.ticket_write import change_ticket
+from crewhub_loops.domain.ticket_write import Assignment, TicketChange, change_ticket
 from crewhub_loops.domain.tickets import get_ticket, top_position
 from crewhub_loops.domain.tx import Tx, dumps, write_tx
+from crewhub_loops.domain.write_journal import Entry, authorize
 from crewhub_loops.ids import PREFIXES, new_id
 from crewhub_loops.timeutil import now_iso
 
+log = logging.getLogger(__name__)
+
 CommentHook = Callable[[Tx, sqlite3.Row], None]
+CommentAction = Literal["comment.create", "card.ask", "card.answer", "card.withdraw"]
+
+
+@dataclass(frozen=True)
+class Stayed:
+    """A ticket that an answer left in Review: who it waits on now, whether that one had asked, and
+    which admins hear it because it waits on nobody."""
+
+    waits_on: str | None = None
+    asked: bool = False
+    tells: tuple[str, ...] = ()
 
 
 def get_comment(reader: Reader, comment_id: str) -> sqlite3.Row:
@@ -38,6 +62,15 @@ def get_comment(reader: Reader, comment_id: str) -> sqlite3.Row:
     if row is None:
         raise ApiError("not_found", "Comment not found")
     return row
+
+
+def erased_of(body_json: str | None) -> dict[str, Any] | None:
+    """Who erased the text of this comment for good, and when: `{"by": id, "at": iso}` (CL-967).
+    Then its document is empty: ask this first. None: it was not erased."""
+    if not body_json or '"erased"' not in body_json:
+        return None
+    found: dict[str, Any] | None = json.loads(body_json).get("erased")
+    return found
 
 
 def _history_value(comment_id: str, text: str | None) -> dict[str, Any]:
@@ -48,14 +81,17 @@ def _comment_project_id(reader: Reader, comment: sqlite3.Row) -> str:
     return str(get_ticket(reader, str(comment["ticket_id"]))["project_id"])
 
 
-def mentioned_parties(tx: Tx, body_text: str, body: dict[str, Any]) -> list[Any]:
+def mentioned_parties(
+    tx: Tx, body_text: str, body: dict[str, Any], *, report: bool = False
+) -> list[Any]:
     """The parties `@mentioned` in a comment, from its plain text and its doc. ONE function for the
     comments on a ticket and on a report (CL-498)."""
-    return [
-        party
-        for handle in extract_mention_handles(body_text, body.get("doc"))
-        if (party := load_party(tx, handle)) is not None
-    ]
+    handles = (
+        extract_mention_handles(body_text, body.get("doc"))
+        if report
+        else comment_mention_handles(body_text, body)
+    )
+    return [party for handle in handles if (party := load_party(tx, handle)) is not None]
 
 
 def thread_root(
@@ -78,6 +114,34 @@ def thread_root(
     return str(parent["root_id"])
 
 
+def plugin_text_envelope(text: str, *, copied: bool = False) -> tuple[dict[str, Any], str]:
+    """The stored envelope and plain text of a comment whose text a plugin COMPOSED (CL-624: a
+    plugin copies stored text into it): redacted first, one paragraph, sanitised. Raises the
+    `validation_error` when the text cannot be a comment."""
+    from crewhub_loops.domain.agent_validation import redact_copied
+    from crewhub_loops.richtext.sanitize import sanitize_doc
+
+    text = redact_copied(text)  # never longer (characters, bytes): no sanitiser limit can trip
+    clean = sanitize_doc(
+        {
+            "type": "doc",
+            "content": [{"type": "paragraph", "content": [{"type": "text", "text": text}]}],
+        }
+    )
+    body = clean.envelope
+    if body is None:
+        raise ApiError("validation_error", "This text cannot be a comment")
+    if copied:
+        mark_copied_handles(body)
+    elif "@" in text and any(marker in text for marker in ("`", ">", "~~~", "    ", "\t")):
+        # A plain plugin command keeps its literal text. Read Markdown only to exclude
+        # code and quoted examples from the handles it would otherwise address.
+        from crewhub_loops.richtext.markdown_in import markdown_to_doc
+
+        mark_copied_handles(body, markdown_to_doc(text))
+    return body, clean.body_text
+
+
 def create_comment(
     db: Database,
     bus: Bus | None,
@@ -90,6 +154,7 @@ def create_comment(
     extra: CommentHook | None = None,
     route: bool = True,
     check_typed: CheckTyped | None = None,
+    when_it_stays: Callable[[bool], None] | None = None,
 ) -> sqlite3.Row:
     """Add a normal comment and route it: the assignee, and every `@agent` mention.
 
@@ -100,24 +165,58 @@ def create_comment(
     `check_typed` (CL-624 step 3): only a route that takes TYPED text passes it, an automatic
     writer never. It runs LAST in this transaction (`judged_last`): every answer of today comes
     first, and a refusal rolls the whole transaction back.
+
+    `when_it_stays`: called when the ticket stays in Review after this answer (`_review_reply`),
+    with whether the wait went back to who asked.
     """
     with write_tx(db, bus) as tx, judged_last(check_typed):
-        return create_comment_in_tx(
+        row = create_comment_in_tx(
             tx,
             ref,
+            timestamp_action="comment.create",
             actor_id=actor_id,
             body=body,
             body_text=body_text,
             parent_id=parent_id,
             extra=extra,
             route=route,
+            when_it_stays=when_it_stays,
         )
+        role_asks.ask(
+            tx,
+            actor_id,
+            "comment.create",
+            _comment_project_id(tx, row),
+            on=("ticket", str(row["ticket_id"])),
+        )
+        return row
+
+
+def _reply_intent(
+    tx: Tx,
+    ticket_id: str,
+    action: CommentAction,
+    columns: set[str],
+    expected: dict[str, object],
+    *,
+    status: str | None = None,
+    now: str | None = None,
+) -> TicketChange | None:
+    """One effect of the checked comment or card action, ending before events and callbacks."""
+    if not tx.write_journal_on or action not in get_args(CommentAction):
+        return None
+    actions = (action,)
+    entry = Entry(
+        "tickets", "update", ticket_id, columns=frozenset(columns), value=status, actions=actions
+    )
+    return TicketChange(tx.write_identity, entry, expected, now=now)
 
 
 def create_comment_in_tx(
     tx: Tx,
     ref: str,
     *,
+    timestamp_action: CommentAction,
     actor_id: str,
     body: dict[str, Any],
     body_text: str,
@@ -125,10 +224,18 @@ def create_comment_in_tx(
     extra: CommentHook | None = None,
     route: bool = True,
     held: bool = False,
+    mentions: bool = True,
+    infer_wait: bool = True,
+    when_it_stays: Callable[[bool], None] | None = None,
 ) -> sqlite3.Row:
     """`create_comment` inside the caller's transaction (a grill posts its questions in one).
-    `held`: a person's answer to a question of a round, kept back: it clears no wait and moves no
-    Review ticket."""
+    `mentions=False`: the text is routed to the ticket's assignee as always but its `@handles` wake
+    nobody (a text that COPIES other people's words, CL-886: a handle in an answer is inert).
+    `infer_wait=False`: a round sets its own wait once for its validated addressee. Mentions in a
+    question still route normally, even when a paragraph looks like a separate ask.
+    `held`: the comment answers no wait: it clears no wait and moves no Review ticket (a person's
+    answer to a question of a round, kept back; the note of a withdrawn round, CL-813, which is
+    still routed)."""
     ticket = get_ticket(tx, ref)
     require_active_project(tx, str(ticket["project_id"]))
     comment_id = new_id(PREFIXES["comment"])
@@ -139,17 +246,43 @@ def create_comment_in_tx(
         " body_text, created_at) VALUES (?, ?, ?, ?, ?, 'normal', ?, ?, ?)",
         (comment_id, ticket["id"], parent_id, root_id, actor_id, dumps(body), body_text, now),
     )
-    tx.execute("UPDATE tickets SET updated_at = ? WHERE id = ?", (now, ticket["id"]))
+    # A reply can move the ticket later. The timestamp belongs to the original
+    # status and the initiating action, even when a summary has a different author.
+    actions = (timestamp_action,)
+    stamp: tuple[Entry, ...] = ()
+    if tx.write_journal_on and timestamp_action in get_args(CommentAction):
+        # An unknown word approves nothing. The same word on both sides would approve itself.
+        stamp = (
+            Entry(
+                "tickets",
+                "update",
+                str(ticket["id"]),
+                columns=frozenset({"bookkeeping"}),
+                value=str(ticket["status"]),
+                actions=actions,
+            ),
+        )
+    with authorize(tx, actions, stamp):
+        tx.execute("UPDATE tickets SET updated_at = ? WHERE id = ?", (now, ticket["id"]))
     seq = tx.emit(
         "comment.created",
         actor_id=actor_id,
         ticket_id=str(ticket["id"]),
         payload={"commentId": comment_id, "parentId": parent_id},
     )
-    mentioned = mentioned_parties(tx, body_text, body)
+    mentioned = mentioned_parties(tx, body_text, body) if mentions else []
     actor = require_party(tx, actor_id)
+    stayed: Stayed | None = None
     if actor.kind == "agent":
-        if auto_assign_lead(tx, ticket, actor_id, bump_version=True) and is_subtask(ticket):
+        assignment = (
+            Assignment(
+                tx.write_identity, str(ticket["id"]), actor_id, actor_id, (timestamp_action,)
+            )
+            if tx.write_journal_on and timestamp_action in get_args(CommentAction)
+            else None
+        )
+        claimed = auto_assign_lead(tx, ticket, actor_id, bump_version=True, assignment=assignment)
+        if claimed and is_subtask(ticket):
             note_change(
                 tx,
                 actor_id,
@@ -159,15 +292,18 @@ def create_comment_in_tx(
                 None,
                 actor_id,
             )
-        waits.ask_in_comment(
-            tx, get_ticket(tx, str(ticket["id"])), actor_id, body_text, body.get("doc")
-        )  # `@person VRAAG ...`: the ticket now waits on that person (CL-134)
+        if infer_wait:
+            waits.ask_in_comment(
+                tx, get_ticket(tx, str(ticket["id"])), actor_id, body_text, body.get("doc")
+            )  # `@person VRAAG ...`: the ticket now waits on that person (CL-134)
     elif (
-        actor.kind == "user" and route
+        actor.kind == "user" and route and not held
     ):  # a HELD answer (route=False, CL-272) answers nothing yet: the wait
         # stays on the person until the round is told (the comment `grill._send` posts is the reply)
-        _review_reply(tx, ticket, actor_id)
-        _in_progress_reply(tx, ticket, actor_id)
+        stayed = _review_reply(tx, ticket, actor_id, timestamp_action)
+        if stayed is not None and when_it_stays:
+            when_it_stays(stayed.asked)
+        _in_progress_reply(tx, ticket, actor_id, timestamp_action)
     ticket = get_ticket(tx, str(ticket["id"]))
     if (
         route and ticket["held_at"] is None
@@ -178,10 +314,21 @@ def create_comment_in_tx(
             mentioned=mentioned,
             lead=load_party(tx, _project_lead_id(tx, ticket)),
         )
+        next_one = None if stayed is None else load_party(tx, stayed.waits_on)
+        if (
+            next_one is not None
+            and next_one.receives_deliveries
+            and all(r.recipient_id != next_one.id for r in routes)
+        ):
+            routes.append(Route(next_one.id, "comment"))  # it waits on them now: they hear it
         create_deliveries(tx, seq, str(ticket["id"]), routes, comment_id)
     row = get_comment(tx, comment_id)
     if extra is not None:
         extra(tx, row)
+    if timestamp_action == "comment.create":  # a card's question and answer are the team's
+        from crewhub_loops.domain import intake_notices  # noqa: PLC0415 - import cycle
+
+        intake_notices.commented(tx, ticket, comment_id, actor_id)
     return row
 
 
@@ -190,29 +337,60 @@ def _project_lead_id(tx: Tx, ticket: sqlite3.Row) -> str | None:
     return None if row is None else str(row["lead_id"])
 
 
-def _review_reply(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> None:
-    """The person a Review ticket waits on answers: back to In progress (top), wait cleared."""
+def _review_reply(
+    tx: Tx, ticket: sqlite3.Row, actor_id: str, action: CommentAction
+) -> Stayed | None:
+    """The person a Review ticket waits on answers: back to In progress (top), wait cleared.
+
+    When they put that wait on themselves and may not make that move, by their roles or by a rule
+    of the project, the answer stays and the ticket stays in Review. Then it waits on whoever asked
+    them something meanwhile, or else on the lead (`_who_goes_on`). With a card that is still open
+    it goes on waiting on them: what they say beside it does not answer the card. A wait that
+    somebody else put on them, also an agent of their own, is a question: its answer moves the
+    ticket. None unless the ticket stayed for that reason."""
     if (
         ticket["status"] != "review"
         or ticket["waiting_on_id"] != actor_id
         or ticket["archived_at"] is not None
     ):
-        return
+        return None
+    if write_boundary.given_by(tx, actor_id, ticket, "waiting_on") == "itself":
+        try:
+            may = status_rules.answer_may_move(tx, actor_id, str(ticket["project_id"]))
+        except ApiError:
+            raise
+        except Exception as fault:
+            if action != "comment.create":  # a card keeps its answers from before: another story
+                raise
+            log.exception("The rules of project %s could not be read", ticket["project_id"])
+            raise ApiError(
+                "rules_unreadable",
+                "The rules of this project cannot be read now, so nothing was saved. Try again in a"
+                " moment.",
+            ) from fault
+        if not may:
+            stayed = Stayed()  # a card hands the wait to its asker itself (`grill._send`)
+            if action == "comment.create":
+                if waits.card_is_open(tx, str(ticket["id"])):
+                    return Stayed(actor_id)
+                stayed = _who_goes_on(tx, ticket, actor_id)
+            _wait_answered(tx, ticket, actor_id, action, stayed)
+            return stayed
     ticket_id = str(ticket["id"])
     now = now_iso()
     position = top_position(tx, str(ticket["project_id"]), "in_progress", ticket["parent_id"])
-    change_ticket(
-        tx,
-        ticket_id,
-        {
-            "status": "in_progress",
-            "waiting_on_id": None,
-            "position": position,
-            "status_changed_at": now,
-            "closed_at": None,
-        },
-        now=now,
-    )
+    groups = {"move", "position", "wait", "bookkeeping"}
+    if tx.write_journal_on and ticket["parked_until"] is not None:
+        groups.add("park")  # migration 109 clears a park on a status change
+    fields: dict[str, object] = {
+        "status": "in_progress",
+        "waiting_on_id": None,
+        "position": position,
+        "status_changed_at": now,
+        "closed_at": None,
+    }
+    intent = _reply_intent(tx, ticket_id, action, groups, fields, status="in_progress", now=now)
+    change_ticket(tx, ticket_id, fields, now=now, intent=intent)
     tx.add_history(ticket_id, actor_id, "status", "review", "in_progress")
     tx.add_history(ticket_id, actor_id, "waiting_on", actor_id, None)
     tx.emit(
@@ -236,9 +414,30 @@ def _review_reply(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> None:
             "review",
             "in_progress",
         )
+    return None
 
 
-def _in_progress_reply(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> None:
+def _who_goes_on(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> Stayed:
+    """Who the ticket waits on after an answer that may not move it: the agent or person that asked
+    while it waited on this person, when that one still works here; else the lead, so that somebody
+    sees that the ticket lies there; and when the lead hears nothing, the human admins are told."""
+    project_id = str(ticket["project_id"])
+    asker = load_party(tx, waits.who_asked_meanwhile(tx, ticket, actor_id))
+    if asker is not None and (
+        asker.receives_deliveries and waits.works_on(tx, asker.id, ticket)
+        if asker.kind == "agent"
+        else takes_over.person_works_here(tx, asker.id, project_id)
+    ):
+        return Stayed(asker.id, asked=True)
+    lead = takes_over.lead(tx, project_id, besides=actor_id)
+    if lead is not None:
+        return Stayed(lead.id)
+    if takes_over.quiet(tx, ticket):
+        return Stayed()
+    return Stayed(tells=tuple(a for a in takes_over.admins(tx, project_id) if a != actor_id))
+
+
+def _in_progress_reply(tx: Tx, ticket: sqlite3.Row, actor_id: str, action: CommentAction) -> None:
     """The person an open ticket (any column but Review and Done) waits on answers: the wait is
     cleared and the ticket stays where it is (CL-134: a question can park a Backlog or Planned
     one). Without this an answered question would stay "waiting on a human" for ever, and the
@@ -250,14 +449,38 @@ def _in_progress_reply(tx: Tx, ticket: sqlite3.Row, actor_id: str) -> None:
         or ticket["archived_at"] is not None
     ):
         return
+    _wait_answered(tx, ticket, actor_id, action)
+
+
+def _wait_answered(
+    tx: Tx,
+    ticket: sqlite3.Row,
+    actor_id: str,
+    action: CommentAction,
+    stayed: Stayed = Stayed(),  # noqa: B008 - frozen
+) -> None:
+    """The wait is cleared by its answer, or goes to who goes on, and the ticket stays where it is.
+    Unless that one had asked, nobody put the wait there but crewhub, and the history says so: such
+    a wait lets nobody in."""
+    now_on = stayed.waits_on
     ticket_id = str(ticket["id"])
-    change_ticket(tx, ticket_id, {"waiting_on_id": None})
-    tx.add_history(ticket_id, actor_id, "waiting_on", actor_id, None)
+    fields: dict[str, object] = {"waiting_on_id": now_on}
+    intent = _reply_intent(tx, ticket_id, action, {"wait", "bookkeeping"}, fields)
+    change_ticket(tx, ticket_id, fields, intent=intent)
+    if now_on is None or stayed.asked:
+        tx.add_history(ticket_id, actor_id, "waiting_on", actor_id, now_on)
+    else:
+        tx.add_history(ticket_id, actor_id, "waiting_on", actor_id, None)
+        tx.add_history(ticket_id, role_asks.SYSTEM, "waiting_on", None, now_on)
     tx.emit(
         "ticket.updated",
         actor_id=actor_id,
         ticket_id=ticket_id,
-        payload={"changed": ["waiting_on"], "reason": "wait_reply"},
+        payload={
+            "changed": ["waiting_on"],
+            "reason": "wait_reply",
+            **({"tells": list(stayed.tells)} if stayed.tells else {}),
+        },
     )
 
 
@@ -269,10 +492,12 @@ def update_comment(
     actor_id: str,
     body: dict[str, Any],
     body_text: str,
+    before: CommentHook | None = None,
     extra: CommentHook | None = None,
     check_typed: CheckTyped | None = None,
 ) -> sqlite3.Row:
-    """Author-only edit; history `comment.edited` (old/new text excerpts). `extra` runs inside
+    """Author-only edit; history `comment.edited` (old/new text excerpts). `before` sees the
+    comment with the text that is about to be replaced (CL-966). `extra` runs inside
     the transaction with the updated row (attachment binding). Saving an identical body changes
     nothing at all (it must not refresh `edited_at`: that would count as activity); the SENT body
     is judged all the same.
@@ -282,7 +507,14 @@ def update_comment(
     first, and a refusal rolls the whole transaction back."""
     with write_tx(db, bus) as tx, judged_last(check_typed):
         return update_comment_in_tx(
-            tx, comment_id, actor_id=actor_id, body=body, body_text=body_text, extra=extra
+            tx,
+            comment_id,
+            actor_id=actor_id,
+            body=body,
+            body_text=body_text,
+            before=before,
+            extra=extra,
+            from_editor=True,
         )
 
 
@@ -293,15 +525,44 @@ def update_comment_in_tx(
     actor_id: str,
     body: dict[str, Any],
     body_text: str,
+    before: CommentHook | None = None,
     extra: CommentHook | None = None,
+    from_editor: bool = False,
+    announce: bool = False,
 ) -> sqlite3.Row:
-    """`update_comment` inside the caller's transaction (a grill answer is edited in one)."""
+    """`update_comment` inside the caller's transaction (a grill answer is edited in one).
+    `announce`: the stored event names the people this text mentions and the previous one did not.
+    Only a changed answer that was not sent yet does that; an ordinary edit tells nobody. A person
+    who was taken out and is named again counts as new, and is told again."""
     row = get_comment(tx, comment_id)
     require_active_project(tx, _comment_project_id(tx, row))
     if row["kind"] != "normal" or row["author_id"] != actor_id or row["deleted_at"]:
         raise ApiError("forbidden", "Only the author can edit a comment")
-    if dumps(body) == row["body_json"] and body_text == row["body_text"]:
+    if erased_of(row["body_json"]):
+        raise ApiError("conflict", "The text of this comment was erased", status=409)
+    if from_editor and '"copiedHandles"' in row["body_json"]:
+        # A grill answer supplies its own provenance, even if the visible text stayed the same.
+        previous = json.loads(row["body_json"])
+        body = body.copy()
+        retain_copied_handles(body, previous)
+        if body_text == row["body_text"] and body == previous:
+            return row
+    if body_text == row["body_text"] and dumps(body) == row["body_json"]:
         return row  # an unchanged body is a true no-op: no timestamp, history, event or hook
+    if from_editor:  # an answer to a question asks its own right (`grill.answer`)
+        role_asks.ask(
+            tx,
+            actor_id,
+            "comment.edit_own",
+            _comment_project_id(tx, row),
+            on=("comment", comment_id),
+        )
+    if before is not None:
+        before(tx, row)
+    new_mentions: list[str] = []
+    if announce:
+        named = comment_mention_handles(row["body_text"], json.loads(row["body_json"]))
+        new_mentions = [h for h in comment_mention_handles(body_text, body) if h not in named]
     now = now_iso()
     tx.execute(
         "UPDATE comments SET body_json = ?, body_text = ?, edited_at = ? WHERE id = ?",
@@ -318,7 +579,11 @@ def update_comment_in_tx(
         "comment.updated",
         actor_id=actor_id,
         ticket_id=str(row["ticket_id"]),
-        payload={"commentId": comment_id, "parentId": row["parent_id"]},
+        payload={
+            "commentId": comment_id,
+            "parentId": row["parent_id"],
+            **({"newMentions": new_mentions} if new_mentions else {}),
+        },
     )
     updated = get_comment(tx, comment_id)
     if extra is not None:
@@ -326,17 +591,36 @@ def update_comment_in_tx(
     return updated
 
 
+def may_delete(row: sqlite3.Row, actor_id: str, is_admin: bool) -> bool:
+    """The author or an admin, and never a line of crewhub's own. The deletion asks this, and the
+    lists ask it for the button (CL-966). An archived project is refused apart from it."""
+    return row["kind"] == "normal" and (row["author_id"] == actor_id or is_admin)
+
+
 def delete_comment(
-    db: Database, bus: Bus | None, comment_id: str, *, actor_id: str, is_admin: bool = False
+    db: Database,
+    bus: Bus | None,
+    comment_id: str,
+    *,
+    actor_id: str,
+    is_admin: bool = False,
+    files: CommentHook | None = None,
 ) -> None:
-    """Soft delete by the author or an admin; a repeat is a no-op. History `comment.deleted`."""
+    """Soft delete by the author or an admin; a repeat is a no-op. History `comment.deleted`.
+    `files` does what was chosen for the files of the comment, while it is still there and in this
+    transaction: a refusal of one file takes the whole back."""
     with write_tx(db, bus) as tx:
         row = get_comment(tx, comment_id)
         require_active_project(tx, _comment_project_id(tx, row))
-        if row["kind"] != "normal" or (row["author_id"] != actor_id and not is_admin):
+        if not may_delete(row, actor_id, is_admin):
             raise ApiError("forbidden", "Only the author or an admin can delete a comment")
         if row["deleted_at"] is not None:
             return
+        role_asks.ask(
+            tx, actor_id, "comment.delete", _comment_project_id(tx, row), on=("comment", comment_id)
+        )
+        if files is not None:
+            files(tx, row)
         tx.execute("UPDATE comments SET deleted_at = ? WHERE id = ?", (now_iso(), comment_id))
         tx.add_history(
             str(row["ticket_id"]),

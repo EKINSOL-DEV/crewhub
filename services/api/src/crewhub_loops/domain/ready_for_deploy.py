@@ -4,7 +4,8 @@ It is NOT a sixth status. A ticket is *ready for deploy* when it is In progress 
 global `awaiting-deploy` label (migration 012; the watchdog already leaves such a ticket alone, and
 leaving In progress already clears the label with a history row). The board shows those tickets in
 their own column between In progress and Review. A person, or the project's lead, marks and unmarks
-it through one action (not by editing labels), only on a project with the `deploy` feature on."""
+it through one action, only on a project with the `deploy` feature on. The label itself is also a
+field of the create and edit forms: whoever may create or edit the ticket may set it there."""
 
 import sqlite3
 from typing import Any
@@ -12,17 +13,20 @@ from typing import Any
 from crewhub_loops.api.bus import Bus
 from crewhub_loops.api.errors import ApiError, version_conflict
 from crewhub_loops.db.connection import Database
+from crewhub_loops.domain import lifecycle, role_asks
 from crewhub_loops.domain.common import Reader, is_project_lead, load_party
 from crewhub_loops.domain.features import DEPLOY, feature_enabled, require_feature
 from crewhub_loops.domain.labels import (
     AWAITING_DEPLOY_ID,
+    ReadyRemoval,
     clear_awaiting_deploy,
     set_awaiting_deploy,
 )
 from crewhub_loops.domain.projects import require_active_project
-from crewhub_loops.domain.ticket_write import change_ticket
+from crewhub_loops.domain.ticket_write import TicketChange, change_ticket
 from crewhub_loops.domain.tickets import get_ticket, require_active
 from crewhub_loops.domain.tx import write_tx
+from crewhub_loops.domain.write_journal import Entry, authorize
 
 COLUMN = "ready_for_deploy"
 
@@ -64,7 +68,14 @@ def ready_tickets(reader: Reader, project_id: str) -> list[sqlite3.Row]:
 
 
 def set_ready(
-    db: Database, bus: Bus | None, ref: str, *, actor_id: str, version: int, ready: bool
+    db: Database,
+    bus: Bus | None,
+    ref: str,
+    *,
+    actor_id: str,
+    version: int,
+    ready: bool,
+    deploy_unavailable: lifecycle.Blocked = False,
 ) -> sqlite3.Row:
     """Mark (`ready=True`) or unmark the ticket. A person or the project's lead; only an In progress
     ticket is marked (409 `not_in_progress`); the feature must be on (409 `feature_off`); a stale
@@ -77,25 +88,38 @@ def set_ready(
         party = load_party(tx, actor_id)
         if party is None or not (party.kind == "user" or is_project_lead(tx, ticket, actor_id)):
             raise ApiError(
-                "forbidden", "Only a person or the project's lead marks a ticket ready for deploy"
+                "forbidden", "Only a person or the project's lead marks a ticket ready to put live"
             )
         if int(ticket["version"]) != version:
             raise version_conflict(int(ticket["version"]))
         if ready and ticket["status"] != "in_progress":
             raise ApiError(
                 "not_in_progress",
-                "Only a ticket that is In progress can be ready for deploy",
+                "Only a ticket that is In progress can be ready to put live",
                 status=409,
             )
         ticket_id = str(ticket["id"])
-        changed = (
-            set_awaiting_deploy(tx, ticket_id, actor_id)
-            if ready
-            else clear_awaiting_deploy(tx, ticket_id, actor_id)
+        actions = ("ticket.mark_ready",)
+        if ready:
+            if ticket_id in ready_ids(tx, [ticket_id]):
+                return ticket
+            role_asks.ask(tx, actor_id, "ticket.mark_ready", str(ticket["project_id"]))
+            lifecycle.require_available("deploy", deploy_unavailable)
+            label = Entry(
+                "ticket_labels", "insert", ticket_id, key=AWAITING_DEPLOY_ID, actions=actions
+            )
+            with authorize(tx, actions, (label,)):
+                set_awaiting_deploy(tx, ticket_id, actor_id)
+        else:
+            removal = ReadyRemoval(ticket_id, "unmark", actions) if tx.write_journal_on else None
+            if not clear_awaiting_deploy(tx, ticket_id, actor_id, removal=removal):
+                return ticket
+            project_id = str(ticket["project_id"])
+            role_asks.ask(tx, actor_id, "ticket.mark_ready", project_id, takes_back=True)
+        bookkeeping = Entry(
+            "tickets", "update", ticket_id, columns=frozenset({"bookkeeping"}), actions=actions
         )
-        if not changed:
-            return ticket
-        change_ticket(tx, ticket_id)
+        change_ticket(tx, ticket_id, intent=TicketChange(tx.write_identity, bookkeeping))
         payload: dict[str, Any] = {"changed": ["labels"], "readyForDeploy": ready}
         tx.emit("ticket.updated", actor_id=actor_id, ticket_id=ticket_id, payload=payload)
         return get_ticket(tx, ticket_id)

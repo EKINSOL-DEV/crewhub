@@ -262,6 +262,9 @@ def test_only_the_local_owner_gets_the_service_doctor_command(
         assert str(home) not in denied.text and str(xd) not in denied.text
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at HOME, which existed for every test before
 @pytest.mark.parametrize("caller", CALLERS)
 @pytest.mark.parametrize(("row", "method"), CASES, ids=IDS)
 def test_the_main_listener_follows_the_table_for_every_kind_of_caller(

@@ -87,14 +87,17 @@ def test_archive_refuses_open_tickets_and_a_running_lead_and_then_passes(
         with db.write() as conn:
             conn.execute("UPDATE projects SET lead_id = 'tl' WHERE slug = 'other'")
         # the owner's confirm card (the delegated request's facts) names that running lead BEFORE the click, and says nothing when the exception does not apply
-        from crewhub_loops.domain import delegations
+        from crewhub_loops.domain import request_cards
 
         assert (
             project_service.archive_lead_note(db, "tp") == "tl is running and leads 1 other project"
         )
         with db.write() as conn:
-            facts = delegations._facts_json(Tx(conn), "projects.archive", {"slug": "tp"})
-        assert facts == '[{"name":"lead","value":"tl is running and leads 1 other project"}]'
+            facts = request_cards.lines_of_now(Tx(conn), "projects.archive", {"slug": "tp"})
+        assert (
+            '{"name":"Its lead","value":"\\"tl\\" is running and leads 1 other project.","passing":true}'
+            in facts
+        )
         row = archive("tp")
         assert row["archived_at"] is not None
         monkeypatch.setattr(agents_domain, "agent_running_now", lambda _reader, _name: False)

@@ -12,6 +12,8 @@ import { LatestStrip } from "../../components/ticket/LatestStrip";
 import { NextReview, type NextTarget } from "../../components/ticket/NextReview";
 import { ParentLine } from "../../components/ticket/ParentLine";
 import { PropertyPanel } from "../../components/ticket/PropertyPanel";
+import { ticketKeys } from "../../api/keys";
+import { FilesOf } from "../../components/ticket/Rich";
 import { BodyEdit, TicketEditProvider, TitleEdit } from "../../components/ticket/TicketEdit";
 import { TicketNotices, TicketQuickMeta } from "../../components/ticket/TicketParts";
 import type { RichDoc } from "../../components/richtext/RichTextEditor";
@@ -84,6 +86,7 @@ export function MobileTicket({ ticketRef, ticket, projectName, tab, onTab, focus
   };
   return (
     <main className="page ticket-phone" data-testid="page-ticket" data-phone="">
+      <FilesOf attachments={ticket.attachments}>
       <TicketEditProvider key={ticket.id}>
         <article aria-labelledby="ticket-title">
           <TitleEdit ticketRef={ticketRef} ticket={ticket} />
@@ -112,7 +115,7 @@ export function MobileTicket({ ticketRef, ticket, projectName, tab, onTab, focus
             <div role="tabpanel" id="phone-details" aria-labelledby="phone-tab-details" className="stack phone-panel">
               <BodyEdit ticketRef={ticketRef} ticket={ticket} />
               {details}
-              <AttachmentList attachments={ticket.attachments} />
+              <AttachmentList attachments={ticket.attachments} home="ticket" refresh={[ticketKeys.one(ticketRef)]} />
               <PropertyPanel ticketRef={ticketRef} ticket={ticket} compact onReply={onReply} onClosing={onClosing} onClosed={onClosed} onPark={onPark} />
             </div>
           ) : (
@@ -122,6 +125,7 @@ export function MobileTicket({ ticketRef, ticket, projectName, tab, onTab, focus
           )}
         </article>
       </TicketEditProvider>
+      </FilesOf>
       <LatestStrip dock ticketRef={ticketRef} ticket={ticket} onShowAll={onShowAll} onJumpNewest={onJumpNewest} />
       <TicketBar
         ticket={ticket}

@@ -21,6 +21,7 @@ DeployOutcome = Literal[
     "cancelled",
     "other",
 ]
+DeployAge = Literal["same", "older"]  # next to the commit that was put live last
 ReportState = Literal["running", "done", "failed", "refused", "cancelled"]
 ReportOutcome = Literal[
     "check_ok",
@@ -58,6 +59,7 @@ class DeployTicket(Response):
     ticket_id: str
     key: str
     title: str
+    from_outside: bool = False  # CL-856: the title is a requester's
 
 
 class Deploy(Response):
@@ -84,6 +86,56 @@ class Deploy(Response):
     moved: int | None = None
     skipped: int | None = None
     revision: int
+
+
+class DeployCommit(Response):
+    sha: str
+    title: str  # plain text from outside: one line, cut off
+    committed_at: str | None = None
+
+
+class DeployChangeStep(Response):
+    """One change of the release repository, or of its branch: who made it, and when."""
+
+    kind: Literal["repo", "branch"]
+    before: str | None = None
+    after: str
+    by: PrincipalRef | None = None
+    on_behalf_of: PrincipalRef | None = None  # the owner who confirmed it for an agent
+    at: str
+
+
+class DeployChange(Response):
+    """The last deploy took another repository or branch. `steps`: newest first, at most five; empty
+    when the history does not say."""
+
+    from_repo: str
+    from_branch: str
+    steps: list[DeployChangeStep] = []
+
+
+class DeployNext(Response):
+    """What a press would put live now (CL-947). `commit` is None when GitHub gave no answer."""
+
+    repo: str
+    branch: str
+    commit: DeployCommit | None = None
+    first: bool = False  # nothing of this project went live before
+    change: DeployChange | None = None
+    age: DeployAge | None = None
+    tickets: list[DeployTicket] = []  # what goes out with it, in board order
+
+
+class PressRequest(Request):
+    """What the owner SAW when they pressed. The server compares it with what it reads itself and
+    never uses it for anything else. A page from before CL-947 sends nothing: it must reload."""
+
+    repo: Annotated[str | None, Field(max_length=200)] = None
+    branch: Annotated[str | None, Field(max_length=255)] = None
+    sha: Annotated[str | None, Field(pattern=r"^[0-9a-f]{40}$")] = None
+    tickets: Annotated[list[Annotated[str, Field(max_length=64)]] | None, Field(max_length=200)] = (
+        None  # their ids
+    )
 
 
 class DeployResponse(Response):

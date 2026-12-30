@@ -375,9 +375,13 @@ fn cloexec_pipe(_held: &ForkGuard) -> std::io::Result<(std::os::fd::OwnedFd, std
     Ok((read, write))
 }
 
-/// Stop the child by the pid we hold: SIGTERM, up to 5 s for it to leave, then SIGKILL. Never by name.
+/// How long the server gets to leave (CL-917). A ceiling: an ordinary stop takes under a second, one with a job that does not listen 4.5 s; a write that is
+/// still open then gets the rest. The same as `stop_grace_period` in compose.yaml.
+pub const STOP_SERVER_S: u64 = 15;
+
+/// Stop the server by the pid we hold: SIGTERM, up to STOP_SERVER_S for it to leave, then SIGKILL. Never by name.
 pub fn stop(child: &mut Child, token: &StackToken) {
-    stop_for(child, 5, token);
+    stop_for(child, STOP_SERVER_S, token);
 }
 
 /// The same with a chosen number of seconds of grace (the supervisor needs longer: it stops its own jobs first).
@@ -747,13 +751,15 @@ pub fn spawn_copy(
 }
 
 /// What `copy-data --if-migrating` (CL-248 step 2) answered, judged by its exit code AND its own fixed line (fail closed: an exit 0 without one of its lines is NOT a go).
-/// Exit 3: the data is newer than this program (no copy was made); exit 8: not enough free space, with the bytes it needs in one fixed line; anything else, a deadline
+/// Exit 3: the data is newer than this program (no copy was made); exit 8: not enough free space, with the bytes it needs in one fixed line; exit 9: uploaded files are missing, how many of how many; exit 10: data of an earlier database is there and no database; anything else, a deadline
 /// (`NO_ANSWER`), a stop (7) or a failure (4): no copy was kept. The caller starts the engine ONLY on `Go`.
 #[derive(Debug, PartialEq)]
 pub enum Copied {
     Go(&'static str),
     Newer,
     NoRoom(u64),
+    FilesGone(u64, u64),
+    NoDatabase,
     Failed,
 }
 
@@ -841,7 +847,72 @@ pub fn judge_copy(code: i32, said: &str) -> Copied {
             .and_then(|digits| digits.parse::<u64>().ok())
             .filter(|bytes| *bytes > 0)
             .map_or(Copied::Failed, Copied::NoRoom),
+        9 => line
+            .strip_prefix("copy-data: files gone: ")
+            .and_then(|rest| rest.split_once(" of "))
+            .filter(|(missing, known)| all_digits(missing, 1, 9) && all_digits(known, 1, 9))
+            .and_then(|(missing, known)| Some((missing.parse::<u64>().ok()?, known.parse::<u64>().ok()?)))
+            .filter(|(missing, known)| *missing > 0 && missing <= known)
+            .map_or(Copied::Failed, |(missing, known)| Copied::FilesGone(missing, known)),
+        10 if line == "copy-data: no database" => Copied::NoDatabase,
         _ => Copied::Failed,
+    }
+}
+
+/// The engine ends with this when crewhub ran here before and its database is not found (`crewhub_loops/has_run.py`, `EXIT_NOT_THERE`).
+pub const ENGINE_NO_DATABASE: i32 = 7;
+/// What the page `nodatabase` shows under its sentence: the user guide of the release this app belongs to (`build-app.sh --tag`). A build without a tag (a lab build, one from source) names the
+/// guide of `main`: that address is always there.
+pub fn guide_address(tag: Option<&str>) -> String {
+    let release = tag.filter(|tag| {
+        let mut numbers = tag.strip_prefix('v').unwrap_or("").split('.');
+        tag.contains('.') && numbers.all(|number| all_digits(number, 1, 9))
+    });
+    format!("https://github.com/EKINSOL-DEV/crewhub/blob/{}/docs/cli-user-guide.md", release.unwrap_or("main"))
+}
+
+/// The page for an engine that ended by itself with this exit code.
+pub fn ended_word(code: Option<i32>) -> &'static str {
+    if code == Some(ENGINE_NO_DATABASE) { "nodatabase" } else { "died" }
+}
+
+/// The arguments of the copy before the server starts. `without`: the number of missing files that the page showed when the person chose "Start again".
+pub fn start_copy_args(parent: u32, without: Option<u64>) -> Vec<String> {
+    let mut args = vec!["copy-data".to_string(), "--if-migrating".to_string(), "--parent-pid".to_string(), parent.to_string()];
+    if let Some(missing) = without {
+        args.extend(["--without-files".to_string(), missing.to_string()]);
+    }
+    args
+}
+
+/// The lines the `nofiles` page shows under its sentence.
+pub fn files_text(missing: u64, known: u64, data: &Path) -> String {
+    format!("{missing} of the {known} uploaded files that Crewhub knows are not there. They belong in the folder: {}", data.join("uploads").display())
+}
+
+/// The number of missing files that the page `nofiles` shows, and the person's yes to it. Only "Start again" makes the one from the other; every start uses both up, so a yes holds for one
+/// start, and another road to a start asks again. In memory only: quitting forgets it.
+#[derive(Default)]
+pub struct WithoutFiles {
+    shown: Option<u64>,
+    yes: Option<u64>,
+}
+
+impl WithoutFiles {
+    pub fn show(&mut self, missing: u64) {
+        self.shown = Some(missing);
+    }
+    /// What a click on "Start again" is a yes to: the number on the page at that moment, None when that page is not there. A click can wait minutes for its turn, and what the page shows by then
+    /// is not what the person read.
+    pub fn at_the_click(&self) -> Option<u64> {
+        self.shown
+    }
+    pub fn start_again(&mut self, at_the_click: Option<u64>) {
+        self.yes = at_the_click;
+    }
+    pub fn start(&mut self) -> Option<u64> {
+        self.shown = None;
+        self.yes.take()
     }
 }
 
@@ -886,6 +957,48 @@ mod tests {
         let pauses = Cell::new(0u32);
         assert!(!poll_until(Duration::from_secs(2), step, || false, |_| pauses.set(pauses.get() + 1)));
         assert_eq!(pauses.get(), 100);
+    }
+
+    #[test]
+    fn the_guide_is_that_of_the_release_or_else_of_main() {
+        let at = |tag| guide_address(tag).replace("https://github.com/EKINSOL-DEV/crewhub/blob/", "").replace("/docs/cli-user-guide.md", "");
+        assert_eq!(at(Some("v2026.12.16.1")), "v2026.12.16.1");
+        for none in [None, Some(""), Some("0.3.1"), Some("v"), Some("v1."), Some("v2026.12/x"), Some("develop")] {
+            assert_eq!(at(none), "main", "{none:?}");
+        }
+    }
+
+    #[test]
+    fn only_start_again_goes_on_without_the_files_that_the_page_showed() {
+        let mut files = WithoutFiles::default();
+        files.start_again(files.at_the_click());
+        assert_eq!(files.start(), None); // no page was shown: an ordinary "Start again" is no yes
+        files.show(12);
+        assert_eq!(files.start(), None); // another road to a start (another port, a new launch) asks again
+        files.show(12);
+        files.start_again(files.at_the_click());
+        assert_eq!(files.start(), Some(12));
+        assert_eq!(files.start(), None); // and only for that start
+        assert_eq!(start_copy_args(7, Some(12)).join(" "), "copy-data --if-migrating --parent-pid 7 --without-files 12");
+        assert_eq!(start_copy_args(7, None).join(" "), "copy-data --if-migrating --parent-pid 7");
+        assert_eq!(files_text(12, 40, Path::new("/data")), "12 of the 40 uploaded files that Crewhub knows are not there. They belong in the folder: /data/uploads");
+    }
+
+    #[test]
+    fn a_click_that_waited_is_no_yes_to_a_page_that_came_later() {
+        let mut files = WithoutFiles::default();
+        assert_eq!(files.start(), None); // the copy runs
+        let click = files.at_the_click(); // "Start again" now: it waits for that copy
+        files.show(40);
+        files.start_again(click);
+        assert_eq!(files.start(), None); // nobody read the page with 40: asked again
+        files.show(40);
+        let (first, second) = (files.at_the_click(), files.at_the_click()); // a double click on 40
+        files.start_again(first);
+        assert_eq!(files.start(), Some(40));
+        files.show(41); // one more is gone meanwhile
+        files.start_again(second);
+        assert_eq!(files.start(), Some(40)); // still the yes to 40, which is none to 41
     }
 
     #[test]
@@ -934,6 +1047,14 @@ mod tests {
             assert_eq!(judge_copy(code, "copy-data: not needed (schema 7 is current)\n"), Copied::Failed, "exit {code}");
         }
         assert_eq!(judge_copy(3, ""), Copied::Newer);
+        assert_eq!(judge_copy(10, "copy-data: no database\n"), Copied::NoDatabase);
+        assert_eq!(judge_copy(10, ""), Copied::Failed);
+        assert_eq!((ended_word(Some(7)), ended_word(Some(1)), ended_word(None)), ("nodatabase", "died", "died"));
+        assert_eq!(judge_copy(9, "copy-data: files gone: 12 of 40\n"), Copied::FilesGone(12, 40));
+        for said in ["", "copy-data: files gone: 0 of 40\n", "copy-data: files gone: 41 of 40\n", "copy-data: files gone: 12 of 40 more\n", "copy-data: files gone: -1 of 40\n"] {
+            assert_eq!(judge_copy(9, said), Copied::Failed, "{said:?}");
+        }
+        assert_eq!(judge_copy(0, "copy-data: files gone: 12 of 40\n"), Copied::Failed);
     }
 
     #[test]
@@ -1093,6 +1214,7 @@ mod tests {
         assert!(status_of(&mut command).unwrap().success(), "the child has descriptor 3");
         let mut plain = Command::new("/bin/sh");
         plain.args(["-c", "test -e /dev/fd/9"]);
+        harden(&mut plain, &[]); // as the app starts it: in a plain child another test's socket can be open at 9 (macOS)
         assert!(!status_of(&mut plain).unwrap().success(), "an unrelated descriptor number is not there");
     }
 
@@ -1204,7 +1326,7 @@ print "DONE $tried $found\n";"#;
     /// OPEN (no EOF), so a leaked read end would have the bytes waiting; (2) a child that is NOT given the secret runs the token probe on every descriptor it inherited (except the planted 100 and 200): none may
     /// yield the token, whatever its number (a `high_dup` that lost its close-on-exec would show up at 10 or higher); (3) only then the intended child drains the pipe to EOF and reports the token, which must equal it.
     /// The probe is proven able to find a leak: the same probe finds a token on descriptor 4 and on descriptor 12 of children that ARE given a (second) pipe. No inode (on macOS a pipe's inode seen through
-    /// `/dev/fd` in another process is not the one `fstat` gives here), and nothing is asserted about which other descriptors are open. The plain child is NOT `harden()`ed: every child here starts through
+    /// `/dev/fd` in another process is not the one `fstat` gives here), and nothing is asserted about which other descriptors are open in it. The plain child that runs the token probe is NOT `harden()`ed: every child here starts through
     /// `spawn_child`, which takes the spawn lock and nothing else, so only close-on-exec plus the lock decide what the plain child inherits. The wait for the intended child is bounded (10 s, then the child is killed),
     /// so a write end held open by another child fails the run instead of hanging it.
     #[test]
@@ -1221,7 +1343,14 @@ print "DONE $tried $found\n";"#;
         // (2) a child that is NOT given the secret: no inherited descriptor yields the token, before anything drains it
         let leaked = descriptors_that_yield_the_token(&mut Command::new("/usr/bin/perl"), &nonce);
         assert!(leaked.is_empty(), "a child that is not given the secret can read it on descriptors {leaked:?}");
-        assert_eq!(what_the_child_says_about_fd_4(&mut Command::new("/bin/sh")), "ebadf", "a child that is not given the secret has a descriptor 4");
+        // and no plain child can inherit an end of the pipe, whatever its number: all three have close-on-exec (the write end holds no token, so the probe above cannot see it)
+        for (what, fd) in [("read end", read.as_raw_fd()), ("high copy", copy.as_raw_fd()), ("write end", writer.as_raw_fd())] {
+            assert_eq!(unsafe { libc::fcntl(fd, libc::F_GETFD) }, libc::FD_CLOEXEC, "the {what} of the secret pipe has no close-on-exec");
+        }
+        // number 4 itself is asked of a child as the app starts it. In a plain one another test's socket can be open there: macOS sets close-on-exec on a socket only after it is made, and not under the spawn lock
+        let mut as_started = Command::new("/bin/sh");
+        harden(&mut as_started, &[]);
+        assert_eq!(what_the_child_says_about_fd_4(&mut as_started), "ebadf", "a child as the app starts it, not given the secret, has a descriptor 4");
         // the probe can find a token: a child given a second pipe's read end as 4, and as 12, shows it there
         let other = fresh_nonce();
         let (read2, copy2, mut writer2) = pipe_holding(&other);

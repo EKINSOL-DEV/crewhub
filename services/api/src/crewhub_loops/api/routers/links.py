@@ -5,7 +5,6 @@ The ticket-scoped add/delete endpoints live in T5's tickets router and call `lin
 
 from typing import Annotated
 
-import anyio.to_thread
 from fastapi import APIRouter, Depends
 
 from crewhub_loops.api.errors import ApiError
@@ -79,5 +78,5 @@ async def refresh_link(link_id: str, principal: UserDep, state: StateDep) -> Lin
     refreshes (a link added, a ticket opened) call the service and never pass this route. Exempt
     from the write boundary (it writes the cache only); judged by the read rule of the link's
     ticket's project."""
-    await anyio.to_thread.run_sync(_visible_link, state, principal, link_id)
+    await state.db.workers.run_sync(_visible_link, state, principal, link_id)
     return LinkResponse(link=await get_service(state).refresh(link_id))

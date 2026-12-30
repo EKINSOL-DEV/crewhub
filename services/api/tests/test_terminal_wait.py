@@ -20,6 +20,7 @@ from test_pane_channel import (  # noqa: F401
     OPEN,
     SESSION,
     World,
+    app,
     load_crewhub,
     world,
 )

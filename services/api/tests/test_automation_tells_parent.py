@@ -35,10 +35,10 @@ def test_an_automation_send_to_on_a_subtask_leaves_the_parent_history_line() -> 
         {"key": key, "assignee": "a2"},
     )
     payload = json.loads(
-        db.conn.execute(
+        db.query_one(
             "SELECT payload FROM events WHERE ticket_id = ? AND type = 'ticket.updated' ORDER BY seq DESC LIMIT 1",
             (str(parent["id"]),),
-        ).fetchone()[0]
+        )[0]
     )
     assert payload["changed"] == ["subtasks"] and payload["change"] == "assigned"
     assert payload["automation"] == {

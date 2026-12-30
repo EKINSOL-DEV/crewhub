@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import service_backup
 
 from crewhub_loops import service_provision
 
@@ -25,7 +26,6 @@ def load(name: str):  # noqa: ANN201
 
 
 crewhub = load("crewhub")
-service_backup = load("service_backup")
 
 
 def test_provisioned_host_key_name_is_the_one_the_watch_reads_and_the_backup_check_is_strict(

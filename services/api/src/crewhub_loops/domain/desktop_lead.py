@@ -287,6 +287,7 @@ def create(
         start = f.get("start_from")
         projects.create_project_tx(
             tx,
+            action=projects.CREATE_ARCHIVE,
             slug=f["project_slug"],
             key=f["project_key"],
             name=f["project_name"],

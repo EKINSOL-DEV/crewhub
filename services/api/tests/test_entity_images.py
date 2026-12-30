@@ -18,7 +18,6 @@ from crewhub_loops.api.routers import images as router
 from crewhub_loops.api.serializers import Lookup, project_out
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import projects as project_service
 from crewhub_loops.domain.agent_admin import create_agent_rows
 from crewhub_loops.domain.agents import remove_agent
@@ -30,6 +29,7 @@ from crewhub_loops.uploads.entity_images import current, precheck, remove_image,
 from crewhub_loops.uploads.intake import Received
 from crewhub_loops.uploads.service import UploadService
 from owner_id import OWNER_ID
+from world_db import migrated
 
 OWNER = Principal(id=OWNER_ID, kind="user", display_name="Owner", via="session", role="admin")
 OTHER_ADMIN = Principal(id="other", kind="user", display_name="o", via="session", role="admin")
@@ -69,7 +69,7 @@ class FakeWorker:
 
 def test_only_the_owner_sets_a_picture_and_what_is_served_is_a_safe_128_px_png() -> None:
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     tmp = Path(tempfile.mkdtemp())
     worker = FakeWorker()
     service = UploadService(db, tmp, worker=worker, janitor=False)  # type: ignore[arg-type]
@@ -214,7 +214,7 @@ def test_an_agent_whose_name_starts_with_a_digit_has_its_picture_routes(tmp_path
     """CL-646: the picture routes had their own rule for an agent's name (a LETTER first, up to 64 characters, underscores) while the real rule is `[a-z0-9][a-z0-9-]{1,31}`: PUT, GET and
     DELETE of the picture of an agent named `7up-lead` answered 404 "Agent not found". The name check of the picture service and the upload gate's route match both take the real rule."""
     db = Database(":memory:")
-    migrate(db.conn)
+    migrated(db)
     tmp = tmp_path  # pytest's own temp folder: nothing is left behind
     service = UploadService(db, tmp, worker=FakeWorker(), janitor=False)  # type: ignore[arg-type]
     now = now_iso()

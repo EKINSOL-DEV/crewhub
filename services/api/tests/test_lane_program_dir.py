@@ -16,7 +16,6 @@ from crewhub_loops.api.routers.inventory import lane_out
 from crewhub_loops.auth.deps import Principal
 from crewhub_loops.contracts.owner_requests import LaneSetPayload, LeadNewPayload
 from crewhub_loops.db.connection import Database
-from crewhub_loops.db.migrate import migrate
 from crewhub_loops.domain import agent_validation as rules
 from crewhub_loops.domain import agents, export
 from crewhub_loops.domain import inventory as inv
@@ -25,6 +24,7 @@ from crewhub_loops.domain.tx import Tx
 from crewhub_loops.timeutil import now_iso
 from owner_id import OWNER_ID
 from test_lane_account import OTHER_TEAM, OWNER, STALE, world
+from world_db import migrated
 
 HOME_DIR = f"{HOME}/.codex-two"
 _spec = importlib.util.spec_from_file_location(
@@ -181,12 +181,14 @@ def test_whoever_may_start_a_codex_lane_reads_its_saved_home_and_another_lead_is
     for actor in (lead_key, OWNER):
         assert read(actor) == {
             "name": "press-lead", "lane": True, "kind": "codex", "program_dir": HOME_DIR,
+            "revision": lane(db)["revision"],
         }  # fmt: skip
     # the owner's login: any lane, the operator lead's too, which its agent view hides
     assert agents.lane_program_dir_for_login(db, "press-lead")["program_dir"] == HOME_DIR
     assert requests.agent_context(db, "loop-lead")["lane"] is None
     assert agents.lane_program_dir_for_login(db, "loop-lead") == {
         "name": "loop-lead", "lane": True, "kind": "claude", "program_dir": None,
+        "revision": lane(db, "loop-lead")["revision"],
     }  # fmt: skip
     assert (
         agents.lane_program_dir_for_start(db, actor=OWNER, name="loop-lead")["program_dir"] is None
@@ -214,7 +216,7 @@ def test_the_export_writes_the_home_as_codex_home_and_the_import_and_the_restore
     assert f"CODEX_HOME={HOME_DIR}" in rows["press-lead"][7].split(";")
     assert "CODEX_HOME" not in rows["loop-lead"][7]
     scratch = Database(":memory:")
-    migrate(scratch.conn)
+    migrated(scratch)
     report = inv.import_inventory(
         scratch, {**sources, export.TSV: tsv}, home=HOME, timezone=inv.TIMEZONE, now=now
     )

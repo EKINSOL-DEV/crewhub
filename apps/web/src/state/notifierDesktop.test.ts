@@ -69,3 +69,49 @@ it("the choice is made per call: the browser until the app announces itself, the
   env.show({ title: "t", body: "b", tag: "CL-1", onClick: () => undefined });
   expect(calls).toEqual(["browser.enabled", "browser.show", "app.enabled", "app.show"]);
 });
+
+it("an admin's notice that a plugin was left out names the plugin and opens the plugins screen (CL-915)", () => {
+  const shown: { title: string; body: string }[] = [];
+  let opened = 0;
+  const notifier = createNotifier({
+    enabled: () => true,
+    background: () => true,
+    shouldShow: () => true,
+    show: ({ title, body, onClick }) => {
+      shown.push({ title, body });
+      onClick();
+    },
+    setUnread: () => undefined,
+    label: () => "Not running",
+    open: () => undefined,
+    openPlugins: () => void (opened += 1),
+  });
+  const leftOut = { type: "plugin.left_out", notify: "plugin_left_out", ticket: null, payload: { pluginId: "deploy", version: "1.0.0", reason: "reserved_id" } } as Partial<Envelope>;
+  notifier.handle(event(leftOut));
+  notifier.handle(event(leftOut)); // the same event again (a reconnect) says nothing
+  expect(shown).toEqual([{ title: "deploy", body: "Not running" }]);
+  expect(opened).toBe(1);
+});
+
+test("an Intake notice shows the number and what happened, and opens its page", () => {
+  const shown: string[][] = [];
+  const opened: (string | null)[][] = [];
+  const notifier = createNotifier({
+    enabled: () => true, background: () => true, shouldShow: () => true, setUnread: () => undefined, label: () => "", open: () => undefined,
+    show: ({ title, body, onClick }) => {
+      shown.push([title, body]);
+      onClick();
+    },
+    openIntake: (slug, page) => void opened.push([slug, page]),
+  });
+  const notice = (seq: number, what: string, key: string | null) => event({
+    seq, type: "intake.notice", notify: "intake", ticket: null, project: { slug: "alpha", key: "AL" }, actor: { id: "adam", kind: "user" }, payload: { recipientId: "nick", what, key },
+  } as Partial<Envelope>);
+  notifier.handle(notice(501, "request", "AL-5"));
+  notifier.handle(notice(502, "policy_published", null));
+  notifier.handle(notice(503, "unknown", "AL-5"));
+  notifier.handle(notice(504, "correction_erased", "AL-5"));
+  expect(shown).toEqual([["AL-5", "New request"], ["AL", "New guardrails, published by adam"],
+    ["AL-5", "An admin erased request AL-5, so the proposed change of its classes no longer counts. Nothing to decide any more"]]);
+  expect(opened).toEqual([["alpha", "inbox"], ["alpha", "policies"], ["alpha", null]]);
+});

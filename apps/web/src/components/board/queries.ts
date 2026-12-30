@@ -105,7 +105,7 @@ export function useMoveTicket(slug: string) {
       patchBoards(qc, slug, (columns) =>
         columns.map((c) => ({
           ...c,
-          tickets: c.tickets.map((t) => (t.id === ticket.id ? { ...t, status: ticket.status, position: ticket.position, version: ticket.version } : t)),
+          tickets: c.tickets.map((t) => (t.id === ticket.id ? { ...t, status: ticket.status, pluginStatus: ticket.pluginStatus, position: ticket.position, version: ticket.version } : t)),
         })),
       ),
     onSettled: (_data, _err, v) => {

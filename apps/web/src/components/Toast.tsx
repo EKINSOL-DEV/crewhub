@@ -1,11 +1,12 @@
-/* Toasts (kit .toast): useToast().toast(title, body?, action?). Auto-dismiss after 6 s, paused while the pointer or the
-   focus is on the toast; errors use toastError(err). `action` is a navigation link (Button `link`, `to`) that also closes
+/* Toasts (kit .toast): useToast().toast(title, body?, action?). It goes away by itself after the time its text needs: 6 s for a
+   short one, at most 20 s. Each has a clock of its own, also with several at once; it stands still while the pointer or the
+   focus is on that toast, and then begins again; errors use toastError(err). `action` is a navigation link (Button `link`, `to`) that also closes
    the toast, e.g. "View archive". A toast with an action never auto-dismisses: the region comes after the whole app in
-   the tab order, so a keyboard user needs more than 6 s to reach it; it closes by the action or the dismiss button.
+   the tab order, so a keyboard user needs more time to reach it; it closes by the action or the dismiss button.
    The region sits above the router (AppProviders), so the action is an anchor (`href`) that navigates client-side
    through state/nav's goTo on a plain click; a modified or middle click keeps the browser's own behaviour. */
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
-import { ApiError, nameKeyLikeRefusal, noClaimingHostRefusal } from "../api/client";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { accessStays, ApiError, nameKeyLikeRefusal, noClaimingHostRefusal, setNotInHistoryHandler } from "../api/client";
 import { refusedDone } from "./ticket/subtasks";
 import { goTo } from "../state/nav";
 import { useT } from "../i18n";
@@ -28,7 +29,10 @@ interface ToastApi {
   toastError: (err: unknown) => void;
 }
 const ToastContext = createContext<ToastApi | null>(null);
-const LIFETIME_MS = 6000;
+const SHORTEST_MS = 6000;
+const LONGEST_MS = 20_000;
+/** Two seconds to see it, and then the time to read it slowly: some 14 characters a second. */
+const lifetime = ({ title, body = "" }: { title: string; body?: string }) => Math.min(LONGEST_MS, Math.max(SHORTEST_MS, 2000 + 70 * (title.length + body.length)));
 const MAX_REFUSED_SHOWN = 3;
 
 export function ToastProvider({ children }: { children: ReactNode }) {
@@ -42,13 +46,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     setItems((cur) => cur.filter((i) => i.id !== id));
   }, []);
   const hold = useCallback((id: number) => clearTimeout(timers.current.get(id)), []);
-  const start = useCallback((id: number) => timers.current.set(id, setTimeout(() => dismiss(id), LIFETIME_MS)), [dismiss]);
+  const start = useCallback((id: number, ms: number) => timers.current.set(id, setTimeout(() => dismiss(id), ms)), [dismiss]);
   /* Restarts the timer after a hold; a toast without one (it has an action) stays. */
   const release = useCallback(
-    (id: number) => {
+    (id: number, ms: number) => {
       if (!timers.current.has(id)) return;
       clearTimeout(timers.current.get(id));
-      start(id);
+      start(id, ms);
     },
     [start],
   );
@@ -56,10 +60,14 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     (title: string, body?: string, action?: ToastAction) => {
       const id = nextId.current++;
       setItems((cur) => [...cur, { id, title, body, action }]);
-      if (!action) start(id);
+      if (!action) start(id, lifetime({ title, body }));
     },
     [start],
   );
+  useEffect(() => {
+    setNotInHistoryHandler(() => toast(t("common.notInHistory")));
+    return () => setNotInHistoryHandler(null);
+  }, [t, toast]);
   const toastError = useCallback(
     (err: unknown) => {
       /* A parent cannot be Done while a subtask is open (CL-111): say which ones, and go to them. */
@@ -78,7 +86,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         );
         return;
       }
-      const named = nameKeyLikeRefusal(err) ?? noClaimingHostRefusal(err); // CL-681: a new name that looks like a key; CL-731: a lead start no computer can claim: the server's sentence
+      const named = nameKeyLikeRefusal(err) ?? noClaimingHostRefusal(err) ?? accessStays(err); // CL-681: a new name that looks like a key; CL-731: a lead start no computer can claim: the server's sentence
       if (named) return void toast(t("common.error"), named);
       const code = err instanceof ApiError ? err.code : null;
       const key = code && code !== "network" ? `error.${code}` : null;
@@ -97,9 +105,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             className="toast"
             key={i.id}
             onMouseEnter={() => hold(i.id)}
-            onMouseLeave={(e) => !e.currentTarget.contains(document.activeElement) && release(i.id)}
+            onMouseLeave={(e) => !e.currentTarget.contains(document.activeElement) && release(i.id, lifetime(i))}
             onFocus={() => hold(i.id)}
-            onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && !e.currentTarget.matches(":hover") && release(i.id)}
+            onBlur={(e) => !e.currentTarget.contains(e.relatedTarget) && !e.currentTarget.matches(":hover") && release(i.id, lifetime(i))}
           >
             <span className="toast-mark" aria-hidden="true" />
             <div className="toast-body">

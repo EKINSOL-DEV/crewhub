@@ -10,6 +10,7 @@ import { Icon } from "../Icon";
 import { MiniIcon } from "./icons";
 import { useMilestoneOptions, useMilestonesEnabled } from "../../api/milestones";
 import { useProjectsAuthed } from "./queries";
+import { usePluginWords } from "../ticket/pluginStatus";
 import { usePrincipals } from "../../api/principals";
 import { useProjectLabels } from "../../api/labels";
 
@@ -47,6 +48,9 @@ export function FilterBar({ slug, filters, onChange, count, more }: { slug: stri
   const principals = assigneeOptions(usePrincipals().data?.principals ?? [], counts ?? {}, filters.assignee);
   const labels = useProjectLabels(slug, 60_000).data?.labels ?? [];
   const milestonesOn = useMilestonesEnabled(slug);
+  /* Only when a plugin of this project brings words; one that is chosen stays, so it can be cleared. */
+  const words = usePluginWords(slug);
+  const wordOptions = [...words.map((w) => ({ value: w.id, label: w.title })), ...filters.pluginStatus.filter((id) => !words.some((w) => w.id === id)).map((id) => ({ value: id, label: id }))];
   const milestones = useMilestoneOptions(slug, milestonesOn).data ?? [];
   const [q, setQ] = useState(filters.q);
   const latest = useRef({ filters, onChange });
@@ -59,7 +63,7 @@ export function FilterBar({ slug, filters, onChange, count, more }: { slug: stri
     return () => clearTimeout(h);
   }, [q]);
 
-  const toggle = (key: "assignee" | "label" | "priority" | "kind" | "state" | "milestone" | "resolution") => (value: string) => onChange({ ...filters, [key]: toggleValue(filters[key], value) });
+  const toggle = (key: "assignee" | "label" | "priority" | "kind" | "state" | "milestone" | "resolution" | "pluginStatus") => (value: string) => onChange({ ...filters, [key]: toggleValue(filters[key], value) });
   return (
     <form className="filter-bar" role="search" aria-label={t("filter.label")} onSubmit={(e) => e.preventDefault()}>
       <Field
@@ -146,6 +150,9 @@ export function FilterBar({ slug, filters, onChange, count, more }: { slug: stri
           selected={filters.subtasks ? [filters.subtasks] : []}
           onToggle={(v) => onChange({ ...filters, subtasks: filters.subtasks === v ? "" : (v as TicketFilters["subtasks"]) })}
         />
+        {wordOptions.length > 0 ? (
+          <FilterMenu name={t("filter.pluginStatus")} icon="filter" options={wordOptions} selected={filters.pluginStatus} onToggle={toggle("pluginStatus")} />
+        ) : null}
         {milestonesOn ? (
           <FilterMenu
             name={t("filter.milestone")}

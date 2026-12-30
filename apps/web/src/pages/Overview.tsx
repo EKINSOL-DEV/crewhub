@@ -107,6 +107,7 @@ function Lead({ slug }: { slug: string }) {
         <Chip.Person person={lead} />
         {state.kind === "agent" ? <AgentStatusChip status={state.status} /> : state.kind === "gone" ? <Chip>{t("overview.lead.gone")}</Chip> : null}
       </div>
+      {project.leadOff ? <p className="hint" data-testid="overview-lead-off">{t("project.lead.off", { name: lead.displayName })}</p> : null}
     </section>
   );
 }

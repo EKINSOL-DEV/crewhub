@@ -1,13 +1,15 @@
 """CL-245 Grill: the questions of a `grill` ticket and the answers to them."""
 
 from collections.abc import Sequence
+from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
 from crewhub_loops.api.bodies import sanitize_input
 from crewhub_loops.api.state import StateDep
-from crewhub_loops.auth.deps import PrincipalDep, require_user
+from crewhub_loops.auth.deps import Principal, PrincipalDep, require_human, require_user
 from crewhub_loops.auth.write_boundary import write_boundary
+from crewhub_loops.contracts.comments import EraseRequest
 from crewhub_loops.contracts.grill import (
     AnswerGrillRequest,
     GrillOut,
@@ -15,8 +17,8 @@ from crewhub_loops.contracts.grill import (
     PostGrillRequest,
     QuestionIn,
 )
+from crewhub_loops.domain import comment_erase, typed_text
 from crewhub_loops.domain import grill as grill_service
-from crewhub_loops.domain import typed_text
 from crewhub_loops.richtext.profiles import BODY_KINDS
 from crewhub_loops.richtext.sanitize import refuse_attachments
 
@@ -29,8 +31,8 @@ def _out(state: dict) -> GrillResponse:  # type: ignore[type-arg]
 
 
 @router.get("/tickets/{ref}/grill")
-def get_grill(state: StateDep, ref: str) -> GrillResponse:
-    return _out(grill_service.read(state.db, ref))
+def get_grill(state: StateDep, ref: str, principal: PrincipalDep) -> GrillResponse:
+    return _out(grill_service.read(state.db, ref, eraser=comment_erase.may(principal)))
 
 
 def _typed_questions(questions: Sequence[str | QuestionIn]) -> list[typed_text.Typed]:
@@ -68,6 +70,16 @@ def send_grill(state: StateDep, ref: str, principal: PrincipalDep) -> GrillRespo
     return _out(grill_service.send(state.db, state.bus, ref, actor_id=principal.id))
 
 
+@router.post("/tickets/{ref}/grill/rounds/{round_no}/withdraw")
+def withdraw_grill_round(
+    state: StateDep, ref: str, round_no: int, principal: PrincipalDep
+) -> GrillResponse:
+    """CL-813: withdraw ONE round (the one who asked, the project lead, an operator, an admin)."""
+    return _out(
+        grill_service.withdraw_round(state.db, state.bus, ref, round_no, actor_id=principal.id)
+    )
+
+
 _REFUSE_ATTACHMENTS = refuse_attachments(
     BODY_KINDS["grill_answer"]
 )  # a held-back answer has no binding rule for an attachment yet (CL-253 piece 1)
@@ -91,6 +103,8 @@ def answer_grill(
             envelope=None if sanitized is None else sanitized.envelope,
             body_text=None if sanitized is None else sanitized.body_text,
             chosen=body.chosen,
+            seen=body.started_from,
+            ask_seen="started_from" in body.model_fields_set,
             # the person's own words only; the chosen labels are copied from the question
             check_typed=typed_text.check_typed(
                 typed_text.plain("answer", body.text)
@@ -98,4 +112,23 @@ def answer_grill(
                 else typed_text.rich("answer", sanitized.doc, sanitized.body_text)
             ),
         )
+    )
+
+
+@router.post("/tickets/{ref}/grill/{position}/erase", status_code=204)
+def erase_question(
+    state: StateDep,
+    ref: str,
+    position: int,
+    body: EraseRequest,
+    principal: Annotated[Principal, Depends(require_human)],
+) -> None:
+    """One question with its answer, for good (CL-967)."""
+    comment_erase.erase_question(
+        state.db,
+        state.bus,
+        ref,
+        position,
+        principal=principal,
+        answer_edited_at=body.edited_at,
     )

@@ -22,6 +22,9 @@ def _load() -> Any:
     return module
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at the folder the safe paths are under, which existed for every test before
 def test_guard_refuses_what_production_owns_and_accepts_the_throwaway_environment(
     tmp_path: Path,
 ) -> None:
@@ -81,6 +84,9 @@ def test_seed_signals_nothing_it_did_not_spawn() -> None:
             assert owner == "proc"  # the Popen object of the script's own server
 
 
+@pytest.mark.usefixtures(
+    "private_home"
+)  # CL-836: its code looks at the folder the safe paths are under, which existed for every test before
 def test_a_folder_too_deep_for_a_socket_is_refused_when_there_is_no_runtime_folder(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

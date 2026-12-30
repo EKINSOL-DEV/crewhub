@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 
 from crewhub_loops.api.serializers import Lookup, envelopes
+from crewhub_loops.api.shows_outside import ShowsOutside
 from crewhub_loops.api.state import StateDep
 from crewhub_loops.auth.deps import PrincipalDep, require_human, require_user
 from crewhub_loops.contracts.activity import (
@@ -19,7 +20,7 @@ from crewhub_loops.contracts.activity import (
 )
 from crewhub_loops.contracts.common import PrincipalRef
 from crewhub_loops.domain import activity as activity_service
-from crewhub_loops.domain import waits
+from crewhub_loops.domain import outside, waits
 
 MOUNT_ORDER = 500  # CL-592.1: where create_app mounts this router (today's order)
 router = APIRouter(prefix="/api", dependencies=[Depends(require_user)])
@@ -29,6 +30,7 @@ router = APIRouter(prefix="/api", dependencies=[Depends(require_user)])
 def activity(
     state: StateDep,
     principal: PrincipalDep,
+    shows: ShowsOutside,
     limit: Annotated[int, Query(ge=1, le=100)] = 30,
     cursor: str | None = None,
     project: Annotated[list[str] | None, Query()] = None,
@@ -48,12 +50,15 @@ def activity(
     )
     detail = activity_service.details(state.db, rows)
     items = []
-    for env, row in zip(envelopes(state.db, rows, state.public_url()), rows, strict=True):
+    sent = envelopes(state.db, rows, state.public_url(), viewer_id=principal.id)
+    for env, row in zip(sent, rows, strict=True):
         d = detail[int(row["seq"])]
         items.append(
             ActivityItem(
                 **env.model_dump(),
-                excerpt=d.excerpt,
+                # left out, not refused: one such comment would close the whole list
+                excerpt=d.excerpt if shows or not d.excerpt_from_outside else None,
+                excerpt_from_outside=d.excerpt_from_outside,
                 change=d.change,
                 report=d.report,
                 system_code=d.system_code,  # type: ignore[arg-type]
@@ -82,6 +87,7 @@ def ticket_context(
         lookup.principals[str(p["id"])] = PrincipalRef(
             id=p["id"], kind=p["kind"], display_name=p["display_name"]
         )
+    theirs = outside.comments(state.db, (c["id"] for c in last.values()))
     items = []
     for tid in dict.fromkeys(ticket):
         comment, set_by, row = last.get(tid), waiting.get(tid), tickets.get(tid)
@@ -108,6 +114,7 @@ def ticket_context(
                 else LastComment(
                     author=author,
                     excerpt=activity_service.excerpt(comment["body_text"]),
+                    from_outside=str(comment["id"]) in theirs,
                     at=comment["created_at"],
                 ),
                 waiting_by=by,

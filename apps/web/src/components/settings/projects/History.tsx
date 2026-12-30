@@ -4,6 +4,7 @@
 import type { ProjectHistoryItem } from "../../../api/types";
 import { useT } from "../../../i18n";
 import { Avatar } from "../../Avatar";
+import { faceOf, whoDid } from "../../bubbles/whoAsks";
 import { Button, Card } from "../../primitives";
 import { usePrincipals } from "../../../api/principals";
 import { useProjectHistory } from "../../../api/projects";
@@ -29,13 +30,18 @@ function show(t: Translate, v: unknown): string {
 
 function Row({ item, names }: { item: ProjectHistoryItem; names: Map<string, string> }) {
   const { t } = useT();
-  /* A lead is stored as an id; it reads as the agent's display name (the id when it is not known). */
-  const value = (field: string, v: unknown) => show(t, field === "leadId" && typeof v === "string" ? (names.get(v) ?? v) : v);
+  /* A lead is stored as an id; an agent reads as who did it, a person as the display name (the id when it is not known). */
+  const value = (field: string, v: unknown) => {
+    if (field !== "leadId" || typeof v !== "string") return show(t, v);
+    const agent = item.leads[v];
+    return agent ? whoDid(t, agent) : show(t, names.get(v) ?? v);
+  };
+  const actor = whoDid(t, item.actor);
   const known = TYPES.has(item.type);
-  const what = known ? t(`project.history.type.${item.type}`, { actor: item.actor.displayName }) : t("project.history.other", { actor: item.actor.displayName, type: item.type });
+  const what = known ? t(`project.history.type.${item.type}`, { actor }) : t("project.history.other", { actor, type: item.type });
   return (
     <li className="event-line history-row" data-testid="project-history-item" data-type={item.type}>
-      <Avatar kind={item.actor.kind} name={item.actor.displayName} size="xs" />
+      <Avatar kind={item.actor.kind} name={faceOf(item.actor)} size="xs" />
       <span>
         {what} · <Time iso={item.ts} />
         {item.changed.length > 0 ? (

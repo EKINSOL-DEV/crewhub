@@ -81,6 +81,8 @@ def make_data(tmp: Path, name: str = "data") -> Path:
     db = NoSyncSqlite().connect(data / "state" / "crewhub.db")
     db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")
     db.executemany("INSERT INTO t (v) VALUES (?)", [("one",), ("two",)])
+    db.execute("CREATE TABLE principals (id TEXT, created_at TEXT)")
+    db.execute("INSERT INTO principals VALUES ('system', '2026-01-05T08:00:00.000Z')")
     db.execute("PRAGMA user_version = 7")
     db.commit()
     db.close()
@@ -442,47 +444,56 @@ def claimed_data(tmp: Path) -> Path:
 # ---- S9c, the copier stops with its parent (item 3 of TASK 3) ------------------------------------------------------------------------------------------
 
 
-def test_the_mode_stops_clean_when_the_pipe_to_its_parent_closes(tmp_path, monkeypatch) -> None:
-    """The shell holds the write end of the pipe that is the copier's fd 0; when it goes away (a Dock Quit, a logout, a kill) the read end sees EOF, SIGTERM
-    reaches the main thread, SystemExit(7) unwinds through the `finally` blocks and the copier leaves nothing. (In process: a real pipe, a real signal.)"""
+def test_the_mode_stops_clean_when_the_pipe_to_its_parent_closes(monkeypatch) -> None:
+    """Deliver EOF during the copy. The real SIGTERM handler unwinds its cleanup."""
     import signal
-    import threading
-    import time
-    import types
+    from types import SimpleNamespace
 
-    data = claimed_data(tmp_path)
-    read_end, write_end = os.pipe()
-    events: list[str] = []
+    events = []
+    handlers = {}
+    pending = []
 
-    def blocked_copy(_data, version=""):  # noqa: ANN001, ANN202
+    def watch(*, target, daemon, name):
+        assert daemon and name == "parent-pipe"
+        return SimpleNamespace(start=lambda: pending.append(target))
+
+    def eof(fd, size):
+        assert fd == 0 and size > 0
+        events.append("eof")
+        return b""
+
+    def blocked_copy(_data, version="", without=0):
         events.append("started")
         try:
-            for _ in range(400):  # at most 2 s: the pipe is closed after 10 ms
-                time.sleep(0.005)
-            raise AssertionError("the copy was never stopped")
+            pending.pop()()
+            pytest.fail("the copy was never stopped")
         finally:
             events.append("cleaned")
 
-    fake = types.SimpleNamespace(
-        copy_data=blocked_copy, Failure=copydata.Failure, NoRoom=copydata.NoRoom, KEEP=5
+    fake = SimpleNamespace(
+        copy_data=blocked_copy,
+        Failure=copydata.Failure,
+        NoRoom=copydata.NoRoom,
+        FilesGone=copydata.FilesGone,
+        NoDatabase=copydata.NoDatabase,
+        KEEP=5,
     )
+    signals = SimpleNamespace(
+        SIGTERM=signal.SIGTERM,
+        SIG_IGN=signal.SIG_IGN,
+        signal=handlers.__setitem__,
+        raise_signal=lambda sig: handlers[sig](sig, None),
+    )
+    monkeypatch.setattr(entry, "signal", signals)
+    monkeypatch.setattr(entry, "threading", SimpleNamespace(Thread=watch))
+    monkeypatch.setattr(entry, "os", SimpleNamespace(read=eof))
+    monkeypatch.setattr(entry, "require_own_folder", lambda *a, **kw: True)
     monkeypatch.setattr(entry, "sibling", lambda _name: fake)
-    original = entry.stop_with_parent
-    monkeypatch.setattr(
-        entry, "stop_with_parent", lambda pid, pipe: original(pid, pipe, fd=read_end)
-    )
-    before = signal.getsignal(signal.SIGTERM)
-    threading.Timer(0.01, os.close, [write_end]).start()
-    try:
-        with pytest.raises(SystemExit) as stopped:
-            entry.mode_copy_data(
-                types.SimpleNamespace(data_dir=str(data), parent_pipe=True, parent_pid=0)
-            )
-    finally:
-        signal.signal(signal.SIGTERM, before)
-        os.close(read_end)
+    with pytest.raises(SystemExit) as stopped:
+        entry.mode_copy_data(SimpleNamespace(data_dir="/data", parent_pipe=True, parent_pid=0))
     assert stopped.value.code == entry.EXIT_STOPPED == 7
-    assert events == ["started", "cleaned"]
+    assert events == ["started", "eof", "cleaned"]
+    assert handlers[signal.SIGTERM] == signal.SIG_IGN
 
 
 def test_without_a_pipe_or_a_parent_pid_nothing_is_read_and_no_handler_is_installed() -> None:
@@ -856,6 +867,197 @@ def test_the_newest_copy_of_each_schema_is_kept_outside_the_count_of_five(tmp_pa
     assert made[0].name not in left  # the count of 5 still bounds the copies of the current schema
     schemas = {copydata.verify_file(data / "backup" / n)["meta"]["user_version"] for n in left}
     assert schemas == {5, 6, 7}
+
+
+def know_files(data: Path, *keys: str) -> None:
+    """The database knows these uploaded files, and they are there."""
+    db = NoSyncSqlite().connect(data / "state" / "crewhub.db")
+    db.execute("CREATE TABLE IF NOT EXISTS attachments (storage_key TEXT, deleted_at TEXT)")
+    db.executemany("INSERT INTO attachments VALUES (?, NULL)", [(key,) for key in keys])
+    db.commit()
+    db.close()
+    for key in keys:
+        (data / "uploads" / key).parent.mkdir(parents=True, exist_ok=True)
+        (data / "uploads" / key).write_text(key)
+
+
+def tars(data: Path) -> list[str]:
+    return [n for n in names(data / "backup") if n.endswith(".tar")]
+
+
+def test_a_copy_without_its_uploaded_files_never_takes_the_place_of_a_whole_one(tmp_path) -> None:
+    data, clock = make_data(tmp_path), Clock()
+    know_files(data, "ab/one", "ab/two")
+    whole = [run(data, clock, keep=2)[0].name for _ in range(2)]
+    (data / "uploads").rename(tmp_path / "away")
+    bare = [run(data, clock, keep=2, without=2)[0].name for _ in range(3)]
+    assert tars(data) == sorted(whole + bare[1:])  # each kind has its own newest two
+    (tmp_path / "away").rename(data / "uploads")
+    whole.append(run(data, clock, keep=2)[0].name)
+    assert tars(data) == sorted(whole[1:] + bare[1:])
+
+
+def test_copies_that_were_there_before_are_told_apart_by_what_is_in_them(tmp_path) -> None:
+    data, clock = make_data(tmp_path), Clock()
+    know_files(data, *(f"f{n}" for n in range(12)))
+    old = [run(data, clock, keep=99)[0].name]
+    (data / "uploads" / "f0").unlink()
+    old.append(run(data, clock, keep=99)[0].name)  # one of many is gone: an ordinary copy
+    (data / "uploads").rename(tmp_path / "away")
+    bare = [run(data, clock, keep=99, without=12)[0].name for _ in range(3)]
+    (tmp_path / "away").rename(data / "uploads")
+    aside = data / "uploads" / ".aside" / "2026-12-26"
+    aside.mkdir(parents=True)
+    (data / "uploads" / "f1").rename(aside / "f1")  # crewhub puts it back itself: it is there
+    new = run(data, clock, keep=2)[0].name
+    assert tars(data) == sorted([*old, new, *bare[1:]])  # old[0]: the last with all of them
+
+
+@pytest.fixture
+def forty(tmp_path, monkeypatch, capsys):  # noqa: ANN001, ANN201
+    """An app whose folder with 40 uploaded files is away, and `start(schema)`: (exit code, what it says)."""
+    data = claimed(tmp_path)
+    know_files(data, *(f"f{n:02}" for n in range(40)))
+    (data / "uploads").rename(tmp_path / "away")
+    (data / "uploads").mkdir(mode=0o700)
+
+    def start(schema: int, **extra: object) -> tuple[int, str]:
+        monkeypatch.setattr(entry, "highest_migration", lambda: schema)
+        code = entry.mode_copy_data(mode_args(data, if_migrating=True, **extra))
+        return code, capsys.readouterr().out.strip()
+
+    return data, tmp_path / "away", start
+
+
+def test_an_update_without_the_uploaded_files_stops_until_a_person_says_so(forty) -> None:  # noqa: ANN001
+    data, _away, start = forty
+    page = (9, "copy-data: files gone: 40 of 40")
+    assert start(8) == page and start(8) == page  # opened again: it looks again
+    assert tars(data) == []
+    assert start(8, without_files=39) == page  # a yes for fewer is no yes for these
+    assert start(8, without_files=40)[0] == 0 and len(tars(data)) == 1
+
+
+def test_the_yes_holds_for_those_files_at_the_next_update_and_not_for_one_more(forty) -> None:  # noqa: ANN001
+    data, _away, start = forty
+    assert start(8, without_files=40)[0] == 0
+    assert start(9)[0] == 0  # the next update: the same 40
+    know_files(data, "new")
+    assert start(10)[0] == 0
+    (data / "uploads" / "new").unlink()
+    assert start(11) == (9, "copy-data: files gone: 41 of 41")
+
+
+@pytest.mark.parametrize("seen_at", ["an update", "an ordinary start"])
+def test_files_that_came_back_and_go_once_more_are_asked_again(forty, seen_at: str) -> None:  # noqa: ANN001
+    data, away, start = forty
+    assert start(8, without_files=40)[0] == 0
+    (data / "uploads").rename(away.with_name("empty"))
+    away.rename(data / "uploads")
+    assert start(8 if seen_at == "an update" else 7)[0] == 0
+    (data / "uploads").rename(away)
+    (data / "uploads").mkdir(mode=0o700)
+    assert start(9) == (9, "copy-data: files gone: 40 of 40")
+
+
+def lose(data: Path, *numbers: int) -> None:
+    for n in numbers:
+        (data / "uploads" / f"f{n:02}").unlink()
+
+
+def test_the_last_copy_with_most_of_the_files_stays_after_a_second_yes(tmp_path) -> None:
+    data, clock = make_data(tmp_path), Clock()
+    know_files(data, *(f"f{n:02}" for n in range(100)))
+    whole = run(data, clock, keep=2)[0].name
+    lose(data, *range(12))
+    most = [run(data, clock, keep=2, without=12)[0].name for _ in range(2)]
+    lose(data, *range(12, 100))
+    empty = [run(data, clock, keep=2, without=100)[0].name for _ in range(4)]
+    assert tars(data) == sorted([whole, most[1], *empty[2:]])
+
+
+def test_the_whole_copy_stays_when_nine_of_ten_files_are_gone(tmp_path) -> None:
+    data, clock = make_data(tmp_path), Clock()
+    know_files(data, *(f"f{n:02}" for n in range(10)))
+    whole = [run(data, clock, keep=2)[0].name for _ in range(2)]
+    lose(data, *range(9))
+    after = [run(data, clock, keep=2)[0].name for _ in range(4)]
+    assert tars(data) == sorted([whole[1], *after[2:]])
+
+
+@pytest.mark.parametrize("known, lost_first, early", [(10, 1, 0), (100, 12, 5)])
+def test_an_early_copy_of_few_files_does_not_take_the_place_of_the_one_with_most(
+    tmp_path, known: int, lost_first: int, early: int
+) -> None:
+    """The early one misses fewer, or as good as none, only because there were few files then."""
+    data, clock = make_data(tmp_path), Clock()
+    know_files(data, *(f"f{n:02}" for n in range(early)))
+    lose(data, *range(early))
+    first = run(data, clock, keep=2, without=early)[0].name
+    know_files(data, *(f"f{n:02}" for n in range(early, known)))
+    for n in range(early):
+        (data / "uploads" / f"f{n:02}").write_text("back")
+    lose(data, *range(lost_first))
+    most = [run(data, clock, keep=2, without=lost_first)[0].name for _ in range(3)]
+    lose(data, *range(lost_first, known - 1))
+    bare = [run(data, clock, keep=2, without=known)[0].name for _ in range(4)]
+    assert most[2] in tars(data) and most[1] not in tars(data)
+    assert tars(data) == sorted([first, most[2], *bare[2:]])
+
+
+def test_a_copy_whose_missing_files_cannot_be_counted_takes_no_place_and_loses_none(
+    tmp_path, monkeypatch
+) -> None:
+    data, clock = make_data(tmp_path), Clock()
+    know_files(data, *(f"f{n:02}" for n in range(10)))
+    whole = run(data, clock, keep=2)[0].name
+    real, told = copydata.files_in_copy, {"unknown": False}
+    lose(data, 0)
+    one_gone = run(data, clock, keep=2)[0].name
+    # the two older ones can be counted, every later one cannot
+    monkeypatch.setattr(
+        copydata, "files_in_copy", lambda: (None, False) if told["unknown"] else real()
+    )
+    told["unknown"] = True
+    unknown = run(data, clock, keep=9)[0].name
+    first = copydata._schema_of_mine
+
+    def by_name(fd, name, work, install):  # noqa: ANN001, ANN202
+        told["unknown"] = name > one_gone
+        return first(fd, name, work, install)
+
+    monkeypatch.setattr(copydata, "_schema_of_mine", by_name)
+    last = run(data, clock, keep=2)[0].name
+    assert tars(data) == sorted([whole, unknown, last])  # not one_gone: the newest two, as before
+
+
+@pytest.mark.parametrize("files", [0, 12])
+def test_with_all_files_there_no_copy_more_stays(tmp_path, files: int) -> None:
+    data, clock = make_data(tmp_path), Clock()
+    know_files(data, *(f"f{n:02}" for n in range(files)))
+    made = [run(data, clock, keep=2)[0].name for _ in range(4)]
+    assert tars(data) == made[2:]
+
+
+def test_a_lost_database_beside_uploaded_files_is_said_as_such(tmp_path, capsys) -> None:
+    data = claimed(tmp_path)
+    (data / "state" / "crewhub.db").unlink()
+    assert entry.mode_copy_data(mode_args(data, if_migrating=True)) == 10
+    assert capsys.readouterr().out == "copy-data: no database\n"
+
+
+def test_a_few_missing_files_stop_nobody_and_are_said(tmp_path) -> None:
+    data = make_data(tmp_path)
+    know_files(data, *(f"f{n:02}" for n in range(40)))
+    for n in range(9):
+        (data / "uploads" / f"f{n:02}").unlink()
+    assert run(data, Clock())[2] == (
+        "9 of the 40 uploaded files that the database knows are not there any more, "
+        "so they are not in this copy"
+    )
+    (data / "uploads" / "f09").unlink()
+    with pytest.raises(copydata.FilesGone):
+        run(data, Clock())
 
 
 def test_the_shells_list_of_work_names_is_copy_datas_own_list() -> None:

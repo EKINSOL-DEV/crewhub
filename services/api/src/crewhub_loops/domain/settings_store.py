@@ -62,7 +62,7 @@ def cas_write(
         raise ValueError(f"{store.table} is keyed by {', '.join(store.keys)}")
     where = " AND ".join(f"{column} = ?" for column in store.keys)
     values = tuple(key[column] for column in store.keys)
-    row = tx.query_one(f"SELECT revision FROM {store.table} WHERE {where}", values)  # noqa: S608
+    row = tx.query_one(f"SELECT revision FROM {table} WHERE {where}", values)  # noqa: S608
     current = int(row["revision"]) if row is not None else 0
     if expected != current:
         raise ApiError("version_conflict", conflict, {**(detail or {}), "currentRevision": current})
@@ -72,13 +72,13 @@ def cas_write(
         columns = ", ".join((*store.keys, store.column))
         marks = ", ".join("?" * (len(store.keys) + 1))
         tx.execute(
-            f"INSERT INTO {store.table} ({columns}, revision, updated_at, updated_by)"  # noqa: S608
+            f"INSERT INTO {table} ({columns}, revision, updated_at, updated_by)"  # noqa: S608
             f" VALUES ({marks}, 1, ?, ?)",
             (*values, stored, now, actor_id),
         )
         return 1
     tx.execute(
-        f"UPDATE {store.table} SET {store.column} = ?, revision = revision + 1, updated_at = ?,"  # noqa: S608
+        f"UPDATE {table} SET {store.column} = ?, revision = revision + 1, updated_at = ?,"  # noqa: S608
         f" updated_by = ? WHERE {where}",
         (stored, now, actor_id, *values),
     )

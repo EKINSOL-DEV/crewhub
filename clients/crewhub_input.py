@@ -204,7 +204,7 @@ def _solid_count(rows: list[list[Cell]], glyph: str) -> int:
     )
 
 
-def _after_glyph(cells: list[Cell], glyph: str) -> list[Cell] | None:
+def _after_glyph(cells: list[Cell], glyph: str) -> "list[Cell] | None":
     for i, (char, _, _) in enumerate(cells):
         if char.isspace():
             continue
@@ -212,7 +212,7 @@ def _after_glyph(cells: list[Cell], glyph: str) -> list[Cell] | None:
     return None
 
 
-def _claude_frame(key: bytes, lines: list[list[Cell]]) -> InputState | None:
+def _claude_frame(key: bytes, lines: list[list[Cell]]) -> "InputState | None":
     rules = [i for i, cells in enumerate(lines) if _is_rule(cells)]
     if len(rules) < 2:
         return None
@@ -300,12 +300,12 @@ def _codex_question(lines: list[list[Cell]], rows: list[int]) -> bool:
     )
 
 
-def _codex_frame(key: bytes, lines: list[list[Cell]]) -> InputState | None:
+def _codex_frame(key: bytes, lines: list[list[Cell]]) -> "InputState | None":
     rows = [i for i, cells in enumerate(lines) if _after_glyph(cells, CODEX_GLYPH) is not None]
     if not rows:
         return None
     plain = [i for i in rows if _glyph_is_plain(lines[i])]  # an echo row or a chosen row is never the box
-    box: InputState | None = None
+    box: "InputState | None" = None
     if len(plain) == 1:
         index = plain[0]
         box = _codex_box(key, lines[index], _after_glyph(lines[index], CODEX_GLYPH) or [], lines[index + 1 :])
@@ -403,7 +403,7 @@ def _open_key_dir(path: Path) -> int:
         raise ProbeKeyError(f"cannot use {absolute}: {type(exc).__name__}") from None
 
 
-def _read_key(dir_fd: int, name: str, mode: int = 0o600) -> bytes | None:
+def _read_key(dir_fd: int, name: str, mode: int = 0o600) -> "bytes | None":
     try:
         fd = os.open(
             name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd
@@ -428,7 +428,7 @@ def _read_key(dir_fd: int, name: str, mode: int = 0o600) -> bytes | None:
     return bytes.fromhex(raw.decode("ascii"))
 
 
-def load_key(path: Path | None = None, mode: int = 0o600) -> bytes:
+def load_key(path: "Path | None" = None, mode: int = 0o600) -> bytes:
     """The key, read now, after the directory was checked (every call, not only the first). First use
     creates it: file 0600 written to a temp file in that directory and linked into place (`O_EXCL`,
     `O_NOFOLLOW`; two probes racing end up with the same key). CL-781: the service road's team probe
@@ -471,13 +471,13 @@ def load_key(path: Path | None = None, mode: int = 0o600) -> bytes:
 # -- the CLI modes -----------------------------------------------------------------------------
 
 
-def _ident(value: Any) -> str | None:
+def _ident(value: Any) -> "str | None":
     return value if isinstance(value, str) and IDENT.fullmatch(value) else None
 
 
 def lane_report(
     data: bytes, overflow: bool, lane: dict[str, str], key: bytes
-) -> dict[str, Any] | None:
+) -> "dict[str, Any] | None":
     """The report row for one lane's screen: only for a `typed` or `unknown` box that holds at
     least one character. None for `empty`, `ghost`, `dialog`, a blank read and length 0."""
     session, name, pane = (_ident(lane.get(k)) for k in ("session", "name", "pane"))
@@ -531,7 +531,7 @@ def report_lines(lines: list[str]) -> dict[str, Any]:
     return {"v": 1, "inputs": rows}
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: "list[str] | None" = None) -> int:
     parser = argparse.ArgumentParser(prog="crewhub_input", description=__doc__.split("\n\n")[0])
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--lane", action="store_true", help="one screen on stdin, one JSON line out")

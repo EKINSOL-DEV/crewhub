@@ -4,6 +4,7 @@
    error repeats an input. The ONE other way in is the desktop app's `#code=` fragment (CL-297 S4): read once, then removed from the address. Nothing is loaded from another origin. Every refusal has its own static message (a `card-notice`). */
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Navigate, useNavigate } from "react-router-dom";
+import { isFault, maybeSaved } from "../api/client";
 import { useSetupAdmin, useSetupStatus } from "../api/setup";
 import { Icon } from "../components/Icon";
 import { GuidedRoad } from "../components/guided/GuidedRoad";
@@ -11,6 +12,7 @@ import { Button, Card, Field } from "../components/primitives";
 import { useT } from "../i18n";
 import { CommandOnly, PhoneFlow, PhoneScreen } from "../mobile/flow";
 import { usePageLayout } from "../mobile/layout";
+import { formatDayInFull } from "../lib/time";
 import { useBrand } from "../state/brand";
 import { useSession } from "../state/session";
 import { expectedOwnerOf, fromHash, setupFailure, setupProblems, type SetupFailure } from "./setupRules";
@@ -110,12 +112,17 @@ export default function SetupPage() {
           <h1 className="section-title" id="setup-title">{road ? t("guided.account.title") : t("setup.title")}</h1>
           <p className="page-sub">{road ? t("guided.account.lead") : t("setup.sub")}</p>
         </div>
+        {status.data?.earlierCopy ? (
+          <Card variant="notice" state="attention" data-testid="setup-earlier">
+            <Card.Body><p className="notice-text">{t("setup.earlier", { day: formatDayInFull(status.data.earlierCopy) })}</p></Card.Body>
+          </Card>
+        ) : null}
         {failure ? (
           <Card variant="notice" state="attention" role="alert" tabIndex={-1} ref={alertRef} data-testid="setup-error">
             <Card.Body>
               <p className="notice-text">
-                <span className="notice-title"><Icon name="alert" size="sm" />{t("setup.error.title")}</span>
-                <span className="notice-hint">{failure === "owner" ? t("setup.error.owner", { id: expected ?? "" }) : t(`setup.error.${failure}`)}</span>
+                <span className="notice-title"><Icon name="alert" size="sm" />{t(maybeSaved(failure) || failure === "network" ? "common.error" : "setup.error.title")}</span>
+                <span className="notice-hint">{failure === "owner" ? t("setup.error.owner", { id: expected ?? "" }) : t(isFault(failure) ? `error.${failure}` : `setup.error.${failure}`)}</span>
               </p>
               {failure === "setup_done" ? <div className="notice-actions"><Button size="sm" to="/login">{t("setup.done.signin")}</Button></div> : null}
             </Card.Body>

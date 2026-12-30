@@ -16,6 +16,8 @@ NOTHING RUNS.
     GET    /api/projects/{slug}/automations/drafts         S K  step 7: the type's draft rules
     GET    /api/automations/drafts?type=                   S K  CL-437: a type's draft set
     POST   .../automations/drafts/install                  A    step 7: add the missing drafts
+    GET    .../automations/recovery                        A    CL-860: waiting and missed events
+    POST   .../automations/recovery/{sequence}/dismiss     A    CL-860: off the list, it never runs
 
 A (a human admin, the owner included) is the only writer. A member and an agent read; the paths
 are not on the admin-key allowlist, and `automations.*` is in `NEVER_ACTIONS`. The bodies are read
@@ -26,8 +28,7 @@ raw and judged by the ONE validator (`domain/automations.py`): its errors are
 import json
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query, Request
-from starlette.concurrency import run_in_threadpool
+from fastapi import APIRouter, Depends, Path, Query, Request
 
 from crewhub_loops.api.body_cap import read_capped_body
 from crewhub_loops.api.errors import ApiError
@@ -38,11 +39,13 @@ from crewhub_loops.auth.write_boundary import write_boundary
 from crewhub_loops.contracts.automations import (
     AutomationLayoutResponse,
     AutomationOut,
+    AutomationRecoveryResponse,
     AutomationResponse,
     AutomationSchemaResponse,
     AutomationSettingsOut,
     AutomationSettingsResponse,
     AutomationsResponse,
+    DismissMissedAutomationRequest,
     DraftsResponse,
     InstallDraftsResponse,
     PreviewResponse,
@@ -51,6 +54,7 @@ from crewhub_loops.contracts.automations import (
 )
 from crewhub_loops.domain import automation_drafts as drafts
 from crewhub_loops.domain import automation_layout as layouts
+from crewhub_loops.domain import automation_recovery as recovery
 from crewhub_loops.domain import automations as service
 from crewhub_loops.domain import project_type_store as type_store
 
@@ -71,6 +75,7 @@ AUDIT = {  # CL-592.1: audit actions of this router's writes, with their evidenc
     "automations.create": {"automationId", "moment", "name"},
     "automations.decline": {"automationId", "name", "proposedBy"},
     "automations.delete": {"automationId", "name"},
+    "automations.dismiss_missed": {"sequence"},
     "automations.layout": {"nodes", "version"},
     "automations.open": {"automationId", "name", "proposedBy"},
     # CL-312 S5: a lead proposes (its own act), a person opens it into a draft or declines it
@@ -142,7 +147,7 @@ def get_drafts(slug: str, _: UserDep, state: StateDep) -> DraftsResponse:
 async def post_install_drafts(
     slug: str, principal: AdminDep, state: StateDep
 ) -> InstallDraftsResponse:
-    done = await run_in_threadpool(
+    done = await state.db.workers.run_in_threadpool(
         drafts.install,
         state.db,
         state.bus,
@@ -174,7 +179,7 @@ async def put_settings(
     version = body.get("version")
     if isinstance(version, bool) or not isinstance(version, int) or version < 0:
         raise _body_invalid("version", "version is the number you read (0 when never set)")
-    done = await run_in_threadpool(
+    done = await state.db.workers.run_in_threadpool(
         service.put_settings,
         state.db,
         state.bus,
@@ -205,7 +210,7 @@ async def put_layout(
     version = body.get("version")
     if isinstance(version, bool) or not isinstance(version, int) or version < 0:
         raise _body_invalid("version", "version is the number you read (0 when never set)")
-    done = await run_in_threadpool(
+    done = await state.db.workers.run_in_threadpool(
         layouts.put_layout,
         state.db,
         state.bus,
@@ -215,6 +220,30 @@ async def put_layout(
         version=version,
     )
     return AutomationLayoutResponse.model_validate({"layout": done})
+
+
+@router.get("/projects/{slug}/automations/recovery")
+def get_recovery(slug: str, _: AdminDep, state: StateDep) -> AutomationRecoveryResponse:
+    return AutomationRecoveryResponse.model_validate({"recovery": recovery.read(state.db, slug)})
+
+
+@router.post("/projects/{slug}/automations/recovery/{sequence}/dismiss")
+def dismiss_missed(
+    slug: str,
+    sequence: Annotated[int, Path(ge=1, lt=2**63)],
+    body: DismissMissedAutomationRequest,
+    principal: AdminDep,
+    state: StateDep,
+) -> AutomationRecoveryResponse:
+    done = recovery.dismiss(
+        state.db,
+        state.bus,
+        principal=principal,
+        slug=slug,
+        sequence=sequence,
+        revision=body.revision,
+    )
+    return AutomationRecoveryResponse.model_validate({"recovery": done})
 
 
 @router.get("/projects/{slug}/automations")
@@ -256,7 +285,7 @@ async def post_proposal(
         raise _body_invalid("", "The body is not JSON") from None
     if not isinstance(body, dict) or set(body) - {"automation", "reason", "changeOf"}:
         raise _body_invalid("", "Send {automation, reason, changeOf?}")
-    row = await run_in_threadpool(
+    row = await state.db.workers.run_in_threadpool(
         service.propose,
         state.db,
         state.bus,
@@ -276,7 +305,7 @@ async def open_proposal(
 ) -> AutomationResponse:
     """S5: a PERSON turns a proposal into a DRAFT (never `on`)."""
     version = await _proposal_version(request)
-    row = await run_in_threadpool(
+    row = await state.db.workers.run_in_threadpool(
         service.open_proposal,
         state.db,
         state.bus,
@@ -294,7 +323,7 @@ async def decline_proposal(
 ) -> AutomationResponse:
     """S5: a PERSON declines a proposal (kept as history, never listed)."""
     version = await _proposal_version(request)
-    row = await run_in_threadpool(
+    row = await state.db.workers.run_in_threadpool(
         service.decline_proposal,
         state.db,
         state.bus,
@@ -364,7 +393,7 @@ async def post_automation(
     slug: str, request: Request, principal: AdminDep, state: StateDep
 ) -> AutomationResponse:
     raw = await _json_body(request)
-    row = await run_in_threadpool(
+    row = await state.db.workers.run_in_threadpool(
         service.create_automation,
         state.db,
         state.bus,
@@ -384,7 +413,7 @@ async def put_automation(
     version = raw.get("version") if isinstance(raw, dict) else None
     if isinstance(version, bool) or not isinstance(version, int):
         raise _body_invalid("version", "version is required: the number you read")
-    row = await run_in_threadpool(
+    row = await state.db.workers.run_in_threadpool(
         service.update_automation,
         state.db,
         state.bus,

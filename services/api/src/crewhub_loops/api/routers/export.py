@@ -85,7 +85,7 @@ def get_export_diff(
 async def create_export(request: Request, principal: UserDep, state: StateDep) -> dict[str, Any]:
     await run_in_threadpool(_allowed, state, principal)  # before the body is read
     body = await parse_capped(request, ExportRequest, MAX_BODY_BYTES)
-    made = await run_in_threadpool(
+    made = await state.db.workers.run_in_threadpool(
         export.create, state.db, {str(k): v for k, v in body.files.items()}, principal.id
     )
     # The files name the host: the owner's session and the lead (whose job is to install them) get
@@ -99,7 +99,7 @@ async def create_export(request: Request, principal: UserDep, state: StateDep) -
 async def check_export(request: Request, principal: UserDep, state: StateDep) -> dict[str, Any]:
     await run_in_threadpool(_allowed, state, principal)
     body = await parse_capped(request, ExportRequest, MAX_BODY_BYTES)
-    return await run_in_threadpool(
+    return await state.db.workers.run_in_threadpool(
         export.check, state.db, {str(k): v for k, v in body.files.items()}
     )
 
