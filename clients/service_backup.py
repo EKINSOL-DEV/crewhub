@@ -20,6 +20,9 @@ made when the listing of the uploads folder (names, sizes, mtimes) is the same a
 uploads' size free, and the newest 3 of this database are kept (and 2 of each other one). Nothing else in `XS/backup` is ever removed by this program. The pre-migration archive above keeps its own
 format (the gate reads it).
 
+THE LAUNCHER opens no database itself: its Python is the first python3 of the computer, and on a Mac the SQLite of that one refuses to look at a database that is
+closed. It starts this file with the Python of the release (`main` below) and reads one line of JSON.
+
 The proof is `XS/backup/.gate-<16 hex>`, JSON `{"v","schema","archive","size","sha256","created"}`, 0600, made exclusively.
 """
 
@@ -27,6 +30,7 @@ from __future__ import annotations
 
 
 import calendar
+import contextlib
 import hashlib
 import io
 import json
@@ -38,6 +42,7 @@ import sqlite3
 import stat
 import sys
 import tarfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -991,3 +996,36 @@ def uploads_copy(backup: Path) -> tuple[str, float] | bool | None:
         return names[-1], max(0.0, time.time() - made)
     except (IndexError, ValueError):
         return False if not copies or (ours and all(birth for _, birth in copies)) else None
+
+
+# ---------------------------------------------------------------------------------------------------- for the launcher
+def answer(words: list[str]) -> dict[str, Any]:
+    """`look DATABASE`: its schema (None: no database yet). `archive XS VERSION COMMIT INSTALL`: the archive before a migration, and the name of its proof.
+    `said` is what there is to tell, `refused` a sentence, `error` only the kind of anything else: its text can hold a path."""
+    said = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(said):
+            if words[0] == "look":
+                found: dict[str, Any] = {"have": user_version(Path(words[1]))}
+            else:
+                xs, version, commit, install_id = Path(words[1]), *words[2:]
+                drop_old_proofs(xs / "backup")
+                found = {"proof": write_proof(*make_archive(xs, version=version, commit=commit, install_id=install_id, whole=False)).name}
+    except BackupFailed as exc:
+        found = {"refused": str(exc)}
+    except Exception as exc:  # noqa: BLE001
+        found = {"error": type(exc).__name__}
+    return {**found, "said": said.getvalue().splitlines()}
+
+
+def _end_with_the_launcher() -> None:
+    """Standard input is a pipe that only the launcher holds: it ends when the launcher does, also when that one was killed. Nothing may go on writing then."""
+    try:
+        os.read(0, 1)
+    finally:
+        os._exit(1)
+
+
+if __name__ == "__main__":
+    threading.Thread(target=_end_with_the_launcher, daemon=True).start()
+    print(json.dumps(answer(sys.argv[1:])), flush=True)

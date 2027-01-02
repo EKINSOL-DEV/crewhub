@@ -16,7 +16,8 @@ PYTHON = "@XD@/current/.venv/bin/python"
 WRAPPED = ["@XD@/bin/service_jobs.py", "scrub-run", "--"]  # it starts what comes after it
 # These start by their own first line, `env python3`. Each with why.
 KNOWN = {
-    # the update compares the arguments of the server's agent letter for letter (service_update.py)
+    # the update compares the arguments of the server's agent letter for letter (service_update.py);
+    # it opens no database itself (test_the_launcher_opens_no_database.py)
     ("crewhub.service", "@XD@/bin/crewhub-launch"),
     ("dev.crewhub.service.plist", "@XD@/bin/crewhub-launch"),
     # it looks whether one file is there, and opens no database

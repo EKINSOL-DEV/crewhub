@@ -21,6 +21,7 @@ import service_cmd
 from test_copies_of_another_database import ANEW, WORK, crewhub_home, database
 from test_service_commands import fake_tools  # noqa: F401  (finds no real tool)
 from test_service_status_probe import linux, run_status
+from test_the_launcher_opens_no_database import in_this_process
 
 DAY = 86_400
 
@@ -370,7 +371,11 @@ def another_disk_with_a_name_it_refuses(nights: Nights) -> None:
     ],
 )
 def test_a_start_that_migrates_an_older_database_goes_on_without_the_files(
-    nights: Nights, lost: Callable[[Nights], None], n: int, capsys: pytest.CaptureFixture[str]
+    nights: Nights,
+    lost: Callable[[Nights], None],
+    n: int,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A backup of an older version was put back where the files are not. The start only changes the
     database, so that one is copied whole and the files that miss are said. An update refuses."""
@@ -385,6 +390,7 @@ def test_a_start_that_migrates_an_older_database_goes_on_without_the_files(
     with pytest.raises(sb.BackupFailed):
         nights.update()
     capsys.readouterr()
+    monkeypatch.setattr(crewhub_launch, "run_helper", in_this_process)
     proof = crewhub_launch.backup_gate(nights.xs, release, "i" * 20)
     assert proof is not None and proof.is_file()
     said = capsys.readouterr().out

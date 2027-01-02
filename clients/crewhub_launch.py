@@ -23,7 +23,10 @@ exit 6 and one sentence, at the first that fails:
      pid). An existing database without the marker `.owner-lock-v1` is REFUSED ("run crewhub migrate --adopt once as the owner"): this
      program never adopts a database and never writes the marker (the installer or that command does);
   5. the backup gate: when a migration is pending (the database's schema < the release's newest migration), make and VERIFY the
-     archive and a one-run proof (`service_backup`); no verified backup, no start;
+     archive and a one-run proof (`service_backup`); no verified backup, no start. The release's own python does this, as a child: this
+     program opens no database, because the SQLite of its own python can refuse one that is closed (a Mac).
+     When its look at the database does not start, is killed or does not answer in time: exit 7 here too, because that can pass by itself.
+     When the backup fails it is always 6: each try can leave half a copy behind, and a full disk is worse than one start by hand;
   6. prove the release AGAIN and check the folder at the pointer's path is still the one that was opened, then start the release's own
      python (`-I -m crewhub_loops.serve`) as a child with a clean environment and the lock descriptor inherited (the server accepts it
      because the record names its parent: this launcher), its stdout and stderr read as bytes through the release's own log scrubber
@@ -76,6 +79,8 @@ SOCKET_PATH_LIMIT = 100  # AF_UNIX paths are short (104 on macOS)
 
 class Refused(RuntimeError):
     """A step failed; the message is the one sentence printed."""
+
+    code = EXIT_REFUSED
 
 
 def say(message: str) -> None:
@@ -419,18 +424,106 @@ def run_child(cmd: list[str], env: dict[str, str], cwd: Path, lock_fd: int, logs
 
 
 # ---------------------------------------------------------------------------------------------------- ordinary mode
+LOOK_S = 600  # reading one number; after a crash SQLite first reads the whole -wal
+ARCHIVE_S = 24 * 3600  # the largest archive there can be (two parts of `service_backup.MAX_PART`) goes over the disk some ten times: that fits at 16 MB/s
+NO_START = "no verified backup, no migration, no start"
+
+
+def _unanswered(why: str, *, later: bool = False) -> Refused:
+    """`later`: it can pass by itself, so the service tries again. After a 6 systemd never does."""
+    refused = Refused(f"crewhub's own Python could not look at the database or copy it ({why}); {NO_START}")
+    if later:
+        refused.code = service_release.NOT_THERE
+    return refused
+
+
+def run_helper(release: Path, limit: float, *words: str) -> str:
+    """`service_backup.py` beside this file, on the python of the release that was proven: what it wrote. It gets no descriptor but its own three, so never the owner
+    lock. It is never left behind: a stop of this program kills it, and its standard input ends with this program, whatever ended that."""
+    running: list[subprocess.Popen[str]] = []
+    asked: list[int] = []
+
+    def stop(signum: int, _frame: object) -> None:
+        asked.append(signum)
+        for child in running:
+            child.kill()
+
+    before = {signum: signal.signal(signum, stop) for signum in (signal.SIGTERM, signal.SIGINT)}
+    theirs, ours = os.pipe()
+    out, why, later = "", None, words[0] == "look"  # never a backup: each try can leave half a copy behind
+    try:
+        child = subprocess.Popen(
+            [str(release / ".venv" / "bin" / "python"), "-I", "-B", str(Path(__file__).resolve().parent / "service_backup.py"), *words],
+            env={"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": os.environ["HOME"], "LANG": "C.UTF-8"}, cwd="/",
+            stdin=theirs, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+        )  # fmt: skip
+        running.append(child)
+        if asked:  # the stop came while it was being started
+            child.kill()
+        out, _ = child.communicate(timeout=limit)
+        if child.returncode != 0:
+            why, later = f"it ended with exit {child.returncode}", later and child.returncode == -signal.SIGKILL  # the system's own way when memory is short
+    except subprocess.TimeoutExpired:
+        why = "it did not answer in time"
+        running[0].kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):  # a disk that hangs can hold it
+            running[0].wait(timeout=5)
+    except OSError:
+        why = "it does not start"
+    except ValueError:
+        why, later = "its answer cannot be read", False
+    finally:
+        os.close(theirs)
+        os.close(ours)
+        for signum, handler in before.items():
+            signal.signal(signum, handler)
+    if asked:
+        os.kill(os.getpid(), asked[0])  # the stop that was asked for, as if nothing had been in between
+        raise Refused("the start was stopped")
+    if why:
+        raise _unanswered(why, later=later)
+    return out
+
+
+def ask_helper(release: Path, limit: float, *words: str) -> dict:
+    """Its answer is data: everything in it is checked here or by the caller."""
+    try:
+        found = json.loads(run_helper(release, limit, *words))
+    except ValueError:
+        found = None
+    if not isinstance(found, dict) or not isinstance(found.get("said"), list):
+        raise _unanswered("its answer cannot be read")
+    for line in found["said"]:
+        print(line, flush=True)
+    if isinstance(found.get("refused"), str):
+        raise Refused(f"{found['refused']}; {NO_START}")
+    if "error" in found:
+        kind = str(found["error"])
+        raise _unanswered(kind if kind.isidentifier() else "its answer cannot be read")
+    return found
+
+
 def backup_gate(xs: Path, release: Path, install_id: str) -> Path | None:
     known = migrations_known(release)
+    have = ask_helper(release, LOOK_S, "look", str(xs / "state" / "crewhub.db")).get("have", "")
+    if have is None:
+        return None  # no database yet
+    if type(have) is not int:
+        raise _unanswered("its answer cannot be read")
+    if have == 0 or have >= known:
+        return None  # nothing in it yet, or nothing pending (a newer database is the server's own refusal)
+    version, commit = service_release.read_release_file(release)
+    name = ask_helper(release, ARCHIVE_S, "archive", str(xs), version, commit, install_id).get("proof")
+    if not isinstance(name, str) or not service_backup.PROOF_RE.fullmatch(name):
+        raise _unanswered("its answer cannot be read")
+    proof = xs / "backup" / name
     try:
-        have = service_backup.user_version(xs / "state" / "crewhub.db")
-        if have is None or have == 0 or have >= known:
-            return None  # no database yet, or nothing pending (a newer database is the server's own refusal)
-        version, commit = service_release.read_release_file(release)
-        service_backup.drop_old_proofs(xs / "backup")
-        archive, schema = service_backup.make_archive(xs, version=version, commit=commit, install_id=install_id, whole=False)
-        return service_backup.write_proof(archive, schema)
-    except service_backup.BackupFailed as exc:
-        raise Refused(f"{exc}; no verified backup, no migration, no start") from None
+        info = os.lstat(proof)
+    except OSError:
+        raise _unanswered("the proof it names is not there") from None
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_nlink != 1:
+        raise _unanswered("the proof it names is not a private plain file of this user")
+    return proof
 
 
 def it_ran_here(xc: Path, xs: Path, release: Path) -> int:
@@ -585,7 +678,7 @@ def main(argv: list[str]) -> int:
         return EXIT_USAGE
     except (Refused, service_release.ReleaseRefused) as exc:
         say(str(exc))
-        return EXIT_REFUSED
+        return getattr(exc, "code", EXIT_REFUSED)
     except Exception as exc:  # noqa: BLE001 - one sentence, no path, no traceback
         say(f"an unexpected error stopped the start ({type(exc).__name__})")
         return EXIT_REFUSED
