@@ -297,7 +297,8 @@ def test_install_lifecycle_and_status(tmp_path: Path) -> None:
     assert any(line.startswith("old backups: 2 more than usual are kept") for line in shown)
     # the flag is rewritten in the manifest; the inventory (and the hash the manifest holds of it) does not change
     assert service_cmd.main(["service", "backup", "--uploads-backup", "on"], deps) in (0, 1)
-    assert [c for c in run.calls if "crewhub-backup" in c[0]][-1][1:] == ["--by-hand"]
+    by_hand = [str(lay.xd / "current/.venv/bin/python"), "-B", str(lay.xd / "bin/crewhub-backup")]
+    assert [c for c in run.calls if c[:3] == by_hand][-1][3:] == ["--by-hand"]
     again = json.loads((lay.xc / "service.json").read_text())
     assert (
         again["uploads_backup"] is True
@@ -1470,7 +1471,7 @@ def test_a_backup_by_hand_says_when_the_uploads_are_not_in_it(
     given = ["--uploads-backup", choice] if choice else []
     deps = deps_for(home, run, out=shown.append)
     assert service_cmd.main(["service", "backup", *given], deps) == 0
-    called = [c for c in run.calls if "crewhub-backup" in c[0]][-1][1:]
+    called = [c for c in run.calls if c[2:3] == [str(lay.xd / "bin/crewhub-backup")]][-1][3:]
     assert called == ["--by-hand", *(["--uploads-once"] if choice == "once" else [])]
     assert json.loads((lay.xc / "service.json").read_text())["uploads_backup"] is daily
     said = [line for line in shown if "NOT in this backup" in line]

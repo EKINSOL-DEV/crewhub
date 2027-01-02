@@ -2115,7 +2115,7 @@ def cmd_backup(deps: Deps, args: argparse.Namespace) -> int:
         manifest["uploads_backup"] = args.uploads_backup == "on"
         _write_manifest(lay, manifest)
         deps.out(f"uploads daily copy: {args.uploads_backup}")
-    done = deps.run([str(lay.xd / "bin" / "crewhub-backup"), "--by-hand", *(["--uploads-once"] if once else [])], capture_output=True, text=True, timeout=7200, check=False)
+    done = deps.run([str(lay.xd / "current/.venv/bin/python"), "-B", str(lay.xd / "bin" / "crewhub-backup"), "--by-hand", *(["--uploads-once"] if once else [])], capture_output=True, text=True, timeout=7200, check=False)
     deps.out((done.stdout or done.stderr).strip())
     if done.returncode == 0 and not once and not manifest.get("uploads_backup"):
         deps.out("The uploaded files are NOT in this backup." + ADD_UPLOADS)

@@ -6,6 +6,6 @@ Description=crewhub daily backup (this install)
 
 [Service]
 Type=oneshot
-ExecStart=@XD@/bin/crewhub-backup
+ExecStart=@XD@/current/.venv/bin/python -B @XD@/bin/crewhub-backup
 TimeoutStartSec=7200
 UMask=0077

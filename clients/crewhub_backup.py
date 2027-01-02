@@ -28,6 +28,33 @@ from typing import Any
 
 sys.dont_write_bytecode = True  # CL-491: the siblings below are imported from XD/bin; no __pycache__ there, which the uninstall does not know (it would keep XD)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+
+PYTHON_MARK = "CREWHUB_BACKUP_PYTHON"  # in the environment of the second start: there is never a third
+NO_PYTHON = "crewhub's own Python is not there or does not start, so no backup was made"
+
+
+def own_python(program: Path, given: list[str]) -> str | None:
+    """Go on with crewhub's own Python (`XD/current/.venv`), in this same process. The first line of this file finds the first python3 on the PATH, and an agent that
+    launchd loaded before an update still starts it that way. None: this is that Python, or `program` is not in an installation (no `current`). Else why no backup
+    can be made. It compares the environment's folder: the program in it is a link to a Python that others use too."""
+    current = program.parent.parent / "current"
+    if not os.path.lexists(current):
+        return None
+    venv = current / ".venv"
+    if os.path.realpath(sys.prefix) == os.path.realpath(venv):
+        return None
+    if PYTHON_MARK in os.environ:
+        return NO_PYTHON
+    python = str(venv / "bin" / "python")
+    env = {name: value for name, value in os.environ.items() if name != "__PYVENV_LAUNCHER__"}  # a Mac's Python can leave this one: the next would take itself for that one
+    try:
+        os.execve(python, [python, "-B", str(program), *given], {**env, PYTHON_MARK: "1"})
+    except OSError:
+        return NO_PYTHON
+
+
+WRONG_PYTHON = own_python(Path(__file__).resolve(), sys.argv[1:]) if __name__ == "__main__" else None  # before the import below: that opens SQLite
 import service_backup  # noqa: E402
 
 
@@ -95,7 +122,7 @@ def unless_busy(releases: Path, remove: Callable[[], Any]) -> Any:
             os.close(fd)
 
 
-def run(home: str | None = None, *, free_bytes: int | None = None, sleep: Callable[[float], None] = time.sleep, by_hand: bool = False, uploads_once: bool = False) -> int:
+def run(home: str | None = None, *, free_bytes: int | None = None, sleep: Callable[[float], None] = time.sleep, by_hand: bool = False, uploads_once: bool = False, refused: str | None = None) -> int:
     home = home or os.environ.get("HOME", "")
     if not home.startswith("/"):
         print("crewhub-backup: HOME is not an absolute folder", file=sys.stderr)
@@ -103,9 +130,10 @@ def run(home: str | None = None, *, free_bytes: int | None = None, sleep: Callab
     xc, xs = Path(home) / ".config" / "crewhub-loops", Path(home) / ".local" / "state" / "crewhub-loops"
     backup = xs / "backup"
     releases = Path(home) / ".local" / "share" / "crewhub-loops" / "releases"
-    late = None
+    late = service_backup.BackupFailed(refused) if refused else None
     try:
-        wait_for_update(releases, sleep)
+        if late is None:
+            wait_for_update(releases, sleep)
     except service_backup.BackupFailed as exc:
         late = exc
     alone = None
@@ -188,4 +216,4 @@ def _run(xc: Path, xs: Path, releases: Path, late: Exception | None, free_bytes:
 
 
 if __name__ == "__main__":
-    sys.exit(run(by_hand="--by-hand" in sys.argv[1:], uploads_once="--uploads-once" in sys.argv[1:]))
+    sys.exit(run(by_hand="--by-hand" in sys.argv[1:], uploads_once="--uploads-once" in sys.argv[1:], refused=WRONG_PYTHON))
