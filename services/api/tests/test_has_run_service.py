@@ -17,6 +17,7 @@ from test_service_commands import Recorder, deps_for, fake_tools, install, relea
 from test_service_commands import service_cmd as commands
 from test_service_remove import XS
 from test_service_update import World as UpdateWorld
+from test_the_launcher_opens_no_database import in_this_process
 
 WAITS = "crewhub ran here before, but its database is not there"
 
@@ -98,6 +99,7 @@ def test_a_first_start_that_was_cut_off_does_not_stop_the_launcher(
         journal = journal.rename(xs / "work.db-journal")
         (xs / "state/crewhub.db").symlink_to(real)
     monkeypatch.setattr(crewhub_launch, "migrations_known", lambda _release: 1)
+    monkeypatch.setattr(crewhub_launch, "run_helper", in_this_process)
     assert crewhub_launch.it_ran_here(*place) == 0
     assert crewhub_launch.backup_gate(xs, release, "i" * 20) is None  # no database yet to back up
     held = journal.read_bytes()  # the server takes it back, through its own door

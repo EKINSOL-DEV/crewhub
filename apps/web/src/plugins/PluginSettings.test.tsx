@@ -2,7 +2,7 @@
    (a page that is behind is refused, publishing empties the draft, going back is a new version). */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { PluginSettingRevisionOut, PluginSettingSectionOut } from "../api/types";
 
 const FIELDS = [
@@ -63,6 +63,10 @@ function serve(url: string, init?: RequestInit): Response {
   }
   return answer(section);
 }
+
+// A date of another year is shown with its year, so these tests have their own day. Only the date stands still, timers go on.
+beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-03-06T10:00:00Z") }); });
+afterEach(() => { vi.useRealTimers(); });
 
 beforeEach(() => {
   HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.open = true; };

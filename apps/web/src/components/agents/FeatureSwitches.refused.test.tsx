@@ -1,7 +1,7 @@
 /* From the features page, with the real dialog: the owner sees a refusal that the server kept. */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { BoundaryListResponse, GlobalFeatureResponse } from "../../api/types";
 
 const get = vi.fn();
@@ -12,7 +12,9 @@ vi.mock("../../state/session", () => ({ useSession: () => ({ isOwner: true, isAd
 
 import SettingsFeaturesPage from "../../pages/SettingsFeatures";
 
-afterEach(() => { cleanup(); vi.resetAllMocks(); });
+// The day these lists were read: a date of another year is shown with its year. Only the date stands still, timers go on.
+beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-23T10:00:00.000Z") }); });
+afterEach(() => { cleanup(); vi.resetAllMocks(); vi.useRealTimers(); });
 
 it("shows a kept refusal: which agent, in which project, how often and when", async () => {
   const setting: GlobalFeatureResponse = { held: "roles", feature: { key: "agent_write_boundary", label: "", type: "enum", value: "log", default: "log", options: ["off", "log", "on"], revision: 2, updatedAt: null, updatedBy: null } };

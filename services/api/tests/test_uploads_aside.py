@@ -251,8 +251,10 @@ def test_a_let_go_that_was_cut_off_starts_no_days_that_are_over(world: World, mo
 
 
 def test_a_first_upload_in_flight_is_no_alarm(world: World, caplog) -> None:
-    first = world.file(1, hours=-0.01)
-    janitor.Janitor(world.database(new=True), world.root)._run_once()
+    db = world.database(new=True)
+    # Its month is read after the database was made, so it is never an earlier one.
+    first = world.file(1, hours=-0.01, month=f"{datetime.now(UTC):%Y/%m}")
+    janitor.Janitor(db, world.root)._run_once()
     assert world.there(first) and "STOPPED" not in caplog.text
 
 

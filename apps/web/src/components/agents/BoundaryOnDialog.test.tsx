@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApiError } from "../../api/client";
 import type { BoundaryListResponse } from "../../api/types";
 import { BoundaryOnDialog } from "./BoundaryOnDialog";
@@ -11,7 +11,9 @@ const read = vi.fn<(body: undefined, on: On<BoundaryListResponse>) => void>();
 const write = vi.fn<(write: unknown, on: On<undefined>) => void>();
 vi.mock("../../api/boundaryList", () => ({ useBoundaryList: () => ({ mutate: read, isPending: false }) }));
 vi.mock("../../api/agents", () => ({ useAgentWrite: () => ({ mutate: write, isPending: false }), addAgentToProjectWrite: (id: string, slug: string) => `${id} in ${slug}` }));
-afterEach(() => { cleanup(); vi.resetAllMocks(); });
+// The day these lists were read: a date of another year is shown with its year. Only the date stands still, timers go on.
+beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-23T10:00:00.000Z") }); });
+afterEach(() => { cleanup(); vi.resetAllMocks(); vi.useRealTimers(); });
 const button = (name: string) => screen.getByRole("button", { name, hidden: true });
 
 it("stays open after Make member, and On goes with the newest list", () => {

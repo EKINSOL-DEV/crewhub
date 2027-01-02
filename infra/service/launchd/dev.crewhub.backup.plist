@@ -16,6 +16,8 @@
     <string>@XD@/bin/service_jobs.py</string>
     <string>scrub-run</string>
     <string>--</string>
+    <string>@XD@/current/.venv/bin/python</string>
+    <string>-B</string>
     <string>@XD@/bin/crewhub-backup</string>
   </array>
   <key>EnvironmentVariables</key>
